@@ -756,6 +756,25 @@ A `retry` for the archive unit SHALL wait for the plan to be ACCEPTED.
 - WHEN `plan check` runs in a repo whose config declares no `checks` node
 - THEN it prints one warning on stderr naming `.orchestrate/config.yaml` and the fields, exits 0, and workers are briefed with `--gate`, or the full-CI-gate default
 
+### Requirement: A repository names the CI checks the verdict ignores
+`.orchestrate/config.yaml` SHALL be able to name, under `ci.ignore`, the pull request checks that never decide whether a pull request's CI is green, pending or failed.
+
+#### Scenario: the key
+- WHEN the config carries `ci.ignore`
+- THEN it is read as a non-empty list of non-empty check names; any other value is refused naming `ci.ignore` and the fix
+
+#### Scenario: an ignored check fails
+- WHEN a pull request's checks hold a failed or cancelled row whose name `ci.ignore` lists, and every other row passed or was skipped
+- THEN its CI is green, and that row is in no fix round's evidence
+
+#### Scenario: an ignored check is pending
+- WHEN a pull request's only pending row is one whose name `ci.ignore` lists, and every other row passed or was skipped
+- THEN its CI is green
+
+#### Scenario: no key
+- WHEN the config names no `ci.ignore`
+- THEN every row `gh pr checks` prints counts, as before
+
 ### Requirement: Check tiers brief the worker
 A ticket worker's required checks SHALL be the repository's check tiers, or the named gate alone.
 

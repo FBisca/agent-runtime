@@ -251,6 +251,18 @@ def template_repo():
             check=True,
             capture_output=True,
         )
+        # No detached auto-maintenance: a push or commit would start one that writes `objects/maintenance.lock`
+        # while the template, or a world built from it, is being copied. Every copy inherits this config.
+        for where, key, value in (
+            (origin, "receive.autogc", "false"),
+            (origin, "maintenance.auto", "false"),
+            (origin, "gc.auto", "0"),
+            (repo, "maintenance.auto", "false"),
+            (repo, "gc.auto", "0"),
+        ):
+            subprocess.run(
+                ["git", "-C", str(where), "config", key, value], check=True, capture_output=True
+            )
         (repo / "README.md").write_text("fixture\n", encoding="utf-8")
         subprocess.run(["git", "-C", str(repo), "add", "."], check=True, capture_output=True)
         subprocess.run(
