@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .. import config as repo_config
 from .. import contracts, narrate, timeutil
 from ..ci_log import FAILED_BUCKETS, PENDING_BUCKETS, logs_readable, placeholder, read_log
 from ..invariants import PARKED, next_path
@@ -196,14 +197,20 @@ class Pull:  # noqa: PLR0904
     def pr_checks(self, url):
         """The pull request's checks as (state, rows): green, pending, none or failed. `gh` prints one JSON row per
         check; a bucket says how it went. A check that failed while its run's logs are still a placeholder is pending,
-        not a verdict: there is no evidence to quote yet. An exit code `gh` does not use for checks is an error."""
+        not a verdict: there is no evidence to quote yet. An exit code `gh` does not use for checks is an error. A row
+        the repo's `ci.ignore` names is dropped before the verdict, so it is in no state and no fix round's evidence."""
         code, out, _err = self.gh(["pr", "checks", url, "--json", "name,bucket,link,description"])
         try:
             rows = json.loads(out or "[]")
         except ValueError:
             rows = []
         rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
-        return _checks_state(self.driver, code, rows), rows
+        ignored = set(repo_config.load(self.driver.repo).ci_ignore)
+        kept = [r for r in rows if r.get("name") not in ignored]
+        if len(kept) != len(rows) and kept and code in (1, 8):
+            # `gh` exits 1 or 8 for the rows the repo ignores too: the verdict is the kept rows' buckets alone.
+            code = 0
+        return _checks_state(self.driver, code, kept), kept
 
     def units(self):
         """Every unit of the run with the task that is still open for it."""

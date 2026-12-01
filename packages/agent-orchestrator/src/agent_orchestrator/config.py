@@ -1,4 +1,5 @@
-"""The repo config, `<repo>/.orchestrate/config.yaml`: where plans live, how they archive, its check tiers and its rulebook.
+"""The repo config, `<repo>/.orchestrate/config.yaml`: where plans live, how they archive, its check tiers, the CI
+checks its verdict ignores and its rulebook.
 
 Only these nodes are read. A missing file means the defaults; reading never creates anything."""
 
@@ -17,6 +18,7 @@ NODES = {
     "checks": ("fast", "affected", "full"),
     "tests": ("patterns",),
     "worktree": ("setup",),
+    "ci": ("ignore",),
 }
 SCALARS = ("rulebook",)  # a key whose value is one repo-relative path
 # file-name globs that mark a test file; a directory named `tests` marks one whatever these say
@@ -50,6 +52,7 @@ class RepoConfig:
     worktree_setup: str | None = (
         None  # a command run once in each new worktree, with ORCHESTRATE_MAIN_ROOT set
     )
+    ci_ignore: tuple = ()  # the pull request checks that never decide the CI verdict
 
 
 def _path(root, value, dotted):
@@ -113,6 +116,23 @@ def _worktree_setup(body):
     return value
 
 
+def _ci_ignore(body):
+    """`ci.ignore`: the names of the pull request checks the CI verdict skips, as `gh pr checks` prints them."""
+    if "ignore" not in body:
+        return ()
+    value = body["ignore"]
+    if (
+        not isinstance(value, list)
+        or not value
+        or not all(isinstance(name, str) and name.strip() for name in value)
+    ):
+        raise ConfigError(
+            f"{CONFIG_PATH}: ci.ignore must be a non-empty list of check names — "
+            "write ignore: [merge-queue]"
+        )
+    return tuple(value)
+
+
 def _test_patterns(body):
     value = body.get("patterns", list(DEFAULT_TEST_PATTERNS))
     if (
@@ -140,7 +160,7 @@ def load(root):
         data = {} if data is None else data
     if not isinstance(data, dict):
         raise ConfigError(
-            f"{CONFIG_PATH}: must be a mapping of nodes — use plans, archive, checks, tests, worktree, rulebook"
+            f"{CONFIG_PATH}: must be a mapping of nodes — use plans, archive, checks, tests, worktree, ci, rulebook"
         )
     for node, body in data.items():
         if node in SCALARS:
@@ -172,4 +192,5 @@ def load(root):
             f"{CONFIG_PATH}: rulebook must be a non-empty path — write rulebook: docs/rulebook.md"
         )
     setup = _worktree_setup(data.get("worktree", {}))
-    return RepoConfig(plans, mode, checks, patterns, rulebook, setup)
+    ignore = _ci_ignore(data.get("ci", {}))
+    return RepoConfig(plans, mode, checks, patterns, rulebook, setup, ignore)
