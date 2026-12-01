@@ -14,7 +14,6 @@ from agent_orchestrator.driver.pull import Pull
 
 pytestmark = pytest.mark.integration
 
-SPEC = "A repository names the CI checks the verdict ignores"
 QUEUE = ("merge-queue-runner", "merge-queue")
 
 
@@ -42,12 +41,12 @@ class CiIgnoreTests(unittest.TestCase):
         ):
             return lane.pr_checks("https://example.test/pull/1")
 
-    @pytest.mark.spec(SPEC)
+    @pytest.mark.spec("A repository names the CI checks the verdict ignores")
     def test_the_key_is_read_as_a_list_of_names(self):
         self.ignore(*QUEUE)
         self.assertEqual(config.load(self.root).ci_ignore, QUEUE)
 
-    @pytest.mark.spec(SPEC)
+    @pytest.mark.spec("A repository names the CI checks the verdict ignores")
     def test_a_bad_value_is_refused_naming_ci_ignore(self):
         for value in ("merge-queue", "[]", "['']", "[3]"):
             self.write("ci:\n  ignore: %s\n" % value)
@@ -55,7 +54,7 @@ class CiIgnoreTests(unittest.TestCase):
                 config.load(self.root)
             self.assertIn("ci.ignore", str(caught.exception))
 
-    @pytest.mark.spec(SPEC)
+    @pytest.mark.spec("A repository names the CI checks the verdict ignores")
     def test_an_ignored_cancelled_check_leaves_the_verdict_green_and_out_of_the_evidence(self):
         self.ignore(*QUEUE)
         state, rows = self.checks(
@@ -68,7 +67,7 @@ class CiIgnoreTests(unittest.TestCase):
         self.assertEqual(state, "green")
         self.assertEqual([row["name"] for row in rows], ["unit tests"])
 
-    @pytest.mark.spec(SPEC)
+    @pytest.mark.spec("A repository names the CI checks the verdict ignores")
     def test_an_ignored_pending_check_leaves_the_verdict_green(self):
         self.ignore(*QUEUE)
         state, _rows = self.checks(
@@ -81,7 +80,7 @@ class CiIgnoreTests(unittest.TestCase):
         )
         self.assertEqual(state, "green")
 
-    @pytest.mark.spec(SPEC)
+    @pytest.mark.spec("A repository names the CI checks the verdict ignores")
     def test_an_ignored_name_never_hides_another_failure(self):
         self.ignore(*QUEUE)
         state, _rows = self.checks(
@@ -93,7 +92,7 @@ class CiIgnoreTests(unittest.TestCase):
         )
         self.assertEqual(state, "failed")
 
-    @pytest.mark.spec(SPEC)
+    @pytest.mark.spec("A repository names the CI checks the verdict ignores")
     def test_without_the_key_every_row_counts(self):
         self.write("plans:\n  dir: docs/plans\n")
         self.assertEqual(config.load(self.root).ci_ignore, ())
