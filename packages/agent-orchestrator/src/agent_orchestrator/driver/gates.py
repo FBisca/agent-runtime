@@ -21,6 +21,10 @@ from .records import merge_state, unit_attempts
 from .report import cell, short
 from .review import rereview_text
 
+# How long a failed worktree removal waits before its one retry. The wait before the first attempt is the
+# run's `--settle-seconds`.
+_REMOVAL_RETRY_SECONDS = 30
+
 
 def _engine():
     """The package this module is split from, asked when a step runs.
@@ -407,10 +411,32 @@ class Gates:
         reason = self._cleanup_unpushed(path, branch)
         if reason:
             return self.keep(task_id, reason)
-        _engine().run(["git", "-C", str(self.repo), "worktree", "remove", str(path)], timeout=60)
-        _engine().run(["git", "-C", str(self.repo), "worktree", "prune"], timeout=60)
+        reason = self._remove_worktree(path)
+        if reason:
+            return self.keep(task_id, reason)
         self.mark(task_id, gate="done", cleanup="panes stopped, worktree removed")
         narrate.say("done", "cleanup", "panes stopped, worktree removed", task=task_id)
+
+    def _remove_worktree(self, path):
+        """Remove a worktree that holds no work, or say why it stayed.
+
+        A pane told to stop can still be writing in the tree for a moment, and `git worktree remove` then
+        fails part way: some files are deleted, the tree stays registered, and the next cleanup refuses it as
+        dirty. So the removal waits for the panes to settle, and a failure is retried once, later, with
+        `--force`: the deletions are the first attempt's own, and `_cleanup_unpushed` already found no work.
+        """
+        remove = ["git", "-C", str(self.repo), "worktree", "remove"]
+        self.settle(self.args.settle_seconds)
+        try:
+            _engine().run(remove + [str(path)], timeout=_engine().TREE_TIMEOUT)
+        except (ValueError, subprocess.TimeoutExpired):
+            self.settle(_REMOVAL_RETRY_SECONDS)
+            try:
+                _engine().run(remove + ["--force", str(path)], timeout=_engine().TREE_TIMEOUT)
+            except (ValueError, subprocess.TimeoutExpired) as error:
+                return "git worktree remove failed twice: %s" % error
+        _engine().run(["git", "-C", str(self.repo), "worktree", "prune"], timeout=60)
+        return None
 
     def _cleanup_unpushed(self, path, branch):
         """Why the worktree must be kept, or None when nothing in it would be lost: a change that is not

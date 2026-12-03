@@ -223,6 +223,55 @@ class MergeTests(GateFixture, unittest.TestCase):
         self.assertTrue(self.worktree.exists())
         self.assertIn("neither pushed nor merged", self.task()["cleanup"])
 
+    def failing_removals(self, count):
+        """`driver.run` whose first `count` `git worktree remove` calls fail the way a pane still writing makes
+        them fail: some tracked files are already gone, then git stops."""
+        real = driver.run
+        left = [count]
+
+        def run(argv, timeout=15):
+            if argv[3:5] == ["worktree", "remove"] and left[0]:
+                left[0] -= 1
+                for tracked in self.git(self.worktree, "ls-files").split()[:1]:
+                    (self.worktree / tracked).unlink(missing_ok=True)
+                raise ValueError(
+                    "error: failed to delete '%s': Directory not empty" % self.worktree
+                )
+            return real(argv, timeout=timeout)
+
+        return mock.patch.object(driver, "run", run)
+
+    @pytest.mark.spec("A merged worktree is removed after its panes settle")
+    def test_the_worktree_is_removed_only_after_the_panes_settle(self):
+        self.at_settle = self.worktree.exists
+        self.waits([self.worker_committed(), self.reviewer_done()])
+        self.run_driver("--settle-seconds", "10")
+        self.assertEqual(self.pauses, [(10, True)])
+        self.assertFalse(self.worktree.exists())
+        self.assertEqual(self.task()["cleanup"], "panes stopped, worktree removed")
+
+    @pytest.mark.spec("A merged worktree is removed after its panes settle")
+    def test_a_failed_removal_is_retried_once_after_30_seconds(self):
+        self.waits([self.worker_committed(), self.reviewer_done()])
+        with self.failing_removals(1):
+            self.run_driver()
+        self.assertEqual([seconds for seconds, _ in self.pauses], [0, 30])
+        self.assertFalse(self.worktree.exists())
+        self.assertNotIn("demo-t1", self.git(self.repo, "worktree", "list"))
+        self.assertEqual(self.task()["cleanup"], "panes stopped, worktree removed")
+
+    @pytest.mark.spec("A merged worktree is removed after its panes settle")
+    def test_a_removal_that_fails_twice_keeps_the_worktree_and_says_why(self):
+        self.waits([self.worker_committed(), self.reviewer_done()])
+        with self.failing_removals(2):
+            self.run_driver()
+        self.assertEqual([seconds for seconds, _ in self.pauses], [0, 30])
+        self.assertTrue(self.worktree.exists())
+        cleanup = self.task()["cleanup"]
+        self.assertTrue(cleanup.startswith("kept: "), cleanup)
+        self.assertIn("Directory not empty", cleanup)
+        self.assertEqual(self.task()["status"], "COMPLETE")
+
     def test_D2_review_rounds_comes_from_the_drivers_gate_history_not_the_worker(self):
         """code-driven-orchestrator/S6"""
         self.waits(
