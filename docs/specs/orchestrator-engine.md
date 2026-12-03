@@ -324,11 +324,11 @@ A unit whose pull request merged SHALL complete.
 - THEN the worktree is kept
 
 ### Requirement: A merged worktree is removed after its panes settle
-The driver SHALL wait 10 seconds after it stops a merged unit's panes before it removes the worktree, and SHALL retry a failed removal once, 30 seconds later.
+The driver SHALL wait the run's `--settle-seconds` (10 by default) after it stops a merged unit's panes before it removes the worktree, and SHALL retry a failed removal once, 30 seconds later.
 
 #### Scenario: the panes settle first
 - WHEN cleanup removes a clean, pushed worktree
-- THEN the driver stops both panes, waits 10 seconds with the worktree still in place, and then removes it
+- THEN the driver stops both panes, waits `--settle-seconds` with the worktree still in place, and then removes it
 
 #### Scenario: one failed removal
 - WHEN the first `git worktree remove` fails
