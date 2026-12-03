@@ -12,6 +12,7 @@ from agent_orchestrator import events
 from fixtures import (
     RunFixture,
     assignment,
+    envelope,
     load_script,
     recorded_idles,
     report_wait,
@@ -27,27 +28,39 @@ pytestmark = pytest.mark.integration
 def message_driver(tmp_path):
     plan = tmp_path / "plan.yaml"
     plan.touch()
-    driver = load_script().Driver(SimpleNamespace(plan=plan, repo=tmp_path))
+    driver = load_script().Driver(
+        SimpleNamespace(plan=plan, repo=tmp_path, idle_minutes=1, working_minutes=120)
+    )
     driver.slug, driver.run_dir, driver.ledger_path = "demo", tmp_path, tmp_path / "demo.json"
     with driver.book() as data:
         data["tasks"]["t1r1"] = {
             "assignment_id": spawn_id("demo-t1"),
-            "packet": {"worker": "demo-t1", "unit": "t1"},
+            "packet": {"task_id": "t1r1", "worker": "demo-t1", "unit": "t1"},
             "status": "ACTIVE",
         }
+        data["agents"] = {"demo-t1": {"assignment_id": spawn_id("demo-t1"), "unit": "t1"}}
         data["ticket_status"] = {"T1": "IN PROGRESS"}
     return driver
 
 
 @pytest.mark.spec("A worker's message reaches the Lead")
-def test_worker_progress_is_visible_without_asking_the_lead(message_driver, capsys):
+def test_worker_progress_is_visible_without_asking_the_lead(message_driver, capsys, monkeypatch):
     driver = message_driver
     before = driver.ledger_path.read_text(encoding="utf-8")
     text = "Running full verification now."
-    driver.receive(report_wait("demo-t1", "progress", text))
+    worker = assignment("demo-t1", runtime_state="idle")
+    moment = 0
+    monkeypatch.setattr(driver, "clock", lambda: moment)
+    driver.idle_ticks([worker])
+
+    # The report lands just as the unchanged runtime state would have triggered the watchdog.
+    moment = 60
+    driver.receive(wait_result([worker], [envelope(worker, "progress", text)]))
+    driver.idle_ticks([worker])
     driver.refresh_attention()
 
-    assert not (driver.run_dir / "wakes.jsonl").exists(), "progress must not wake the Lead"
+    wakes = driver.run_dir / "wakes.jsonl"
+    assert not wakes.exists(), "fresh progress must stop the watchdog from waking the Lead"
     assert driver.ledger_path.read_text(encoding="utf-8") == before
     assert not list(driver.run_dir.rglob("request*.json"))
     assert text not in (driver.run_dir / "attention.md").read_text(encoding="utf-8")
@@ -62,6 +75,15 @@ def test_worker_progress_is_visible_without_asking_the_lead(message_driver, caps
         "t1",
         text,
     )
+
+    moment = 119
+    driver.idle_ticks([worker])
+    assert not wakes.exists()
+    moment = 120
+    driver.idle_ticks([worker])
+    assert [row["kind"] for row in events.read(wakes)] == ["decision"]
+    request = json.loads((driver.run_dir / "t1" / "request.json").read_text(encoding="utf-8"))
+    assert request["event"] == "idle"
 
 
 @pytest.mark.spec("A worker's message reaches the Lead")

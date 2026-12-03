@@ -233,6 +233,8 @@ class Attention:  # noqa: PLR0904
             if kind != "progress":
                 return self.on_agent_attention(assignment_id, "decision", text[:MESSAGE_TEXT_LIMIT])
             task_id, _, name = hit
+            # Progress restarts the quiet window even if the runtime state did not change.
+            self.ticks.pop(task_id, None)
             self.log(
                 "worker-progress",
                 assignment_id=assignment_id,
