@@ -204,15 +204,11 @@ A second driver SHALL NOT run a plan another live driver runs in the same reposi
 - THEN `checkpoint()` raises
 
 ### Requirement: A worker's message reaches the Lead
-The drive SHALL put a message from an agent that is not a report (`complete`, `blocked`, `decision`, `failed`) in front of the Lead, and SHALL never drop one silently.
+The drive SHALL surface typed progress without interrupting an open step, keep actual questions and explicit decisions answerable by the Lead through the existing decision path, and warn on unmatched messages without changing any step.
 
-#### Scenario: a plain message from a worker
-- WHEN a message of any other kind arrives from the assignment of an open step
-- THEN it is handled as that agent's `decision`: one request carrying the unit's name and the text (cut to 500 characters), the ticket's `needs you` status, `attention.md`, one wake and the terminal notice, and the Lead's `decide ... answer` reaches the same live worker
-
-#### Scenario: a message from no open step
-- WHEN such a message names an assignment no open step holds, or none
-- THEN a `message-unmatched` event and a warning record it, and nothing else changes
+#### Scenario: A typed progress report arrives from the assignment of an open step.
+- WHEN A typed progress report arrives from the assignment of an open step.
+- THEN The run records visible progress without changing the step's gate or creating a decision request, needs-you status, or Lead wake.
 
 ### Requirement: A report is handed in through the runtime
 A worker SHALL hand in its report as the text of its agent-runtime `report` call, and the driver SHALL validate it the moment it arrives; there is no report file.
