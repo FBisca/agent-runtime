@@ -348,6 +348,8 @@ class RunFixture(_Case):  # noqa: PLR0904
 
             self.addClassCleanup(close)
         world = WORLDS[cls]
+        # `Driver.settle` in a test: each pause is recorded with what `at_settle` saw then, never slept.
+        self.pauses, self.at_settle = [], lambda: None
         self.root = world.root
         self.origin = self.root / "origin.git"
         self.repo = self.root / "repo"
@@ -631,6 +633,11 @@ class RunFixture(_Case):  # noqa: PLR0904
                     redirect_stderr(err),
                     mock.patch.object(driver_runtime, "runtime_process", self.runtime_process),
                     mock.patch.object(spec, "gh_process", self.gh_process),
+                    mock.patch.object(
+                        spec.Driver,
+                        "settle",
+                        lambda _driver, seconds: self.pauses.append((seconds, self.at_settle())),
+                    ),
                 ):
                     codes.append(spec.run_cli(argv))
             except (
@@ -760,6 +767,8 @@ class RunFixture(_Case):  # noqa: PLR0904
             "--wait-seconds",
             "1",
             "--idle-interval",
+            "0",
+            "--settle-seconds",
             "0",
             *extra,
         ]

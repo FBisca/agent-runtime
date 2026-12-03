@@ -99,6 +99,10 @@ class Attention:  # noqa: PLR0904
         self.log("idle", interval=self.args.idle_interval)
         self.sleep(self.args.idle_interval)
 
+    def settle(self, seconds):
+        """Wait `seconds` for what the driver just stopped to finish exiting."""
+        self.sleep(seconds)
+
     def idle_ticks(self, assignments):
         """Look at each agent the run waits on: one that shows nothing new (its state, its gate, its CI) for
         `--idle-minutes` needs the Lead. An agent that ended is not waited for here: `check_ended` hears of it."""

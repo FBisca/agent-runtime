@@ -323,6 +323,21 @@ A unit whose pull request merged SHALL complete.
 - WHEN cleanup runs for a COMPLETE task whose checkout a non-closed task under another worker name also uses
 - THEN the worktree is kept
 
+### Requirement: A merged worktree is removed after its panes settle
+The driver SHALL wait 10 seconds after it stops a merged unit's panes before it removes the worktree, and SHALL retry a failed removal once, 30 seconds later.
+
+#### Scenario: the panes settle first
+- WHEN cleanup removes a clean, pushed worktree
+- THEN the driver stops both panes, waits 10 seconds with the worktree still in place, and then removes it
+
+#### Scenario: one failed removal
+- WHEN the first `git worktree remove` fails
+- THEN the driver waits 30 seconds, removes the worktree with `--force` (the first attempt may have deleted files, and nothing in it was work), and records it removed
+
+#### Scenario: two failed removals
+- WHEN the retry fails too
+- THEN the worktree is kept, cleanup records `kept:` with git's error, and the unit stays COMPLETE
+
 ### Requirement: CI findings are capped per job
 A CI fix round SHALL carry, for each failing job, the job name, the run id and the last 50 lines of each failed step, and stay small.
 

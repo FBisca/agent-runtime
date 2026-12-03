@@ -302,6 +302,12 @@ def _add_run_timing(sub):
         help="Seconds to sleep after an iteration that made no progress",
     )
     sub.add_argument(
+        "--settle-seconds",
+        type=float,
+        default=10,
+        help="Seconds a merged unit's stopped panes get to exit before its worktree is removed",
+    )
+    sub.add_argument(
         "--idle-minutes",
         type=float,
         default=60,
