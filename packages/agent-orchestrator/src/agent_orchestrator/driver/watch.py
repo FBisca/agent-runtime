@@ -227,11 +227,23 @@ class Attention:  # noqa: PLR0904
         self.check_ended(result.get("assignments") or [])
 
     def on_plain_message(self, assignment_id, kind, text):
-        """A message that is not a report: a worker's question to the Lead. From an agent of an open step it is a
-        `decision` request, so the Lead's answer reaches the same live worker; from any other sender it is logged
-        and warned, never dropped."""
-        if assignment_id and self.attention_hit(assignment_id):
-            return self.on_agent_attention(assignment_id, "decision", text[:MESSAGE_TEXT_LIMIT])
+        """Show typed progress without asking the Lead, route plain questions, and warn on unmatched messages."""
+        hit = self.attention_hit(assignment_id) if assignment_id else None
+        if hit:
+            if kind != "progress":
+                return self.on_agent_attention(assignment_id, "decision", text[:MESSAGE_TEXT_LIMIT])
+            task_id, _, name = hit
+            # Progress restarts the quiet window even if the runtime state did not change.
+            self.ticks.pop(task_id, None)
+            self.log(
+                "worker-progress",
+                assignment_id=assignment_id,
+                unit=self.unit_of(task_id),
+                task=task_id,
+                text=text,
+            )
+            narrate.say("info", None, "%s reported progress: %s" % (name, text), task=task_id)
+            return None
         self.log(
             "message-unmatched",
             assignment_id=assignment_id,
