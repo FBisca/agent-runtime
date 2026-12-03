@@ -4,9 +4,11 @@ import json
 import os
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from agent_orchestrator import events
 from fixtures import (
     RunFixture,
     assignment,
@@ -19,6 +21,77 @@ from fixtures import (
 )
 
 pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def message_driver(tmp_path):
+    plan = tmp_path / "plan.yaml"
+    plan.touch()
+    driver = load_script().Driver(SimpleNamespace(plan=plan, repo=tmp_path))
+    driver.slug, driver.run_dir, driver.ledger_path = "demo", tmp_path, tmp_path / "demo.json"
+    with driver.book() as data:
+        data["tasks"]["t1r1"] = {
+            "assignment_id": spawn_id("demo-t1"),
+            "packet": {"worker": "demo-t1", "unit": "t1"},
+            "status": "ACTIVE",
+        }
+        data["ticket_status"] = {"T1": "IN PROGRESS"}
+    return driver
+
+
+@pytest.mark.spec("A worker's message reaches the Lead")
+def test_worker_progress_is_visible_without_asking_the_lead(message_driver, capsys):
+    driver = message_driver
+    before = driver.ledger_path.read_text(encoding="utf-8")
+    text = "Running full verification now."
+    driver.receive(report_wait("demo-t1", "progress", text))
+    driver.refresh_attention()
+
+    assert not (driver.run_dir / "wakes.jsonl").exists(), "progress must not wake the Lead"
+    assert driver.ledger_path.read_text(encoding="utf-8") == before
+    assert not list(driver.run_dir.rglob("request*.json"))
+    assert text not in (driver.run_dir / "attention.md").read_text(encoding="utf-8")
+    assert text in capsys.readouterr().err
+    (progress,) = [
+        row
+        for row in events.read(driver.run_dir / "events.jsonl")
+        if row["kind"] == "worker-progress"
+    ]
+    assert (progress["assignment_id"], progress["unit"], progress["text"]) == (
+        spawn_id("demo-t1"),
+        "t1",
+        text,
+    )
+
+
+@pytest.mark.spec("A worker's message reaches the Lead")
+@pytest.mark.parametrize("kind", ["message", "progress"])
+@pytest.mark.parametrize("assignment_id", ["a-superseded", None], ids=["unowned", "missing"])
+def test_unmatched_worker_messages_warn_without_changing_the_step(
+    message_driver, capsys, kind, assignment_id
+):
+    driver = message_driver
+    before = driver.ledger_path.read_text(encoding="utf-8")
+    text = "This message has no current assignment."
+    result = report_wait("demo-t1", kind, text, id=assignment_id)
+    if assignment_id is None:
+        result["messages"][0].pop("assignment_id")
+    driver.receive(result)
+
+    rows = events.read(driver.run_dir / "events.jsonl")
+    (unmatched,) = [row for row in rows if row["kind"] == "message-unmatched"]
+    assert (unmatched.get("assignment_id"), unmatched["message_kind"], unmatched["text"]) == (
+        assignment_id,
+        kind,
+        text,
+    )
+    assert (
+        "! a %s message from assignment %s matches no open step" % (kind, assignment_id or "(none)")
+        in capsys.readouterr().err
+    )
+    assert driver.ledger_path.read_text(encoding="utf-8") == before
+    assert not list(driver.run_dir.rglob("request*.json"))
+    assert not (driver.run_dir / "wakes.jsonl").exists()
 
 
 class DeciderFixture(RunFixture):
@@ -150,26 +223,48 @@ class DeciderTests(DeciderFixture, unittest.TestCase):
                 self.assertIn("cannot reach the database", self.wake_lines()[0])
 
     @pytest.mark.spec("A worker's message reaches the Lead")
-    def test_a_plain_worker_message_is_a_request_the_lead_sees(self):
-        """A message of any other kind is a question: it opens the unit's request and wakes the Lead."""
-        self.waits(
-            [self.blocked("message", "I need .env files; policy denies me"), self.decided("skip")]
-        )
-        self.run_driver()
-        self.assertEqual(len(self.wakes()), 1)
-        self.assertIn("demo-t1", self.wake_lines()[0])
-        self.assertIn("I need .env files", self.wake_lines()[0])
-        request = json.loads((self.run_dir / "t1" / "request.json").read_text())
-        self.assertIn("I need .env files", request["reason"])
+    def test_plain_and_typed_questions_open_a_request_the_lead_can_answer(self):
+        question = "Which database should I use?"
+        answer = "Use the local database."
+        for kind in ("message", "decision"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                open_state = self.root / "while-open.json"
+                probe = wait_result(
+                    run=[
+                        [
+                            sys.executable,
+                            "-c",
+                            "import shutil,sys;shutil.copy(*sys.argv[1:])",
+                            str(self.state_dir / "demo.json"),
+                            str(open_state),
+                        ]
+                    ],
+                )
+                self.waits(
+                    [self.blocked(kind, question), probe, self.decided("answer", answer=answer)]
+                )
+                result = self.run_driver()
 
-    @pytest.mark.spec("A worker's message reaches the Lead")
-    def test_a_message_from_an_unknown_assignment_is_warned_not_dropped(self):
-        stray = report_wait("demo-ghost", "message", "hello?", id="a-ghost")
-        self.waits([stray, self.blocked(), self.decided("skip")])
-        self.run_driver()
-        lines = (self.run_dir / "events.jsonl").read_text().splitlines()
-        warned = [e for e in map(json.loads, lines) if e.get("kind") == "message-unmatched"]
-        self.assertEqual(len(warned), 1)
+                (request_path,) = (self.run_dir / "t1").glob("request*.json")
+                request = json.loads(request_path.read_text(encoding="utf-8"))
+                self.assertEqual((request["unit"], request["event"]), ("t1", "decision"))
+                self.assertEqual(request["reason"], "demo-t1 asked for a decision: " + question)
+                self.assertEqual(request["status"], "resolved")
+                (wake,) = self.wake_lines("decision")
+                self.assertIn("demo-t1", wake)
+                self.assertIn(question, wake)
+                status = json.loads(open_state.read_text(encoding="utf-8"))["ticket_status"]["T1"]
+                self.assertIn("decision pending: demo-t1", status)
+                self.assertIn("Lead decision needed", result.stderr)
+                self.assertIn(question, result.stderr)
+
+                (resume,) = self.calls("resume")
+                self.assertEqual(resume["args"]["name"], "demo-t1")
+                brief = self.run_dir / "t1" / "answer.md"
+                self.assertIn(str(brief), resume["args"]["task"])
+                self.assertIn(answer, brief.read_text(encoding="utf-8"))
+                self.assertEqual(self.spawned(), ["demo-t1"])
 
     @pytest.mark.spec("A worker that ends without a report is resumed once")
     def test_S11_a_failed_worker_is_one_request_by_state_and_message(self):
