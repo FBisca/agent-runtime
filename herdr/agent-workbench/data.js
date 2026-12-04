@@ -17,7 +17,11 @@ export const TIMEOUT_MS = 20000;
 export const FLUSH_MS = 2000;
 
 export const plansArgv = () => ["workbench", "plans", "--json"];
-export const planArgv = (path) => ["workbench", "plan", path, "--json"];
+/**
+ * @param {string} path
+ * @param {string | null} [repo]
+ */
+export const planArgv = (path, repo = null) => ["workbench", "plan", path, "--json", ...(repo ? ["--repo", repo] : [])];
 export const totalsArgv = () => ["workbench", "totals", "--json"];
 export const focusArgv = () => ["focus", "--json"];
 
@@ -62,7 +66,8 @@ export function createData({ exec, focusOnly = false }) {
       if (!listed.ok) continue;
       if (selected) {
         const path = selected;
-        const loaded = readPlan(await call(planArgv(path)));
+        // A shared plans repository can hold the file, but the listed project owns its ledger.
+        const loaded = readPlan(await call(planArgv(path, listed.value.repo)));
         if (mine !== epoch) continue;
         answers.set(path, loaded.ok ? { status: "ok", value: loaded.value } : { status: "error", error: loaded.error });
         notify();

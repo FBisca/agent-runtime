@@ -95,13 +95,16 @@ test("S35 home carries the focus model: an answer, a failure's one line, and not
 });
 
 // spec: Mod focus section
-test("S37 home opens on the Focus tab, and the selector switches to Plans and back", () => {
+test("S37 home opens and reopens on Plans, but returning from a dashboard keeps Focus", () => {
   const nav = initialNav();
-  assert.equal(nav.screen, "home");
-  assert.equal(nav.tab, "focus");
-  const plans = navigate(nav, { type: "tab", tab: "plans" });
-  assert.deepEqual(plans, { screen: "home", tab: "plans" });
-  assert.deepEqual(navigate(plans, { type: "tab", tab: "focus" }), { screen: "home", tab: "focus" });
+  assert.deepEqual(nav, { screen: "home", tab: "plans" });
+  const focus = navigate(nav, { type: "tab", tab: "focus" });
+  assert.deepEqual(focus, { screen: "home", tab: "focus" });
+  assert.deepEqual(navigate(focus, { type: "tab", tab: "plans" }), nav);
+  const dashboard = navigate(focus, { type: "card", id: "merged" });
+  assert.deepEqual(navigate(dashboard, { type: "back" }), focus);
+  assert.deepEqual(navigate(focus, { type: "open" }), nav);
+  assert.deepEqual(navigate(dashboard, { type: "open" }), nav);
   assert.equal(navigate(nav, { type: "tab", tab: "someday" }), nav, "a tab the mod does not know changes nothing");
   assert.equal(navigate({ screen: "plan", path: "/p" }, { type: "tab", tab: "plans" }).screen, "plan");
 });

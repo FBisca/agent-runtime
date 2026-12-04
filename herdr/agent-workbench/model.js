@@ -176,39 +176,24 @@ export function planRows(plans) {
 /** The older line's words: collapsed until the person opens it. */
 export const olderLabel = (count, open) => `${count} older ${open ? "▾" : "▸"}`;
 
-// What each `needs_me` kind says, and the way to act on it. Only kinds, plans and tickets come from the answer; the
-// words are the mod's. The ways name commands the person runs or the place to look, never text from a run.
-const NEEDS = {
-  needs_you: (t) => ({ title: `${t} needs you`, wayOut: `Open ${t}'s attempt below and answer in its terminal` }),
-  unverified: (t) => ({ title: `${t} merged unverified`, wayOut: `Open ${t}: its gates say what was not proven` }),
-  driver_gone: () => ({ title: "the driver is gone", wayOut: "Run /orchestrate on this plan to drive it again" }),
-  error: () => ({ title: "the driver hit an error", wayOut: "Open the plan: the run's last error is in its header" }),
-  ready_to_approve: () => ({ title: "draft ready to approve", wayOut: "Review it, then approve it with /start-planning" }),
-  ready_to_drive: () => ({ title: "approved, not driven", wayOut: "Run /orchestrate to build it" }),
-  fix_plan: () => ({ title: "the plan does not load", wayOut: "Open the plan file and fix what the error says" }),
-  lead_pending: (t) => ({ title: `${t} waits on its Lead`, wayOut: `Answer ${t}'s Lead escalation in its terminal` }),
-};
-
-// The glyph and the button of a Needs me item, by its kind; a kind the mod does not know is opened, not guessed at.
-const NEEDS_ACT = {
-  lead_pending: { glyph: "⚑", action: "Answer" },
-  needs_you: { glyph: "?", action: "Answer" },
-  fix_plan: { glyph: "⚠", action: "Fix plan" },
-  ready_to_drive: { glyph: "▶", action: "Drive" },
-};
-const NEEDS_OPEN = { glyph: "•", action: "Open" };
+// The CLI also reports plan and driver notices. Only requests for an answer belong in the person's inbox.
+/** @type {Map<string, (ticket: string) => {glyph: string, title: string, wayOut: string}>} */
+const ANSWER_REQUESTS = new Map([
+  ["needs_you", (t) => ({ glyph: "?", title: `${t} needs you`, wayOut: `Open ${t}'s attempt below and answer in its terminal` })],
+  ["lead_pending", (t) => ({ glyph: "⚑", title: `${t} waits on its Lead`, wayOut: `Answer ${t}'s Lead escalation in its terminal` })],
+]);
 
 const needsItem = (item, rows) => {
-  const make = NEEDS[item.kind];
-  const text = make ? make(item.ticket ?? "a ticket") : { title: item.kind, wayOut: "Open the plan to see why" };
-  return {
+  const describe = ANSWER_REQUESTS.get(item.kind);
+  if (!describe) return [];
+  return [{
     plan: item.plan,
     ticket: item.ticket ?? null,
     kind: item.kind,
     path: rows.find((r) => r.slug === item.plan && r.selectable)?.path ?? null,
-    ...(NEEDS_ACT[item.kind] ?? NEEDS_OPEN),
-    ...text,
-  };
+    action: "Answer",
+    ...describe(item.ticket ?? "a ticket"),
+  }];
 };
 
 /** Needs me, the active plans and the older ones as rows, from a plans answer. `olderLine(open)` is null when no plan
@@ -218,7 +203,7 @@ export function planSections(answer) {
   const rows = planRows(answer?.plans);
   const older = rows.filter((r) => r.group === "older");
   const active = rows.filter((r) => r.group !== "older");
-  const needsMe = (Array.isArray(answer?.needs_me) ? answer.needs_me : []).map((i) => needsItem(i, rows));
+  const needsMe = (Array.isArray(answer?.needs_me) ? answer.needs_me : []).flatMap((i) => needsItem(i, rows));
   const olderLine = (open) => (older.length ? { label: olderLabel(older.length, open), rows: open ? older : [] } : null);
   return { needsMe, active, older, olderLine };
 }
@@ -1237,8 +1222,8 @@ export function dashboardView(card, totals, layout, filter = null) {
 
 // ---- navigation ---------------------------------------------------------------------------------------------
 
-/** Where the mod opens: on home. There is no plan picker. */
-export const initialNav = () => ({ screen: "home", tab: "focus" });
+/** Where the mod opens: on the Plans tab of home. There is no plan picker. */
+export const initialNav = () => ({ screen: "home", tab: "plans" });
 
 const sameFilter = (a, b) => {
   const keys = Object.keys(a);
@@ -1261,7 +1246,8 @@ export function navigate(nav, action) {
       const same = nav.filter && sameFilter(nav.filter, action.filter);
       return { ...nav, filter: same ? null : { ...action.filter } };
     }
-    case "back": return { ...initialNav(), tab: nav.tab ?? "focus" };
+    case "open": return initialNav();
+    case "back": return nav.tab ? { screen: "home", tab: nav.tab } : initialNav();
     default: return nav;
   }
 }

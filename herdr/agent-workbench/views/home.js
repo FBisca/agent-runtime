@@ -3,7 +3,7 @@
 // opens its dashboard and a plan opens the plan; both are the model's navigation. Every word and number is the model's.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { olderLabel, cardsPerRow, duration } from "../model.js";
+import { olderLabel, cardsPerRow, duration, initialNav } from "../model.js";
 import { badge, control, progressBar, progressText } from "../ui.js";
 import { chip, pictureView } from "./charts.js";
 import { focusSection } from "./focus.js";
@@ -100,7 +100,7 @@ const homeTab = (id, label, active, onTab, t) => div().id(`home-tab-${id}`).px(8
   .border_1().border_color(t.border)
   .hover((s) => s.bg(t.hover)).on_click((_e, cx) => onTab(id, cx)).child(label);
 
-export function homeScreen(home, olderOpen, layout, handlers, t, tab = "focus") {
+export function homeScreen(home, olderOpen, layout, handlers, t, tab = initialNav().tab) {
   const needCount = home.needs.reduce((total, n) => total + n.items.length, 0);
   const plans = tab === "plans";
   return v_flex().id("home").gap(6).p(12)

@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createData, watchLoop, COMMAND, FOCUS_COMMAND, FALLBACK_MS, TIMEOUT_MS } from "../data.js";
-import { PLANS, PLAN, TOTALS, FOCUS, WORKBENCH_PATH, SECOND_PATH, BROKEN_PATH, ok, refusal } from "./fixtures.js";
+import { planHeader } from "../model.js";
+import { REPO, PLANS, PLAN, TOTALS, FOCUS, WORKBENCH_PATH, SECOND_PATH, BROKEN_PATH, ok, refusal } from "./fixtures.js";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -25,23 +26,28 @@ const SCOPE = { folder: "/work/agent-runtime", machine: null };
 const open = (path) => ({ screen: "plan", path });
 const HOME = { screen: "home" };
 
-test("S15 a refresh runs the workbench command with a fixed argv in the space folder, no shell", async () => {
+// spec: Mod refresh
+test("S15 detail reads the listed project's run even when the plan lives in a separate repository", async () => {
+  const path = "/work/shared plans/agent-workbench.plan.yaml";
   const h = harness();
   const data = createData({ exec: h.exec });
-  data.setScope({ folder: "/work/agent-runtime", machine: "box" });
-  data.show(open(WORKBENCH_PATH));
+  const folder = REPO + "/packages";
+  data.setScope({ folder, machine: "box" });
+  data.show(open(path));
   const done = data.refresh();
   await tick();
   assert.equal(h.calls.length, 1);
   assert.equal(h.calls[0].command, COMMAND);
   assert.deepEqual(h.calls[0].args, ["workbench", "plans", "--json"]);
-  assert.deepEqual(h.calls[0].options, { cwd: "/work/agent-runtime", on: "box", timeout: TIMEOUT_MS });
-  h.calls[0].resolve(ok(PLANS));
+  h.calls[0].resolve(ok({ ...PLANS, plans: [{ ...PLANS.plans[1], path }] }));
   await tick();
-  assert.deepEqual(h.calls[1].args, ["workbench", "plan", WORKBENCH_PATH, "--json"]);
-  h.calls[1].resolve(ok(PLAN));
+  assert.deepEqual(h.calls[1].args, ["workbench", "plan", path, "--json", "--repo", REPO]);
+  for (const call of h.calls) assert.deepEqual(call.options, { cwd: folder, on: "box", timeout: TIMEOUT_MS });
+  h.calls[1].resolve(ok({ ...PLAN, path }));
   await done;
-  assert.equal(data.state().plan.value.slug, "agent-workbench");
+  const detail = planHeader(data.state().plan.value, "wide");
+  assert.equal(detail.progress.done, 1);
+  assert.equal(detail.progress.total, 3);
 });
 
 test("S15 a path with spaces or shell syntax is one argv element, never parsed by a shell", async () => {
@@ -54,7 +60,7 @@ test("S15 a path with spaces or shell syntax is one argv element, never parsed b
   await tick();
   h.calls[0].resolve(ok({ ...PLANS, plans: [{ ...PLANS.plans[1], path: awkward }] }));
   await tick();
-  assert.deepEqual(h.calls[1].args, ["workbench", "plan", awkward, "--json"]);
+  assert.deepEqual(h.calls[1].args, ["workbench", "plan", awkward, "--json", "--repo", REPO]);
   h.calls[1].resolve(ok(PLAN));
   await done;
   for (const call of h.calls) {
@@ -160,7 +166,7 @@ test("S15 an answer older than the latest request is dropped: another plan chose
   next.resolve(ok(PLANS));
   await tick();
   const second = h.calls.at(-1);
-  assert.deepEqual(second.args, ["workbench", "plan", SECOND_PATH, "--json"]);
+  assert.deepEqual(second.args, ["workbench", "plan", SECOND_PATH, "--json", "--repo", REPO]);
   second.resolve(ok({ ...PLAN, slug: "second", path: SECOND_PATH }));
   await run;
   assert.equal(data.state().plan.value.slug, "second");

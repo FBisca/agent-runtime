@@ -179,6 +179,10 @@ The mod SHALL refresh with at most one fetch in flight, drop stale answers and w
 - WHEN the selected plan's ledger or run directory changes (the watcher marks the view dirty and a 2-second flush turns any number of changes into one fetch) or the 30-second fallback timer fires
 - THEN the mod fetches with a fixed argv (no shell, the plan path one argument) in the space folder, at most one fetch in flight, drops any answer older than the latest request, and runs only `workbench plans`, `workbench plan`, `workbench totals` and, on home, `rastro focus --json`
 
+#### Scenario: a selected plan lives in a separate repository
+- WHEN a plan listed for the shown project lives in a separate plans repository
+- THEN the mod passes the listing's repository as `--repo` to `workbench plan`, so detail reads the same ledger as the list and shows the run's actual progress and metrics
+
 ### Requirement: Mod focus section
 The mod SHALL show on home, below the week's cards, the focus report `rastro focus --json` prints for the shown space, and SHALL render it without recomputing its ranking: one recommended focus and up to three needs-you rows, each with its citation and observed time, the queue as a count with no content, every typed gap with its last good read, and the as-of stamp.
 
@@ -187,8 +191,8 @@ The mod SHALL show on home, below the week's cards, the focus report `rastro foc
 - THEN the FOCUS section, on the Focus tab below the week's cards, names the recommended focus with its reason and citation, each needs-you row with its glyph, sub-line and due tag, the queue count, each gap with its typed reason, and the as-of time; an empty report reads as its notice; a refusal reads as one dim line with rastro's way out; a space where rastro does not start shows no section
 
 #### Scenario: Plans and Focus tabs under the cards
-- WHEN home shows
-- THEN below the week's cards a Plans/Focus selector switches the content under it: Focus, the default, draws the focus report; Plans draws Needs me and the plans; opening a plan or a card and returning keeps the chosen tab
+- WHEN the workbench opens, reopens from its panel button, or follows another space
+- THEN home shows Plans by default; below the week's cards the selector switches between Plans (Needs me and the plans) and Focus (the focus report); opening a plan or a card and returning keeps the chosen tab
 
 #### Scenario: a focus-only tab
 - WHEN the mod runs with props `{ focus: true }` (the Focus tab beside the Plans tab)
@@ -241,7 +245,11 @@ The mod SHALL open on a home of weekly cards, Needs me, the active plans and the
 
 #### Scenario: the home screen
 - WHEN the mod opens on a repository with plans and a totals answer
-- THEN home draws the header with Expand and refresh, the five cards (merged, first_pass, escalations, tokens, ticket_time; an unmeasured value reads unknown, tokens notes its coverage, no totals answer means no cards), Needs me as one row per plan holding its items (each with a glyph and an action for its kind: lead_pending Answer, needs_you Answer, fix_plan Fix plan, ready_to_drive Drive, any other Open), the active plans in the command's order (each with how recently it moved, its live agents, the count of the others and its PRs to merge as `#n` links), and one collapsed "N older" line that expands to the older plans
+- THEN home draws the header with Expand and refresh, the five cards (merged, first_pass, escalations, tokens, ticket_time; an unmeasured value reads unknown, tokens notes its coverage, no totals answer means no cards), Needs me, the active plans in the command's order (each with how recently it moved, its live agents, the count of the others and its PRs to merge as `#n` links), and one collapsed "N older" line that expands to the older plans
+
+#### Scenario: Needs me shows explicit requests
+- WHEN the plans answer includes both requests for an answer and plan or driver notices
+- THEN Needs me shows one row per `needs_you` or `lead_pending` request, in the command's order within each plan, each with its own glyph and an Answer action; other notices do not add rows and all plans remain listed as before
 
 #### Scenario: navigation
 - WHEN the person opens the mod, a plan, a card, and goes back

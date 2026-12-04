@@ -312,11 +312,7 @@ test("S14 home's plans carry how recently they moved, live agents, idle agents f
     { ticket: "T4", link: null, linkText: "#4" },
   ]);
   const kinds = Object.fromEntries(home.needs.flatMap((n) => n.items).map((i) => [i.kind, [i.glyph, i.action]]));
-  assert.deepEqual(kinds.lead_pending, ["⚑", "Answer"]);
-  assert.deepEqual(kinds.needs_you, ["?", "Answer"]);
-  assert.deepEqual(kinds.fix_plan, ["⚠", "Fix plan"]);
-  assert.deepEqual(kinds.ready_to_drive, ["▶", "Drive"]);
-  assert.deepEqual(kinds.something_new, ["•", "Open"]);
+  assert.deepEqual(kinds, { lead_pending: ["⚑", "Answer"], needs_you: ["?", "Answer"] });
 });
 
 test("S16 an open plan has five cards from its own metrics", async () => {
