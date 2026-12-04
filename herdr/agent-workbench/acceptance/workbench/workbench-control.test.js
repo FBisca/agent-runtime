@@ -75,7 +75,6 @@ test("S7 home shows the cards, Needs me one row per plan, the active plans with 
   );
   assert.match(home.cards.find((c) => c.id === "tokens").note, /1 of 3/);
   assert.deepEqual(home.needs.map((n) => [n.plan, n.items.map((i) => [i.ticket, i.kind])]), [
-    ["beta", [[null, "driver_gone"]]],
     ["alpha", [["T5", "lead_pending"], ["T2", "lead_pending"]]],
   ]);
   assert.deepEqual(home.active.map((p) => p.slug), ["alpha", "beta"]);
@@ -104,13 +103,13 @@ test("S7 a card the window did not measure says unknown, and no totals answer me
 test("S8 the mod opens on home, a plan or a card opens over it, and back returns home", async () => {
   const { initialNav, navigate } = await model();
   const home = initialNav();
-  assert.deepEqual(home, { screen: "home", tab: "focus" });
+  assert.deepEqual(home, { screen: "home", tab: "plans" });
   const plan = navigate(home, { type: "plan", path: "/r/docs/plans/alpha/plan.yaml" });
-  assert.deepEqual(plan, { screen: "plan", path: "/r/docs/plans/alpha/plan.yaml", tab: "focus" });
-  assert.deepEqual(navigate(plan, { type: "back" }), { screen: "home", tab: "focus" });
+  assert.deepEqual(plan, { screen: "plan", path: "/r/docs/plans/alpha/plan.yaml", tab: "plans" });
+  assert.deepEqual(navigate(plan, { type: "back" }), home);
   const card = navigate(home, { type: "card", id: "ticket_time" });
-  assert.deepEqual(card, { screen: "dashboard", card: "ticket_time", tab: "focus" });
-  assert.deepEqual(navigate(card, { type: "back" }), { screen: "home", tab: "focus" });
+  assert.deepEqual(card, { screen: "dashboard", card: "ticket_time", tab: "plans" });
+  assert.deepEqual(navigate(card, { type: "back" }), home);
 });
 
 test("S9 the plan header is the plan's name with its whole goal and a way back, without the repository", async () => {

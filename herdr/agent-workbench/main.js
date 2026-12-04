@@ -25,6 +25,8 @@ const STATE_DIR = "/.local/state/orchestrate";
 
 // The panel's width before the expand, kept in the shared state: the tab bar's button is another instance and closes it.
 const RESTORE_PX = "agent-workbench.panel_px";
+// The button and panel are separate views; reopening must also reset a panel Herdr kept alive.
+const PANEL_OPEN = "agent-workbench.panel_open";
 
 const activeSpace = () => spaces().find((s) => s.active) ?? null;
 
@@ -52,7 +54,8 @@ export default class AgentWorkbench extends View {
     this.data = createData({ exec });
     this.size = null;
     this.drilled = false; // narrow only: the inspector replaces the list
-    this.nav = initialNav(); // the mod opens on home; a plan or a card opens over it
+    this.nav = initialNav();
+    this.panelOpen = shared(PANEL_OPEN);
     this.olderOpen = false;
     this.ticket = null;
     this.spaceKey = null;
@@ -90,7 +93,7 @@ export default class AgentWorkbench extends View {
     this.nav = initialNav();
     this.project = space?.name ?? null;
     this.machine = scope?.machine ?? null;
-    if (scope) this.data.setScope(scope);
+    if (scope && !this.data.setScope(scope)) this.data.show(this.nav);
     return true;
   }
 
@@ -98,7 +101,14 @@ export default class AgentWorkbench extends View {
     const missing = panelsWith(shared("workspace.panels"));
     if (missing) setShared("workspace.panels", missing);
     const toggle = panelToggle(herdrLayout(), shared(RESTORE_PX));
-    const onToggle = (cx) => { runAll(toggle.commands); cx.notify(); };
+    const onToggle = (cx) => {
+      if (!toggle.on) {
+        const previous = shared(PANEL_OPEN);
+        setShared(PANEL_OPEN, (typeof previous === "number" ? previous : 0) + 1);
+      }
+      runAll(toggle.commands);
+      cx.notify();
+    };
     return toggleView(toggle, { t: theme(), onToggle });
   }
 
@@ -148,7 +158,11 @@ export default class AgentWorkbench extends View {
   render(cx) {
     if (this.toggle) return this.renderToggle();
     if (this.focusOnly) return this.renderFocus(cx);
+    const panelOpen = shared(PANEL_OPEN);
+    const reopened = panelOpen !== this.panelOpen;
+    this.panelOpen = panelOpen;
     if (this.syncSpace()) this.fetch(cx);
+    else if (reopened) this.go({ type: "open" }, cx);
     const t = theme();
     const layout = layoutFor(this.size?.width);
     const root = v_flex().id("agent-workbench").size_full().min_h(0).overflow_hidden().bg(t.background)

@@ -70,11 +70,10 @@ test("S7 home gives the five cards, Needs me one row per plan, the active plans 
   assert.equal(card("tokens").value, "140");
   assert.match(card("tokens").note, /1 of 3/);
   assert.deepEqual(home.needs.map((n) => [n.plan, n.items.map((i) => [i.ticket, i.kind])]), [
-    ["beta", [[null, "driver_gone"]]],
     ["alpha", [["T5", "lead_pending"], ["T2", "lead_pending"]]],
   ]);
-  assert.equal(home.needs[1].path, "/r/docs/plans/alpha/plan.yaml", "a row opens the plan it names");
-  assert.ok(home.needs[1].items.every((i) => i.title && i.wayOut));
+  assert.equal(home.needs[0].path, "/r/docs/plans/alpha/plan.yaml", "a row opens the plan it names");
+  assert.ok(home.needs[0].items.every((i) => i.title && i.wayOut));
   assert.deepEqual(home.active.map((p) => p.slug), ["alpha", "beta"]);
   assert.deepEqual(home.active[1].workers, []);
   assert.deepEqual(
@@ -135,17 +134,17 @@ test("S7 the totals answer is read as the plans answer is: a refusal or a stray 
 
 test("S8 the mod opens on home, a plan or a card opens over it, and back returns home", () => {
   const home = initialNav();
-  assert.deepEqual(home, { screen: "home", tab: "focus" });
+  assert.deepEqual(home, { screen: "home", tab: "plans" });
   const plan = navigate(home, { type: "plan", path: "/r/docs/plans/alpha/plan.yaml" });
-  assert.deepEqual(plan, { screen: "plan", path: "/r/docs/plans/alpha/plan.yaml", tab: "focus" });
-  assert.deepEqual(navigate(plan, { type: "back" }), { screen: "home", tab: "focus" });
+  assert.deepEqual(plan, { screen: "plan", path: "/r/docs/plans/alpha/plan.yaml", tab: "plans" });
+  assert.deepEqual(navigate(plan, { type: "back" }), home);
   const card = navigate(home, { type: "card", id: "ticket_time" });
-  assert.deepEqual(card, { screen: "dashboard", card: "ticket_time", tab: "focus" });
-  assert.deepEqual(navigate(card, { type: "back" }), { screen: "home", tab: "focus" });
+  assert.deepEqual(card, { screen: "dashboard", card: "ticket_time", tab: "plans" });
+  assert.deepEqual(navigate(card, { type: "back" }), home);
 });
 
 test("S8 back on home stays home, and an action the mod does not know changes nothing", () => {
-  assert.deepEqual(navigate({ screen: "home" }, { type: "back" }), { screen: "home", tab: "focus" });
+  assert.deepEqual(navigate({ screen: "home" }, { type: "back" }), { screen: "home", tab: "plans" });
   const plan = { screen: "plan", path: "/p" };
   assert.deepEqual(navigate(plan, { type: "nonsense" }), plan);
 });
@@ -186,15 +185,18 @@ test("S12 home folds the causes beyond the palette into one neutral part", () =>
   assert.deepEqual(parts.map((p) => [p.key, p.value, p.slot]), [["a", 5, 0], ["b", 4, 1], ["c", 3, 2], ["d", 2, 3], ["other", 1, null]]);
 });
 
-test("S14 home's Needs me items carry a glyph and an action for their kind", () => {
-  const home = homeView(HOME_PLANS, RICH_TOTALS, null, HOME_NOW);
-  const kinds = Object.fromEntries(home.needs.flatMap((n) => n.items).map((i) => [i.kind, [i.glyph, i.action]]));
-  assert.deepEqual(kinds, {
-    lead_pending: ["⚑", "Answer"], needs_you: ["?", "Answer"], fix_plan: ["⚠", "Fix plan"],
-    ready_to_drive: ["▶", "Drive"], something_new: ["•", "Open"],
-  });
-  const driver = homeView({ ...HOME_PLANS, needs_me: [{ plan: "alpha", ticket: null, kind: "driver_gone" }] }, null, null, HOME_NOW);
-  assert.deepEqual([driver.needs[0].items[0].glyph, driver.needs[0].items[0].action], ["•", "Open"]);
+// spec: Workbench home
+test("S14 home Needs me shows answer requests, not plan or driver notices", () => {
+  const notices = ["driver_gone", "error", "ready_to_approve", "unverified"].map((kind) =>
+    ({ plan: "alpha", ticket: null, kind }));
+  const plans = { ...HOME_PLANS, needs_me: [...notices, ...HOME_PLANS.needs_me] };
+  const home = homeView(plans, RICH_TOTALS, null, HOME_NOW);
+  assert.deepEqual(home.needs.flatMap((n) => n.items).map((i) => [i.kind, i.glyph, i.action]), [
+    ["lead_pending", "⚑", "Answer"], ["needs_you", "?", "Answer"],
+  ]);
+  const quiet = homeView({ ...plans, needs_me: notices }, null, null, HOME_NOW);
+  assert.deepEqual(quiet.needs, []);
+  assert.deepEqual(quiet.active.map((p) => p.slug), home.active.map((p) => p.slug));
 });
 
 test("S14 home's plans carry how recently they moved, their live agents, the count of the others and their PRs to merge", () => {

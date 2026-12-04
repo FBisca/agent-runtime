@@ -4,7 +4,7 @@ import {
   readPlans, readPlan, planRows, ticketLayers, inspector, relatives, planHeader,
   layoutFor, screenFor, compactRow, notice, pickTicket, NARROW_BELOW, planSections, spaceScope,
 } from "../model.js";
-import { PLANS, PLAN, WORKBENCH_PATH, SECOND_PATH, ok, refusal } from "./fixtures.js";
+import { PLANS, PLAN, WORKBENCH_PATH, ok, refusal } from "./fixtures.js";
 
 const rows = () => planRows(readPlans(ok(PLANS)).value.plans);
 
@@ -150,13 +150,13 @@ const answer = () => readPlans(ok(PLANS)).value;
 test("S30 Needs me comes first with the way to act on each item, in the order the command printed them", () => {
   const { needsMe } = planSections(answer());
   assert.deepEqual(needsMe.map((n) => [n.plan, n.ticket, n.kind]), [
-    ["agent-workbench", "T2", "needs_you"], ["second", null, "ready_to_drive"], ["broken", null, "fix_plan"],
+    ["agent-workbench", "T2", "needs_you"],
   ]);
   for (const item of needsMe) {
     assert.ok(item.title && item.wayOut, item.kind + " says what and the way to act");
   }
   assert.match(needsMe[0].wayOut, /T2/, "the way out names the ticket");
-  assert.equal(needsMe[1].path, SECOND_PATH, "an item opens the plan it names");
+  assert.equal(needsMe[0].path, WORKBENCH_PATH, "an item opens the plan it names");
 });
 
 test("S30 active plans follow in the command's order, then one collapsed older line that expands to the older plans", () => {
