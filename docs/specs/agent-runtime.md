@@ -270,6 +270,28 @@ The ten runtime tools SHALL publish schemas and instructions that support the di
 - WHEN a client lists tools
 - THEN all ten tools including `task` are listed, total descriptions stay within 400 words, `wait` and `resume` say delivery is pull-only so reports landing later need a new `wait(all)`, and `spawn` publishes optional string `model` and `instructions_file`, an `agent` property whose description says the agent needs the `report` tool and that `none` means no role, and `effort` as an enum of `low`, `medium`, `high`, `xhigh`, `max`
 
+#### Scenario: spawn kinds
+- WHEN a client lists tools
+- THEN `spawn` publishes `kind` as an enum of `worker`, `lookup` and `lead`
+
+### Requirement: Sub-Lead start
+`spawn` with `kind=lead` SHALL start an unparented Lead in the given directory and record the calling Lead as its starter.
+
+#### Scenario: a Lead starts a sub-Lead
+- WHEN a Lead spawns `kind=lead` with a name, a task and a directory
+- THEN the terminal starts without an hc parent, resolves as `role=lead`, and its first runtime call registers a team whose starter is the caller's team
+
+#### Scenario: the starter waits
+- WHEN the starter calls `wait(target=all)` or ends its turn while a sub-Lead it started is working
+- THEN the sub-Lead is not listed as unfinished work and does not hold the starter's Stop guard
+
+### Requirement: Sub-Lead stop
+`stop` SHALL end a sub-Lead the caller started.
+
+#### Scenario: stopping a sub-Lead
+- WHEN a Lead stops a sub-Lead it started
+- THEN the sub-Lead's terminal is ended and the starter's `list` shows it stopped
+
 ### Requirement: Spawn failure cleanup
 A failed `spawn` SHALL leave no live terminal, an inactive worker and a failed assignment.
 

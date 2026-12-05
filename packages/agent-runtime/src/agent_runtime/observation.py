@@ -56,8 +56,31 @@ def status(arguments, env, _ctx):
     return result(lib.status(lib.resolve(env)["runtime"], name, env))
 
 
-def list_agents(_arguments, env, _ctx):
+def list_agents(_arguments, env, ctx):
     runtime = lib.resolve(env)["runtime"]
     if runtime != "hc":
         raise ToolError("list is hc-only; use the runtime's own tools")
-    return result(lib.list_children(runtime, env))
+    return result(lib.list_children(runtime, env) + sub_leads(env, ctx))
+
+
+def sub_leads(env, ctx):
+    """The sub-Leads the caller's team started. hc lists them under no parent, so the store's start
+    edges name them; a stopped one stays listed as stopped. Only a call whose team the dispatch store
+    resolved has any."""
+    team = getattr(ctx, "owned_team", None)
+    if not team:
+        return []
+    rows = []
+    for edge in ctx.store.sub_leads(team):
+        if not edge["active"]:
+            rows.append(lib.record("hc", edge["name"], "stopped", role="lead"))
+            continue
+        try:
+            raw = json.loads(hc(["get", edge["address"], "--json"], env, ctx))
+        except (ToolError, ValueError):
+            raw = None
+        if isinstance(raw, dict) and raw.get("name") == edge["name"] and not raw.get("parent"):
+            rows.append(lib.hc_record(edge["name"], raw))
+        else:
+            rows.append(lib.record("hc", edge["name"], "exited", role="lead"))
+    return rows

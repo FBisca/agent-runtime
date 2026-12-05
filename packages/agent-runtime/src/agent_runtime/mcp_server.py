@@ -33,13 +33,13 @@ TOOLS = [
     (
         "spawn",
         "Start one agent per task and checkout; include the whole task. "
-        "Returns promptly: worker_id, assignment_id; then wait(all). "
+        "kind=worker: long tasks; returns promptly with assignment_id; then wait(all). "
+        "kind=lead: sub-Lead, any cwd, no report. "
         "kind=lookup is rejected: use the CLI's subagent tool. "
-        "kind=worker: implementation, long tasks, Codex. cli: built-in (claude, codex, pi) or profile; "
-        "default claude; a pi lead names an authorized one.",
+        "cli: built-in or profile; default claude; a pi lead names an authorized one.",
         schema(
             {
-                "kind": {"type": "string", "enum": ["worker", "lookup"]},
+                "kind": {"type": "string", "enum": list(hc_tools.KINDS)},
                 "cli": {"type": "string", "enum": list(profiles.BUILTINS)},
                 "name": text("unique a-z 0-9 - _, max 32"),
                 "task": text("task text"),

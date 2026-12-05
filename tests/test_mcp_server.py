@@ -247,7 +247,8 @@ class ServerCase(unittest.TestCase):
 
 
 class ToolListTests(ServerCase):
-    def test_S1_tools_list_returns_the_ten_tools_within_400_words(self):
+    @pytest.mark.spec("Tool schemas and descriptions")
+    def test_tools_list_returns_the_ten_tools_within_400_words(self):
         session = self.start()
         init = session.handshake()
         self.assertIn("tools", init["result"]["capabilities"])
@@ -263,6 +264,21 @@ class ToolListTests(ServerCase):
                 for p in tool["inputSchema"]["properties"].values()
             )
         self.assertLessEqual(words, 400)
+        spawn = tools[TOOLS.index("spawn")]
+        self.assertIn(
+            "kind=lead", spawn["description"]
+        )  # the lead kind is explained inside the budget
+
+    @pytest.mark.spec("Tool schemas and descriptions")
+    def test_spawn_schema_publishes_the_worker_lookup_and_lead_kinds(self):
+        session = self.start()
+        session.handshake()
+        spawn = next(
+            t for t in session.send("tools/list")["result"]["tools"] if t["name"] == "spawn"
+        )
+        self.assertEqual(
+            spawn["inputSchema"]["properties"]["kind"]["enum"], ["worker", "lookup", "lead"]
+        )
 
     def test_S16_profiles_are_listed_dynamically(self):
         """S16: tools/list reads configured names on every request."""

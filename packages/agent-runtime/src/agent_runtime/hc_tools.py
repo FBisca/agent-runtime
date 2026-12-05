@@ -142,7 +142,7 @@ from .worker_launch import (
     role_path as role_path,
 )
 
-KINDS = ("worker", "lookup")
+KINDS = ("worker", "lookup", "lead")
 
 
 CLIS = profiles.BUILTINS
@@ -159,8 +159,13 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
             "lookup is the CLI's own subagent tool, not a spawn: use %s (named workers only through spawn kind=worker)"
             % SUBAGENT_TOOL.get(cli, "the CLI's subagent tool")
         )
-    if kind != "worker":
+    if kind not in ("worker", "lead"):
         raise gap("spawn kind=%s" % kind, "hc run --bg ...")
+    if kind == "lead" and not dispatch_enabled(env):
+        raise ToolError(
+            "spawn kind=lead records the sub-Lead in the dispatch store: start the MCP server with "
+            "AGENT_RUNTIME_DISPATCH=1"
+        )
     profile = None
     configured = {}
     if cli not in CLIS:
@@ -203,8 +208,12 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     scope = None
     identity = {}
     earlier = None
+    # A sub-Lead owes no report: it gets its task alone, and no report protocol.
+    worker = kind == "worker"
     message = (
         "%s\n\nWhen done or stuck, call the agent-runtime report tool with your result." % task
+        if worker
+        else task
     )
     protocol = WORKER_PROTOCOL if dispatch_enabled(env) else LEGACY_WORKER_PROTOCOL
     if cli == "pi":
@@ -217,8 +226,9 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
             message = "%s\n\n%s" % (instructions, message)
         elif agent:
             message = "Role: %s\n\n%s\n\n%s" % (agent, role_text(agent, env), message)
-        message += "\n\n" + protocol
-    elif agent is None or instructions is not None:
+        if worker:
+            message += "\n\n" + protocol
+    elif worker and (agent is None or instructions is not None):
         # No role file supplies the dispatch contract, so the runtime states it.
         message += "\n\n" + protocol
     if dispatch_enabled(env):
@@ -257,6 +267,8 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         program = [profile_launcher(), profile, str(profiles.config_path(env)), "--"] + program
     else:
         program = profiles.scrub_prefix(env, cli) + program
+    if not worker:
+        return start_lead(name, cwd, profiles.login_shell(env, program), profile, env, ctx)
     if store:
         earlier = store.worker_address(
             team, name
@@ -453,6 +465,70 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     return result(dict(info, **identity), structured=True)
 
 
+def start_lead(name, cwd, program, profile, env, ctx):
+    """Start a sub-Lead in an unparented terminal: hc resolves it as a Lead with its own team, and it
+    does not end with its starter's terminal. The store keeps the start edge that hc does not.
+
+    A failure after `hc run` removes the terminal: a sub-Lead the store never recorded is one its
+    starter can neither list nor stop."""
+    store, team = lead_store(env, ctx)
+    mark = store.team_mark()  # before the launch: a team registered after it may be the sub-Lead's
+    sent = launch_lead(name, cwd, program, env, ctx)
+    if profile:
+        error = profile_launch_error(name, env, ctx)
+        if error:
+            discard(name, env)
+            raise error
+    address = None
+    if sent is False:
+        failure = "sub-Lead %s started but its task was not sent" % name
+    elif ctx.cancelled.is_set():
+        failure = "cancelled"
+    else:
+        address = terminal_address(name, env, ctx)
+        failure = None if address else "sub-Lead %s started but its address is unavailable" % name
+    if not failure:
+        try:
+            store.start_lead(team, name, address, mark)
+        except (dispatch.StoreError, sqlite3.Error) as error:
+            failure = "store failure (%s) while recording sub-Lead %s" % (error, name)
+    if failure:
+        discard(name, env)
+        raise ToolError("%s; its terminal was removed; spawn it again" % failure)
+    return result({"name": name, "address": address}, structured=True)
+
+
+def launch_lead(name, cwd, program, env, ctx):
+    """`hc run` without `--parent`; whether hc sent the first message (None when it did not say)."""
+    argv = ["hc", "run", "--bg", "--name", name, "--cwd", cwd, "--json", "--no-notify"]
+    try:
+        code, out, err = run(argv + program, env, ctx, SHORT_SECONDS)
+    except ToolError as error:
+        if str(error).startswith("cannot run"):
+            raise  # nothing was started
+        discard(name, env)  # a timeout or a cancel may have left the terminal behind
+        raise ToolError("%s; its terminal was removed; spawn it again" % error)
+    if code != 0 and ctx.cancelled.is_set():  # cancel killed hc run mid-flight: not an hc refusal
+        discard(name, env)
+        raise ToolError("cancelled; its terminal was removed; spawn it again")
+    if code != 0:  # hc refused (name_taken, ...): nothing was started, so nothing is removed
+        raise ToolError(err.strip() or out.strip() or "hc run failed")
+    try:
+        started = json.loads(out)
+    except ValueError:
+        return None
+    return (started.get("first_message") or {}).get("sent") if isinstance(started, dict) else None
+
+
+def terminal_address(name, env, ctx):
+    """The address hc gives the terminal `name`, or None when it cannot be read."""
+    try:
+        raw = json.loads(hc(["get", name, "--json"], env, ctx))
+    except (ToolError, ValueError):
+        return None
+    return raw.get("address") if isinstance(raw, dict) else None
+
+
 def resume(arguments, env, ctx):  # noqa: PLR0912
     name, task = need(arguments, "name", "task")
     task_id = linked_task(arguments, env)
@@ -642,6 +718,17 @@ def wait(arguments, env, ctx):
     return result(batch, structured=True)
 
 
+def ownership(raw, caller, edge):
+    """(sub_lead, ours) for the terminal hc describes as `raw`. A terminal with an hc parent is a
+    worker, whatever start edge the name still has: the worker rule decides it, by its parent. A
+    parentless one is the caller's sub-Lead when it sits at the address the start edge recorded."""
+    if not isinstance(raw, dict):
+        return edge, False
+    if raw.get("parent"):
+        return None, bool(caller) and raw["parent"] == caller
+    return edge, bool(edge) and raw.get("address") == edge
+
+
 def stop(arguments, env, ctx):  # noqa: PLR0912
     (name,) = need(arguments, "name")
     worker_name(name)
@@ -656,10 +743,12 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
         return result("stopped %s%s" % (name, note))
     _, caller = require_hc(env)
     store, team = lead_store(env, ctx)
+    # A sub-Lead's terminal has no hc parent: the start edge in the store is what makes it ours.
+    sub_lead = store.sub_lead(team, name)
     # D1/D13: a terminal that is gone or now belongs to another lead is never touched; our record is still stopped.
     try:
         raw = json.loads(hc(["get", name, "--json"], env, ctx))
-        ours = bool(caller) and isinstance(raw, dict) and raw.get("parent") == caller
+        sub_lead, ours = ownership(raw, caller, sub_lead)
         reason = "not your child" if not ours else None
     except ToolError as error:
         if not terminal_gone(error, name):
@@ -682,7 +771,7 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
     else:
         note = " (%s; terminal untouched)" % reason
     try:
-        store.stopped(team, name, ctx.ack)
+        (store.stop_lead if sub_lead else store.stopped)(team, name, ctx.ack)
     except (dispatch.StoreError, sqlite3.Error) as error:
         # Only an outage of the store can be retried. A refusal ("not registered", a foreign receipt) answers
         # the same every time, so it carries no retry advice.
