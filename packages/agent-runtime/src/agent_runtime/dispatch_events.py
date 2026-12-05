@@ -41,9 +41,34 @@ def notify(directory):
         pass
 
 
+def owner_prefix(owner):
+    """The endpoint name prefix of a wait by `owner` (team, recipient): a sender finds its waits by it."""
+    return hashlib.sha256("\0".join(owner).encode()).hexdigest()[:16] + "-"
+
+
+def listening(directory, owner):
+    """Whether a wait by `owner` is listening now. A live endpoint accepts a connect, which sends nothing
+    and so wakes no one; one a crashed wait left refuses it and is removed. An endpoint directory that
+    cannot be read answers False."""
+    try:
+        paths = list(endpoints(directory).glob(owner_prefix(owner) + "*.sock"))
+    except OSError:
+        return False
+    for path in paths:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.connect(str(path))
+                return True
+            except OSError as error:
+                if error.errno == errno.ECONNREFUSED:
+                    path.unlink(missing_ok=True)
+    return False
+
+
 class Listener:
-    def __init__(self, directory):
-        self.path = endpoints(directory, create=True) / (uuid.uuid4().hex[:20] + ".sock")
+    def __init__(self, directory, owner=None):
+        prefix = owner_prefix(owner) if owner else ""
+        self.path = endpoints(directory, create=True) / (prefix + uuid.uuid4().hex[:20] + ".sock")
         self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 
     def __enter__(self):

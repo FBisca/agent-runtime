@@ -6,6 +6,7 @@ import subprocess
 import time
 
 from . import agent_runtime as lib
+from . import dispatch_wait
 from .team_session import lead_store, require_hc
 from .tool_call import (
     SHORT_SECONDS,
@@ -97,12 +98,40 @@ def message(arguments, env, ctx):
         actor = ctx.actor
         if actor["worker_id"]:
             store, own_team = lead_store(env, ctx)
-            if store.has_worker(own_team, to):
+            # A worker speaks as the Lead of its own team to its children and to the sub-Leads it started.
+            if store.has_worker(own_team, to) or store.sub_lead(own_team, to):
                 actor = store.actor(actor["scope"], actor["address"], None, ctx.generation)
-        return result(
-            ctx.store.peer(actor, to, text, arguments.get("message_id"), ctx.ack), structured=True
+        envelope = ctx.store.peer(
+            actor,
+            to,
+            text,
+            arguments.get("message_id"),
+            ctx.ack,
+            waiting=lambda team, recipient: dispatch_wait.pending(ctx.store, team, recipient),
         )
+        idle = envelope.pop("_nudge", None)
+        if idle:
+            failure = nudge(idle, envelope["from"], env, ctx)
+            if failure:
+                envelope["nudge"] = (
+                    "not typed (%s); the message is in its inbox for its next runtime call"
+                    % failure
+                )
+        return result(envelope, structured=True)
     return result(send([], to, text, env, ctx) or "sent")
+
+
+NUDGE = "agent-runtime: message from %s; call wait(target=inbox)"
+
+
+def nudge(address, sender, env, ctx):
+    """Type one line into an idle Lead's terminal so it reads its inbox: a Lead at its prompt calls no
+    tool, so a stored message would wait unseen. The error text when hc could not type it, else None."""
+    try:
+        hc(["send", address, NUDGE % sender], env, ctx)
+    except ToolError as error:
+        return str(error)
+    return None
 
 
 def legacy_wait(arguments, env, ctx):

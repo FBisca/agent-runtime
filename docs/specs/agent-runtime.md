@@ -292,6 +292,24 @@ The ten runtime tools SHALL publish schemas and instructions that support the di
 - WHEN a Lead stops a sub-Lead it started
 - THEN the sub-Lead's terminal is ended and the starter's `list` shows it stopped
 
+### Requirement: Sub-Lead messages
+A sub-Lead and the Lead that started it SHALL exchange messages the way a worker and its Lead do.
+
+#### Scenario: both directions
+- WHEN a sub-Lead messages `to=lead`, or a Lead messages a sub-Lead it started by name
+- THEN the message arrives in the recipient's tool result with the true sender identity
+
+### Requirement: Idle Lead nudge
+A Lead that receives a message while it has no pending wait SHALL get one line in its terminal telling it to read its inbox.
+
+#### Scenario: an idle recipient
+- WHEN a message lands for a Lead with no pending runtime wait
+- THEN one line naming the sender and `wait(target=inbox)` is typed into the recipient's terminal, and the message stays in its inbox
+
+#### Scenario: a waiting recipient
+- WHEN a message lands for a Lead with a pending `wait(target=inbox)`
+- THEN the message arrives in that wait's result and nothing is typed into the recipient's terminal
+
 ### Requirement: Sub-Lead context
 A sub-Lead's session context SHALL name its starter and say to send it the decisions it cannot settle alone.
 

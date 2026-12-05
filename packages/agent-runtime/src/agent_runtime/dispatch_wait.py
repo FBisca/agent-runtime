@@ -9,7 +9,7 @@ zero-timeout replay: zero skips waiting for events, not the bounded status probe
 import time
 
 from .agent_runtime import ERROR_NEXT, UNREPORTED_NEXT
-from .dispatch_events import Listener
+from .dispatch_events import Listener, listening
 from .dispatch_store import NOT_STARTED_NEXT, STALL_NEXT
 
 RECONCILE_INTERVAL = 0.5
@@ -135,6 +135,11 @@ def reason(batch, target, observations):  # noqa: PLR0912
     return None
 
 
+def pending(store, team, recipient):
+    """Whether `recipient` of `team` has a runtime wait pending: every wait listens under its own name."""
+    return listening(store.directory, (team, recipient))
+
+
 def wait(store, team, recipient, target, timeout, receipt, ctx, observe, inbox=False):  # noqa: PLR0913
     deadline = time.monotonic() + timeout
     members = store.snapshot(
@@ -163,7 +168,7 @@ def wait(store, team, recipient, target, timeout, receipt, ctx, observe, inbox=F
         return candidate or ("timeout" if time.monotonic() >= deadline else None)
 
     # Register before re-reading: a publication during registration cannot be lost.
-    with Listener(store.directory) as listener:
+    with Listener(store.directory, owner=(team, recipient)) as listener:
         ctx.wake = listener.wake
         try:
             while True:
