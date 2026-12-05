@@ -208,12 +208,13 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     scope = None
     identity = {}
     earlier = None
-    # A sub-Lead owes no report: it gets its task alone, and no report protocol.
+    # A sub-Lead owes no report, so it gets no report protocol. Its place travels in its task, since
+    # only Claude runs the Lead context hook that repeats it.
     worker = kind == "worker"
     message = (
         "%s\n\nWhen done or stuck, call the agent-runtime report tool with your result." % task
         if worker
-        else task
+        else "%s\n\n%s" % (task, SUB_LEAD_LINE % (name, caller))
     )
     protocol = WORKER_PROTOCOL if dispatch_enabled(env) else LEGACY_WORKER_PROTOCOL
     if cli == "pi":
@@ -463,6 +464,12 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         undo(error)
     record()  # the worker is live and bound: only now does its record describe a running worker
     return result(dict(info, **identity), structured=True)
+
+
+SUB_LEAD_LINE = (
+    "agent-runtime: you are sub-Lead %s, started by Lead %s. Act on your own; you owe no report; "
+    "send a decision you cannot settle alone with message to=lead."
+)
 
 
 def start_lead(name, cwd, program, profile, caller, env, ctx):

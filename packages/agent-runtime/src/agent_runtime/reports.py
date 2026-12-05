@@ -22,12 +22,16 @@ def legacy_report(arguments, env, ctx):
 def report(arguments, env, ctx):
     if not dispatch_enabled(env):
         return legacy_report(arguments, env, ctx)
-    text, assignment = need(arguments, "text", "assignment_id")
+    (text,) = need(arguments, "text")
     info, caller = me(env)
     if info["runtime"] != "hc":
         raise gap("%s support for report" % info["runtime"], NATIVE_TOOLS[info["runtime"]])
     if info["role"] != "worker" or not info.get("parent"):
-        raise ToolError("report is for hc workers with a registered assignment")
+        raise ToolError(
+            "report is for hc workers with an assignment, and a Lead owes none: a sub-Lead reaches "
+            "the Lead that started it with message to=lead"
+        )
+    (assignment,) = need(arguments, "assignment_id")
     scope = hc_server(env)
     if ctx.cancelled.is_set():
         raise ToolError("cancelled")

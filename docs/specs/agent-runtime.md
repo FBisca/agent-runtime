@@ -317,6 +317,14 @@ A sub-Lead's session context SHALL name its starter and say to send it the decis
 - WHEN the Lead context hook runs in a sub-Lead's terminal
 - THEN its context names the starting Lead, says to act on its own, and says to send a decision it cannot settle alone with `message` to `lead`
 
+#### Scenario: a sub-Lead on any CLI
+- WHEN a Lead spawns `kind=lead` with any `cli`, including one with no Lead context hook
+- THEN the sub-Lead's task ends with the same line: it names the starting Lead, says it owes no report, and says to send a decision with `message` to `lead`
+
+#### Scenario: a sub-Lead calls report
+- WHEN a sub-Lead calls `report`, with or without an `assignment_id`
+- THEN the call is refused with a reason that names `message` to `lead` as the way to reach its starter
+
 #### Scenario: the top of the tree
 - WHEN a Lead with no starter receives a decision from a sub-Lead that it cannot settle alone
 - THEN it puts the decision to its user and messages the user's choice back to the sub-Lead
