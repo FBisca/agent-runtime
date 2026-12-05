@@ -640,5 +640,42 @@ class LeadContextTests(HookStoreCase):
         self.assertEqual(out.split("\n")[:2], [expected, expected], err)
 
 
+class SubLeadContextTests(HookStoreCase):
+    """The sub-Lead's terminal is an unparented Lead; its starter's start edge is the only link to it."""
+
+    def start_edge(self, generation, address="t0"):
+        """A starter Lead's team, and the start edge that makes terminal `address` its sub-Lead."""
+        store, starter = self.team(generation, lead="starter-term", scope="scope")
+        store.start_lead(starter, "sub-b", address, store.team_mark())
+
+    def context(self, payload, seed):
+        """The context the hook prints, or None when it prints nothing."""
+        out = self.in_process(payload, seed)
+        return self.line(out) if out else None
+
+    @pytest.mark.spec("Sub-Lead context")
+    def test_a_sub_lead_context_names_its_starter_and_says_to_act_and_send_decisions_up(self):
+        line = self.context(self.PROMPT, self.start_edge)
+        self.assertIsNotNone(line, "the sub-Lead's context is missing")
+        self.assertIn("sub-b", line)
+        self.assertIn("starter-term", line)
+        self.assertIn("act on your own", line.lower())
+        self.assertIn("cannot settle alone", line)
+        self.assertIn("message to=lead", line)
+
+    @pytest.mark.spec("Sub-Lead context")
+    def test_a_top_lead_context_names_no_starter(self):
+        line = self.context(self.PROMPT, lambda generation: self.team(generation))
+        self.assertTrue(line is None or "started by" not in line, line)
+
+    @pytest.mark.spec("Sub-Lead context")
+    def test_a_sub_lead_context_is_given_at_session_start_before_any_runtime_call(self):
+        line = self.context(
+            {"hook_event_name": "SessionStart", "source": "startup"}, self.start_edge
+        )
+        self.assertIsNotNone(line, "the sub-Lead's context is missing at session start")
+        self.assertIn("message to=lead", line)
+
+
 if __name__ == "__main__":
     unittest.main()
