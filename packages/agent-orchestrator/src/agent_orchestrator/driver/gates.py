@@ -271,6 +271,10 @@ class Gates:
         if state not in ("green", "failed", "error") or (
             head and not head.startswith(task["report"]["head"][:7])
         ):
+            # GitHub starts no checks on a conflicting pull request: the rebase comes first, or CI never arrives.
+            view = self.pr_view(url)
+            if merge_state(view) == "conflict":
+                return self.conflict(task_id, url, view) is not False
             narrate.say("wait", "ci", "review is in; waiting for CI on %s" % url, task=task_id)
             return False
         found = contracts.review_items(verdict)
