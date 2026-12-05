@@ -83,6 +83,42 @@ from .dispatch_tasks import TASKS_LIST_SQL as TASKS_LIST_SQL
 # what it answered before the split, and a caller that reached for them keeps finding them.
 
 
+def store_path(env):
+    """This user's dispatch store file."""
+    root = Path(env.get("XDG_STATE_HOME") or Path(env.get("HOME") or Path.home()) / ".local/state")
+    return root / "agent-runtime" / "dispatch.sqlite3"
+
+
+def started_lead(env, scope, address, name, parent):
+    """Whether the terminal hc describes as `name` at `address`, parented to `parent`, is a live
+    sub-Lead whose starter leads `parent`. hc parents a sub-Lead to its starter so Herdr shows it in
+    the starter's tab; this start edge is what makes it a Lead and not that starter's worker.
+
+    Reads without creating or changing anything: a store or a table that does not exist yet holds no
+    sub-Lead. Raises sqlite3.Error when the store exists but cannot be read."""
+    path = store_path(env)
+    if not path.exists():
+        return False
+    uri = "file:%s?mode=ro" % (
+        path.as_posix().replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    )
+    db = sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)
+    try:
+        if not db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sub_leads'"
+        ).fetchone():
+            return False
+        return bool(
+            db.execute(
+                "SELECT 1 FROM sub_leads s JOIN teams t ON t.id=s.starter WHERE s.scope=? AND "
+                "s.address=? AND s.name=? AND s.active=1 AND t.lead=?",
+                (scope, address, name, parent),
+            ).fetchone()
+        )
+    finally:
+        db.close()
+
+
 class Store(
     Connections,
     Stall,
@@ -102,15 +138,12 @@ class Store(
         self.clock = clock
         self.alive = alive or process_start_stamp
         self.ancestors = ancestors or lib.ancestor_pids
-        root = Path(
-            env.get("XDG_STATE_HOME") or Path(env.get("HOME") or Path.home()) / ".local/state"
-        )
-        self.directory = root / "agent-runtime"
+        self.path = store_path(env)
+        self.directory = self.path.parent
         self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self.directory.is_symlink() or self.directory.stat().st_uid != os.getuid():
             raise StorageError("dispatch directory must be owned by the current user")
         self.directory.chmod(0o700)
-        self.path = self.directory / "dispatch.sqlite3"
         fd = os.open(self.path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         os.fchmod(fd, 0o600)
         os.close(fd)

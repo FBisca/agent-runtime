@@ -268,7 +268,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     else:
         program = profiles.scrub_prefix(env, cli) + program
     if not worker:
-        return start_lead(name, cwd, profiles.login_shell(env, program), profile, env, ctx)
+        return start_lead(name, cwd, profiles.login_shell(env, program), profile, caller, env, ctx)
     if store:
         earlier = store.worker_address(
             team, name
@@ -465,15 +465,16 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     return result(dict(info, **identity), structured=True)
 
 
-def start_lead(name, cwd, program, profile, env, ctx):
-    """Start a sub-Lead in an unparented terminal: hc resolves it as a Lead with its own team, and it
-    does not end with its starter's terminal. The store keeps the start edge that hc does not.
+def start_lead(name, cwd, program, profile, caller, env, ctx):
+    """Start a sub-Lead as a child of the caller's terminal that outlives it, so Herdr shows it in the
+    starter's tab and it keeps running when the starter ends. The store keeps the start edge, which
+    is what makes the parented terminal resolve as a Lead with its own team, not the caller's worker.
 
     A failure after `hc run` removes the terminal: a sub-Lead the store never recorded is one its
-    starter can neither list nor stop."""
+    starter can neither list nor stop, and one that would resolve as the starter's worker."""
     store, team = lead_store(env, ctx)
     mark = store.team_mark()  # before the launch: a team registered after it may be the sub-Lead's
-    sent = launch_lead(name, cwd, program, env, ctx)
+    sent = launch_lead(name, cwd, program, caller, env, ctx)
     if profile:
         error = profile_launch_error(name, env, ctx)
         if error:
@@ -498,9 +499,11 @@ def start_lead(name, cwd, program, profile, env, ctx):
     return result({"name": name, "address": address}, structured=True)
 
 
-def launch_lead(name, cwd, program, env, ctx):
-    """`hc run` without `--parent`; whether hc sent the first message (None when it did not say)."""
-    argv = ["hc", "run", "--bg", "--name", name, "--cwd", cwd, "--json", "--no-notify"]
+def launch_lead(name, cwd, program, caller, env, ctx):
+    """`hc run` under the caller's terminal, outliving it; whether hc sent the first message (None
+    when it did not say). An unparented terminal has no Herdr location, so Herdr would not show it."""
+    argv = ["hc", "run", "--bg", "--name", name, "--cwd", cwd, "--parent", caller]
+    argv += ["--outlive-parent", "--json", "--no-notify"]
     try:
         code, out, err = run(argv + program, env, ctx, SHORT_SECONDS)
     except ToolError as error:
@@ -719,14 +722,17 @@ def wait(arguments, env, ctx):
 
 
 def ownership(raw, caller, edge):
-    """(sub_lead, ours) for the terminal hc describes as `raw`. A terminal with an hc parent is a
-    worker, whatever start edge the name still has: the worker rule decides it, by its parent. A
-    parentless one is the caller's sub-Lead when it sits at the address the start edge recorded."""
+    """(sub_lead, ours) for the terminal hc describes as `raw`. It is the caller's sub-Lead when it
+    sits at the address the live start edge recorded, under the caller's terminal or under none (a
+    sub-Lead started before sub-Leads were parented). Any other terminal with an hc parent is a
+    worker, whatever start edge the name still has: the worker rule decides it, by its parent."""
     if not isinstance(raw, dict):
         return edge, False
+    if edge and raw.get("address") == edge and raw.get("parent") in (None, caller):
+        return edge, True
     if raw.get("parent"):
         return None, bool(caller) and raw["parent"] == caller
-    return edge, bool(edge) and raw.get("address") == edge
+    return edge, False
 
 
 def stop(arguments, env, ctx):  # noqa: PLR0912
@@ -743,7 +749,7 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
         return result("stopped %s%s" % (name, note))
     _, caller = require_hc(env)
     store, team = lead_store(env, ctx)
-    # A sub-Lead's terminal has no hc parent: the start edge in the store is what makes it ours.
+    # hc parents a sub-Lead like a worker: the start edge in the store is what makes it a sub-Lead.
     sub_lead = store.sub_lead(team, name)
     # D1/D13: a terminal that is gone or now belongs to another lead is never touched; our record is still stopped.
     try:

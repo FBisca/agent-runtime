@@ -242,11 +242,37 @@ def resolve(env, cli=None, hc_runner=hc_get):
         if parent is None:
             return {"runtime": "hc", "role": "lead", "cli": cli}
         if isinstance(parent, str) and parent and not any(c.isspace() for c in parent):
-            if FORCED_LEAD:
+            role = "lead" if FORCED_LEAD else hc_role(env, terminal_id, reply)
+            if role == "lead":
                 return {"runtime": "hc", "role": "lead", "cli": cli}
-            return {"runtime": "hc", "role": "worker", "parent": parent, "cli": cli}
+            if role == "worker":
+                return {"runtime": "hc", "role": "worker", "parent": parent, "cli": cli}
         return unknown
     return {"runtime": "native", "role": "lead", "cli": cli}
+
+
+def hc_role(env, address, reply):
+    """`lead` or `worker` for the hc terminal at `address` that `reply` describes; None when the
+    dispatch store, which decides a parented terminal, cannot be read.
+
+    A terminal without an hc parent is a Lead. One with a parent is that terminal's worker, unless
+    the store records it as a live sub-Lead its parent started: hc parents a sub-Lead to its starter
+    so it shows in the starter's Herdr tab, and it still leads its own team."""
+    if reply.get("parent") is None:
+        return "lead"
+    # Imported here: only a parented terminal needs the store, and resolve stays light without it.
+    import sqlite3
+
+    from . import dispatch_store
+    from .team_session import hc_server
+
+    try:
+        started = dispatch_store.started_lead(
+            env, hc_server(env), address, reply.get("name"), reply["parent"]
+        )
+    except (OSError, sqlite3.Error):
+        return None
+    return "lead" if started else "worker"
 
 
 def live_terminal_addresses():
@@ -296,8 +322,8 @@ def caller_identity(env, info):
         if isinstance(pid, int) and not isinstance(pid, bool) and pid in ancestors:
             hops = ancestors.index(pid)
             if nearest is None or hops < nearest[0]:
-                nearest = (hops, "lead" if reply.get("parent") is None else "worker")
-    if nearest:
+                nearest = (hops, hc_role(env, address, reply) or "unknown")
+    if nearest and nearest[1] != "unknown":
         return {"kind": nearest[1], "verified": True}
     if env.get("HC_TERMINAL_ID") and info.get("role") in ("lead", "worker"):
         return {"kind": info["role"], "verified": False}
