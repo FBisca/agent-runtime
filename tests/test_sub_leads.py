@@ -69,7 +69,6 @@ class SubLeadStartTests(SubLeadCase):
         self.assertEqual((started["name"], started["address"]), ("sub", "t5"))
         self.assertNotIn("assignment_id", started)  # a sub-Lead owes no report
         (argv,) = self.runs("run")
-        self.assertNotIn("--parent", argv)
         self.assertEqual(argv[argv.index("--cwd") + 1], "/tmp/other-repo")
         sub_env = self.full_env(HC_TERMINAL_ID="t5", CODEX_THREAD_ID="sub-session")
         self.assertEqual(lib.resolve(sub_env, hc_runner=lambda _: SUB)["role"], "lead")

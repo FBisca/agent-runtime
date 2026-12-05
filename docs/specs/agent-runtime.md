@@ -303,6 +303,17 @@ A sub-Lead's session context SHALL name its starter and say to send it the decis
 - WHEN a Lead with no starter receives a decision from a sub-Lead that it cannot settle alone
 - THEN it puts the decision to its user and messages the user's choice back to the sub-Lead
 
+### Requirement: Sub-Lead placement
+A sub-Lead SHALL run as a child of its starter's terminal that outlives the starter and SHALL act as a Lead.
+
+#### Scenario: shown with its starter
+- WHEN a Lead spawns `kind=lead`
+- THEN the sub-Lead's terminal has the starter's terminal as its hc parent, is kept running when the starter's program ends, and is listed by hc in the starter's Herdr workspace and tab
+
+#### Scenario: a Lead despite its parent
+- WHEN an active sub-Lead calls a runtime tool or `agent-runtime resolve` while hc reports its starter as parent
+- THEN it acts and resolves as `role=lead` with its own team, not as a worker of its starter
+
 ### Requirement: Spawn failure cleanup
 A failed `spawn` SHALL leave no live terminal, an inactive worker and a failed assignment.
 
