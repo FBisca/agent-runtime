@@ -137,7 +137,7 @@ class Store(
                 "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, team TEXT, subject TEXT, status TEXT, owner TEXT, assignment TEXT, deps TEXT)",
                 # A sub-Lead's start edge: a side table, not a `teams` column, so older servers' positional
                 # INSERT INTO teams keeps working on a shared store.
-                "CREATE TABLE IF NOT EXISTS sub_leads (starter TEXT, name TEXT, scope TEXT, address TEXT, active INTEGER)",
+                "CREATE TABLE IF NOT EXISTS sub_leads (starter TEXT, name TEXT, scope TEXT, address TEXT, active INTEGER, team TEXT)",
                 # D7: hot wait/read lookups; additive, so 0.2.x writers and user_version are untouched.
                 "CREATE INDEX IF NOT EXISTS idx_assignments_team_current ON assignments(team,current)",
                 "CREATE INDEX IF NOT EXISTS idx_assignments_worker ON assignments(worker)",
@@ -195,9 +195,15 @@ class Store(
                 ).fetchall()
                 if current != rows and attempt < TEAM_ATTEMPTS - 1:
                     continue  # the terminal's teams changed under the read: read them again
-                db.execute(
-                    "INSERT OR IGNORE INTO teams VALUES (?,?,?,?)", (uid(), scope, lead, generation)
-                )
+                fresh = uid()
+                if db.execute(
+                    "INSERT OR IGNORE INTO teams VALUES (?,?,?,?)", (fresh, scope, lead, generation)
+                ).rowcount:
+                    # A sub-Lead's first call: the live edge on its terminal that no team holds yet is its own.
+                    db.execute(
+                        "UPDATE sub_leads SET team=? WHERE scope=? AND address=? AND active=1 AND team IS NULL",
+                        (fresh, scope, lead),
+                    )
                 return db.execute(
                     "SELECT id FROM teams WHERE scope=? AND lead=? AND generation=?",
                     (scope, lead, generation),
@@ -210,19 +216,34 @@ class Store(
             )
         )
 
-    def start_lead(self, starter, name, address):
+    def team_mark(self):
+        """The newest team registration so far: a team registered after it is newer than a launch."""
+        with self.reading() as db:
+            return db.execute("SELECT COALESCE(MAX(rowid),0) FROM teams").fetchone()[0]
+
+    def start_lead(self, starter, name, address, mark):
         """Record that team `starter` started the sub-Lead `name`, whose terminal is `address`.
 
-        The sub-Lead's terminal has no hc parent, so this edge is the only link between them. An earlier
-        edge to the same terminal, or of the same name, is over: the terminal was reused or the name
-        started again."""
+        The sub-Lead's terminal has no hc parent, so this edge is the only link between them, and it
+        names the sub-Lead's own team: hc reuses addresses, so a Lead that holds the address later is
+        not the sub-Lead. `mark` is `team_mark()` taken before the launch; a team registered on the
+        address after it is the sub-Lead's, whose first call came before this record. Without one, the
+        sub-Lead's registration claims the edge. An earlier edge to the same terminal, or of the same
+        name, is over: the terminal was reused or the name started again."""
         with self.transaction() as db:
             (scope,) = db.execute("SELECT scope FROM teams WHERE id=?", (starter,)).fetchone()
             db.execute(
                 "UPDATE sub_leads SET active=0 WHERE (scope=? AND address=?) OR (starter=? AND name=?)",
                 (scope, address, starter, name),
             )
-            db.execute("INSERT INTO sub_leads VALUES (?,?,?,?,1)", (starter, name, scope, address))
+            early = db.execute(
+                "SELECT id FROM teams WHERE scope=? AND lead=? AND rowid>? ORDER BY rowid DESC LIMIT 1",
+                (scope, address, mark),
+            ).fetchone()
+            db.execute(
+                "INSERT INTO sub_leads VALUES (?,?,?,?,1,?)",
+                (starter, name, scope, address, early["id"] if early else None),
+            )
 
     def sub_lead(self, starter, name):
         """The terminal address of the live sub-Lead `name` that team `starter` started, or None."""
@@ -258,14 +279,10 @@ class Store(
                 raise StoreError("%s is not a live sub-Lead this Lead started" % name)
 
     def starter(self, team):
-        """The team of the Lead that started this team's terminal as a sub-Lead, or None for a top Lead.
-
-        Read from the live edge on the terminal rather than written at registration: the sub-Lead's
-        first call can register its team before its starter has recorded the edge."""
+        """The team of the Lead that started this team as a sub-Lead, or None for a top Lead."""
         with self.reading() as db:
             row = db.execute(
-                "SELECT s.starter FROM teams t JOIN sub_leads s ON s.scope=t.scope AND s.address=t.lead "
-                "WHERE t.id=? AND s.active=1 ORDER BY s.rowid DESC LIMIT 1",
+                "SELECT starter FROM sub_leads WHERE team=? AND active=1 ORDER BY rowid DESC LIMIT 1",
                 (team,),
             ).fetchone()
         return row["starter"] if row else None
@@ -395,6 +412,12 @@ class Store(
             (address, scope),
         )
         db.execute("UPDATE workers SET address=?,active=1 WHERE id=?", (address, row["worker"]))
+        # The terminal and the name are now this worker's: a sub-Lead that held either is gone.
+        db.execute(
+            "UPDATE sub_leads SET active=0 WHERE active=1 AND ((scope=? AND address=?) OR "
+            "(starter=? AND name=(SELECT name FROM workers WHERE id=?)))",
+            (scope, address, row["team"], row["worker"]),
+        )
         db.execute("UPDATE assignments SET state='working',current=1 WHERE id=?", (assignment,))
         db.execute("INSERT OR REPLACE INTO dispatch_turns VALUES (?,?,?)", (assignment, turn, mode))
 

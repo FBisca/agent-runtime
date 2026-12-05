@@ -471,6 +471,8 @@ def start_lead(name, cwd, program, profile, env, ctx):
 
     A failure after `hc run` removes the terminal: a sub-Lead the store never recorded is one its
     starter can neither list nor stop."""
+    store, team = lead_store(env, ctx)
+    mark = store.team_mark()  # before the launch: a team registered after it may be the sub-Lead's
     sent = launch_lead(name, cwd, program, env, ctx)
     if profile:
         error = profile_launch_error(name, env, ctx)
@@ -487,8 +489,7 @@ def start_lead(name, cwd, program, profile, env, ctx):
         failure = None if address else "sub-Lead %s started but its address is unavailable" % name
     if not failure:
         try:
-            store, team = lead_store(env, ctx)
-            store.start_lead(team, name, address)
+            store.start_lead(team, name, address, mark)
         except (dispatch.StoreError, sqlite3.Error) as error:
             failure = "store failure (%s) while recording sub-Lead %s" % (error, name)
     if failure:
@@ -717,14 +718,15 @@ def wait(arguments, env, ctx):
     return result(batch, structured=True)
 
 
-def owns(raw, caller, sub_lead):
-    """True when the terminal hc describes as `raw` is the caller's: a worker by its hc parent, a
-    sub-Lead (no parent) by the address its start edge recorded."""
+def ownership(raw, caller, edge):
+    """(sub_lead, ours) for the terminal hc describes as `raw`. A terminal with an hc parent is a
+    worker, whatever start edge the name still has: the worker rule decides it, by its parent. A
+    parentless one is the caller's sub-Lead when it sits at the address the start edge recorded."""
     if not isinstance(raw, dict):
-        return False
-    if sub_lead:
-        return not raw.get("parent") and raw.get("address") == sub_lead
-    return bool(caller) and raw.get("parent") == caller
+        return edge, False
+    if raw.get("parent"):
+        return None, bool(caller) and raw["parent"] == caller
+    return edge, bool(edge) and raw.get("address") == edge
 
 
 def stop(arguments, env, ctx):  # noqa: PLR0912
@@ -745,7 +747,8 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
     sub_lead = store.sub_lead(team, name)
     # D1/D13: a terminal that is gone or now belongs to another lead is never touched; our record is still stopped.
     try:
-        ours = owns(json.loads(hc(["get", name, "--json"], env, ctx)), caller, sub_lead)
+        raw = json.loads(hc(["get", name, "--json"], env, ctx))
+        sub_lead, ours = ownership(raw, caller, sub_lead)
         reason = "not your child" if not ours else None
     except ToolError as error:
         if not terminal_gone(error, name):

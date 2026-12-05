@@ -112,3 +112,52 @@ class SubLeadStopTests(SubLeadCase):
         listed = listed.get("result", listed) if isinstance(listed, dict) else listed
         sub = [row for row in listed if row["name"] == "sub"]
         self.assertEqual([(row["role"], row["state"]) for row in sub], [("lead", "stopped")])
+
+    @pytest.mark.spec("Sub-Lead stop")
+    def test_stop_ends_a_worker_that_took_a_gone_sub_lead_s_name(self):
+        self.spawn_sub()
+        # The sub-Lead is removed outside stop, and a worker of the same name starts at a new address.
+        replies = json.loads((self.dir / "replies").read_text())
+        worker = {"name": "sub", "address": "t9", "parent": "t0", "status": "working"}
+        replies["get:sub"] = replies["get:t9"] = {"out": json.dumps(worker)}
+        (self.dir / "replies").write_text(json.dumps(replies))
+        result, text = self.call(
+            self.starter, "spawn", {"kind": "worker", "name": "sub", "task": "t", "cwd": "/tmp"}
+        )
+        self.assertFalse(result["isError"], text)
+        result, text = self.call(self.starter, "stop", {"name": "sub"})
+        self.assertFalse(result["isError"], text)
+        self.assertEqual(text, "stopped sub")
+        self.assertEqual(self.runs("kill"), [["kill", "sub"]])
+
+
+class StartEdgeTests(InProcessToolCase):
+    """The start edge names the sub-Lead's own team, not whichever Lead holds its address later."""
+
+    def setUp(self):
+        super().setUp()
+        self.store = Store({"HOME": str(self.dir / "home")})
+        self.starter_team = self.store.team("scope", "t0", "starter-session")
+
+    @pytest.mark.spec("Sub-Lead start")
+    def test_a_lead_that_reuses_a_sub_lead_s_address_has_no_starter(self):
+        mark = self.store.team_mark()
+        self.store.start_lead(self.starter_team, "sub", "t5", mark)
+        sub = self.store.team("scope", "t5", "sub-session")
+        self.assertEqual(self.store.starter(sub), self.starter_team)
+        # The sub-Lead's terminal is removed outside stop and hc gives t5 to an unrelated Lead.
+        stranger = self.store.team("scope", "t5", "stranger-session")
+        self.assertIsNone(self.store.starter(stranger))
+
+    @pytest.mark.spec("Sub-Lead start")
+    def test_a_sub_lead_that_registers_before_its_edge_is_recorded_names_its_starter(self):
+        earlier = self.store.team(
+            "scope", "t5", "earlier-session"
+        )  # a Lead t5 held before the launch
+        mark = self.store.team_mark()
+        sub = self.store.team(
+            "scope", "t5", "sub-session"
+        )  # the sub-Lead's first call wins the race
+        self.store.start_lead(self.starter_team, "sub", "t5", mark)
+        self.assertEqual(self.store.starter(sub), self.starter_team)
+        self.assertIsNone(self.store.starter(earlier))
