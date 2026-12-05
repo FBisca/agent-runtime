@@ -197,6 +197,8 @@ def owned_orphan(name, caller, env, earlier, other):
         and raw.get("address")
         and raw.get("address") != earlier
         and not other(raw["address"])
+        # A sub-Lead of this name is parented to us too; it is not the worker we failed to start.
+        and lib.hc_role(env, raw["address"], raw) == "worker"
     )
 
 

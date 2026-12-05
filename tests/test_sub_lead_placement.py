@@ -10,6 +10,7 @@ from unittest import mock
 
 import pytest
 from agent_runtime import agent_runtime as lib
+from agent_runtime import hc_tools
 from agent_runtime.dispatch_store import Store
 from test_mcp_server import InProcessSession
 from tools_harness import InProcessToolCase
@@ -34,6 +35,12 @@ class PlacementCase(InProcessToolCase):
             "ls": {"out": json.dumps({"terminals": [STARTER, sub]})},
         }
         self.starter = self.start(replies, self.full_env(CODEX_THREAD_ID="starter-session"))
+        if self.spawned:
+            self.spawn_sub()
+
+    spawned = True  # the sub-Lead is started before each test
+
+    def spawn_sub(self):
         result, text = self.call(
             self.starter,
             "spawn",
@@ -117,3 +124,39 @@ class ALeadDespiteItsParentTests(PlacementCase):
                 with mock.patch.dict(os.environ, env, clear=True):
                     info = lib.resolve(env, hc_runner=lambda _, reply=reply: reply)
                 self.assertEqual((info["role"], info.get("parent")), ("worker", reply["parent"]))
+
+
+class ResumeRefusesASubLeadTests(PlacementCase):
+    @pytest.mark.spec("Sub-Lead placement")
+    def test_resume_refuses_a_sub_lead_and_it_stays_a_lead(self):
+        result, text = self.call(self.starter, "resume", {"name": "sub", "task": "next step"})
+        self.assertTrue(result["isError"], text)
+        self.assertIn("sub-Lead", text)
+        self.assertEqual(self.runs("send"), [])
+        env = self.sub_env()
+        with mock.patch.dict(os.environ, env, clear=True):
+            info = lib.resolve(env, hc_runner=lambda _: SUB)
+        self.assertEqual(info["role"], "lead")
+
+
+class CallBeforeTheStartEdgeTests(PlacementCase):
+    spawned = False
+
+    @pytest.mark.spec("Sub-Lead placement")
+    def test_a_sub_lead_s_call_before_its_start_edge_is_recorded_acts_as_a_lead(self):
+        sub = InProcessSession(self.sub_env())
+        sub.handshake()
+        early = []
+        read_address = hc_tools.terminal_address
+
+        def first_call_wins(name, env, ctx):
+            # hc has started the sub-Lead and the starter has not recorded the edge yet.
+            early.append(self.call(sub, "wait", {"target": "inbox", "timeout": 0}))
+            return read_address(name, env, ctx)
+
+        with mock.patch.object(hc_tools, "terminal_address", first_call_wins):
+            self.spawn_sub()
+        ((result, text),) = early
+        self.assertFalse(result["isError"], text)
+        store = Store(self.full_env())
+        self.assertEqual(store.starter(self.team_of("t5")), self.team_of("t0"))

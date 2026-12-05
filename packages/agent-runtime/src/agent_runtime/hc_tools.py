@@ -470,10 +470,37 @@ def start_lead(name, cwd, program, profile, caller, env, ctx):
     starter's tab and it keeps running when the starter ends. The store keeps the start edge, which
     is what makes the parented terminal resolve as a Lead with its own team, not the caller's worker.
 
-    A failure after `hc run` removes the terminal: a sub-Lead the store never recorded is one its
-    starter can neither list nor stop, and one that would resolve as the starter's worker."""
+    The launch is recorded before hc starts the terminal, since the sub-Lead's first call may come
+    before its edge is recorded. A failure after `hc run` removes the terminal: a sub-Lead the store
+    never recorded is one its starter can neither list nor stop."""
     store, team = lead_store(env, ctx)
     mark = store.team_mark()  # before the launch: a team registered after it may be the sub-Lead's
+    store.launch_lead(team, name)
+    try:
+        address = launched_address(name, cwd, program, profile, caller, env, ctx)
+        try:
+            store.start_lead(team, name, address, mark)
+        except (dispatch.StoreError, sqlite3.Error) as error:
+            discard(name, env)
+            raise ToolError(
+                "store failure (%s) while recording sub-Lead %s; its terminal was removed; spawn it "
+                "again" % (error, name)
+            ) from error
+    except BaseException as error:
+        try:
+            store.end_launch(team, name)
+        except (dispatch.StoreError, sqlite3.Error) as stuck:
+            raise ToolError(
+                "%s; store failure (%s) left the launch of sub-Lead %s recorded"
+                % (error, stuck, name)
+            ) from error
+        raise
+    return result({"name": name, "address": address}, structured=True)
+
+
+def launched_address(name, cwd, program, profile, caller, env, ctx):
+    """Launch the sub-Lead and return its terminal's address; a launch that failed after `hc run`
+    removes the terminal."""
     sent = launch_lead(name, cwd, program, caller, env, ctx)
     if profile:
         error = profile_launch_error(name, env, ctx)
@@ -488,15 +515,10 @@ def start_lead(name, cwd, program, profile, caller, env, ctx):
     else:
         address = terminal_address(name, env, ctx)
         failure = None if address else "sub-Lead %s started but its address is unavailable" % name
-    if not failure:
-        try:
-            store.start_lead(team, name, address, mark)
-        except (dispatch.StoreError, sqlite3.Error) as error:
-            failure = "store failure (%s) while recording sub-Lead %s" % (error, name)
     if failure:
         discard(name, env)
         raise ToolError("%s; its terminal was removed; spawn it again" % failure)
-    return result({"name": name, "address": address}, structured=True)
+    return address
 
 
 def launch_lead(name, cwd, program, caller, env, ctx):

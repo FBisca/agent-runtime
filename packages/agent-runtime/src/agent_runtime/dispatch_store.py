@@ -94,6 +94,10 @@ def started_lead(env, scope, address, name, parent):
     sub-Lead whose starter leads `parent`. hc parents a sub-Lead to its starter so Herdr shows it in
     the starter's tab; this start edge is what makes it a Lead and not that starter's worker.
 
+    A sub-Lead whose launch is still under way has no edge yet, and its first call may come first: a
+    launch its parent's team has under way for its name stands for the edge, unless that name is now
+    one of the team's active workers.
+
     Reads without creating or changing anything: a store or a table that does not exist yet holds no
     sub-Lead. Raises sqlite3.Error when the store exists but cannot be read."""
     path = store_path(env)
@@ -104,15 +108,28 @@ def started_lead(env, scope, address, name, parent):
     )
     db = sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)
     try:
-        if not db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sub_leads'"
-        ).fetchone():
-            return False
-        return bool(
-            db.execute(
+        tables = {
+            row[0]
+            for row in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+                "('sub_leads','lead_launches')"
+            )
+        }
+        if (
+            "sub_leads" in tables
+            and db.execute(
                 "SELECT 1 FROM sub_leads s JOIN teams t ON t.id=s.starter WHERE s.scope=? AND "
                 "s.address=? AND s.name=? AND s.active=1 AND t.lead=?",
                 (scope, address, name, parent),
+            ).fetchone()
+        ):
+            return True
+        return "lead_launches" in tables and bool(
+            db.execute(
+                "SELECT 1 FROM lead_launches l JOIN teams t ON t.id=l.starter WHERE l.scope=? AND "
+                "l.name=? AND t.lead=? AND NOT EXISTS (SELECT 1 FROM workers w WHERE "
+                "w.team=l.starter AND w.name=l.name AND w.active=1)",
+                (scope, name, parent),
             ).fetchone()
         )
     finally:
@@ -171,6 +188,8 @@ class Store(
                 # A sub-Lead's start edge: a side table, not a `teams` column, so older servers' positional
                 # INSERT INTO teams keeps working on a shared store.
                 "CREATE TABLE IF NOT EXISTS sub_leads (starter TEXT, name TEXT, scope TEXT, address TEXT, active INTEGER, team TEXT)",
+                # A sub-Lead launch under way: it has no address until hc answers, so it is no edge yet.
+                "CREATE TABLE IF NOT EXISTS lead_launches (starter TEXT, name TEXT, scope TEXT)",
                 # D7: hot wait/read lookups; additive, so 0.2.x writers and user_version are untouched.
                 "CREATE INDEX IF NOT EXISTS idx_assignments_team_current ON assignments(team,current)",
                 "CREATE INDEX IF NOT EXISTS idx_assignments_worker ON assignments(worker)",
@@ -254,17 +273,31 @@ class Store(
         with self.reading() as db:
             return db.execute("SELECT COALESCE(MAX(rowid),0) FROM teams").fetchone()[0]
 
-    def start_lead(self, starter, name, address, mark):
-        """Record that team `starter` started the sub-Lead `name`, whose terminal is `address`.
+    def launch_lead(self, starter, name):
+        """Record that team `starter` is launching the sub-Lead `name`, before hc starts it: its first
+        call can come before `start_lead`, and must already resolve as a Lead."""
+        with self.transaction() as db:
+            (scope,) = db.execute("SELECT scope FROM teams WHERE id=?", (starter,)).fetchone()
+            db.execute("INSERT INTO lead_launches VALUES (?,?,?)", (starter, name, scope))
 
-        The sub-Lead's terminal has no hc parent, so this edge is the only link between them, and it
-        names the sub-Lead's own team: hc reuses addresses, so a Lead that holds the address later is
+    def end_launch(self, starter, name):
+        """The launch of `name` is over without an edge: hc refused it or its terminal was removed."""
+        with self.transaction() as db:
+            db.execute("DELETE FROM lead_launches WHERE starter=? AND name=?", (starter, name))
+
+    def start_lead(self, starter, name, address, mark):
+        """Record that team `starter` started the sub-Lead `name`, whose terminal is `address`, and end
+        its launch.
+
+        hc parents the sub-Lead to its starter like a worker, so this edge is what makes it a Lead, and
+        it names the sub-Lead's own team: hc reuses addresses, so a Lead that holds the address later is
         not the sub-Lead. `mark` is `team_mark()` taken before the launch; a team registered on the
         address after it is the sub-Lead's, whose first call came before this record. Without one, the
         sub-Lead's registration claims the edge. An earlier edge to the same terminal, or of the same
         name, is over: the terminal was reused or the name started again."""
         with self.transaction() as db:
             (scope,) = db.execute("SELECT scope FROM teams WHERE id=?", (starter,)).fetchone()
+            db.execute("DELETE FROM lead_launches WHERE starter=? AND name=?", (starter, name))
             db.execute(
                 "UPDATE sub_leads SET active=0 WHERE (scope=? AND address=?) OR (starter=? AND name=?)",
                 (scope, address, starter, name),
