@@ -92,7 +92,8 @@ def message(arguments, env, ctx):
         actor = ctx.actor
         if actor["worker_id"]:
             store, own_team = lead_store(env, ctx)
-            if store.has_worker(own_team, to):
+            # A worker speaks as the Lead of its own team to its children and to the sub-Leads it started.
+            if store.has_worker(own_team, to) or store.sub_lead(own_team, to):
                 actor = store.actor(actor["scope"], actor["address"], None, ctx.generation)
         envelope = ctx.store.peer(
             actor,

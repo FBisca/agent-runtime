@@ -105,3 +105,60 @@ class WaitingLeadTests(SubLeadMessageCase):
             [m["text"] for m in result["structuredContent"]["messages"]], ["which schema?"]
         )
         self.assertEqual(self.runs("send"), [])
+
+
+W1 = {"name": "w1", "address": "t1", "parent": "t0", "status": "working"}
+
+
+class WorkerStarterTests(SubLeadCase):
+    """A worker w1 on t1 started `sub` on t5: w1 leads its own team, but its terminal is a worker's."""
+
+    def setUp(self):
+        super().setUp()
+        replies = json.loads((self.dir / "replies").read_text())
+        replies["get:w1"] = replies["get:t1"] = {"out": json.dumps(W1)}
+        (self.dir / "replies").write_text(json.dumps(replies))
+        result, text = self.call(
+            self.starter, "spawn", {"kind": "worker", "name": "w1", "task": "t", "cwd": "/tmp"}
+        )
+        self.assertFalse(result["isError"], text)
+        self.worker = InProcessSession(
+            self.full_env(HC_TERMINAL_ID="t1", CODEX_THREAD_ID="w1-session")
+        )
+        self.worker.handshake()
+        proof = result["structuredContent"]["assignment_id"]
+        result, text = self.call(
+            self.worker,
+            "spawn",
+            {"kind": "lead", "name": "sub", "task": "go on", "cwd": "/tmp", "assignment_id": proof},
+        )
+        self.assertFalse(result["isError"], text)
+        self.sub = InProcessSession(
+            self.full_env(HC_TERMINAL_ID="t5", CODEX_THREAD_ID="sub-session")
+        )
+        self.sub.handshake()
+        self.assertFalse(
+            self.call(self.sub, "wait", {"target": "inbox", "timeout": 0})[0]["isError"]
+        )
+
+    @pytest.mark.spec("Sub-Lead messages")
+    def test_a_worker_messages_the_sub_lead_it_started_by_name(self):
+        result, text = self.call(self.worker, "message", {"to": "sub", "text": "use v2"})
+        self.assertFalse(result["isError"], text)
+        result, text = self.call(self.sub, "wait", {"target": "inbox", "timeout": 0})
+        self.assertEqual(
+            [(m["text"], m["from"], m["sender"]) for m in result["structuredContent"]["messages"]],
+            [("use v2", "lead", self.team_of("t1"))],
+        )
+
+    @pytest.mark.spec("Idle Lead nudge")
+    def test_a_worker_starter_reads_its_sub_lead_s_message_in_its_wait_and_nothing_is_typed(self):
+        sent = self.runs("send")
+        result, text = self.call(self.sub, "message", {"to": "lead", "text": "which schema?"})
+        self.assertFalse(result["isError"], text)
+        self.assertEqual(self.runs("send"), sent)
+        result, text = self.call(self.worker, "wait", {"target": "all", "timeout": 0})
+        self.assertFalse(result["isError"], text)
+        self.assertEqual(
+            [m["text"] for m in result["structuredContent"]["messages"]], ["which schema?"]
+        )
