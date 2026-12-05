@@ -152,12 +152,12 @@ class WorkerStarterTests(SubLeadCase):
         )
 
     @pytest.mark.spec("Idle Lead nudge")
-    def test_a_worker_starter_reads_its_sub_lead_s_message_in_its_wait_and_nothing_is_typed(self):
+    def test_a_worker_starter_reads_its_sub_lead_s_message_in_its_inbox_and_nothing_is_typed(self):
         sent = self.runs("send")
         result, text = self.call(self.sub, "message", {"to": "lead", "text": "which schema?"})
         self.assertFalse(result["isError"], text)
         self.assertEqual(self.runs("send"), sent)
-        result, text = self.call(self.worker, "wait", {"target": "all", "timeout": 0})
+        result, text = self.call(self.worker, "wait", {"target": "inbox", "timeout": 0})
         self.assertFalse(result["isError"], text)
         self.assertEqual(
             [m["text"] for m in result["structuredContent"]["messages"]], ["which schema?"]

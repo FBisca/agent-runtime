@@ -772,7 +772,7 @@ class Store(
         a wait the wake ends cannot leave in between and pass for an idle Lead. A Lead it finds idle comes
         back as the private `_nudge` (its terminal address). A message inside a team nudges no one: an
         idle teammate keeps it for its next call. Nor does one to a worker that started a sub-Lead: a
-        worker's terminal is never typed into, and it reads its own team's messages in its wait(all)."""
+        worker's terminal is never typed into, and the message lands in its inbox for wait(target=inbox)."""
         if max(len(text.encode()), len(json.dumps(text).encode())) > MAX_TEXT_BYTES:
             raise StoreError("message limit is 65536 bytes")
         if message_id is not None and (
@@ -807,7 +807,12 @@ class Store(
                     "INSERT INTO messages(id,team,recipient,assignment,body) VALUES (?,?,?,NULL,?)",
                     (envelope["message_id"], team, recipient, body),
                 )
-            crossing = team != actor["team_id"] and not self.worker_terminal(db, team, recipient)
+            lead = db.execute("SELECT lead FROM teams WHERE id=?", (team,)).fetchone()[0]
+            crossing = (
+                team != actor["team_id"]
+                and recipient == lead
+                and not self.worker_terminal(db, team, recipient)
+            )
         if crossing and waiting is not None and not waiting(team, recipient):
             envelope = dict(envelope, _nudge=recipient)
         dispatch_events.notify(self.directory)
@@ -832,6 +837,14 @@ class Store(
                 (own,),
             ).fetchone()
             if up and target == "lead":
+                # A worker starter reads its parent team's inbox (wait target=inbox), not its own team's.
+                worker = db.execute(
+                    "SELECT w.id,w.team FROM workers w JOIN teams t ON t.id=w.team "
+                    "WHERE t.scope=(SELECT scope FROM teams WHERE id=?) AND w.address=? AND w.active=1",
+                    (up["id"], up["lead"]),
+                ).fetchone()
+                if worker:
+                    return worker["team"], worker["id"], up["name"]
                 return up["id"], up["lead"], up["name"]
         if target in ("lead", lead, own):
             return own, lead, sender
