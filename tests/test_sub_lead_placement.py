@@ -160,3 +160,40 @@ class CallBeforeTheStartEdgeTests(PlacementCase):
         self.assertFalse(result["isError"], text)
         store = Store(self.full_env())
         self.assertEqual(store.starter(self.team_of("t5")), self.team_of("t0"))
+
+
+class ContextOnAnyCliTests(PlacementCase):
+    """A sub-Lead on a CLI with no Lead context hook (Pi, Codex) learns its place from its task."""
+
+    spawned = False
+
+    @pytest.mark.spec("Sub-Lead context")
+    def test_a_sub_lead_s_task_names_its_starter_and_how_to_send_a_decision_on_every_cli(self):
+        for cli in ("claude", "pi", "codex"):
+            with self.subTest(cli):
+                result, text = self.call(
+                    self.starter,
+                    "spawn",
+                    {
+                        "kind": "lead",
+                        "name": "sub",
+                        "task": "continue the plan",
+                        "cwd": "/tmp/r",
+                        "cli": cli,
+                    },
+                )
+                self.assertFalse(result["isError"], text)
+                command = " ".join(self.runs("run")[-1])
+                self.assertIn("you are sub-Lead sub, started by Lead t0", command)
+                self.assertIn("message to=lead", command)
+                self.call(self.starter, "stop", {"name": "sub"})
+
+    @pytest.mark.spec("Sub-Lead context")
+    def test_a_sub_lead_s_report_is_refused_with_the_way_to_reach_its_starter(self):
+        self.spawn_sub()
+        sub = InProcessSession(self.sub_env())
+        sub.handshake()
+        result, text = self.call(sub, "report", {"text": "hi"})
+        self.assertTrue(result["isError"], text)
+        self.assertIn("message to=lead", text)
+        self.assertNotIn("assignment_id is required", text)
