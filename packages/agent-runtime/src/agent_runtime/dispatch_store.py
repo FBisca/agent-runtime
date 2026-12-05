@@ -135,6 +135,9 @@ class Store(
                 "CREATE TABLE IF NOT EXISTS resume_marks (assignment TEXT PRIMARY KEY, dispatched_ms INTEGER, turn INTEGER, mode TEXT)",
                 # v2: shared tasks; rowid order is the durable ID sequence.
                 "CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, team TEXT, subject TEXT, status TEXT, owner TEXT, assignment TEXT, deps TEXT)",
+                # A sub-Lead's start edge: a side table, not a `teams` column, so older servers' positional
+                # INSERT INTO teams keeps working on a shared store.
+                "CREATE TABLE IF NOT EXISTS sub_leads (starter TEXT, name TEXT, scope TEXT, address TEXT, active INTEGER)",
                 # D7: hot wait/read lookups; additive, so 0.2.x writers and user_version are untouched.
                 "CREATE INDEX IF NOT EXISTS idx_assignments_team_current ON assignments(team,current)",
                 "CREATE INDEX IF NOT EXISTS idx_assignments_worker ON assignments(worker)",
@@ -206,6 +209,66 @@ class Store(
                 REFUSED_LIVE_OWNER,
             )
         )
+
+    def start_lead(self, starter, name, address):
+        """Record that team `starter` started the sub-Lead `name`, whose terminal is `address`.
+
+        The sub-Lead's terminal has no hc parent, so this edge is the only link between them. An earlier
+        edge to the same terminal, or of the same name, is over: the terminal was reused or the name
+        started again."""
+        with self.transaction() as db:
+            (scope,) = db.execute("SELECT scope FROM teams WHERE id=?", (starter,)).fetchone()
+            db.execute(
+                "UPDATE sub_leads SET active=0 WHERE (scope=? AND address=?) OR (starter=? AND name=?)",
+                (scope, address, starter, name),
+            )
+            db.execute("INSERT INTO sub_leads VALUES (?,?,?,?,1)", (starter, name, scope, address))
+
+    def sub_lead(self, starter, name):
+        """The terminal address of the live sub-Lead `name` that team `starter` started, or None."""
+        with self.reading() as db:
+            row = db.execute(
+                "SELECT address FROM sub_leads WHERE starter=? AND name=? AND active=1",
+                (starter, name),
+            ).fetchone()
+        return row["address"] if row else None
+
+    def sub_leads(self, starter):
+        """Every sub-Lead team `starter` started, the newest edge per name: name, address, active."""
+        with self.reading() as db:
+            return [
+                dict(row)
+                for row in db.execute(
+                    "SELECT name,address,active FROM sub_leads s WHERE starter=? AND rowid="
+                    "(SELECT MAX(rowid) FROM sub_leads WHERE starter=s.starter AND name=s.name) "
+                    "ORDER BY rowid",
+                    (starter,),
+                ).fetchall()
+            ]
+
+    def stop_lead(self, starter, name, ack=None):
+        """End the start edge of a sub-Lead this team started; refuse a name it has no live edge to."""
+        with self.transaction() as db:
+            if ack:
+                self.acknowledge(db, *ack)
+            if not db.execute(
+                "UPDATE sub_leads SET active=0 WHERE starter=? AND name=? AND active=1",
+                (starter, name),
+            ).rowcount:
+                raise StoreError("%s is not a live sub-Lead this Lead started" % name)
+
+    def starter(self, team):
+        """The team of the Lead that started this team's terminal as a sub-Lead, or None for a top Lead.
+
+        Read from the live edge on the terminal rather than written at registration: the sub-Lead's
+        first call can register its team before its starter has recorded the edge."""
+        with self.reading() as db:
+            row = db.execute(
+                "SELECT s.starter FROM teams t JOIN sub_leads s ON s.scope=t.scope AND s.address=t.lead "
+                "WHERE t.id=? AND s.active=1 ORDER BY s.rowid DESC LIMIT 1",
+                (team,),
+            ).fetchone()
+        return row["starter"] if row else None
 
     def register(self, team, name, task_id=None, transfer=False, operation=None):
         """Register a pending assignment. operation=(owner, operation_id, fingerprint) records the key in the same
