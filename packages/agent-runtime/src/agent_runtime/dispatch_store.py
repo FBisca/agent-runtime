@@ -697,7 +697,13 @@ class Store(
             # A pending fast report proves the session only when publication commits.
             return actor
 
-    def peer(self, actor, target, text, message_id=None, ack=None):
+    def peer(self, actor, target, text, message_id=None, ack=None, waiting=None):  # noqa: PLR0913
+        """Store a message for a teammate: the caller's Lead (`lead`) or worker, and between a sub-Lead
+        and the Lead that started it, which are Leads of two teams joined by the start edge.
+
+        `waiting(team, recipient)` tells whether a Lead recipient has a runtime wait pending. It is asked
+        after the commit and before the wake: a wait the wake ends cannot leave in between and pass for
+        an idle Lead. A Lead it finds idle comes back as the private `_nudge` (its terminal address)."""
         if max(len(text.encode()), len(json.dumps(text).encode())) > MAX_TEXT_BYTES:
             raise StoreError("message limit is 65536 bytes")
         if message_id is not None and (
@@ -708,18 +714,7 @@ class Store(
             self.authorize(db, actor)
             if ack:
                 self.acknowledge(db, *ack)
-            lead = db.execute("SELECT lead FROM teams WHERE id=?", (actor["team_id"],)).fetchone()[
-                0
-            ]
-            recipient = lead if target in ("lead", lead, actor["team_id"]) else None
-            if recipient is None:
-                row = db.execute(
-                    "SELECT id FROM workers WHERE team=? AND active=1 AND (name=? OR id=?)",
-                    (actor["team_id"], target, target),
-                ).fetchone()
-                if not row:
-                    raise StoreError("recipient is not an active teammate")
-                recipient = row[0]
+            team, recipient, sender_name = self.addressee(db, actor, target)
             envelope = {
                 "message_id": message_id or uid(),
                 "team_id": actor["team_id"],
@@ -727,6 +722,7 @@ class Store(
                 "assignment_id": actor["assignment_id"],
                 "sender": actor["worker_id"] or actor["team_id"],
                 "recipient": recipient,
+                "from": sender_name,
                 "kind": "message",
                 "text": text,
             }
@@ -740,10 +736,77 @@ class Store(
                 # NULL distinguishes peer data from assignment reports during selection.
                 db.execute(
                     "INSERT INTO messages(id,team,recipient,assignment,body) VALUES (?,?,?,NULL,?)",
-                    (envelope["message_id"], actor["team_id"], recipient, body),
+                    (envelope["message_id"], team, recipient, body),
                 )
+            lead_terminal = self.lead_terminal(db, team, recipient)
+        if lead_terminal and waiting is not None and not waiting(team, recipient):
+            envelope = dict(envelope, _nudge=lead_terminal)
         dispatch_events.notify(self.directory)
         return envelope
+
+    @staticmethod
+    def addressee(db, actor, target):
+        """(team, recipient, the name the recipient answers the sender by) for `target`.
+
+        A sub-Lead's `lead` is the Lead that started it; a Lead reaches a sub-Lead it started by name."""
+        own = actor["team_id"]
+        lead = db.execute("SELECT lead FROM teams WHERE id=?", (own,)).fetchone()[0]
+        if actor["worker_id"]:
+            sender = db.execute(
+                "SELECT name FROM workers WHERE id=?", (actor["worker_id"],)
+            ).fetchone()[0]
+        else:
+            sender = "lead"
+            up = db.execute(
+                "SELECT s.name,t.id,t.lead FROM sub_leads s JOIN teams t ON t.id=s.starter "
+                "WHERE s.team=? AND s.active=1 ORDER BY s.rowid DESC LIMIT 1",
+                (own,),
+            ).fetchone()
+            if up and target == "lead":
+                return up["id"], up["lead"], up["name"]
+        if target in ("lead", lead, own):
+            return own, lead, sender
+        row = db.execute(
+            "SELECT id FROM workers WHERE team=? AND active=1 AND (name=? OR id=?)",
+            (own, target, target),
+        ).fetchone()
+        if row:
+            return own, row[0], sender
+        down = (
+            None
+            if actor["worker_id"]
+            else db.execute(
+                "SELECT s.team,t.lead FROM sub_leads s LEFT JOIN teams t ON t.id=s.team "
+                "WHERE s.starter=? AND s.name=? AND s.active=1",
+                (own, target),
+            ).fetchone()
+        )
+        if down and down["team"] is None:
+            raise StoreError(
+                "sub-Lead %s has not called the runtime yet, so it has no inbox: message it again "
+                "after its first call" % target
+            )
+        if down:
+            return down["team"], down["lead"], "lead"
+        raise StoreError("recipient is not an active teammate")
+
+    @staticmethod
+    def lead_terminal(db, team, recipient):
+        """The terminal address of `recipient` when it is the Lead of `team` and no worker: a worker that
+        leads its own children is still a worker."""
+        row = db.execute(
+            "SELECT scope FROM teams WHERE id=? AND lead=?", (team, recipient)
+        ).fetchone()
+        if (
+            not row
+            or db.execute(
+                "SELECT 1 FROM workers w JOIN teams t ON t.id=w.team "
+                "WHERE t.scope=? AND w.address=? AND w.active=1",
+                (row["scope"], recipient),
+            ).fetchone()
+        ):
+            return None
+        return recipient
 
     def read(  # noqa: PLR0912, PLR0913, PLR0915
         self,
