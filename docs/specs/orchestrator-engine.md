@@ -481,6 +481,10 @@ A unit whose pull request conflicts SHALL go back to draft and be rebased by a f
 - WHEN a unit at `ready-for-ci` has a `DIRTY` or `CONFLICTING` pull request
 - THEN neither `gh pr ready` nor `gh pr update-branch` runs, the PR stays a draft and the conflict fix round is raised directly
 
+#### Scenario: a conflict before CI ran on the reviewed head
+- WHEN a unit at `reviewed` waits for CI and its pull request turns `DIRTY` or `CONFLICTING`
+- THEN the conflict fix round is raised instead of waiting on checks GitHub never starts on a conflicting pull request
+
 #### Scenario: a conflict past the cap
 - WHEN the pull request conflicts after the fix rounds hit the cap
 - THEN the unit escalates to the Lead as other capped rounds do and the PR is left a draft

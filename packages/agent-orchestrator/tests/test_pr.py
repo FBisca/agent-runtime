@@ -485,6 +485,25 @@ class MergeStateTests(PrFixture, unittest.TestCase):
         self.assertEqual([e["source"] for e in self.run_events("round")], ["conflict"])
         self.assertEqual(self.task("t1r1")["status"], "COMPLETE")
 
+    @pytest.mark.spec("A conflicting pull request is rebased")
+    def test_a_pr_that_conflicts_before_its_checks_run_is_rebased_instead_of_waiting_for_ci(self):
+        self.checks(["none"])  # GitHub starts no checks on a conflicting pull request
+        self.prs(["MERGED"])
+        rebased, again = self.rebased()
+        self.flip(rebased, "view-draft.json", ["OPEN"])  # the rebase cleared the conflict
+        self.flip(rebased, "checks.json", self.check_rows(["green"]))
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.flip(self.reviewer_done(), "view-draft.json", [self.DIRTY]),
+                rebased,
+                again,
+            ]
+        )
+        self.run_driver()
+        self.assertEqual([e["source"] for e in self.run_events("round")], ["conflict"])
+        self.assertEqual(self.task("t1r1")["status"], "COMPLETE")
+
     @pytest.mark.spec("A pull request that is behind is updated")
     def test_S3_a_pr_behind_while_it_waits_is_updated_stays_ready_and_wakes_again_on_its_new_head(
         self,
