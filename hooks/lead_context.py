@@ -14,12 +14,12 @@ EVENTS = ("SessionStart", "UserPromptSubmit")
 
 
 def sub_lead_line(who, hook_lib):
-    """The line a sub-Lead carries in every context, or None when this terminal starts no sub-Lead's edge.
+    """The line a sub-Lead carries in every context, or None when this terminal is not a live sub-Lead.
 
-    The start edge is read by terminal address, not by team: a sub-Lead's first prompt comes before its
-    first runtime call, so its team may not exist yet. Its name and its starter's terminal come from the
-    same edge the server reads."""
-    scope, address, _generation = who
+    The edge is read by terminal address, not by team: a sub-Lead's first prompt comes before its first
+    runtime call, so its team may not exist yet. An edge that a team of an earlier generation claimed
+    belongs to a reused terminal, not to this session, so it is skipped as the server skips it."""
+    scope, address, generation = who
     try:
         db = hook_lib.open_readonly()
     except sqlite3.Error:
@@ -27,8 +27,10 @@ def sub_lead_line(who, hook_lib):
     try:
         row = db.execute(
             "SELECT s.name, t.lead FROM sub_leads s JOIN teams t ON t.id=s.starter "
-            "WHERE s.scope=? AND s.address=? AND s.active=1 ORDER BY s.rowid DESC LIMIT 1",
-            (scope, address),
+            "WHERE s.scope=? AND s.address=? AND s.active=1 "
+            "AND (s.team IS NULL OR s.team=(SELECT id FROM teams WHERE scope=? AND lead=? AND generation=?)) "
+            "ORDER BY s.rowid DESC LIMIT 1",
+            (scope, address, scope, address, generation),
         ).fetchone()
     except sqlite3.Error:
         return None

@@ -668,6 +668,33 @@ class SubLeadContextTests(HookStoreCase):
         line = self.context(self.PROMPT, lambda generation: self.team(generation))
         self.assertTrue(line is None or "started by" not in line, line)
 
+    def start_edge_claimed_by(self, team_generation):
+        """A start edge whose terminal later registered a team at `team_generation`, then left its address reused."""
+
+        def seed(generation):
+            store, starter = self.team(generation, lead="starter-term", scope="scope")
+            mark = store.team_mark()
+            self.team(team_generation)  # the sub-Lead's own team, on the terminal t0
+            store.start_lead(starter, "sub-b", "t0", mark)
+
+        return seed
+
+    @pytest.mark.spec("Sub-Lead context")
+    def test_a_terminal_whose_start_edge_belongs_to_an_earlier_generation_gets_no_sub_lead_context(
+        self,
+    ):
+        line = self.context(self.PROMPT, self.start_edge_claimed_by("earlier-generation"))
+        self.assertTrue(line is None or "started by" not in line, line)
+
+    @pytest.mark.spec("Sub-Lead context")
+    def test_a_sub_lead_context_is_kept_when_its_start_edge_belongs_to_this_generation(self):
+        def seed(generation):
+            self.start_edge_claimed_by(generation)(generation)
+
+        line = self.context(self.PROMPT, seed)
+        self.assertIsNotNone(line, "the sub-Lead's context is missing for its own generation")
+        self.assertIn("message to=lead", line)
+
     @pytest.mark.spec("Sub-Lead context")
     def test_a_sub_lead_context_is_given_at_session_start_before_any_runtime_call(self):
         line = self.context(
