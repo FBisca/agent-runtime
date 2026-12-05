@@ -701,9 +701,11 @@ class Store(
         """Store a message for a teammate: the caller's Lead (`lead`) or worker, and between a sub-Lead
         and the Lead that started it, which are Leads of two teams joined by the start edge.
 
-        `waiting(team, recipient)` tells whether a Lead recipient has a runtime wait pending. It is asked
-        after the commit and before the wake: a wait the wake ends cannot leave in between and pass for
-        an idle Lead. A Lead it finds idle comes back as the private `_nudge` (its terminal address)."""
+        A message to the other Lead of a start edge may need a nudge: `waiting(team, recipient)` tells
+        whether that Lead has a runtime wait pending. It is asked after the commit and before the wake, so
+        a wait the wake ends cannot leave in between and pass for an idle Lead. A Lead it finds idle comes
+        back as the private `_nudge` (its terminal address). A message inside a team nudges no one: an
+        idle teammate keeps it for its next call."""
         if max(len(text.encode()), len(json.dumps(text).encode())) > MAX_TEXT_BYTES:
             raise StoreError("message limit is 65536 bytes")
         if message_id is not None and (
@@ -738,9 +740,8 @@ class Store(
                     "INSERT INTO messages(id,team,recipient,assignment,body) VALUES (?,?,?,NULL,?)",
                     (envelope["message_id"], team, recipient, body),
                 )
-            lead_terminal = self.lead_terminal(db, team, recipient)
-        if lead_terminal and waiting is not None and not waiting(team, recipient):
-            envelope = dict(envelope, _nudge=lead_terminal)
+        if team != actor["team_id"] and waiting is not None and not waiting(team, recipient):
+            envelope = dict(envelope, _nudge=recipient)
         dispatch_events.notify(self.directory)
         return envelope
 
@@ -789,24 +790,6 @@ class Store(
         if down:
             return down["team"], down["lead"], "lead"
         raise StoreError("recipient is not an active teammate")
-
-    @staticmethod
-    def lead_terminal(db, team, recipient):
-        """The terminal address of `recipient` when it is the Lead of `team` and no worker: a worker that
-        leads its own children is still a worker."""
-        row = db.execute(
-            "SELECT scope FROM teams WHERE id=? AND lead=?", (team, recipient)
-        ).fetchone()
-        if (
-            not row
-            or db.execute(
-                "SELECT 1 FROM workers w JOIN teams t ON t.id=w.team "
-                "WHERE t.scope=? AND w.address=? AND w.active=1",
-                (row["scope"], recipient),
-            ).fetchone()
-        ):
-            return None
-        return recipient
 
     def read(  # noqa: PLR0912, PLR0913, PLR0915
         self,
