@@ -310,6 +310,28 @@ A Lead that receives a message while it has no pending wait SHALL get one line i
 - WHEN a message lands for a Lead with a pending `wait(target=inbox)`
 - THEN the message arrives in that wait's result and nothing is typed into the recipient's terminal
 
+### Requirement: Sub-Lead context
+A sub-Lead's session context SHALL name its starter and say to send it the decisions it cannot settle alone.
+
+#### Scenario: a sub-Lead's prompt
+- WHEN the Lead context hook runs in a sub-Lead's terminal
+- THEN its context names the starting Lead, says to act on its own, and says to send a decision it cannot settle alone with `message` to `lead`
+
+#### Scenario: the top of the tree
+- WHEN a Lead with no starter receives a decision from a sub-Lead that it cannot settle alone
+- THEN it puts the decision to its user and messages the user's choice back to the sub-Lead
+
+### Requirement: Sub-Lead placement
+A sub-Lead SHALL run as a child of its starter's terminal that outlives the starter and SHALL act as a Lead.
+
+#### Scenario: shown with its starter
+- WHEN a Lead spawns `kind=lead`
+- THEN the sub-Lead's terminal has the starter's terminal as its hc parent, is kept running when the starter's program ends, and is listed by hc in the starter's Herdr workspace and tab
+
+#### Scenario: a Lead despite its parent
+- WHEN an active sub-Lead calls a runtime tool or `agent-runtime resolve` while hc reports its starter as parent
+- THEN it acts and resolves as `role=lead` with its own team, not as a worker of its starter
+
 ### Requirement: Spawn failure cleanup
 A failed `spawn` SHALL leave no live terminal, an inactive worker and a failed assignment.
 

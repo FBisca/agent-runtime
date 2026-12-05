@@ -76,6 +76,12 @@ def require_child(name, env, ctx):
         raise ToolError("cannot read %s" % name)
     if not caller or not isinstance(raw, dict) or raw.get("parent") != caller:
         raise ToolError("%s is not your child; refusing" % name)
+    # hc parents a sub-Lead to its starter like a worker; worker calls would make it one.
+    if lib.hc_role(env, raw.get("address"), raw) == "lead":
+        raise ToolError(
+            "%s is a sub-Lead you started, not a worker; refusing: send it a message, or stop it"
+            % name
+        )
     return raw
 
 

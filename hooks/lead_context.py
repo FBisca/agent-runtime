@@ -3,12 +3,45 @@
 
 import json
 import os
+import sqlite3
 import sys
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 CONTEXT_SOURCES = ("compact", "clear")
+EVENTS = ("SessionStart", "UserPromptSubmit")
+
+
+def sub_lead_line(who, hook_lib):
+    """The line a sub-Lead carries in every context, or None when this terminal is not a live sub-Lead.
+
+    The edge is read by terminal address, not by team: a sub-Lead's first prompt comes before its first
+    runtime call, so its team may not exist yet. An edge that a team of an earlier generation claimed
+    belongs to a reused terminal, not to this session, so it is skipped as the server skips it."""
+    scope, address, generation = who
+    try:
+        db = hook_lib.open_readonly()
+    except sqlite3.Error:
+        return None
+    try:
+        row = db.execute(
+            "SELECT s.name, t.lead FROM sub_leads s JOIN teams t ON t.id=s.starter "
+            "WHERE s.scope=? AND s.address=? AND s.active=1 "
+            "AND (s.team IS NULL OR s.team=(SELECT id FROM teams WHERE scope=? AND lead=? AND generation=?)) "
+            "ORDER BY s.rowid DESC LIMIT 1",
+            (scope, address, scope, address, generation),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    finally:
+        db.close()
+    if not row:
+        return None
+    return (
+        "agent-runtime: you are sub-Lead %s, started by Lead %s. Act on your own; "
+        "send a decision you cannot settle alone with message to=lead." % (row["name"], row["lead"])
+    )
 
 
 def reminder(payload, hook_lib, who):
@@ -41,14 +74,23 @@ def main():
             hook_lib.reset_budget(os.environ, who)
         except Exception:
             pass
+    lines = []
+    if payload and who and payload.get("hook_event_name") in EVENTS:
+        sub = sub_lead_line(
+            who, hook_lib
+        )  # a sub-Lead is told its starter whether or not work waits
+        if sub:
+            lines.append(sub)
     line = reminder(payload, hook_lib, who) if payload else None
     if line:
+        lines.append(line)
+    if lines:
         print(
             json.dumps(
                 {
                     "hookSpecificOutput": {
                         "hookEventName": payload["hook_event_name"],
-                        "additionalContext": line,
+                        "additionalContext": "\n".join(lines),
                     }
                 }
             )

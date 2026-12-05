@@ -60,13 +60,17 @@ def list_agents(_arguments, env, ctx):
     runtime = lib.resolve(env)["runtime"]
     if runtime != "hc":
         raise ToolError("list is hc-only; use the runtime's own tools")
-    return result(lib.list_children(runtime, env) + sub_leads(env, ctx))
+    leads = sub_leads(env, ctx)
+    # hc lists a live sub-Lead among the caller's children too: its start edge's row stands for it.
+    live = {row["name"] for row in leads if row["state"] != "stopped"}
+    children = [row for row in lib.list_children(runtime, env) if row["name"] not in live]
+    return result(children + leads)
 
 
 def sub_leads(env, ctx):
-    """The sub-Leads the caller's team started. hc lists them under no parent, so the store's start
-    edges name them; a stopped one stays listed as stopped. Only a call whose team the dispatch store
-    resolved has any."""
+    """The sub-Leads the caller's team started, as Leads. The store's start edges name them, since hc
+    lists one as a child of the caller (or, started before sub-Leads were parented, of none); a
+    stopped one stays listed as stopped. Only a call whose team the dispatch store resolved has any."""
     team = getattr(ctx, "owned_team", None)
     if not team:
         return []
@@ -79,8 +83,12 @@ def sub_leads(env, ctx):
             raw = json.loads(hc(["get", edge["address"], "--json"], env, ctx))
         except (ToolError, ValueError):
             raw = None
-        if isinstance(raw, dict) and raw.get("name") == edge["name"] and not raw.get("parent"):
-            rows.append(lib.hc_record(edge["name"], raw))
+        if (
+            isinstance(raw, dict)
+            and raw.get("name") == edge["name"]
+            and raw.get("parent") in (None, env.get("HC_TERMINAL_ID"))
+        ):
+            rows.append(dict(lib.hc_record(edge["name"], raw), role="lead"))
         else:
             rows.append(lib.record("hc", edge["name"], "exited", role="lead"))
     return rows
