@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 from agent_orchestrator import ledger as ledgers
-from fixtures import DRIVER, load_script
+from fixtures import DRIVER, load_script, wait_result
 from test_gates import GateFixture
 
 pytestmark = pytest.mark.integration
@@ -64,15 +64,9 @@ class AwaitFixture(GateFixture):
         return process.returncode, err.read()
 
     def crashing_step(self):
-        """A wait answer the loop cannot read: one message that is not an object, so an exception escapes the loop."""
-        return {
-            "reason": "messages",
-            "messages": [42],
-            "assignments": [],
-            "unfinished": [],
-            "receipt": "r-bad",
-            "more": False,
-        }
+        """A wait during which the ledger is overwritten with something unreadable, so an exception escapes the loop
+        (a failed `wait` itself is retried, not a crash)."""
+        return wait_result(write=[[str(self.run_dir.parent / "demo.json"), "{"]])
 
     def run_lock_path(self):
         common = self.git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -223,6 +217,46 @@ class CrashGuardTests(AwaitFixture, unittest.TestCase):
         self.run_driver(expect=2)
         self.assertEqual(self.crash_events(), [])
         self.assertEqual(self.crash_wakes(), [])
+
+    def signalled(self, name):
+        """`drive_locked` run on a driver that receives the signal `name` while it starts; what the process exits with."""
+        spec = load_script()
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        driver = spec.Driver(
+            SimpleNamespace(plan=str(self.plan), repo=str(self.repo), state_dir=str(self.state_dir))
+        )
+        driver.slug, driver.run_dir = "demo", self.run_dir
+        driver.ledger_path = self.run_dir.parent / "demo.json"
+        number = getattr(signal, name)
+        driver.start = mock.Mock(side_effect=lambda: os.kill(os.getpid(), number))
+
+        def unhandled(*_):
+            raise AssertionError("the driver left %s to its default, which ends it unlogged" % name)
+
+        before = signal.signal(number, unhandled)
+        self.addCleanup(signal.signal, number, before)
+        with self.assertRaises(SystemExit) as ended:
+            spec.drive_locked(driver)
+        self.assertIs(signal.getsignal(number), unhandled, "the handler outlived the drive")
+        return ended.exception.code
+
+    @pytest.mark.spec("A crashed driver is visible")
+    def test_a_signal_logs_the_crash_wakes_the_lead_and_ends_the_driver_non_zero(self):
+        for name in ("SIGTERM", "SIGHUP"):
+            with self.subTest(signal=name):
+                self.assertNotIn(self.signalled(name), (0, None))
+                self.assertEqual(self.crash_events()[-1]["text"], "crashed signal " + name)
+        self.assertEqual(len(self.crash_events()), 2)
+        self.assertEqual(len(self.crash_wakes()), 2)
+
+    @pytest.mark.spec("A crashed driver is visible")
+    def test_await_reports_the_crash_a_signal_left(self):
+        """the wake the Lead has not seen, then the driver the run lock proves gone: both say the signal."""
+        self.signalled("SIGTERM")
+        for _ in range(2):
+            line = self.await_once().stdout.strip()
+            self.assertTrue(line.startswith("crashed -> "), line)
+            self.assertIn("crashed signal SIGTERM", line)
 
     @pytest.mark.spec("A crashed driver is visible")
     def test_S3_a_run_that_ends_well_logs_no_crash(self):
