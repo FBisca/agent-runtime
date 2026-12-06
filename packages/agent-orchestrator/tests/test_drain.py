@@ -483,6 +483,31 @@ class ReapproveTests(DrainFixture, unittest.TestCase):
         brief = Path(rereviews[0]["args"]["task"].split()[1])  # "Read <brief> and follow it ..."
         self.assertIn(str(packet), brief.read_text(encoding="utf-8"))
 
+    @pytest.mark.spec("A re-approval reaches running workers")
+    def test_a_fix_round_attempt_that_handed_in_is_amended_against_the_tickets_one_packet(self):
+        reworded = self.edit(
+            lambda data: data["requirements"]["added"][0]["scenarios"][0].update(then="b, and more")
+        )
+        done = self.worker_done("t1r1", tests=True)
+        done["write"].append([str(self.plan), reworded])
+        self.waits(
+            [
+                wait_result(self.working("demo-t1", "demo-t3")),
+                self.worker_done(),  # no test: verify fails and t1r1 is the fix round
+                done,
+                wait_result(self.working("demo-t1-review", "demo-t3"), run=[self.reapprove_argv()]),
+                self.worker_done("t1r2", tests=True),
+                wait_result(self.working("demo-t3"), reason="timeout"),
+            ]
+        )
+        self.run_driver()
+        packet = self.run_dir / "t1" / "task.v2.md"
+        self.assertTrue(packet.is_file(), "the ticket's packets live in the ticket's directory")
+        self.assertFalse((self.run_dir / "t1r1" / "task.v2.md").exists())
+        round_brief = (self.run_dir / "t1r2" / "task.md").read_text(encoding="utf-8")
+        self.assertIn(str(packet), round_brief)
+        self.assertNotIn(str(self.run_dir / "t1" / "task.md"), round_brief)
+
     def reapproved(self, data):
         """The re-approved plan's file with `data`'s tickets and its new approval block kept: the Lead's second hand
         edit."""

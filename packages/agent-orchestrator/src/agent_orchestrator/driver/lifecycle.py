@@ -283,14 +283,16 @@ class Lifecycle:
         return _contract_changes(held, self.model)
 
     def write_packet(self, task_id, task, row, plan, changes):
-        """Write the attempt's next packet `task.v<n>.md` and set its ownership reservation to the new paths; the
+        """Write the ticket's next packet `task.v<n>.md` beside its `task.md` and set its ownership reservation to the new paths; the
         packet's path. Two workers never share a checkout, so the new paths cannot clash with another attempt's
         reservation."""
         packet = task["packet"]
         scenarios = [plan["scenarios"][sid] for sid in satisfied(row, plan["scenarios"])[0]]
         fields = self.contract_fields(row, scenarios)
         successor = dict(packet, **fields)
-        task_dir = self.run_dir / task_id
+        task_dir = (
+            self.run_dir / packet["unit"]
+        )  # one place for the ticket's contract, whatever the attempt
         task_dir.mkdir(exist_ok=True, mode=0o700)
         version = next(n for n in range(2, 1000) if not (task_dir / ("task.v%d.md" % n)).exists())
         packet_md = task_dir / ("task.v%d.md" % version)
