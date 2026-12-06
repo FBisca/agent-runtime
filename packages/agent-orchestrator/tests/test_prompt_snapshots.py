@@ -270,3 +270,108 @@ def test_the_contract_says_how_to_ask_the_lead_and_what_red_is():
 
     assert "plain message" in CONTRACT and "BLOCKED report with `blocker`" in CONTRACT
     assert "minimal compiling skeleton" in CONTRACT and "assertion failure" in CONTRACT
+
+
+def lowered(text):
+    return " ".join(text.lower().split())
+
+
+@pytest.mark.spec("A task brief lets the worker reach the change")
+def test_a_task_brief_starts_the_worker_at_its_paths_and_fences_nothing(world):
+    ticket = {"#": "T1", "What it delivers": "a retry loop that ends"}
+    text = world.driver.task_text(None, ticket, world.packet(), ["- **S1** x"], world.run_dir)
+    owns = next(line for line in text.splitlines() if "src/a/" in line and "docs/note.md" in line)
+    assert "start from" in owns.lower()
+    assert "edit any other file the change needs" in text
+    assert "edit nothing else" not in text.lower()
+
+
+@pytest.mark.spec("A task brief lets the worker reach the change")
+def test_the_contract_a_task_and_a_review_name_a_mutation_red_for_a_scenario_that_holds(
+    world, tmp_path, monkeypatch
+):
+    from agent_orchestrator.driver.ticket_dispatch import CONTRACT
+
+    ticket = {"#": "T1", "What it delivers": "a retry loop that ends"}
+    task = world.driver.task_text(None, ticket, world.packet(), ["- **S1** x"], world.run_dir)
+    review = review_brief(
+        reviewer_world(tmp_path / "r", monkeypatch, rules=False).driver, world.packet()
+    )
+    for text in (CONTRACT, task, review):
+        flat = lowered(text)
+        assert "already holds at the base" in flat
+        assert "temporary mutation" in flat and "`mutation red`" in text
+
+
+@pytest.mark.spec("A task brief lets the worker reach the change")
+def test_a_task_brief_bounds_each_check_with_a_timeout_and_a_kill(world):
+    ticket = {"#": "T1", "What it delivers": "a retry loop that ends"}
+    text = lowered(
+        world.driver.task_text(None, ticket, world.packet(), ["- **S1** x"], world.run_dir)
+    )
+    assert "timeout of a few times its usual run time" in text
+    assert "kill a check that hangs" in text and "`failed` with a reason" in text
+
+
+@pytest.mark.spec("The contract says where each hand-in goes")
+def test_the_contract_says_where_progress_choices_failures_and_refusals_go():
+    from agent_orchestrator.driver.ticket_dispatch import CONTRACT
+
+    flat = lowered(CONTRACT)
+    assert "`report(kind=progress)`" in CONTRACT
+    assert "a plain message is only for a question you need answered" in flat
+    assert "listed in the report's `decisions`" in flat
+    assert "that check `failed` with a reason, never blocked" in flat
+    assert "commit locally and hand in blocked naming the command and the refusal" in flat
+
+
+@pytest.mark.spec("A fix round asks for the cause, not the instance")
+def test_a_fix_round_asks_for_a_failing_test_per_finding_and_a_search_for_the_pattern(
+    world, tmp_path
+):
+    findings = {"source": "review", "attempt": 2, "items": [BLOCKING, PLAIN]}
+    text = lowered(world.driver.fix_text(world.task(fix={}), "t1r2", world.run_dir, findings))
+    assert "a failing test per finding before its fix" in text
+    assert "search the code for the same pattern" in text
+    assert "listed in the report's `notes`" in text
+
+
+@pytest.mark.spec("A fix round asks for the cause, not the instance")
+def test_a_brief_carrying_the_leads_answer_asks_for_the_ruling_in_the_notes(world):
+    task = world.task(fix={"answer": "keep the public name"})
+    findings = {"source": "review", "attempt": 1, "items": [BLOCKING]}
+    texts = [
+        world.driver.fix_text(task, "t1r1", world.run_dir, findings),
+        world.driver.answer_text(world.task(), {"reason": "continue", "answer": "go"}),
+        world.driver.redo_text(
+            world.task(), "t1d1", world.run_dir, {"reason": "r", "answer": "go"}
+        ),
+    ]
+    for text in texts:
+        assert "copy the lead's ruling into your report's `notes`" in lowered(text)
+
+
+@pytest.mark.spec("A re-review judges the fix")
+def test_a_re_review_blocks_on_an_earlier_finding_or_the_fix_and_settles_a_ruling(
+    tmp_path, monkeypatch
+):
+    world = reviewer_world(tmp_path, monkeypatch, rules=False)
+    delta = {"from": "abc1234", "blocked": True}
+    brief = world.run_dir / "t1-review" / "task.md"
+    text = lowered(rereview_text(world.driver, world.packet(), delta, brief))
+    assert (
+        "block only on an earlier finding that still holds or on a defect inside `abc1234..def5678`"
+        in text
+    )
+    assert "anything else as advisory" in text
+    assert "a lead ruling in the worker's report `notes` is settled and is not raised again" in text
+
+
+@pytest.mark.spec("A plan gap found in review goes to the Lead")
+def test_a_review_brief_sends_an_undecided_behaviour_to_the_lead_as_a_decision(
+    tmp_path, monkeypatch
+):
+    world = reviewer_world(tmp_path, monkeypatch, rules=False)
+    text = lowered(review_brief(world.driver, world.packet()))
+    assert "a behaviour the ticket and plan leave undecided" in text
+    assert "`report(kind=decision)` with the question, not as a finding" in text
