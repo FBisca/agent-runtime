@@ -17,7 +17,10 @@ import pytest
 from agent_orchestrator import contracts, events
 from fixtures import load_script
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.spec("A message held behind an open request reaches the Lead"),
+]
 
 UNIT = TASK = "t4"
 ASSIGNMENT = "a-t4-2"
