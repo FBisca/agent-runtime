@@ -65,7 +65,8 @@ class SwapTests(ReuseFixture, unittest.TestCase):
         self.assertEqual(
             [(r["name"], r["unit"], r["role"]) for r in rows], [("demo-t1", "t1", "worker")]
         )
-        self.assertEqual(self.wakes(), [])
+        # A swap asks the Lead for nothing, and a fact is a statement of what the run measured, not an ask.
+        self.assertEqual([w for w in self.wakes() if w["kind"] != "fact"], [])
 
     def test_S19_the_units_counts_survive_a_swap(self):
         """orchestrate-lean-loop/S19"""
@@ -107,8 +108,8 @@ class SwapTests(ReuseFixture, unittest.TestCase):
             [(r["name"], r["role"]) for r in self.run_events("swap")],
             [("demo-t1-review", "reviewer")],
         )
-        # the fixture's held sign-off ticket asks its person once the unit is done
-        self.assertEqual({w["kind"] for w in self.wakes()} - {"person"}, {"pr-ready"})
+        # the fixture's held sign-off ticket asks its person once the unit is done; a fact asks nobody
+        self.assertEqual({w["kind"] for w in self.wakes()} - {"person", "fact"}, {"pr-ready"})
         self.assertEqual(self.task("t1r1")["gate"], "done")
 
     def test_S19_unknown_usage_resumes_and_logs_context_unknown(self):
