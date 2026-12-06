@@ -3,13 +3,16 @@
 import json
 import sys
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 import pytest
 import yaml
 from agent_orchestrator import contracts
+from agent_orchestrator.driver import facts
 from fixtures import assignment, load_script, plan_data, report_wait, resume_id, wait_result
 from test_gates import GateFixture
+from test_unit_facts import usage
 
 pytestmark = pytest.mark.integration
 
@@ -42,6 +45,79 @@ class WakeFixture(GateFixture):
             encoding="utf-8",
         )
         return path
+
+
+class UnitFactFixture(WakeFixture):
+    """A run whose log already holds a unit's earlier rounds, and the drive a restart builds over it."""
+
+    def past_state_event(self, unit="t1", minutes=31):
+        """A `state` event old enough to have crossed a machine-time level, written before the drive starts: what a
+        restarted drive reads of the rounds the run's log already holds."""
+        self.alias_state(
+            self.plan
+        )  # the alias first: a run directory made before it would shadow it
+        run_dir = self.run_dir_of()
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "events.jsonl").write_text(
+            json.dumps(
+                {
+                    "at": (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(),
+                    "kind": "state",
+                    "unit": unit,
+                    "task": unit,
+                    "gate": [None, None],
+                    "status": [None, "ACTIVE"],
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        return run_dir
+
+    def open_unit(self, unit="t1"):
+        """A ledger holding the unit as an open attempt, with nothing about its agents yet."""
+        self.alias_state(self.plan)
+        path = self.state_dir / "demo.json"
+        path.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "tasks": {unit: {"packet": {"unit": unit}, "status": "ACTIVE"}},
+                    "agents": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        return path
+
+    def restarted(self):
+        """A drive that holds no memory of the last one: a restart reads the record, never a process's state."""
+        driver = load_script().Driver.__new__(load_script().Driver)
+        driver.run_dir, driver.ledger_path, driver.slug = (
+            self.run_dir,
+            self.state_dir / "demo.json",
+            "demo",
+        )
+        return driver
+
+    def context_seed(self, rows):
+        """The unit with its one agent in the ledger, and the usage samples the runtime reported in the log."""
+        self.alias_state(self.plan)
+        (self.state_dir / "demo.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "tasks": {"t1": {"packet": {"unit": "t1"}, "status": "ACTIVE"}},
+                    "agents": {"demo-t1": {"unit": "t1", "assignment_id": "a1"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        run_dir = self.run_dir_of()
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "events.jsonl").write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
 
 
 class RequestTests(WakeFixture, unittest.TestCase):
@@ -660,6 +736,67 @@ class PlanInvalidTests(WakeFixture, unittest.TestCase):
         self.assertEqual(self.wakes(), [])
 
 
+class UnitFactTests(UnitFactFixture, unittest.TestCase):
+    @pytest.mark.spec("A slow unit is reported to the Lead")
+    def test_the_drive_states_a_unit_past_30_minutes_and_asks_for_no_decision(self):
+        """S1: the run writes one fact naming the level, the machine time and the agents' context."""
+        self.past_state_event()
+        self.waits([self.blocked(), self.decide_step("t1", "skip")])
+        self.run_driver()
+        lines = self.wake_lines("fact")
+        self.assertEqual(len(lines), 1, lines)
+        line = lines[0]
+        self.assertTrue(
+            line.startswith("t1 · time 30 min · machine 31 min · review round 0 · context "), line
+        )
+        self.assertNotIn("decide", line)
+        (wake,) = [w for w in self.wakes() if w["kind"] == "fact"]
+        self.assertEqual(wake["key"], "t1:time:30")
+
+    @pytest.mark.spec("A slow unit is reported to the Lead")
+    def test_a_level_reported_before_a_restart_is_not_reported_again_and_the_next_one_is(self):
+        """S3: the record holds the levels already stated, so a restarted drive repeats none of them."""
+        self.past_state_event()
+        self.open_unit()
+        moment = datetime.now(timezone.utc)
+        self.assertEqual(facts.report_facts(self.restarted(), moment), 1)
+        hour_later = moment + timedelta(
+            minutes=60
+        )  # 91 minutes of machine time: three levels past the first
+        self.assertEqual(facts.report_facts(self.restarted(), hour_later), 3)
+        self.assertEqual(
+            [w["key"] for w in self.wakes()],
+            ["t1:time:30", "t1:time:45", "t1:time:60", "t1:time:90"],
+        )
+        self.assertEqual(
+            [w["text"].split(" · ")[1] for w in self.wakes()],
+            ["time 30 min", "time 45 min", "time 60 min", "time 90 min"],
+        )
+
+    @pytest.mark.spec("An agent's context is reported to the Lead")
+    def test_a_sample_past_50_percent_is_one_context_fact_naming_the_tokens(self):
+        """S4: the run writes one fact per level the sample crosses, naming the agent and what it holds."""
+        self.context_seed([usage(0, "a1", 100000)])
+        self.assertEqual(facts.report_facts(self.restarted()), 1)
+        wakes = self.wakes()
+        self.assertEqual(len(wakes), 1, wakes)
+        self.assertEqual(
+            (wakes[0]["kind"], wakes[0]["key"]),
+            ("fact", "t1:context:50"),
+        )
+        self.assertEqual(wakes[0]["text"], "t1 · context 50% · demo-t1 · 100000 of 200000 tokens")
+
+    @pytest.mark.spec("An agent's context is reported to the Lead")
+    def test_a_sample_below_the_one_before_it_is_one_compaction_fact(self):
+        """S5: the smaller sample is stated as a compaction, from how many tokens to how many."""
+        self.context_seed([usage(0, "a1", 90000), usage(10, "a1", 40000)])
+        self.assertEqual(facts.report_facts(self.restarted()), 1)
+        wakes = self.wakes()
+        self.assertEqual(len(wakes), 1, wakes)
+        self.assertEqual(wakes[0]["key"], "t1:compact:%s" % usage(10, "a1", 40000)["at"])
+        self.assertEqual(wakes[0]["text"], "t1 · compact · demo-t1 · 90000 -> 40000 tokens")
+
+
 FAKE_HC = """#!/usr/bin/env python3
 import json, os, sys
 home = os.path.dirname(os.path.abspath(__file__))
@@ -672,7 +809,7 @@ print("{}")
 """
 
 
-class AlertTests(WakeFixture, unittest.TestCase):
+class AlertTests(UnitFactFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         hc = self.home / "hc"
@@ -697,6 +834,41 @@ class AlertTests(WakeFixture, unittest.TestCase):
         self.assertNotIn("\n", sends[0][2])
 
     @pytest.mark.spec("Lead wakes")
+    def test_S19_a_fact_wake_is_sent_once_and_reads_as_a_fact(self):
+        """A fact states what the run measured: the terminal notice carries it, and never asks for an answer."""
+        self.past_state_event()
+        self.waits([self.blocked(), self.decide_step("t1", "skip")])
+        self.run_driver("--notify-terminal", "t175")
+        sent = [argv for argv in self.sends() if "fact:" in argv[2]]
+        self.assertEqual(len(sent), 1, self.sends())
+        self.assertEqual(sent[0][:2], ["send", "t175"])
+        self.assertIn("fact: " + self.wake_lines("fact")[0], sent[0][2])
+        self.assertNotIn("needs you", sent[0][2])
+        self.assertNotIn("--force", sent[0])
+        self.assertNotIn("interrupt", sent[0])
+
+    @pytest.mark.spec("Lead wakes")
+    def test_S20_a_fact_whose_send_fails_is_logged_and_the_run_goes_on(self):
+        """A send that fails costs the notice, not the fact, and never the run."""
+        (self.home / "hc.fail").write_text("", encoding="utf-8")
+        self.past_state_event()
+        self.waits([self.blocked(), self.decide_step("t1", "skip")])
+        self.run_driver("--notify-terminal", "t175")
+        self.assertEqual(len([argv for argv in self.sends() if "fact:" in argv[2]]), 1)
+        self.assertEqual(len(self.run_events("notify-failed")), len(self.sends()))
+        self.assertEqual(
+            self.request()["status"], "resolved"
+        )  # the run went on and applied the decision
+
+    @pytest.mark.spec("Lead wakes")
+    def test_S21_a_fact_wake_outside_a_terminal_sends_nothing(self):
+        """The fact is written for `await` to print, and a run launched outside a terminal sends nothing."""
+        self.past_state_event()
+        self.waits([self.blocked(), self.decide_step("t1", "skip")])
+        self.run_driver()
+        self.assertEqual(len(self.wake_lines("fact")), 1)
+        self.assertEqual(self.sends(), [])
+
     def test_S4_a_run_without_a_notify_terminal_sends_nothing(self):
         """orchestrator-lead-alerts/S4"""
         self.waits([self.blocked(), self.decide_step("t1", "skip")])

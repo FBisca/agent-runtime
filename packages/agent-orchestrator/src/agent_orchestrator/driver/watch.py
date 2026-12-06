@@ -30,6 +30,8 @@ ACCEPTED_STATES = ("ACCEPTED",)
 
 PAYLOAD_WARNINGS = 2  # how often a hand-in is refused to its sender before the Lead is asked
 
+STATEMENTS = ("fact",)  # a fact states what the run measured: its notice asks for no answer
+
 
 def read_json(path):
     try:
@@ -426,18 +428,24 @@ class Attention:  # noqa: PLR0904
             return False
         events.append(path, kind, unit=unit, text=text, key=key)
         self.log("wake", wake=kind, unit=unit, text=text)
-        self.alert(text)
+        self.alert(text, kind)
         return True
 
-    def alert(self, text):
+    def alert(self, text, kind=None):
         """Tell the terminal that launched the run about a new wake, so a Lead that ended its turn hears of it.
         `hc send`, never `--force` or `interrupt`: the notice queues behind the Lead's turn instead of ending it.
+        A request asks the Lead for an answer; a fact states what the run measured, so its line asks for none.
         The wake is already on disk, so a send that fails is logged and the run goes on."""
         # A driver built for one call (the wake tests) has no parsed args, and so no terminal to tell.
         terminal = getattr(getattr(self, "args", None), "notify_terminal", None)
         if not terminal:
             return
-        line = "%s needs you: %s" % (pane_name(self.slug), " ".join(str(text).split()))
+        said = " ".join(str(text).split())
+        line = (
+            "%s %s: %s" % (pane_name(self.slug), kind, said)
+            if kind in STATEMENTS
+            else "%s needs you: %s" % (pane_name(self.slug), said)
+        )
         try:
             result = subprocess.run(
                 ["hc", "send", terminal, line[:1000]],

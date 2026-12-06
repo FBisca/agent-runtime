@@ -30,6 +30,7 @@ from .answers import Answers
 from .archive import Archive, ArchiveSurface
 from .book import Book, BookSurface
 from .briefs import Briefs
+from .facts import report_facts
 from .findings import Findings
 from .gates import Gates
 from .lifecycle import Lifecycle
@@ -327,6 +328,8 @@ class Driver(
         self.read_plan()  # Integrity precedes gates, which can also spawn workers.
         self.adopt_reroute()  # every agent this round spawns runs on the routes the ledger holds now
         acted = self.advance()
+        # What the round measured for the Lead: one line per level a unit's time or an agent's context crossed.
+        acted += report_facts(self)
         plan, valid = self.current_plan()
         if not valid:
             # A drain: running attempts, reviews and the merge bookkeeping go on, and no worker starts (a first
