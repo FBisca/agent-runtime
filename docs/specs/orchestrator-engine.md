@@ -1046,3 +1046,42 @@ The suite SHALL hold the shipped orchestration playbook to 250 lines and to cate
 - WHEN a category of the shipped playbook lacks Signs, Cause or Unblock
 - THEN the suite fails naming the category and the missing part
 
+### Requirement: An unchanged head keeps its verdict
+A unit that reports the head its last verdict judged SHALL keep that verdict instead of being reviewed again.
+
+#### Scenario: a passing verdict carried
+- WHEN a unit reports a head equal to the commit its last passing verdict reviewed
+- THEN no reviewer is started and the unit goes on to CI with that verdict
+
+#### Scenario: a blocking verdict carried
+- WHEN a unit reports a head equal to the commit its last blocking verdict reviewed
+- THEN no reviewer is started and the unit gets a fix round with that verdict's blocking findings, counted toward the fix-round cap
+
+### Requirement: A rebase round carries the open review findings
+A conflict fix round SHALL deliver the blocking findings of the unit's newest verdict when that verdict judged the head being rebased.
+
+#### Scenario: findings on the rebased head
+- WHEN a unit whose newest verdict blocked on its reported head gets a conflict fix round
+- THEN the rebase brief lists that verdict's blocking findings beside the rebase item
+
+#### Scenario: findings on an older head
+- WHEN a unit whose newest verdict judged an older head than its reported one gets a conflict fix round
+- THEN the rebase brief lists only the rebase item
+
+### Requirement: An archive keeps a requirement a ticket already wrote
+The archive SHALL count an added requirement that the spec already holds with the plan's text as applied, and SHALL refuse one the spec holds with other text.
+
+#### Scenario: the same text
+- WHEN the spec already holds an added requirement's title with the text the plan renders for it, whitespace aside
+- THEN the archive leaves that block as it is, applies the plan's other changes, and raises no refusal for it
+
+#### Scenario: other text
+- WHEN the spec holds an added requirement's title with text that differs from the plan's
+- THEN the archive refuses naming that title, and writes nothing
+
+### Requirement: Every refused hand-in names every problem
+A refused verdict, findings file or decision SHALL name every problem it holds in one refusal.
+
+#### Scenario: a reviewer's verdict or a Lead's decision holds more than one problem
+- WHEN a reviewer's verdict or a Lead's decision holds more than one problem
+- THEN the refusal names each of them

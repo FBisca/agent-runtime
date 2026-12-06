@@ -265,6 +265,33 @@ class ContractTests(unittest.TestCase):  # noqa: PLR0904
         )
         self.rejects(contracts.validate_decision, ["skip"], "object")
 
+    @pytest.mark.spec("Every refused hand-in names every problem")
+    def test_a_decision_with_several_problems_is_refused_naming_each(self):
+        with self.assertRaises(contracts.ContractError) as caught:
+            contracts.validate_decision({"contract": 4, "action": "ask user", "answer": "y"})
+        message = str(caught.exception)
+        for problem in ("contract", "action", "reason"):
+            self.assertIn(problem, message)
+
+    @pytest.mark.spec("Every refused hand-in names every problem")
+    def test_a_verdict_with_several_problems_is_refused_naming_each(self):
+        finding = {"file": "a.py", "line": 0, "quote": "", "claim": "breaks"}
+        with self.assertRaises(contracts.ContractError) as caught:
+            contracts.validate_verdict({"verdict": "maybe", "findings": [finding]})
+        message = str(caught.exception)
+        for problem in ("verdict", "line", "quote"):
+            self.assertIn(problem, message)
+
+    @pytest.mark.spec("Every refused hand-in names every problem")
+    def test_a_findings_file_with_several_problems_is_refused_naming_each(self):
+        with self.assertRaises(contracts.ContractError) as caught:
+            contracts.validate_findings(
+                {"contract": 2, "source": "nowhere", "attempt": 0, "items": []}
+            )
+        message = str(caught.exception)
+        for problem in ("source", "attempt", "items"):
+            self.assertIn(problem, message)
+
     def test_S1_a_request_names_the_unit_the_event_the_evidence_and_the_menu(self):
         """orchestrate-lean-loop/S1"""
         request = contracts.make_request(
