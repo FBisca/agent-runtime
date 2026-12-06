@@ -470,7 +470,7 @@ class MergeStateTests(PrFixture, unittest.TestCase):
         self.assertEqual([e["source"] for e in self.run_events("round")], ["conflict"])
         self.assertEqual(self.task("t1r1")["status"], "COMPLETE")
 
-    @pytest.mark.spec("A rebase round carries the open review findings")
+    @pytest.mark.spec("A conflicting pull request is rebased")
     def test_a_rebase_round_lists_the_blocking_findings_of_the_verdict_on_the_rebased_head(self):
         self.checks(["none"])  # GitHub starts no checks on a conflicting pull request
         self.prs(["MERGED"])
@@ -715,11 +715,11 @@ class RebaseItemsTests(unittest.TestCase):
         (items,) = failed
         return [item["id"] for item in items]
 
-    @pytest.mark.spec("A rebase round carries the open review findings")
+    @pytest.mark.spec("A conflicting pull request is rebased")
     def test_a_verdict_on_an_older_head_than_the_reported_one_adds_no_findings(self):
         self.assertEqual(self.conflict_items("h1"), ["BR1"])
 
-    @pytest.mark.spec("A rebase round carries the open review findings")
+    @pytest.mark.spec("A conflicting pull request is rebased")
     def test_a_verdict_on_the_reported_head_adds_its_blocking_findings_after_the_rebase_item(self):
         self.assertEqual(self.conflict_items("h2"), ["BR1", "R1"])
 

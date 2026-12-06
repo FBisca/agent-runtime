@@ -865,28 +865,6 @@ A re-review SHALL go to the reviewer session that holds the change, with the fix
 - WHEN a re-review of a unit whose last verdict blocked blocks again
 - THEN the unit gets a fix round with the new findings, and the Lead is asked only when the unit's failed rounds pass the fix-round cap
 
-### Requirement: An unchanged head keeps its verdict
-A unit that reports the head its last verdict judged SHALL keep that verdict instead of being reviewed again.
-
-#### Scenario: a passing verdict carried
-- WHEN a unit reports a head equal to the commit its last passing verdict reviewed
-- THEN no reviewer is started and the unit goes on to CI with that verdict
-
-#### Scenario: a blocking verdict carried
-- WHEN a unit reports a head equal to the commit its last blocking verdict reviewed
-- THEN no reviewer is started and the unit gets a fix round with that verdict's blocking findings, counted toward the fix-round cap
-
-### Requirement: A rebase round carries the open review findings
-A conflict fix round SHALL deliver the blocking findings of the unit's newest verdict when that verdict judged the head being rebased.
-
-#### Scenario: findings on the rebased head
-- WHEN a unit whose newest verdict blocked on its reported head gets a conflict fix round
-- THEN the rebase brief lists that verdict's blocking findings beside the rebase item
-
-#### Scenario: findings on an older head
-- WHEN a unit whose newest verdict judged an older head than its reported one gets a conflict fix round
-- THEN the rebase brief lists only the rebase item
-
 ### Requirement: Workers are briefed on the tdd skill
 A worker's contract SHALL name the `tdd` skill and inline its admission rules for a backend with no skill loader.
 
