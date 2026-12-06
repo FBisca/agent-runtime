@@ -48,7 +48,8 @@ def test_worker_progress_is_visible_without_asking_the_lead(message_driver, caps
     driver = message_driver
     before = driver.ledger_path.read_text(encoding="utf-8")
     text = "Running full verification now."
-    worker = assignment("demo-t1", runtime_state="idle")
+    # A quiet agent the runtime does not call `working`: an idle one would be resumed, not left to the watchdog.
+    worker = assignment("demo-t1")
     moment = 0
     monkeypatch.setattr(driver, "clock", lambda: moment)
     driver.idle_ticks([worker])
