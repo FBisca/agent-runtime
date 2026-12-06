@@ -944,11 +944,11 @@ A re-review SHALL go to the reviewer session that holds the change, with the fix
 
 #### Scenario: a reviewer that is gone
 - WHEN the reviewer's pane is gone at a re-review
-- THEN a fresh reviewer gets the first-review brief
+- THEN a fresh reviewer gets the first-review brief, and a block it hands in gets a fix round like any first review
 
 #### Scenario: still blocked
 - WHEN a re-review of a unit whose last verdict blocked blocks again
-- THEN the Lead is asked with the findings, and no further fix round is raised
+- THEN the unit gets a fix round with the new findings, and the Lead is asked only when the unit's failed rounds pass the fix-round cap
 
 ### Requirement: Workers are briefed on the tdd skill
 A worker's contract SHALL name the `tdd` skill and inline its admission rules for a backend with no skill loader.

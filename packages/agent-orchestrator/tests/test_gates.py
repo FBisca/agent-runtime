@@ -147,8 +147,10 @@ class GateFixture(RunFixture):
             data["red"] = red_of(data.get("covers"))
         return json.dumps(data)
 
-    def worker_done(self, task_id="t1", tests=False, report=None, name="demo-t1"):
-        """A wait step: the worker hands in its report through the runtime (and, with tests, writes a tagged test)."""
+    def worker_done(self, task_id="t1", tests=False, report=None, name="demo-t1", commit=None):
+        """A wait step: the worker hands in its report through the runtime (and, with tests, writes a tagged test).
+        A fix round commits a change by default, as a worker that fixed something does: its head is then not the one
+        its last verdict judged. `commit=False` is a worker that reports the head it was handed."""
         fix_round = int(task_id.split("r")[1]) if "r" in task_id else 0
         step = report_wait(
             name,
@@ -157,6 +159,8 @@ class GateFixture(RunFixture):
             id=resume_id(name, fix_round) if fix_round else spawn_id(name),
         )
         step["write"] = []
+        if commit or (commit is None and fix_round):
+            step["run"] = self.fix_commit()
         if tests:
             step["write"].append(
                 [str(self.worktree / "src" / "a" / "test_a.py"), 'def test_a():\n    """S1"""\n']
@@ -164,6 +168,19 @@ class GateFixture(RunFixture):
         for name_, text in (self.extra_files or {}).items():
             step["write"].append([str(self.worktree / name_), text])
         return step
+
+    def fix_commit(self):
+        """The wait-step commands of a worker that commits a fix in its checkout."""
+        git = [
+            "git",
+            "-C",
+            str(self.worktree),
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+        ]
+        return [git + ["commit", "-q", "--allow-empty", "-m", "fix"]]
 
     def use_yaml_plan(self, paths=("src/a/",), lint=True, unproven=False, others=()):
         """Replace the plan with an approved one-ticket plan. With `lint=False` the plan is approved as one approved
@@ -663,6 +680,140 @@ class VerifyGateTests(GateFixture, unittest.TestCase):
                 )
             ],
         )
+
+
+class ReReviewTests(GateFixture, unittest.TestCase):
+    """What the driver does with a unit that reports again after it was reviewed."""
+
+    OTHER = dict(MAJOR, problem="leaks the handle", line=20)
+
+    def reviewer_again(self, review=None, nth=1):
+        """The same reviewer, resumed for the nth time, hands in its verdict."""
+        name = "demo-t1-review"
+        return report_wait(name, "complete", text=review or self.review(), id=resume_id(name, nth))
+
+    def block(self, *found):
+        return self.review(major=list(found or [MAJOR]))
+
+    def reviewer_resumes(self):
+        return [c["args"] for c in self.calls("resume") if c["args"]["name"] == "demo-t1-review"]
+
+    def finding_claims(self, task_id):
+        path = self.run_dir / task_id / "findings.json"
+        return [i["claim"] for i in json.loads(path.read_text(encoding="utf-8"))["items"]]
+
+    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
+    def test_a_reviewer_whose_pane_is_gone_is_replaced_and_its_block_gets_a_fix_round(self):
+        gone = self.worker_done("t1r1")
+        gone["write"] += self.goes("demo-t1-review")
+        fresh = report_wait(
+            "demo-t1-review",
+            "complete",
+            text=self.block(self.OTHER),
+            id=spawn_id("demo-t1-review", 2),
+        )
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.reviewer_done(self.block()),
+                gone,
+                fresh,
+                self.worker_done("t1r2"),
+                self.reviewer_again(),
+            ]
+        )
+        self.run_driver()
+        self.assertEqual(self.spawned(), ["demo-t1", "demo-t1-review", "demo-t1-review"])
+        self.assertEqual(self.finding_claims("t1r2"), ["leaks the handle"])
+        self.assertFalse((self.run_dir / "t1" / "request.json").exists())
+        self.assertEqual(self.task("t1r2")["status"], "COMPLETE")
+
+    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
+    def test_a_re_review_that_blocks_again_is_a_fix_round_with_the_new_findings(self):
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.reviewer_done(self.block()),
+                self.worker_done("t1r1"),
+                self.reviewer_again(self.block(self.OTHER)),
+                self.worker_done("t1r2"),
+                self.reviewer_again(nth=2),
+            ]
+        )
+        self.run_driver()
+        self.assertEqual(self.finding_claims("t1r2"), ["leaks the handle"])
+        self.assertFalse((self.run_dir / "t1" / "request.json").exists())
+        self.assertEqual([e["source"] for e in self.run_events("round")], ["review", "review"])
+        self.assertEqual(self.task("t1r2")["status"], "COMPLETE")
+
+    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
+    def test_a_re_review_that_blocks_past_the_fix_round_cap_asks_the_lead(self):
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.reviewer_done(self.block()),
+                self.worker_done("t1r1"),
+                self.reviewer_again(self.block(self.OTHER)),
+                wait_result(),
+                self.skipped(),
+            ]
+        )
+        self.run_driver("--max-fix-rounds", "1")
+        self.assertIn("failed its review gate 2 times", self.request()["reason"])
+
+    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
+    def test_a_report_on_the_head_a_passing_verdict_reviewed_starts_no_reviewer(self):
+        self.checks([("fail", "unit tests")])
+        self.checks_after_fix(["green"])
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.reviewer_done(),
+                self.worker_done("t1r1", commit=False),
+            ]
+        )
+        self.run_driver()
+        self.assertEqual(self.reviewer_resumes(), [])
+        self.assertEqual(self.spawned(), ["demo-t1", "demo-t1-review"])
+        self.assertEqual(self.task("t1r1")["verdict"]["verdict"], "pass")
+        self.assertEqual(
+            self.gh_calls("pr", "ready")[-1], ["pr", "ready", "https://github.com/o/r/pull/7"]
+        )
+        self.assertEqual(self.task("t1r1")["status"], "COMPLETE")
+
+    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
+    def test_a_report_on_the_head_a_blocking_verdict_reviewed_is_a_fix_round_with_its_findings(
+        self,
+    ):
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.reviewer_done(self.block()),
+                self.worker_done("t1r1", commit=False),
+                wait_result(),  # CI is read on the next round
+                self.worker_done("t1r2"),
+                self.reviewer_again(),
+            ]
+        )
+        self.run_driver()
+        self.assertEqual(len(self.reviewer_resumes()), 1, "only the changed head is reviewed again")
+        self.assertEqual(self.finding_claims("t1r2"), ["drops the last row"])
+        self.assertEqual([e["source"] for e in self.run_events("round")], ["review", "review"])
+
+    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
+    def test_a_carried_blocking_verdict_counts_toward_the_fix_round_cap(self):
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.reviewer_done(self.block()),
+                self.worker_done("t1r1", commit=False),
+                wait_result(),
+                self.skipped(),
+            ]
+        )
+        self.run_driver("--max-fix-rounds", "1")
+        self.assertIn("failed its review gate 2 times", self.request()["reason"])
+        self.assertEqual(self.reviewer_resumes(), [])
 
 
 class IsolationTests(GateFixture, unittest.TestCase):

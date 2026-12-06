@@ -70,13 +70,13 @@ class CiPolicyTests(PrFixture, unittest.TestCase):
             [
                 self.worker_done(tests=True),
                 self.reviewer_done(),
-                self.worker_done("t1r1"),
-                self.rereview(),
+                self.worker_done("t1r1", commit=False),
             ]
         )
         with self.quiet_clock():
             self.run_driver()
         self.assertEqual(self.gh_calls("run", "rerun"), [])
+        self.assertEqual([c["args"]["name"] for c in self.calls("resume")], ["demo-t1"])
         self.assertEqual(len(self.run_events("round")), 1)
         first, second = (e["report"]["head"] for e in self.run_events("report"))
         self.assertEqual(first, second, "the fix round's hand-in left the head unchanged")

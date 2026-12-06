@@ -155,6 +155,7 @@ __all__ = [
     "STATUS_STATE",
     "STATUS_TEXT",
     "command_of",
+    "last_verdict",
     "require_command",
     "tail_lines",
     "gh_process",
@@ -459,6 +460,7 @@ from .records import check_commit as check_commit
 from .records import context_verdict as context_verdict
 from .records import is_agent as is_agent
 from .records import is_done as is_done
+from .records import last_verdict as last_verdict
 from .records import merge_state as merge_state
 from .records import newest_attempts as newest_attempts
 from .records import normalise_check as normalise_check

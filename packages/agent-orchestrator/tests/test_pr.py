@@ -2,14 +2,19 @@
 polled without blocking, slots freed while a PR waits for merge, branch updates and conflicts, early merges, idle ticks."""
 
 import argparse
+import contextlib
 import itertools
 import json
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import fake_gh
 import pytest
 from agent_orchestrator import ci_log
+from agent_orchestrator.driver.pull import Pull
 from fixtures import (
     assignment,
     load_script,
@@ -374,6 +379,7 @@ class BranchTests(PrFixture, unittest.TestCase):
         self.prs([self.BEHIND, self.DIRTY, "OPEN", "MERGED"])
         rebased = report_wait("demo-t1", "complete", id=spawn_id("demo-t1", 2))
         rebased["write"] = [[str(self.run_dir / "t1r1" / "report.json"), self.report("t1r1")]]
+        rebased["run"] = self.fix_commit()  # the rebase moved the head
         again = report_wait("demo-t1-review", "complete", id=resume_id("demo-t1-review"))
         again["write"] = [[str(self.run_dir / "t1" / "review.2.json"), self.review()]]
         self.waits([self.worker_done(tests=True), self.reviewer_done(), rebased, again])
@@ -425,6 +431,7 @@ class MergeStateTests(PrFixture, unittest.TestCase):
         """The fresh rebase worker reports, then the same reviewer passes the delta re-review."""
         rebased = report_wait("demo-t1", "complete", id=spawn_id("demo-t1", 2))
         rebased["write"] = [[str(self.run_dir / "t1r1" / "report.json"), self.report("t1r1")]]
+        rebased["run"] = self.fix_commit()  # the rebase moved the head
         again = report_wait("demo-t1-review", "complete", id=resume_id("demo-t1-review"))
         again["write"] = [[str(self.run_dir / "t1" / "review.2.json"), self.review()]]
         return [rebased, again]
@@ -462,6 +469,30 @@ class MergeStateTests(PrFixture, unittest.TestCase):
         self.assertIn("Re-review T1", resumed["args"]["task"])
         self.assertEqual([e["source"] for e in self.run_events("round")], ["conflict"])
         self.assertEqual(self.task("t1r1")["status"], "COMPLETE")
+
+    @pytest.mark.spec("A conflicting pull request is rebased")
+    def test_a_rebase_round_lists_the_blocking_findings_of_the_verdict_on_the_rebased_head(self):
+        self.checks(["none"])  # GitHub starts no checks on a conflicting pull request
+        self.prs(["MERGED"])
+        rebased, again = self.rebased()
+        self.flip(rebased, "view-draft.json", ["OPEN"])  # the rebase cleared the conflict
+        self.flip(rebased, "checks.json", self.check_rows(["green"]))
+        blocked = self.reviewer_done(self.review(major=[MAJOR]))
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.flip(blocked, "view-draft.json", [self.DIRTY]),
+                rebased,
+                again,
+            ]
+        )
+        self.run_driver()
+        findings = json.loads((self.run_dir / "t1r1" / "findings.json").read_text(encoding="utf-8"))
+        self.assertEqual([i["id"] for i in findings["items"]], ["BR1", "R1"])
+        brief = (self.run_dir / "t1r1" / "task.md").read_text(encoding="utf-8")
+        self.assertIn("conflicts with its base", brief)
+        self.assertIn("R1: src/a/x.py:7", brief)
+        self.assertIn("drops the last row", brief)
 
     @pytest.mark.spec("A conflicting pull request is rebased")
     def test_S2_a_conflicting_draft_at_ready_for_ci_is_never_readied_before_its_rebase(self):
@@ -640,6 +671,57 @@ class MergeStateTests(PrFixture, unittest.TestCase):
         self.assertEqual(self.request()["event"], "gate")
         self.assertEqual(self.ready_calls(), [[], ["--undo"]])
         self.assertEqual(self.spawned(), ["demo-t1", "demo-t1-review"])
+
+
+class RebaseItemsTests(unittest.TestCase):
+    """What a conflict round lists: the rebase, and the open findings only when they judged the rebased head."""
+
+    BLOCK = {
+        "verdict": "block",
+        "findings": [{"file": "a.py", "line": 1, "quote": "x", "claim": "bad"}],
+    }
+
+    def conflict_items(self, reviewed_commit):
+        """The items `conflict` hands the fix round of a unit whose newest verdict judged `reviewed_commit` and whose
+        report names head h2."""
+        data = {
+            "tasks": {
+                "t1": {
+                    "packet": {"unit": "t1", "task_id": "t1"},
+                    "report": {"head": "h2"},
+                    "verdict": self.BLOCK,
+                    "reviewed_commit": reviewed_commit,
+                }
+            }
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "t1").mkdir()
+            failed = []
+            driver = SimpleNamespace(
+                run_dir=Path(tmp),
+                unit_of=lambda task_id: "t1",
+                gh=lambda argv, **_: (1, "", ""),  # no files to compare: no other ticket to wait on
+                log=lambda *a, **k: None,
+                task=lambda task_id: data["tasks"][task_id],
+                book=lambda: contextlib.nullcontext(data),
+                fail_gate=lambda task_id, report, source, items, **fix: failed.append(items),
+                pr_of=lambda task_id: "pr",
+                units=lambda: {},
+            )
+            lane = Pull(driver)
+            for name in driver.__dict__:  # the lane resolves these through its driver
+                setattr(lane, name, getattr(driver, name))
+            lane.conflict("t1", "pr", {"mergeStateStatus": "DIRTY", "mergeable": "CONFLICTING"})
+        (items,) = failed
+        return [item["id"] for item in items]
+
+    @pytest.mark.spec("A conflicting pull request is rebased")
+    def test_a_verdict_on_an_older_head_than_the_reported_one_adds_no_findings(self):
+        self.assertEqual(self.conflict_items("h1"), ["BR1"])
+
+    @pytest.mark.spec("A conflicting pull request is rebased")
+    def test_a_verdict_on_the_reported_head_adds_its_blocking_findings_after_the_rebase_item(self):
+        self.assertEqual(self.conflict_items("h2"), ["BR1", "R1"])
 
 
 class EarlyMergeTests(PrFixture, unittest.TestCase):
