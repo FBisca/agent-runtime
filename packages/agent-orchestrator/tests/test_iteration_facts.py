@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 from agent_orchestrator import events
-from agent_orchestrator.driver import facts
+from agent_orchestrator.driver import Driver, facts
 
 pytestmark = pytest.mark.unit
 
@@ -250,6 +250,20 @@ class RequestFactTests(FactRound, unittest.TestCase):
         ]
         counted = self.measures(rows, 20, "requests")
         self.assertEqual([(w["unit"], w["key"]) for w in counted], [("t2", "t2:requests:3")])
+
+
+@pytest.mark.spec("Facts are measured against the Lead's actions")
+class WrittenFactMetricsTests(FactRound, unittest.TestCase):
+    """The seam the metrics really read: a drive's own wake and its own log, rolled up as `metrics.json` is made."""
+
+    def test_the_metrics_count_a_fact_from_the_events_the_drive_itself_writes(self):
+        """S24: the measure and level a fact's wake is logged with are what `metrics.json` counts it under."""
+        drive = Driver.__new__(Driver)
+        drive.run_dir = self.run_dir
+        drive.wake("fact", "t1", "t1 · time 30 min", key="t1:time:30", measure="time", level=30)
+        drive.log("decision", unit="t1", action="skip", reason="carry on")
+        metrics = events.rollup(events.read(self.run_dir / "events.jsonl"), "demo")
+        self.assertEqual(metrics["facts"], {"time": {"30": {"sent": 1, "acted": 1}}})
 
 
 @pytest.mark.spec("Facts are measured against the Lead's actions")
