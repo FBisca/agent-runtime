@@ -401,6 +401,10 @@ The driver SHALL wait the run's `--settle-seconds` (10 by default) after it stop
 - WHEN cleanup removes a clean, pushed worktree
 - THEN the driver stops both panes, waits `--settle-seconds` with the worktree still in place, and then removes it
 
+#### Scenario: an agent that reads unknown
+- WHEN a unit's agent reads `unknown` when its unit is stopped
+- THEN the driver still sends it a stop
+
 #### Scenario: one failed removal
 - WHEN the first `git worktree remove` fails
 - THEN the driver waits 30 seconds, removes the worktree with `--force` (the first attempt may have deleted files, and nothing in it was work), and records it removed
