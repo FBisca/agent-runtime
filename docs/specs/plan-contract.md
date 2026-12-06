@@ -83,11 +83,19 @@ A live driver that reads a plan differing from its approved snapshot, or one tha
 - THEN the drain ends: an `amended` event and gating against the new contract, or a `drain` event with state `ended`; a drain has no timeout
 
 ### Requirement: A re-approval reaches running workers
-When the drive adopts a re-approval that changes the `paths`, `satisfies` or `delivers` of a ticket with an open attempt, it SHALL hand that attempt's worker the new contract and leave every unchanged ticket alone.
+When the drive adopts a re-approval that changes a ticket with an open attempt (its `paths`, `satisfies` or `delivers`, or the text of a scenario it satisfies or of that scenario's requirement), it SHALL hand that attempt's worker the new contract and leave every unchanged ticket alone.
 
 #### Scenario: a changed ticket's worker gets its next packet
-- WHEN the adopted re-approval changes a ticket with an open attempt (working or parked)
+- WHEN the adopted re-approval changes the `paths`, `satisfies` or `delivers` of a ticket with an open attempt (working or parked)
 - THEN the driver writes the attempt's next packet `task.v<n>.md`, sets the ledger's ownership reservation to the new paths, and resumes the same worker with a message naming that packet and saying its contract changed; a ticket the re-approval did not change is left alone
+
+#### Scenario: a satisfied scenario's text changes
+- WHEN the adopted re-approval changes only the `when`, `then` or `name` of a scenario a working ticket satisfies, or the `shall` of that scenario's requirement
+- THEN the worker gets its next packet as for any changed ticket, and the packet's change note names that scenario with its old and new text
+
+#### Scenario: a handed-in ticket changes
+- WHEN the adopted re-approval changes a ticket whose attempt has handed in (reported, in review, reviewed, ready for CI or awaiting merge)
+- THEN the attempt gets an `amended` fix round whose items name the changes and its next packet, taking the path a verify or review finding takes (a ready PR back to draft, then verify and a re-review against the adopted plan)
 
 ### Requirement: Agent tickets hold a test path
 `plan check` and `plan approve` SHALL refuse a plan in which an agent-owned ticket satisfies a scenario and none of its `paths` is a directory or a test file.
