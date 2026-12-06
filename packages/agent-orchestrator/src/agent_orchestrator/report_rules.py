@@ -13,25 +13,35 @@ def require(condition, message):
 
 
 def require_report(report):
-    """The ledger's shape for a worker's report, whatever its status. `checkpoint` and the report gate share it, so
-    a report the ledger cannot accept is refused in the same words wherever it lands.
+    """The ledger's shape for a worker's report, whatever its status: every problem at once, so a refused report
+    names them all. `checkpoint` and the report gate share it, so a report the ledger cannot accept is refused in
+    the same words wherever it lands.
 
     `review_rounds` is not here: it is the driver's own count, and the driver overwrites whatever the worker claims
     before the ledger stores it, so a claim about it is never the shape of the report."""
     require(isinstance(report, dict), "report must be an object")
-    require(report.get("status") in ("PARTIAL", "BLOCKED", "COMPLETE"), "invalid result status")
-    require(
+    found = []
+
+    def want(condition, message):
+        if not condition and message not in found:
+            found.append(message)
+
+    want(report.get("status") in ("PARTIAL", "BLOCKED", "COMPLETE"), "invalid result status")
+    want(
         isinstance(report.get("summary"), str) and report["summary"].strip(), "summary is required"
     )
     for key in ("files", "decisions", "interfaces", "checks"):
-        require(isinstance(report.get(key), list), key + " must be a list")
-    for check in report["checks"]:
-        require(isinstance(check, dict) and isinstance(check.get("command"), str), "invalid check")
-        require(
+        want(isinstance(report.get(key), list), key + " must be a list")
+    for check in report["checks"] if isinstance(report.get("checks"), list) else []:
+        if not (isinstance(check, dict) and isinstance(check.get("command"), str)):
+            want(False, "invalid check")
+            continue
+        want(
             check.get("outcome") in ("passed", "failed", "not_run"),
             "invalid check outcome: checks[].outcome must be `passed`, `failed` or `not_run`",
         )
-        require(
+        want(
             check.get("outcome") == "passed" or check.get("reason"),
             "failed or omitted check needs a reason",
         )
+    require(not found, "; ".join(found))

@@ -185,7 +185,12 @@ class Attention:  # noqa: PLR0904
         text = "idle: %s showed no new state or report for %d minutes" % (unit, minutes)
         if working is not None:
             text += ", working for %d minutes" % working
-        if owed:
+        if task.get("gate") in ("ready-for-ci", "reviewed") and task.get("ci_state") == "none":
+            text += (
+                "; no checks were reported on its pull request: run with `--local-ci` to run them here, or "
+                "`skip` the wait; "
+            )
+        elif owed:
             text += "; %s %s is live but has not reported: look at its terminal, then " % owed
         else:
             text += "; "
@@ -361,6 +366,9 @@ class Attention:  # noqa: PLR0904
             return self.unclaimed_attention(assignment_id, kind, text, quiet=quiet, silent=silent)
         task_id, role, name = hit
         reason = "%s %s%s" % (name, ATTENTION[kind], ": " + text if text else "")
+        kind = (
+            "blocked" if kind == "prompt" else kind
+        )  # the request and the hold know one blocked kind
         return self.answer_attention(task_id, role, assignment_id, kind, reason, silent)
 
     def attention_hit(self, assignment_id):
