@@ -17,12 +17,16 @@ Three rules hold for every entry:
 
 **Signs:** the unit reports `blocked` with no text; a round ends with a blank report or a failed handover; the pane
 shows a permission prompt while the driver narrates "reported blocked"; the unit reports blocked again
-immediately after a resume.
+immediately after a resume; several `blocked` requests in a row on one unit, each decided "was a permission
+dialog (since approved)" (force-push, a scratch directory outside the checkout); the worker's COMPLETE held behind
+the open request.
 
 **Cause:** the runtime reads the pane's own blocked status as a blocked assignment, so the report arrives blank and
 carries none of the dialog's text; a resume into a dialog pane reads as a refusal.
 
-**Unblock:** read the pane, settle the dialog yourself, then answer or retry with the command it asked about.
+**Unblock:** read the pane, settle the dialog yourself, then answer or retry with the command it asked about. When
+the worker's COMPLETE is held behind the request, the answer releases it: say the dialog is settled and name what
+landed (the pushed head). A force-push dialog that times out: have the worker merge the base and push plainly.
 
 ## A held message was answered before it arrived
 
@@ -47,6 +51,10 @@ code it has already seen.
 **Unblock:** retry with the newest findings quoted in full, "never delivered, fix them here", and one red test per
 behaviour finding. Escalate only for a plan gap. A finding inside no changed file is accepted and filed as a
 follow-up, not retried.
+
+A re-review that blocks on a defect the previous fix round introduced (a lock fix that now nests the same lock) is
+new and real, not a repeat: the same worker fixes it, the request names the test that shows it, and the worker
+re-runs the nested path, not only the one the finding quotes.
 
 ## The report is refused one field at a time
 
