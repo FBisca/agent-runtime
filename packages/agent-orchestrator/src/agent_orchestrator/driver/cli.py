@@ -19,7 +19,7 @@ from ..plan import PlanError
 from . import __doc__ as ENGINE_DOC
 
 # What every command that names a plan says of --repo: the default is the repository `plan.repository` resolves.
-REPO_HELP = (
+_REPO_HELP = (
     "Repository root; default the repository the plan belongs to: the one its plans repository's "
     "`repos` map names for the plan's folder, else the plan file's repository"
 )
@@ -35,7 +35,7 @@ def add_plan_commands(commands):
     for verb in ("check", "approve"):
         sub = plan_commands.add_parser(verb)
         sub.add_argument("plan")
-        sub.add_argument("--repo", help=REPO_HELP)
+        sub.add_argument("--repo", help=_REPO_HELP)
         sub.add_argument("--state-dir", default=yaml_plan.DEFAULT_STATE)
         if verb == "approve":
             sub.add_argument("--base", default="origin/main")
@@ -143,7 +143,7 @@ def add_metrics_command(commands):
         default="~/.local/state/orchestrate",
         help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
     )
-    sub.add_argument("--repo", help=REPO_HELP)
+    sub.add_argument("--repo", help=_REPO_HELP)
 
 
 def add_evidence_command(commands):
@@ -157,7 +157,7 @@ def add_evidence_command(commands):
         default="~/.local/state/orchestrate",
         help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
     )
-    sub.add_argument("--repo", help=REPO_HELP)
+    sub.add_argument("--repo", help=_REPO_HELP)
 
 
 def add_run_command(commands):
@@ -214,7 +214,7 @@ def _add_run_workers(sub):
     sub.add_argument(
         "--base", default="origin/main", help="Remote branch each worktree starts from"
     )
-    sub.add_argument("--repo", help=REPO_HELP)
+    sub.add_argument("--repo", help=_REPO_HELP)
 
 
 def _positive(text):
@@ -335,7 +335,7 @@ def add_await_command(commands):
         default="~/.local/state/orchestrate",
         help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
     )
-    sub.add_argument("--repo", help=REPO_HELP)
+    sub.add_argument("--repo", help=_REPO_HELP)
     sub.add_argument(
         "--poll-seconds", type=float, default=2, help="How often wakes.jsonl is read while waiting"
     )
@@ -366,7 +366,7 @@ def add_decide_command(commands):
         default="~/.local/state/orchestrate",
         help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
     )
-    sub.add_argument("--repo", help=REPO_HELP)
+    sub.add_argument("--repo", help=_REPO_HELP)
 
 
 def add_reroute_command(commands):
@@ -392,7 +392,7 @@ def add_reroute_command(commands):
         help="The new route of one step, implementer or reviewer: 'reviewer=codex/gpt-l@xhigh' (repeatable)",
     )
     sub.add_argument("--reason", help="Why the routes change; kept in the run's events.jsonl")
-    sub.add_argument("--repo", help=REPO_HELP)
+    sub.add_argument("--repo", help=_REPO_HELP)
     sub.add_argument(
         "--state-dir",
         default="~/.local/state/orchestrate",
@@ -408,7 +408,7 @@ def add_status_command(commands):
     )
     sub.add_argument("plan")
     sub.add_argument("--json", action="store_true", help="Print the answer as JSON")
-    sub.add_argument("--repo", help=REPO_HELP)
+    sub.add_argument("--repo", help=_REPO_HELP)
     sub.add_argument("--state-dir", default=yaml_plan.DEFAULT_STATE)
 
 
@@ -421,7 +421,7 @@ def add_complete_command(commands):
     sub.add_argument("plan")
     sub.add_argument("ticket", help="The person-owned ticket, such as T2")
     sub.add_argument("--note", required=True, help="What was done: kept in the ticket's status")
-    sub.add_argument("--repo", help=REPO_HELP)
+    sub.add_argument("--repo", help=_REPO_HELP)
     sub.add_argument("--state-dir", default=yaml_plan.DEFAULT_STATE)
 
 
@@ -440,16 +440,42 @@ def add_playbook_commands(commands):
         default="~/.local/state/orchestrate",
         help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
     )
-    brief.add_argument("--repo", help=REPO_HELP)
+    brief.add_argument("--repo", help=_REPO_HELP)
 
 
 def add_launch_command(commands):
     """`launch`: check the plan, then start `run` in a terminal of its own."""
     sub = commands.add_parser(
-        "launch", help="Check the plan and start `run` in a Herdr terminal named orchestrate-<slug>"
+        "launch",
+        help="Check the plan and start `run` in a Herdr terminal named orchestrate-<slug>",
+        description="Check the plan, then start `run` for it in a Herdr terminal named orchestrate-<slug>. The "
+        "route options below are passed to `run`, and so is every other `run` option given (--gate, --cli, "
+        "--local-ci, --state-dir, ...), as written: `run` validates them.",
     )
     sub.add_argument("plan")
-    sub.add_argument("--repo", help=REPO_HELP)
+    sub.add_argument("--repo", help=_REPO_HELP)
+    sub.add_argument(
+        "--routes-file",
+        help="Passed to `run`: the typed route config the run reads before the repository's and the profile's",
+    )
+    sub.add_argument(
+        "--route",
+        action="append",
+        default=[],
+        metavar="CLASS=BACKEND/MODEL[@EFFORT]",
+        help="Passed to `run` (repeatable): an explicit route for one model class, 'small=codex/gpt-s@high'",
+    )
+    sub.add_argument(
+        "--step",
+        action="append",
+        default=[],
+        metavar="STEP=BACKEND/MODEL[@EFFORT]",
+        help="Passed to `run` (repeatable): an explicit route for one step, 'reviewer=codex/gpt-l@xhigh'",
+    )
+    sub.add_argument(
+        "--base",
+        help="Passed to `run`: the remote branch each worktree starts from (default origin/main)",
+    )
 
 
 # The parser's command order, one builder each: the help a caller reads lists them in this order.

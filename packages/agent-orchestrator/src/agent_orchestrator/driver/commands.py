@@ -310,6 +310,19 @@ def _record_person_ticket(ledger_path, seen, ticket, status):
         raise Refused("complete: %s" % error) from None
 
 
+def _launch_route_args(args):
+    """The route options `launch` declares, as `run` takes them: each one given, repeatable ones in their order."""
+    forwarded = []
+    if getattr(args, "routes_file", None):
+        forwarded += ["--routes-file", args.routes_file]
+    for option, values in (("--route", "route"), ("--step", "step")):
+        for value in getattr(args, values, None) or ():
+            forwarded += [option, value]
+    if getattr(args, "base", None):
+        forwarded += ["--base", args.base]
+    return forwarded
+
+
 def launch(args, run_args):
     """Check the plan, then start `run` in a new Herdr terminal. A live driver of the same name is left alone."""
     plan_path = Path(args.plan).resolve(strict=True)
@@ -559,7 +572,8 @@ def dispatch(args, extra):
         if config is not None and config.checks is None:
             print(CHECKS_WARNING % ".orchestrate/config.yaml", file=sys.stderr)
     if args.command == "launch":
-        return launch(args, extra)  # unknown options are forwarded to `run`, which validates them
+        # The declared route options, then every unknown option, are forwarded to `run`, which validates them.
+        return launch(args, [*_launch_route_args(args), *extra])
     if args.command == "plan":
         return _plan_command(args)
     if args.command == "plans":
