@@ -761,7 +761,7 @@ class ReReviewTests(GateFixture, unittest.TestCase):
         self.run_driver("--max-fix-rounds", "1")
         self.assertIn("failed its review gate 2 times", self.request()["reason"])
 
-    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
+    @pytest.mark.spec("An unchanged head keeps its verdict")
     def test_a_report_on_the_head_a_passing_verdict_reviewed_starts_no_reviewer(self):
         self.checks([("fail", "unit tests")])
         self.checks_after_fix(["green"])
@@ -781,7 +781,7 @@ class ReReviewTests(GateFixture, unittest.TestCase):
         )
         self.assertEqual(self.task("t1r1")["status"], "COMPLETE")
 
-    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
+    @pytest.mark.spec("An unchanged head keeps its verdict")
     def test_a_report_on_the_head_a_blocking_verdict_reviewed_is_a_fix_round_with_its_findings(
         self,
     ):
@@ -800,7 +800,7 @@ class ReReviewTests(GateFixture, unittest.TestCase):
         self.assertEqual(self.finding_claims("t1r2"), ["drops the last row"])
         self.assertEqual([e["source"] for e in self.run_events("round")], ["review", "review"])
 
-    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
+    @pytest.mark.spec("An unchanged head keeps its verdict")
     def test_a_carried_blocking_verdict_counts_toward_the_fix_round_cap(self):
         self.waits(
             [
