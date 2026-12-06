@@ -17,8 +17,9 @@ TURN_ENDED = SILENT + (
     "error",
 )  # runtime_state of a `working` assignment that needs attention
 ATTENTION = {
-    # `wait` blocks an assignment when its terminal waits on a prompt the worker cannot answer.
-    "blocked": (
+    "blocked": "reported blocked",
+    # The runtime marks a terminal waiting on a prompt with runtime_state `blocked`; a worker's own report does not.
+    "prompt": (
         "is blocked and handed in no report: its terminal waits on a prompt (a permission dialog or a login); "
         "read it with `hc read`, settle it, then answer or retry"
     ),
@@ -46,6 +47,8 @@ def attention(assignments):
             continue
         if verdict in VERDICTS:
             yield assignment_id, verdict, assignment.get("next") or "", False
+        elif state == "blocked" and runtime == "blocked":
+            yield assignment_id, "prompt", "", False
         elif state in ("blocked", "decision"):
             yield assignment_id, state, "", False
         elif state == "failed" or (state == "working" and runtime in TURN_ENDED):

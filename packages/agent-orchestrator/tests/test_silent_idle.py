@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import pytest
-from fixtures import assignment, envelope, resume_id, spawn_id, wait_result
+from fixtures import assignment, envelope, report_wait, resume_id, spawn_id, wait_result
 from test_gates import GateFixture
 
 pytestmark = pytest.mark.integration
@@ -174,10 +174,24 @@ def test_S28_an_idle_unit_waiting_for_ci_with_no_checks_says_so_and_names_the_wa
     assert "skip" in reason
 
 
-@pytest.mark.spec("One idle watchdog")
-def test_S27_a_blocked_assignment_without_a_report_reads_as_a_terminal_waiting_on_a_prompt():
-    from agent_orchestrator.driver.verdict import ATTENTION
+class PromptBlocked(GateFixture, unittest.TestCase):
+    @pytest.mark.spec("One idle watchdog")
+    def test_S27_a_terminal_blocked_worker_with_no_report_reads_as_waiting_on_a_prompt(self):
+        self.waits(
+            [
+                wait_result([assignment("demo-t1", "blocked", "blocked")]),
+                self.skipped(),
+            ]
+        )
+        self.run_driver()
+        reason = self.request()["reason"]
+        self.assertIn("prompt", reason)
+        self.assertIn("hc read", reason)
 
-    text = ATTENTION["blocked"]
-    assert "prompt" in text
-    assert "hc read" in text
+    @pytest.mark.spec("One idle watchdog")
+    def test_S27_a_workers_own_blocked_report_keeps_its_own_wording(self):
+        self.waits([report_wait("demo-t1", "blocked", "cannot reach the database"), self.skipped()])
+        self.run_driver()
+        reason = self.request()["reason"]
+        self.assertIn("cannot reach the database", reason)
+        self.assertNotIn("hc read", reason)

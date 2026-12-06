@@ -366,6 +366,9 @@ class Attention:  # noqa: PLR0904
             return self.unclaimed_attention(assignment_id, kind, text, quiet=quiet, silent=silent)
         task_id, role, name = hit
         reason = "%s %s%s" % (name, ATTENTION[kind], ": " + text if text else "")
+        kind = (
+            "blocked" if kind == "prompt" else kind
+        )  # the request and the hold know one blocked kind
         return self.answer_attention(task_id, role, assignment_id, kind, reason, silent)
 
     def attention_hit(self, assignment_id):
