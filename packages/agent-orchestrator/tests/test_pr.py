@@ -431,6 +431,7 @@ class MergeStateTests(PrFixture, unittest.TestCase):
         """The fresh rebase worker reports, then the same reviewer passes the delta re-review."""
         rebased = report_wait("demo-t1", "complete", id=spawn_id("demo-t1", 2))
         rebased["write"] = [[str(self.run_dir / "t1r1" / "report.json"), self.report("t1r1")]]
+        rebased["run"] = self.fix_commit()  # the rebase moved the head
         again = report_wait("demo-t1-review", "complete", id=resume_id("demo-t1-review"))
         again["write"] = [[str(self.run_dir / "t1" / "review.2.json"), self.review()]]
         return [rebased, again]

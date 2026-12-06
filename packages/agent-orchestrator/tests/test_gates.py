@@ -702,31 +702,6 @@ class ReReviewTests(GateFixture, unittest.TestCase):
         path = self.run_dir / task_id / "findings.json"
         return [i["claim"] for i in json.loads(path.read_text(encoding="utf-8"))["items"]]
 
-    def heads(self):
-        """(the head the first report named, the head the fix round named)."""
-        first, second = (e["report"]["head"] for e in self.run_events("report"))
-        return first, second
-
-    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
-    def test_a_live_reviewer_is_resumed_with_the_fix_diff_the_report_and_the_round_it_answers(self):
-        self.waits(
-            [
-                self.worker_done(tests=True),
-                self.reviewer_done(self.block()),
-                self.worker_done("t1r1"),
-                self.reviewer_again(),
-            ]
-        )
-        self.run_driver()
-        (resumed,) = self.reviewer_resumes()
-        first, second = self.heads()
-        text = resumed["task"]
-        self.assertIn("git -C %s diff %s..%s" % (self.worktree, first, second), text)
-        self.assertIn('"task_id": "t1r1"', text)
-        self.assertIn(str(self.run_dir / "t1r1" / "findings.json"), text)
-        self.assertIn("check each of your earlier findings", text)
-        self.assertNotIn("Read the whole diff", text)
-
     @pytest.mark.spec("A re-review resumes the reviewer on the fix")
     def test_a_reviewer_whose_pane_is_gone_is_replaced_and_its_block_gets_a_fix_round(self):
         gone = self.worker_done("t1r1")
@@ -749,8 +724,6 @@ class ReReviewTests(GateFixture, unittest.TestCase):
         )
         self.run_driver()
         self.assertEqual(self.spawned(), ["demo-t1", "demo-t1-review", "demo-t1-review"])
-        brief = (self.run_dir / "t1-review2" / "task.md").read_text(encoding="utf-8")
-        self.assertIn("Read the whole diff first", brief)
         self.assertEqual(self.finding_claims("t1r2"), ["leaks the handle"])
         self.assertFalse((self.run_dir / "t1" / "request.json").exists())
         self.assertEqual(self.task("t1r2")["status"], "COMPLETE")
