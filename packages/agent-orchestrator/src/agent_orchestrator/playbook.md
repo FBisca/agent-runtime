@@ -115,6 +115,16 @@ dead driver sends no wake of its own.
 reviewer mid-review. Stop the old unit's terminal by hand before a fresh spawn, or reroute to the arguments the
 ledger recorded.
 
+## The driver runs code older than main
+
+**Signs:** an engine fix merged during the run, yet the driver still acts the old way: a refusal names a rule main
+already changed, or the archive refuses what main's `plan check` accepts.
+
+**Cause:** the driver loads the engine once, at start; a merge to main never reaches a running driver.
+
+**Unblock:** wait until no agent is mid-turn (units awaiting merge, requested or parked), stop the driver's
+pane, relaunch with the same arguments, then decide `retry` on the unit that hit the old code.
+
 ## A command or an agent hangs with no deadline
 
 **Signs:** no usage movement for longer than a brief should need; a foreground check with no timeout; the idle
