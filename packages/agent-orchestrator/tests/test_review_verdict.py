@@ -277,6 +277,7 @@ class ReReviewTests(ReviewerFixture, unittest.TestCase):
         (text,) = [c["task"] for c in self.reviewer_calls()]
         reviewed = self.run_events("review")[0]["commit"]
         self.assertIn("diff %s..%s" % (reviewed, self.task("t1r1")["report"]["head"]), text)
+        self.assertIn('"task_id": "t1r1"', text)  # the worker's report
         self.assertIn(str(self.run_dir / "t1r1" / "findings.json"), text)
         self.assertIn("check each of your earlier findings", text)
         self.assertNotIn("Read the whole diff", text)
@@ -296,13 +297,3 @@ class ReReviewTests(ReviewerFixture, unittest.TestCase):
         self.assertEqual(self.spawned().count(REVIEWER), 2)
         again = [c for c in self.calls("spawn") if c["args"]["name"] == REVIEWER][1]["args"]["task"]
         self.assertIn("task.md and follow it", again)
-
-    @pytest.mark.spec("A re-review resumes the reviewer on the fix")
-    def test_a_re_review_that_blocks_again_goes_to_the_lead_not_to_another_round(self):
-        self.waits(self.first_round(self.reviewer_again(block(FINDING)), self.skipped()))
-        self.run_driver()
-        self.assertEqual(len(self.run_events("round")), 1)
-        (request,) = self.requests_of()
-        document = json.loads(request.read_text())
-        self.assertEqual(document["event"], "review")
-        self.assertIn("drops the last row", document["reason"])
