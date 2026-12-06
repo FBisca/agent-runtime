@@ -1205,3 +1205,23 @@ A refused report SHALL name every problem it holds in one refusal, and the contr
 - WHEN the contract is written
 - THEN its report example holds neither `review_rounds` nor `usage`, and `Report` still accepts it
 
+### Requirement: A worker waiting on a prompt is named as such
+A worker whose terminal waits on a prompt SHALL reach the Lead as a terminal waiting on a prompt, not as a worker that reported blocked.
+
+#### Scenario: `wait` reports a worker's assignment blocked by its terminal and the worker handed in no report
+- WHEN `wait` reports a worker's assignment blocked by its terminal and the worker handed in no report
+- THEN the request says its terminal waits on a prompt (a permission dialog or a login) and to read it with `hc read`, settle it, then answer or retry
+
+### Requirement: An idle unit waiting on CI says so
+The idle request for a unit waiting on CI SHALL say what CI reported.
+
+#### Scenario: the idle watchdog asks about a unit waiting for CI on a pull request with no checks reported
+- WHEN the idle watchdog asks about a unit waiting for CI on a pull request with no checks reported
+- THEN the request says no checks were reported on that pull request and names `--local-ci` and `skip` as ways out
+
+### Requirement: The contract names the only hand-in
+The contract SHALL tell a worker that its hand-in is the report JSON with status COMPLETE or BLOCKED, and that a progress report never ends its turn.
+
+#### Scenario: the contract is written
+- WHEN the contract is written
+- THEN it says a progress report never ends the turn, and the hand-in is the report JSON with status COMPLETE or BLOCKED, never a PARTIAL status block
