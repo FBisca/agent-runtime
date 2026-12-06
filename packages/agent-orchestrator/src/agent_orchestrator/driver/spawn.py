@@ -19,8 +19,10 @@ from typing import Any
 
 from .. import narrate, timeutil
 from ..runtime_client import OPERATION_ADOPTED, operation_state, refuses_operation_ids
+from .answers import Unreadable
 from .pointers import collection
-from .records import context_verdict
+from .records import context_verdict, terminal_gone
+from .report import cell
 from .runtime import runtime_call
 
 
@@ -197,13 +199,43 @@ class Spawning:
         self.request(task_id, "intent", str(error), menu=("retry", "skip"), intent=error.operations)
 
     def agent_live(self, name):
-        """True when the runtime knows a live agent of this name. A lookup that fails is an error, not `absent`: the
-        caller must not spawn on a guess."""
-        return runtime_call(self.lead, "status", {"name": name}).get("state") not in (
-            None,
-            "exited",
-            "unknown",
-        )
+        """True when the runtime knows a live agent of this name, False when it says the name is free (exited, or no
+        terminal of that name). A lookup that fails, or answers `unknown` for any other reason, is an error, not `absent`:
+        the caller must not spawn on a guess."""
+        answer = runtime_call(self.lead, "status", {"name": name})
+        state = answer.get("state")
+        if state == "unknown":
+            error = (answer.get("native") or {}).get("error")
+            if terminal_gone(error, name):
+                return False
+            raise Unreadable(
+                "status answered unknown: %s" % (cell(error, 200) if error else "no reason given")
+            )
+        return state not in (None, "exited")
+
+    def lookup_agent(self, name, unit, attached):
+        """True when `name` is a live agent this send re-attaches to; False when it is to be spawned fresh.
+
+        An `unknown` the runtime gives for any reason but a missing terminal strands the unit, whichever way the send
+        goes: a spawn could land on a live pane it cannot see. A status call that fails outright is an error for a
+        send that re-attaches, and no obstacle to a spawn (the runtime refuses a name that is taken)."""
+        try:
+            live = self.agent_live(name)
+        except Unreadable as error:
+            with self.book() as data:
+                attempts = [
+                    task_id
+                    for task_id, task in data["tasks"].items()
+                    if task["packet"].get("unit") == unit
+                ]
+            if attempts:
+                self.strand(attempts[-1], name, str(error))
+            raise
+        except (ValueError, OSError, subprocess.TimeoutExpired):
+            if attached:
+                raise
+            return False
+        return live and attached
 
     def open_intent(self, name):
         with self.book() as data:
@@ -238,7 +270,7 @@ class Spawning:
             return address or assignment_id, assignment_id
         known = self._claim_agent(name, role, unit)
         recovering = bool(known) and known.get("assignment_id") is None
-        live = self.agent_live(name) if known and (recovering or not fresh) else False
+        live = self.lookup_agent(name, unit, bool(known) and (recovering or not fresh))
         if live and not recovering and self.swap_due(name, role, unit, known.get("assignment_id")):
             self.stop_agent(name, unit, "swap")
             live, spawn = False, dict(spawn, task=spawn["task"] + self.handoff(name, unit))
