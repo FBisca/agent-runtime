@@ -22,9 +22,7 @@ immediately after a resume.
 **Cause:** the runtime reads the pane's own blocked status as a blocked assignment, so the report arrives blank and
 carries none of the dialog's text; a resume into a dialog pane reads as a refusal.
 
-**Unblock:** read the pane, settle the dialog yourself, then answer or retry with the command it asked about. A
-repository whose checks need permission declares them in its orchestrate config, so the worker's profile allows
-them at spawn.
+**Unblock:** read the pane, settle the dialog yourself, then answer or retry with the command it asked about.
 
 ## A held message was answered before it arrived
 
@@ -84,8 +82,7 @@ a step.
 repository whose CI is off, or a job GitHub never schedules.
 
 **Unblock:** make the approval its own person ticket and mark the unit blocked until it lands; fix the base once
-for every held unit; declare the repository's CI checks (or run `--local-ci`) instead of waiting out the idle
-watchdog.
+for every held unit; when CI supplies no checks, run with `--local-ci` or use `skip` rather than keep waiting.
 
 ## Two units wait on each other's merge
 
@@ -117,8 +114,8 @@ watchdog the only thing that eventually fires; a pane whose process is still run
 
 **Cause:** a command with no deadline and an agent waiting on it, and nothing in the brief bounds the wait.
 
-**Unblock:** read the pane, kill the hung process, and relaunch with a per-check timeout. The same hang is an issue
-for agent-runtime: a usage-stall watchdog that wakes in minutes rather than at the idle hour.
+**Unblock:** read the pane, stop the hung process, and retry. Follow the brief: run each check under a timeout,
+kill a hung check, and report it as failed. A hang alone is not a driver defect.
 
 ## The worker cannot show a red
 
@@ -136,8 +133,17 @@ label the evidence as mutation red in the report. Keep the demand for every scen
 **Signs:** a check that fails before its own assertions; a full disk, a container engine that is down, a service
 that never started; the same failure across unrelated units on one host.
 
-**Cause:** the host's resources drifted, and the driver's dispatch assumes the machine can build and run the
-repository.
+**Cause:** the host lacks a resource or service the check needs.
 
-**Unblock:** free the disk or start the service with the user's consent, then retry the unit. The same class is an
-issue for agent-runtime: a preflight before dispatch, so the run stops once instead of every unit.
+**Unblock:** free the disk or start the service with the user's consent, then retry the unit. An environment
+fault does not get an issue draft; only a driver defect does.
+
+## The worker's host refuses a command
+
+**Signs:** the worker hands in `BLOCKED`, naming the push, pull request or install command and quoting the
+host's refusal.
+
+**Cause:** the worker's host denies an operation the worker cannot authorize from its session.
+
+**Unblock:** the Lead pushes from the worker's checkout, opens the draft pull request, and uses `answer` with
+its URL.
