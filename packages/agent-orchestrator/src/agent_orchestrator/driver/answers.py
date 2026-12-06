@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -61,6 +62,20 @@ ARCHIVE_MENU = ("retry", "skip")  # the archive has no worker to fix, answer or 
 ARCHIVE_REBUILDS = 2
 
 
+@contextmanager
+def _unit_lock(unit_dir):
+    """The unit's decision lock: `decide` writes its request under it, and so does every driver write to that file, so
+    none writes back a copy another has already answered. Never take it twice on one stack: flock belongs to the open
+    file description, so the second take blocks against the first in the same process for ever. A writer that is
+    called under it is split into an unlocked body (`_write_request_file`, `_close_request`, `_list_held`) and a
+    wrapper that takes the lock."""
+    unit_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(unit_dir / ".decide.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield lock
+
+
 def readable_request(path):
     """The request on disk, or None when it is missing or does not validate: the driver owns the file, so either way
     it writes the file again rather than leave the unit waiting on a decision no `decide` can record."""
@@ -68,6 +83,17 @@ def readable_request(path):
         return contracts.load(path, contracts.validate_request)
     except (OSError, contracts.ContractError):
         return None
+
+
+def _request_number(request_path):
+    """The number a request file carries: `request.json` is #1, `request.2.json` is #2."""
+    digits = Path(request_path or "").stem.removeprefix("request").removeprefix(".")
+    return int(digits) if digits.isdigit() else 1
+
+
+def _held_text(unit, kind, number, text):
+    """What the Lead is told the moment a worker's message is held behind an open request."""
+    return "%s sent %s while request #%d is open: %s" % (unit, kind, number, text)
 
 
 def decision_version(path):
@@ -275,10 +301,7 @@ def decided(args, source):
     _, ledger_path, run_dir = _engine().plan_home(args)
     unit = args.unit.lower()
     unit_dir = run_dir / unit
-    unit_dir.mkdir(parents=True, exist_ok=True)
-    fd = os.open(unit_dir / ".decide.lock", os.O_CREAT | os.O_RDWR, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _unit_lock(unit_dir):
         requests, request = _open_request(args, unit, unit_dir)
         version = _contract_version(request, named)
         menu = contracts.menu_actions(request)
@@ -429,10 +452,19 @@ class Answers:
         self.write_request(task_id)
 
     def write_request(self, task_id):
-        """Write the request file of a `requested` task and its wake. It is written again when it is missing (the driver
-        died before it was on disk) or unreadable (a crash left it empty), so the Lead can always `decide`."""
+        """Write the request file of a `requested` task and its wake, under the unit's decision lock. A caller that
+        already holds that lock calls `_write_request_file` instead: flock belongs to the open file description, so
+        asking for the same lock twice in one process waits on itself for ever."""
         task = self.task(task_id)
-        unit, path = task["packet"]["unit"], Path(task["request"]["path"])
+        with _unit_lock(Path(task["request"]["path"]).parent):
+            self._write_request_file(task)
+
+    def _write_request_file(self, task):
+        """`write_request`'s body, for a caller already holding the unit's lock: the file is written again when it is
+        missing (the driver died before it was on disk) or unreadable (a crash left it empty), so the Lead can always
+        `decide`, and the Lead is woken once per request path."""
+        task_id, unit = task["packet"]["task_id"], task["packet"]["unit"]
+        path = Path(task["request"]["path"])
         if readable_request(path) is None:
             candidates = [
                 self.run_dir / unit / "task.md",
@@ -450,7 +482,6 @@ class Answers:
                 # An intent request keeps the string menu (contract 2): its readers compare the two action names.
                 typed=task["event"]["kind"] != "intent",
             )
-            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             write_atomic(path, json.dumps(row, indent=2) + "\n")
         self.wake(
             "decision",
@@ -460,11 +491,17 @@ class Answers:
         )
 
     def close_request(self, task_id, reason):
-        """The unit no longer needs the Lead: its open request is resolved, with the decision that says why."""
-        task = self.task(task_id)
-        request = task.get("request")
+        """The unit no longer needs the Lead: its open request is resolved with the decision that says why, under the
+        unit's decision lock. A caller that already holds that lock calls `_close_request` instead."""
+        request = self.task(task_id).get("request")
         if not request:
             return
+        with _unit_lock(Path(request["path"]).parent):
+            self._close_request(request, reason)
+
+    def _close_request(self, request, reason):
+        """`close_request`'s body, for a caller already holding the unit's lock: an open request is resolved with the
+        decision that says why, and one the Lead has answered is left exactly as it is."""
         path = Path(request["path"])
         if not path.exists():
             return
@@ -484,7 +521,8 @@ class Answers:
 
     def hold(self, task_id, assignment_id, kind, text):
         """A worker message that arrives while its unit has an open request is kept on the task and acted on after the
-        decision. The event that caused the request, and a repeat of a held message, are not held."""
+        decision. The event that caused the request, and a repeat of a held message, are not held. Every held message
+        is also listed in the open request and wakes the Lead at once, so no answer is given blind."""
         with self.book() as data:
             task = data["tasks"][task_id]
             held = task.setdefault("held", [])
@@ -492,8 +530,10 @@ class Answers:
                 h["assignment_id"] == assignment_id and h["kind"] == kind for h in held
             ):
                 return
-            held.append({"at": now(), "kind": kind, "assignment_id": assignment_id, "text": text})
+            message = {"at": now(), "kind": kind, "assignment_id": assignment_id, "text": text}
+            held.append(message)
             unit = task["packet"]["unit"]
+            request_path = (task.get("request") or {}).get("path")
         self.log(
             "held",
             unit=unit,
@@ -502,6 +542,32 @@ class Answers:
             assignment_id=assignment_id,
             text=cell(text, 200),
         )
+        # The request first, the wake after: the Lead a wake sends to the request finds the message there.
+        self.list_held(task_id, request_path, message)
+        self.wake("held", unit, _held_text(unit, kind, _request_number(request_path), text))
+
+    def list_held(self, task_id, request_path, message):
+        """Add a held message to its unit's open request, under the unit's decision lock, so a message arriving while
+        the Lead answers cannot write their decision back to `open`; a request file the driver cannot read is written
+        again first, as `step_requested` does."""
+        if not request_path:
+            return False
+        with _unit_lock(Path(request_path).parent):
+            return self._list_held(task_id, Path(request_path), message)
+
+    def _list_held(self, task_id, path, message):
+        """`list_held`'s body, for a caller already holding the unit's lock: a broken request is repaired by the
+        unlocked body, never by the locking wrapper, so the lock is not asked for twice."""
+        document = readable_request(path)
+        if document is None:
+            self._write_request_file(self.task(task_id))
+            document = readable_request(path)
+        if document is None or document["status"] != "open":
+            return False
+        entries = list(document.get("held") or [])
+        entries.append({"kind": message["kind"], "text": message["text"], "at": message["at"]})
+        write_atomic(path, json.dumps(dict(document, held=entries), indent=2) + "\n")
+        return True
 
     def replay_held(self, task, successor_id):
         """After a decision handed the unit on: a held blocked or decision message that the Lead has not seen becomes
