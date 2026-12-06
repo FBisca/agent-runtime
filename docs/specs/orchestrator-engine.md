@@ -574,7 +574,7 @@ A unit whose pull request conflicts SHALL go back to draft and be rebased by a f
 
 #### Scenario: a conflict with another open ticket
 - WHEN a pull request conflicts and another open ticket's pull request changes a file it changes
-- THEN no rebase round is raised; the unit waits until that ticket has merged and is then rebased onto main
+- THEN no rebase round is raised; the unit waits until that ticket has merged and is then rebased onto main, and one `conflict-wait` event names the ticket it waits for
 
 ### Requirement: A pull request that is behind is updated
 A unit whose pull request is behind its base SHALL be updated without a fix round.
@@ -1119,6 +1119,10 @@ The archive SHALL count an added requirement that the spec already holds with th
 #### Scenario: other text
 - WHEN the spec holds an added requirement's title with text that differs from the plan's
 - THEN the archive refuses naming that title, and writes nothing
+
+#### Scenario: a plan check reads a written requirement
+- WHEN `plan check` or `plan approve` reads a plan whose added requirement the spec already holds with the plan's text
+- THEN it raises no problem for it
 
 ### Requirement: Every refused hand-in names every problem
 A refused verdict, findings file or decision SHALL name every problem it holds in one refusal.

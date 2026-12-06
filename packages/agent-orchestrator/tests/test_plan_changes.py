@@ -127,6 +127,23 @@ class PlanCheck(unittest.TestCase):
         self.assertIn("'Kept' already exists in docs/specs/demo.md", message)
         self.assertIn("move it to modified", message)
 
+    @pytest.mark.spec("An archive keeps a requirement a ticket already wrote")
+    def test_an_added_title_the_spec_holds_with_the_plans_text_raises_no_problem(self):
+        written = SPEC.replace(
+            "The demo SHALL keep this.\n\n#### Scenario: kept\n- WHEN a\n- THEN b",
+            "The demo  SHALL do kept.\n\n#### Scenario: kept works\n- WHEN   x\n- THEN y",
+        )
+        (self.repo / "docs" / "specs" / "demo.md").write_text(written, encoding="utf-8")
+        code, message = self.check(plan(added=["Kept"]))
+        self.assertEqual(code, 0, message)
+
+    @pytest.mark.spec("An archive keeps a requirement a ticket already wrote")
+    def test_an_added_title_the_spec_holds_with_other_text_is_refused_saying_the_text_differs(self):
+        code, message = self.check(plan(added=["Kept"]))
+        self.assertEqual(code, 2, message)
+        self.assertIn("'Kept'", message)
+        self.assertIn("differs from the plan", message)
+
 
 class ArchiveApply(unittest.TestCase):
     @pytest.mark.spec("Archive applies the change set")
