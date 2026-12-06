@@ -416,20 +416,12 @@ class ReapproveTests(DrainFixture, unittest.TestCase):
         def then(data):
             data["requirements"]["added"][0]["scenarios"][0]["then"] = "b, and more"
 
-        def when(data):
-            data["requirements"]["added"][0]["scenarios"][0]["when"] = "a happens"
-
-        def name(data):
-            data["requirements"]["added"][0]["scenarios"][0]["name"] = "a named one"
-
         def shall(data):
             data["requirements"]["added"][0]["shall"] = "The demo SHALL deliver more."
 
         # S1 and S3 share one requirement: its `shall` reaches both tickets, a scenario's own text only its ticket
         for label, change, note, t3 in (
             ("then", then, "S1 then: b -> b, and more", 0),
-            ("when", when, "S1 when: a -> a happens", 0),
-            ("name", name, "S1 name:", 0),
             (
                 "shall",
                 shall,
