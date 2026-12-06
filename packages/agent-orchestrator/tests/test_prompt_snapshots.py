@@ -325,6 +325,15 @@ def test_the_contract_says_where_progress_choices_failures_and_refusals_go():
     assert "commit locally and hand in blocked naming the command and the refusal" in flat
 
 
+@pytest.mark.spec("The contract names the only hand-in")
+def test_the_contract_says_progress_never_ends_the_turn_and_the_hand_in_is_complete_or_blocked():
+    from agent_orchestrator.driver.ticket_dispatch import CONTRACT
+
+    flat = lowered(CONTRACT)
+    assert "a progress report never ends your turn" in flat
+    assert "status complete or blocked, never a partial status block" in flat
+
+
 @pytest.mark.spec("A fix round asks for the cause, not the instance")
 def test_a_fix_round_asks_for_a_failing_test_per_finding_and_a_search_for_the_pattern(
     world, tmp_path

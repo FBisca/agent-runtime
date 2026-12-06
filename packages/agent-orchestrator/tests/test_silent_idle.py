@@ -198,7 +198,7 @@ class ReviewerAnswer(GateFixture, unittest.TestCase):
         return json.loads(path.read_text(encoding="utf-8"))
 
 
-@pytest.mark.spec("One idle watchdog")
+@pytest.mark.spec("An idle unit waiting on CI says so")
 def test_S28_an_idle_unit_waiting_for_ci_with_no_checks_says_so_and_names_the_ways_out():
     from types import SimpleNamespace
 
@@ -212,7 +212,7 @@ def test_S28_an_idle_unit_waiting_for_ci_with_no_checks_says_so_and_names_the_wa
 
 
 class PromptBlocked(GateFixture, unittest.TestCase):
-    @pytest.mark.spec("One idle watchdog")
+    @pytest.mark.spec("A worker waiting on a prompt is named as such")
     def test_S27_a_terminal_blocked_worker_with_no_report_reads_as_waiting_on_a_prompt(self):
         self.waits(
             [
@@ -225,7 +225,7 @@ class PromptBlocked(GateFixture, unittest.TestCase):
         self.assertIn("prompt", reason)
         self.assertIn("hc read", reason)
 
-    @pytest.mark.spec("One idle watchdog")
+    @pytest.mark.spec("A worker waiting on a prompt is named as such")
     def test_S27_a_workers_own_blocked_report_keeps_its_own_wording(self):
         self.waits([report_wait("demo-t1", "blocked", "cannot reach the database"), self.skipped()])
         self.run_driver()
