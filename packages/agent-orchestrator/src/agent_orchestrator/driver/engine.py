@@ -22,7 +22,7 @@ from typing import Any
 from .. import approval_recovery, events, narrate
 from .. import ledger as ledgers
 from .. import plan as yaml_plan
-from ..invariants import PARKED
+from ..invariants import HANDED_IN, PARKED
 from ..plan import PlanError
 from ..timeutil import iso as now
 from .acceptance import Acceptance
@@ -426,19 +426,12 @@ class Driver(
         self.resume_changed(held, plan)
 
     def resume_changed(self, held, plan):
-        """Each open attempt (working or parked) whose ticket's `paths`, `satisfies` or `delivers` the re-approval
-        changed gets its next packet and its worker is resumed on it; any other attempt is left alone."""
+        """Each ticket whose contract the re-approval changed (see `contract_changes`) is told. A working or parked
+        attempt gets its next packet and its worker is resumed on it; a handed-in attempt gets an `amended` fix round
+        naming the changes and the packet. Any other attempt, and any unchanged ticket, is left alone."""
         if self.model is None:
             return
-        before = {t.id.lower(): t for t in held.tickets}
-        changed = {}
-        for ticket in self.model.tickets:
-            old = before.get(ticket.id.lower())
-            if old and any(
-                getattr(old, field) != getattr(ticket, field)
-                for field in ("paths", "satisfies", "delivers")
-            ):
-                changed[ticket.id.lower()] = (old, ticket)
+        changed = self.contract_changes(held)
         if not changed:
             return
         rows = {t["#"].lower(): t for t in plan["tickets"]}
@@ -448,13 +441,21 @@ class Driver(
                 for task_id, task in data["tasks"].items()
                 if task["packet"].get("unit") in changed
                 and task["status"] not in ("COMPLETE", "RELEASED")
-                and (not task.get("gate") or task.get("gate") in PARKED)
-                and task.get("runtime_id")
+                and (
+                    (not task.get("gate") or task.get("gate") in PARKED)
+                    and task.get("runtime_id")
+                    or task.get("gate") in HANDED_IN
+                    and task.get("report")
+                )
             ]
         for task_id, task in open_:
             unit = task["packet"]["unit"]
+            lines = changed[unit][2]
             try:
-                self.next_packet(task_id, task, rows[unit], plan, *changed[unit])
+                if task.get("gate") in HANDED_IN:
+                    self.amend_handed_in(task_id, task, rows[unit], plan, lines)
+                else:
+                    self.next_packet(task_id, task, rows[unit], plan, lines)
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 self.log("error", unit=unit, task=task_id, gate="repacket", error=str(error)[:500])
                 narrate.say("fail", None, "could not hand %s its new packet: %s" % (task_id, error))

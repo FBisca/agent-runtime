@@ -23,6 +23,14 @@ GATES = (
     "awaiting-merge",
     "cleanup",
 )  # ledger `gate` stages the loop acts on
+HANDED_IN = (
+    "reported",
+    "converged",
+    "reviewing",
+    "reviewed",
+    "ready-for-ci",
+    "awaiting-merge",
+)  # the attempt's work is in: a change to its contract is a fix round, not a message to its worker
 PARKED = (
     "attention",
     "blocked",

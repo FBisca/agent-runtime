@@ -274,6 +274,7 @@ __all__ = [
     "time_text",
     "timeutil",
     "unique_checks",
+    "unit_task_md",
     "unit_attempt",
     "unit_attempts",
     "unit_summary",
@@ -488,6 +489,7 @@ from .records import terminal_gone as terminal_gone
 from .records import unique_checks as unique_checks
 from .records import unit_attempt as unit_attempt
 from .records import unit_attempts as unit_attempts
+from .records import unit_task_md as unit_task_md
 from .records import whole as whole
 from .report import USAGE_COLUMNS as USAGE_COLUMNS
 from .report import cell as cell

@@ -179,6 +179,35 @@ class Findings:
         asked = self.book_request(data, task_id, source, reason)
         return False, (source, reason, asked) if asked is not None else None
 
+    def amend_handed_in(self, task_id, task, row, plan, lines):
+        """A re-approval changed the contract of an attempt that has handed in: its next packet is written and the
+        attempt takes an `amended` fix round, the path a verify or review finding takes, so the pull request goes back
+        to draft and verify and a re-review judge the new head against the adopted plan."""
+        packet_md = self.write_packet(task_id, task, row, plan, lines)
+        log = str(packet_md)
+        items = [
+            {
+                "id": "AM%d" % n,
+                "kind": "blocking",
+                "source": "amended",
+                "check": "contract",
+                "command": "read %s" % packet_md,
+                "exit": 0,
+                "excerpt": "your contract changed, %s; read your next packet %s"
+                % (line.removeprefix("- "), packet_md),
+                "log_path": log,
+            }
+            for n, line in enumerate(lines, 1)
+        ]
+        self.log(
+            "repacket",
+            unit=task["packet"]["unit"],
+            task=task_id,
+            packet=packet_md.name,
+            resumed=False,
+        )
+        self.fail_gate(task_id, task["report"], "amended", items)
+
     def _gate_findings(self, unit, task_id, source, items):
         """One `finding` event per item of the failed round."""
         for item in items:

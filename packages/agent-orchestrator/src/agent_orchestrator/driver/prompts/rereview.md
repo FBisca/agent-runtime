@@ -1,5 +1,7 @@
 Re-review $unit: the fix only. The worker fixed what you and CI raised and reported again; only the fix is new: `git -C $checkout diff $since..$head`. Read that diff; the rest of the change stays as you reviewed it.
 
+The ticket's scenarios, verbatim, are in $task_md: its newest packet, the contract the fix is judged against.
+
 The worker's report:
 $reported
 

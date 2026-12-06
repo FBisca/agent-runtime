@@ -21,7 +21,7 @@ from .. import narrate, timeutil
 from ..runtime_client import OPERATION_ADOPTED, operation_state, refuses_operation_ids
 from .answers import Unreadable
 from .pointers import collection
-from .records import context_verdict, terminal_gone
+from .records import context_verdict, terminal_gone, unit_task_md
 from .report import cell
 from .runtime import runtime_call
 
@@ -409,7 +409,7 @@ class Spawning:
                 "",
                 "You are a fresh agent replacing %s, which ran short of context. You have no earlier transcript; read:"
                 % name,
-                "- The unit's task: %s" % (self.run_dir / unit / "task.md"),
+                "- The unit's task: %s" % (unit_task_md(self.run_dir, unit)),
                 "- Its last report: %s" % (json.dumps(report) if report else "none yet"),
                 "- Its last findings: %s" % (findings or "none yet"),
                 "- Checkout contents: %s" % collection(checkout),

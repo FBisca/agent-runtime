@@ -1,5 +1,7 @@
 Re-review T1: the fix only. The worker fixed what you and CI raised and reported again; only the fix is new: `git -C <ROOT>/work diff abc1234..def5678`. Read that diff; the rest of the change stays as you reviewed it.
 
+The ticket's scenarios, verbatim, are in <ROOT>/run/t1/task.md: its newest packet, the contract the fix is judged against.
+
 The worker's report:
 ```json
 {

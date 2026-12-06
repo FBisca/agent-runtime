@@ -17,7 +17,7 @@ from pathlib import Path
 
 from .. import contracts, invariants, narrate, timeutil
 from .book import ARCHIVE, release
-from .records import last_verdict, merge_state
+from .records import last_verdict, merge_state, unit_task_md
 from .report import cell
 from .review import rereview_text
 
@@ -549,7 +549,7 @@ class Gates:
         text = (
             "Read %s and follow it. Its work is already in this checkout; this is a fix round: read the findings at %s "
             "and the round's brief at %s, then fix only what the findings name."
-            % (self.run_dir / unit / "task.md", findings_path, task_md)
+            % (unit_task_md(self.run_dir, unit), findings_path, task_md)
         )
         if fix.get("rebase"):
             text = (
@@ -662,7 +662,7 @@ class Gates:
         text = (
             "Read %s and follow it. This is the task you were working on, answered by the Lead: it keeps its "
             "task id `%s`; the unit's brief is %s."
-            % (brief, task_id, self.run_dir / unit / "task.md")
+            % (brief, task_id, unit_task_md(self.run_dir, unit))
         )
         address, assignment_id = self.hand_over(
             task, packet, brief, text, answer=decision["answer"]
@@ -722,7 +722,7 @@ class Gates:
         self.mark(task_id, redo_task=new_id)
         text = (
             "Read %s and follow it. Its work is already in this checkout; this is a retry: read the retry brief at %s "
-            "and continue from where the work stands." % (self.run_dir / unit / "task.md", task_md)
+            "and continue from where the work stands." % (unit_task_md(self.run_dir, unit), task_md)
         )
         self.hand_round(
             task,

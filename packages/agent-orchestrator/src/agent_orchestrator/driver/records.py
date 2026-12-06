@@ -24,6 +24,16 @@ ROUTE = {
 }
 
 
+def unit_task_md(run_dir, unit):
+    """The ticket's task a brief sends its reader to: the newest `task.v<n>.md` a re-approval wrote, else the first
+    `task.md`. A brief that named the first one after a re-approval would hand out the superseded contract."""
+    folder = run_dir / unit
+    versions = sorted(
+        (int(p.name[6:-3]), p) for p in folder.glob("task.v*.md") if p.name[6:-3].isdigit()
+    )
+    return versions[-1][1] if versions else folder / "task.md"
+
+
 def routed(packet):
     """A packet opts into routing with a cell key; model or effort alone stay legacy metadata."""
     return any(key in packet for key in ("size", "difficulty", "class"))

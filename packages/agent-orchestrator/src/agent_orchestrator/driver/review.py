@@ -13,7 +13,7 @@ from pathlib import Path
 
 from .pointers import collection, plan_note, rulebook
 from .prompts import block, render
-from .records import reported_attempt, unit_attempts
+from .records import reported_attempt, unit_attempts, unit_task_md
 
 
 def _reported(driver, packet):
@@ -34,7 +34,7 @@ def review_brief(driver, packet):
     return render(
         "review",
         unit=packet["unit"].upper(),
-        task_md=driver.run_dir / packet["unit"] / "task.md",
+        task_md=unit_task_md(driver.run_dir, packet["unit"]),
         reported=_reported(driver, packet),
         checkout=checkout,
         checkout_contents=collection(checkout),
@@ -54,6 +54,7 @@ def rereview_text(driver, packet, delta, brief):
     return render(
         "rereview",
         unit=packet["unit"].upper(),
+        task_md=unit_task_md(driver.run_dir, packet["unit"]),
         checkout=packet["checkout"],
         since=delta["from"],
         head=task["report"]["head"],
