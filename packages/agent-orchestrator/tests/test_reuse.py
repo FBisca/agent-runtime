@@ -88,5 +88,31 @@ class PaneStopTests(ReuseFixture, unittest.TestCase):
         self.assertNotIn("demo-t1-review", self.stopped())
 
 
+class FreshSpawnTests(ReuseFixture, unittest.TestCase):
+    """A fix round that finds its pane gone spawns a fresh worker under the name, once the runtime says the name is free."""
+
+    def lost_pane(self, state):
+        """The worker's first report lands (a fix round follows) while its terminal turns `state`."""
+        step = self.worker_done()
+        step["write"] += self.goes("demo-t1", state)
+        self.waits([step])
+
+    @pytest.mark.spec("A fresh spawn never lands on a live pane")
+    def test_a_name_the_runtime_cannot_read_is_not_spawned_over(self):
+        self.lost_pane("unreadable")
+        self.run_driver(expect=1)
+        self.assertEqual(self.spawned(), ["demo-t1"])
+        (stranded,) = [w for w in self.wakes() if w["kind"] == "stranded"]
+        self.assertIn("demo-t1", stranded["text"])
+        self.assertIn("hc get timed out", stranded["text"])
+
+    @pytest.mark.spec("A fresh spawn never lands on a live pane")
+    def test_a_name_the_runtime_has_no_terminal_for_is_spawned_fresh(self):
+        self.lost_pane("not_found")
+        self.run_driver()
+        self.assertEqual(self.spawned(), ["demo-t1", "demo-t1"])
+        self.assertEqual([w for w in self.wakes() if w["kind"] == "stranded"], [])
+
+
 if __name__ == "__main__":
     unittest.main()
