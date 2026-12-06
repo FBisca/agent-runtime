@@ -171,7 +171,7 @@ A run launched inside an hc terminal SHALL send each new wake to that terminal o
 
 #### Scenario: a wake is sent once
 - WHEN `launch` runs inside an hc terminal
-- THEN the run is given that terminal, and each new wake (`stranded`, `not-dispatched`, `person`, `idle`, `crash`) is sent to it once with `hc send`, never with `--force` or `interrupt`
+- THEN the run is given that terminal, and each new wake (`stranded`, `not-dispatched`, `person`, `idle`, `crash`, `fact`, `held`) is sent to it once with `hc send`, never with `--force` or `interrupt`; a `fact` wake's line reads as a fact, not as a request for a decision
 
 #### Scenario: a failed send
 - WHEN a send fails
