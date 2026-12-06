@@ -397,6 +397,8 @@ class Attention:  # noqa: PLR0904
                 if kind in ("blocked", "decision")
                 else None
             )
+        if kind == "not_started":
+            return self.not_started(task_id, role, assignment_id, reason)
         if role == "reviewer" and (silent or kind == "exited"):
             return self.review_ended(task_id, reason)
         if silent and role != "worker":
