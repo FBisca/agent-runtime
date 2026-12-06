@@ -9,9 +9,11 @@ It lives beside `__init__.py` rather than in it because no module of the package
 lines and no class twenty-five public methods.
 """
 
+import importlib.metadata
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -33,6 +35,40 @@ from .report import cell, metrics_table, show
 from .runtime import runtime_call
 from .state import enter_plan_state, legacy_imports, state_layout
 from .ticket_dispatch import CONTRACT
+
+
+def _engine_identity():
+    """Name the loaded source, not the repository the drive operates on."""
+    source = Path(__file__).resolve()
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        tracked = subprocess.run(
+            ["git", "ls-files", "--error-unmatch", "--", str(source)],
+            cwd=source.parent,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        if tracked.returncode == 0:
+            revision = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=source.parent,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=2,
+            )
+            value = revision.stdout.strip()
+            if revision.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value):
+                return value
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        return "agent-orchestrator " + importlib.metadata.version("agent-orchestrator")
+    except (importlib.metadata.PackageNotFoundError, OSError, ValueError):
+        return "unknown"
+
 
 _CONTRACT_FIELDS = ("paths", "satisfies", "delivers")
 _SCENARIO_FIELDS = ("name", "when", "then")  # a requirement's own sentence is its `shall`
@@ -254,7 +290,9 @@ class Lifecycle:
 
     def _start_announce(self, plan, route_record, legacy):
         """The pane's banner, the contract the workers read, and the run's first log lines."""
+        engine = _engine_identity()
         narrate.NARRATOR.banner(
+            engine=engine,
             plan=self.slug,
             # a legacy markdown plan has no model, so no goal to show
             goal=self.model.goal if self.model else "",
@@ -276,6 +314,7 @@ class Lifecycle:
             cli=self.args.cli,
             max_workers=self.args.max_workers,
             route_source=self.route_source,
+            engine=engine,
         )
 
     def contract_changes(self, held):

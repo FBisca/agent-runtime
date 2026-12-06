@@ -1,8 +1,11 @@
 """The driver's pane: one short, coloured line per thing that happened, repeated waits collapsed."""
 
+import importlib.metadata
 import io
 import unittest
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
 from agent_orchestrator import narrate
@@ -131,6 +134,90 @@ class NarrateTests(unittest.TestCase):
         )
         cut = self.lines()[2].split("✗ ", 1)[1]
         self.assertEqual((len(cut), cut[-1]), (narrate.WIDTH, "…"))
+
+
+class EngineStartupTests(unittest.TestCase):
+    @pytest.mark.spec("Narration")
+    def test_start_names_loaded_source_once_not_the_target(self):
+        from agent_orchestrator.driver import lifecycle
+
+        source_revision = "a" * 40
+        target_revision = "b" * 40
+        output = io.StringIO()
+        narrator = narrate.Narrator(stream=output, color=False)
+        driver = MagicMock()
+        driver.slug = "demo"
+        driver.model = None
+        driver.repo = "/target/repo"
+        driver.args = SimpleNamespace(base="main", max_workers=1, gate=[], cli="pi")
+        driver.route_source = "recorded"
+        driver.run_dir.__truediv__.return_value.exists.return_value = True
+        calls = []
+        head = [source_revision]
+        banner = narrator.banner
+
+        def announce(*args, **kwargs):
+            banner(*args, **kwargs)
+            head[0] = target_revision  # a checkout changes after the banner
+
+        narrator.banner = announce
+
+        def git(command, **kwargs):
+            calls.append((command, kwargs))
+            self.assertNotEqual(str(kwargs.get("cwd")), driver.repo)
+            if "ls-files" in command:
+                return SimpleNamespace(returncode=0, stdout="")
+            return SimpleNamespace(returncode=0, stdout=head[0] + "\n")
+
+        with (
+            patch.object(lifecycle.subprocess, "run", side_effect=git),
+            patch.object(lifecycle.narrate, "NARRATOR", narrator),
+        ):
+            lifecycle.Lifecycle._start_announce(driver, {"tickets": []}, {}, [])
+        event = driver.log.call_args
+        self.assertIn(source_revision, output.getvalue())
+        self.assertNotIn(target_revision, output.getvalue())
+        self.assertEqual(event.args, ("start",))
+        self.assertIn(source_revision, event.kwargs.values())
+        self.assertEqual(sum("rev-parse" in command for command, _ in calls), 1)
+
+    @pytest.mark.spec("Narration")
+    def test_start_survives_missing_git_and_package_metadata(self):
+        from agent_orchestrator.driver import lifecycle
+
+        output = io.StringIO()
+        driver = MagicMock()
+        driver.slug = "demo"
+        driver.model = None
+        driver.repo = "/target/repo"
+        driver.args = SimpleNamespace(base="main", max_workers=1, gate=[], cli="pi")
+        driver.route_source = "recorded"
+        driver.run_dir.__truediv__.return_value.exists.return_value = True
+        with (
+            patch.object(lifecycle.subprocess, "run", side_effect=FileNotFoundError),
+            patch(
+                "importlib.metadata.version", side_effect=importlib.metadata.PackageNotFoundError
+            ),
+            patch.object(
+                lifecycle.narrate, "NARRATOR", narrate.Narrator(stream=output, color=False)
+            ),
+        ):
+            lifecycle.Lifecycle._start_announce(driver, {"tickets": []}, {}, [])
+        self.assertIn("unknown", output.getvalue())
+        self.assertIn("unknown", driver.log.call_args.kwargs.values())
+
+        output.seek(0)
+        output.truncate()
+        with (
+            patch.object(lifecycle.subprocess, "run", side_effect=FileNotFoundError),
+            patch("importlib.metadata.version", return_value="1.2.3"),
+            patch.object(
+                lifecycle.narrate, "NARRATOR", narrate.Narrator(stream=output, color=False)
+            ),
+        ):
+            lifecycle.Lifecycle._start_announce(driver, {"tickets": []}, {}, [])
+        self.assertIn("agent-orchestrator 1.2.3", output.getvalue())
+        self.assertIn("agent-orchestrator 1.2.3", driver.log.call_args.kwargs.values())
 
 
 class BannerTests(unittest.TestCase):

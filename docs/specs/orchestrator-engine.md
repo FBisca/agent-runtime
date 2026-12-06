@@ -1035,6 +1035,10 @@ The driver SHALL narrate a run on stderr, opening with a banner.
 - WHEN a drive starts
 - THEN before any worker line the driver writes the `narrate.LOGO` wordmark, then the plan's slug and goal, its ticket count by status, the repository and base, `--max-workers`, the `--gate` commands when any, the route source and one line per class route (`backend · model · effort`, `effort by matrix` when the matrix decides) and one per step route
 
+#### Scenario: the running engine
+- WHEN a drive starts
+- THEN its banner and additive `start` event field name the same engine identity sampled once for that launch: the loaded driver's source checkout revision when known, otherwise its package version or `unknown`, never the target repository's revision; an unavailable identity does not prevent launch
+
 ### Requirement: Usage rolls up
 Usage figures SHALL be summed over a ticket's assignments and `null` when any assignment lacks them.
 
