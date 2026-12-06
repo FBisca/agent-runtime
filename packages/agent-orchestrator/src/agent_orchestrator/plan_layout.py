@@ -3,13 +3,14 @@
 A plan in its own folder is `<folder>/plan.yaml`, a legacy plan `<stem>.plan.yaml` beside its narrative.
 Every command that reads, snapshots, guards or copies a plan's files asks `PlanLayout`, so the file name
 is read in that class only. The git facts it is built on are here too: a folder that may be deleted
-sits directly under plans.dir.
+sits directly under plans.dir, and the repository a plan belongs to is resolved once, by `repository`.
 """
 
 import functools
 import subprocess
 from pathlib import Path
 
+from . import config
 from .plan_document import PlanError
 
 # A plan in its own folder is always named this; a legacy plan is `<name>.plan.yaml` beside `<name>.plan.md`.
@@ -149,12 +150,65 @@ def git(repo, *args):
     return result.stdout.strip()
 
 
+class NotARepository(PlanError):
+    """The plan (or place) a command names is inside no git repository, and no --repo was given."""
+
+
 def repository(path, repo=None):
-    return (
-        Path(repo).resolve()
-        if repo is not None
-        else Path(_toplevel(str(Path(path).parent.resolve()))).resolve()
-    )
+    """The repository the plan at `path` belongs to; every command that names a plan asks this, so it is decided once.
+
+    `repo` (the command's --repo) wins. Otherwise it is the git repository holding the plan, unless that repository's
+    config declares `repos`: then it is a plans repository, and the plan's first folder in it names the code
+    repository the plan belongs to. `path` may also be a directory of plans."""
+    if repo is not None:
+        return Path(repo).resolve()
+    given = Path(path)
+    place = given.resolve() if given.is_dir() else given.parent.resolve() / given.name
+    holder = place if given.is_dir() else place.parent
+    try:
+        top = Path(_toplevel(str(holder))).resolve()
+    except PlanError as error:
+        raise NotARepository(str(error)) from None
+    repos = _config(top).repos
+    return _mapped(top, repos, place) if repos else top
+
+
+def _config(root):
+    try:
+        return config.load(root)
+    except config.ConfigError as error:
+        raise PlanError(f"config: {error}") from error
+
+
+def _mapped(top, repos, place):
+    """The code repository the plans repository `top` maps `place` to, refused with the way out when it maps none."""
+    parts = place.relative_to(top).parts
+    folder = parts[0] if parts else ""
+    declared = top / config.CONFIG_PATH
+    if folder not in repos:
+        raise PlanError(
+            f"repo: {place} is in the plans repository {top}, whose {declared} maps no repository for the folder "
+            f"{folder!r} (repos: {', '.join(sorted(repos))}) — add repos.{folder or '<folder>'} there, "
+            "or pass --repo R"
+        )
+    target = repos[folder].resolve()
+    named = f"repos.{folder} in {declared} names {target}"
+    if not target.exists():
+        raise PlanError(f"repo: {named}, which does not exist — fix the path, or pass --repo R")
+    try:
+        code = Path(_toplevel(str(target if target.is_dir() else target.parent))).resolve()
+    except PlanError:
+        raise PlanError(
+            f"repo: {named}, which is not inside a git repository — name the code repository's checkout, "
+            "or pass --repo R"
+        ) from None
+    plans_dir = _config(code).plans_dir.resolve()
+    if not place.is_relative_to(plans_dir):
+        raise PlanError(
+            f"repo: {place} is outside plans.dir ({plans_dir}) of {code}, the repository {named} — set plans.dir "
+            f"in {code / config.CONFIG_PATH} to {top / folder}, or pass --repo R"
+        )
+    return code
 
 
 def identity(repo):

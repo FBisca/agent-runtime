@@ -1,10 +1,11 @@
 """The repo config, `<repo>/.orchestrate/config.yaml`: where plans live, how they archive, its check tiers, the CI
-checks its verdict ignores, its rulebook and its playbook.
+checks its verdict ignores, its rulebook and its playbook. A plans repository's config holds only `repos`: the code
+repository each of its folders of plans belongs to.
 
 Only these nodes are read. A missing file means the defaults; reading never creates anything."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
@@ -20,7 +21,9 @@ NODES = {
     "worktree": ("setup",),
     "ci": ("ignore",),
 }
-SCALARS = ("rulebook", "playbook")  # a key whose value is one path: repo-relative, or absolute
+SCALARS = ("rulebook", "playbook")
+# A plans repository's node: folder name -> the code repository's path. It is the whole of such a config.
+REPOS = "repos"  # a key whose value is one path: repo-relative, or absolute
 # file-name globs that mark a test file; a directory named `tests` marks one whatever these say
 DEFAULT_TEST_PATTERNS = ("test_*", "*_test.*", "*.test.*", "*.spec.*")
 # the placeholders `checks.affected` may name: the run's base ref and the ticket's paths
@@ -55,6 +58,8 @@ class RepoConfig:
     ci_ignore: tuple = ()  # the pull request checks that never decide the CI verdict
     # The repository's playbook: absolute, `~`, or relative to the repository; None names none.
     playbook: str | None = None
+    # A plans repository's map: each folder of plans -> the code repository it belongs to; empty in a code repository.
+    repos: dict = field(default_factory=dict)
 
 
 def _path(root, value, dotted):
@@ -159,6 +164,29 @@ def _test_patterns(body):
     return tuple(value)
 
 
+def _repos(root, data):
+    """`repos`: a non-empty mapping of one folder name to one path each, and nothing else in the config."""
+    value = data[REPOS]
+    if not isinstance(value, dict) or not value:
+        raise ConfigError(
+            f"{CONFIG_PATH}: {REPOS} must be a non-empty mapping of folder name to repository path — "
+            f"write {REPOS}: {{app: ../app}}"
+        )
+    for name in value:
+        if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
+            raise ConfigError(
+                f"{CONFIG_PATH}: {REPOS}.{name}: must be the name of one folder of plans — "
+                "write the folder's name, with no '/'"
+            )
+    others = [node for node in data if node != REPOS]
+    if others:
+        raise ConfigError(
+            f"{CONFIG_PATH}: {', '.join(map(str, others))}: a config that declares {REPOS} is a plans repository's "
+            f"and holds only {REPOS} — move it to the config of the repository {REPOS} names"
+        )
+    return {name: _path(root, path, f"{REPOS}.{name}") for name, path in value.items()}
+
+
 def load(root):
     """The repo's config under `root`, defaults filled in; ConfigError for an unknown key or a bad value."""
     root = Path(root)
@@ -174,12 +202,14 @@ def load(root):
         raise ConfigError(
             f"{CONFIG_PATH}: must be a mapping of nodes — use plans, archive, checks, tests, worktree, ci, rulebook"
         )
+    if REPOS in data:
+        return RepoConfig(root / "docs" / "plans", "promote", repos=_repos(root, data))
     for node, body in data.items():
         if node in SCALARS:
             continue
         if node not in NODES:
             raise ConfigError(
-                f"{CONFIG_PATH}: {node}: unknown key — remove it (known: {', '.join((*NODES, *SCALARS))})"
+                f"{CONFIG_PATH}: {node}: unknown key — remove it (known: {', '.join((*NODES, *SCALARS, REPOS))})"
             )
         if not isinstance(body, dict):
             raise ConfigError(
