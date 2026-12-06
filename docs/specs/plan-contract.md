@@ -157,6 +157,48 @@ Every plan command SHALL find plans and read the repository's `.orchestrate/conf
 - WHEN a plan.yaml outside the repository is passed explicitly with `--repo` to `plan check`, `plan approve` and `run`
 - THEN all three work, and nothing is written next to the plan except the approval block
 
+### Requirement: A plan's repository is resolved in one place
+With no `--repo`, every command that names a plan SHALL take the repository the plan belongs to from one resolver: the code repository the `repos` map of the plan file's repository names for the plan's first folder, else the plan file's repository.
+
+#### Scenario: a plan in its code repository
+- WHEN a command names a plan with no `--repo`, and the config of the repository holding the plan file declares no `repos`
+- THEN the command takes the repository holding the plan file
+
+#### Scenario: a plan in a plans repository
+- WHEN `plan check`, `plan approve`, `launch`, `run`, `status`, `complete`, `reroute`, `playbook brief` or a `workbench` view names, with no `--repo`, a plan whose path relative to the repository holding it starts with a folder the `repos` map of that repository's config names
+- THEN the command takes the git repository holding the mapped path: it reads that repository's config and keys the plan's state under it
+
+#### Scenario: --repo wins
+- WHEN a command names a plan with `--repo`
+- THEN it takes that repository, and no `repos` map is read
+
+#### Scenario: a folder with no entry
+- WHEN the `repos` map of the repository holding the plan has no entry for the plan's first folder
+- THEN the command refuses naming the folder, the map's entries and `--repo` as the way out
+
+#### Scenario: a mapped path that is no repository
+- WHEN the plan's `repos` entry names a path that does not exist or is not inside a git repository
+- THEN the command refuses naming the entry, the path and the fix
+
+#### Scenario: a plan outside the mapped repository's plans dir
+- WHEN the mapped repository's `plans.dir` does not hold the plan
+- THEN the command refuses naming the plan, that `plans.dir` and the fix
+
+### Requirement: A plans repository's config declares its repositories
+`.orchestrate/config.yaml` SHALL accept a `repos` node that maps a folder name to a code repository's path (relative to the config's repository, `~` or absolute), and a config that declares `repos` SHALL declare no other node.
+
+#### Scenario: the map read
+- WHEN the config holds `repos` with a string path for each folder name, and nothing else
+- THEN the config loads, each name resolving to its path, and no node a code repository declares is asked for
+
+#### Scenario: a malformed map
+- WHEN `repos` is not a non-empty mapping, or a name is not one folder name, or a path is not a non-empty string
+- THEN the command fails naming `repos` (or `repos.<name>`) and the fix
+
+#### Scenario: repos beside other nodes
+- WHEN the config declares `repos` beside any other node
+- THEN the command fails naming the other node and that a config with `repos` holds nothing else
+
 ### Requirement: Plan layouts
 Every command SHALL read a plan's files through one resolver, built from the plan path and the repository, that answers for both layouts: a folder plan (`<folder>/plan.yaml`) and a sibling plan (`X.plan.yaml` beside `X.plan.md`).
 

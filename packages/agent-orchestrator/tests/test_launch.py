@@ -261,6 +261,63 @@ class LaunchTests(RunFixture, unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("t1 has no open request", result.stderr + result.stdout)
 
+    @pytest.mark.spec("Launch declares the route options it passes to run")
+    def test_launch_help_lists_the_route_options_and_says_run_options_pass_through(self):
+        result = subprocess.run(
+            [*DRIVER, "launch", "--help"], capture_output=True, text=True, timeout=60
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for option in ("--routes-file", "--route", "--step", "--base"):
+            self.assertIn(option, result.stdout)
+        self.assertIn("passed to `run`", " ".join(result.stdout.split()))
+
+    @pytest.mark.spec("Launch declares the route options it passes to run")
+    def test_launch_passes_the_route_options_to_the_run(self):
+        self.yaml_plan()
+        routes = self.root / "my-routes.json"
+        result = subprocess.run(
+            [
+                *DRIVER,
+                "launch",
+                str(self.plan),
+                "--state-dir",
+                str(self.state_dir),
+                "--routes-file",
+                str(routes),
+                "--route",
+                "small=codex/a@low",
+                "--step",
+                "reviewer=codex/b@high",
+                "--route",
+                "large=claude/c",
+                "--step",
+                "implementer=pi/d",
+                "--base",
+                "origin/dev",
+                "--local-ci",
+            ],
+            capture_output=True,
+            text=True,
+            env=dict(
+                {k: v for k, v in os.environ.items() if k != "HC_TERMINAL_ID"},
+                PATH=str(self.home) + os.pathsep + os.environ["PATH"],
+                FAKE_HC_HOME=str(self.home),
+            ),
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tail = [c for c in self.hc_calls() if c[0] == "run"][0]
+        tail = tail[tail.index("--") + 5 :]
+
+        def values(option):
+            return [tail[i + 1] for i, item in enumerate(tail) if item == option]
+
+        self.assertEqual(values("--routes-file"), [str(routes)])
+        self.assertEqual(values("--route"), ["small=codex/a@low", "large=claude/c"])
+        self.assertEqual(values("--step"), ["reviewer=codex/b@high", "implementer=pi/d"])
+        self.assertEqual(values("--base"), ["origin/dev"])
+        self.assertIn("--local-ci", tail)
+
     def test_S17_exited_terminal_of_the_same_name_does_not_block(self):
         """code-driven-orchestrator/S17"""
         self.live(["orchestrate-demo"], state="exited")

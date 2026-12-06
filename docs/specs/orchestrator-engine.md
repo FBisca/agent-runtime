@@ -29,6 +29,17 @@ The driver SHALL report a runtime refusal as a refusal, not crash on it.
 - WHEN `launch` starts a run
 - THEN the pane runs the member's CLI
 
+### Requirement: Launch declares the route options it passes to run
+`launch` SHALL declare `--routes-file`, `--route`, `--step` and `--base` in its help and pass each one given to the run it starts, and its help SHALL say that any other run option is passed to the run.
+
+#### Scenario: the help
+- WHEN `launch --help` runs
+- THEN it lists `--routes-file`, `--route`, `--step` and `--base`, and says other `run` options are passed to `run`
+
+#### Scenario: the options reach the run
+- WHEN `launch` is given `--routes-file`, `--route` and `--step` (each repeatable one more than once), `--base` and another `run` option
+- THEN the run the pane starts is given each of them with its value, every `--route` and `--step` in the order given
+
 ### Requirement: Budgeted runs are terminated for good
 A run terminated for exceeding its budget SHALL be recorded as a failure only after the tree it killed has stopped.
 

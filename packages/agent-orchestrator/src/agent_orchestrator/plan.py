@@ -81,6 +81,7 @@ from .plan_document import scenario_entries as scenario_entries
 from .plan_document import scenario_rows as scenario_rows
 from .plan_document import yaml_path as yaml_path
 from .plan_layout import FOLDER_PLAN as FOLDER_PLAN
+from .plan_layout import NotARepository as NotARepository
 from .plan_layout import PlanLayout as PlanLayout
 from .plan_layout import git as git
 from .plan_layout import identity as identity
