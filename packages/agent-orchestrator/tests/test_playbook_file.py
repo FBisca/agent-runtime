@@ -17,7 +17,6 @@ pytestmark = pytest.mark.unit
 
 PACKAGE = Path(agent_orchestrator.__file__).parent
 PLAYBOOK = PACKAGE / "playbook.md"
-BRIEF = PACKAGE / "driver" / "prompts" / "playbook.md"
 CEILING = 250
 PARTS = ("Signs", "Cause", "Unblock")
 
