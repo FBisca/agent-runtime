@@ -695,10 +695,6 @@ A failed dispatch SHALL wake the Lead once per ticket and reason, and only the e
 ### Requirement: One idle watchdog
 The Lead SHALL be asked about a quiet agent only when its process is gone or it has shown no activity for `--idle-minutes` (default 60), never earlier and never twice.
 
-#### Scenario: a turn that ended while the runtime lists the assignment as working
-- WHEN an agent's turn ends while the runtime still lists its assignment as working (`idle` or `done`)
-- THEN it is a live agent, not an exit: a worker stays pending and is not resumed or replaced, and only the idle watchdog asks the Lead, with one `idle` request and one decision wake naming the agent, how long it has been quiet and `decide <plan> <unit> retry | answer | skip`; a reviewer whose turn ended is answered by the driver (A reviewer that ends without a verdict is resumed once)
-
 #### Scenario: quiet for --idle-minutes
 - WHEN a unit's agent state, gate and CI show nothing new for `--idle-minutes` and its agent is not reported `working`
 - THEN the Lead is asked once; any change restarts the quiet time, and a shorter quiet time asks nobody
@@ -711,16 +707,16 @@ The Lead SHALL be asked about a quiet agent only when its process is gone or it 
 - WHEN the idle watchdog skips a unit (its gate is `requested`, `awaiting-merge` or parked)
 - THEN that unit's working window and quiet time are cleared, so a unit that returns to `working` starts fresh
 
-#### Scenario: a late reviewer complete
-- WHEN a reviewer whose idle request is still undecided reports `complete`
-- THEN its verdict is taken as for any reviewer and the request closes as resolved by the worker with a decision that says so; once the Lead has decided, a late `complete` is ignored
-
 ### Requirement: Not-started attempts reach the Lead
-The drive SHALL act on the runtime's `not_started` attention verdict on the wait that delivers it.
+The drive SHALL act on the runtime's `not_started` attention verdict on the wait that delivers it, replacing a reviewer once and asking the Lead otherwise.
 
-#### Scenario: a resumed attempt that produced nothing
-- WHEN `wait` reports an assignment with an `attention` verdict `not_started`
-- THEN the Lead is asked naming the agent, the attempt, the runtime's own `next` sentence and the driver's way out (look at its terminal and, if it has finished, stop it and put a fresh worker on the round), and the unit is never logged `waiting` on that agent
+#### Scenario: a worker, or a reviewer already replaced
+- WHEN `wait` reports `not_started` for a worker's assignment, or for a reviewer already replaced in the same review round
+- THEN the Lead is asked naming the agent, the attempt, the runtime's own `next` sentence and the driver's way out (look at its terminal and, if it has finished, stop it and put a fresh agent on the round), and the unit is never logged `waiting` on that agent
+
+#### Scenario: a reviewer's first not-started
+- WHEN `wait` reports `not_started` for a reviewer not yet replaced in this review round
+- THEN the reviewer is stopped, a fresh reviewer gets the first-review brief, and no request is written
 
 #### Scenario: an attempt that advances
 - WHEN a resumed attempt advances its turn and reports
