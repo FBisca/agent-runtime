@@ -181,6 +181,36 @@ A run launched inside an hc terminal SHALL send each new wake to that terminal o
 - WHEN a run is launched outside a terminal
 - THEN it sends nothing
 
+### Requirement: A slow unit is reported to the Lead
+The driver SHALL wake the Lead once each time a unit's machine time crosses 30, 45, 60 or 90 minutes, and then every further 30 minutes.
+
+#### Scenario: a level is crossed
+- WHEN a unit's machine time, summed over all its attempts, crosses 30, 45, 60, 90, 120 or any later multiple of 30 minutes
+- THEN one `fact` wake names the unit, its machine time, its review rounds and its agents' context, and asks for no decision
+
+#### Scenario: waiting time is not machine time
+- WHEN a unit spends time awaiting its merge, or with a request open for the Lead, or blocked
+- THEN that time is not added to its machine time
+
+#### Scenario: a restart does not repeat a level
+- WHEN the driver restarts after a unit's level was reported
+- THEN that level is not reported again, and the next level is reported when it is crossed
+
+### Requirement: An agent's context is reported to the Lead
+The driver SHALL wake the Lead once when an agent's measured context crosses 50, 75 or 100 percent of its window, and when the agent compacts.
+
+#### Scenario: a context level is crossed
+- WHEN an agent's context sample crosses 50, 75 or 100 percent of its effective window
+- THEN one `fact` wake names the agent, its unit, the percentage and the tokens used
+
+#### Scenario: the agent compacts
+- WHEN an agent's context sample holds fewer tokens than its previous sample
+- THEN one `fact` wake says the agent compacted, from how many tokens to how many
+
+#### Scenario: context unknown
+- WHEN an agent's context sample is missing, stale or malformed
+- THEN no context wake is sent for it
+
 ### Requirement: One driver per plan
 A second driver SHALL NOT run a plan another live driver runs in the same repository.
 
