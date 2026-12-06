@@ -1,5 +1,5 @@
 """The repo config, `<repo>/.orchestrate/config.yaml`: where plans live, how they archive, its check tiers, the CI
-checks its verdict ignores and its rulebook.
+checks its verdict ignores, its rulebook and its playbook.
 
 Only these nodes are read. A missing file means the defaults; reading never creates anything."""
 
@@ -20,7 +20,7 @@ NODES = {
     "worktree": ("setup",),
     "ci": ("ignore",),
 }
-SCALARS = ("rulebook",)  # a key whose value is one repo-relative path
+SCALARS = ("rulebook", "playbook")  # a key whose value is one path: repo-relative, or absolute
 # file-name globs that mark a test file; a directory named `tests` marks one whatever these say
 DEFAULT_TEST_PATTERNS = ("test_*", "*_test.*", "*.test.*", "*.spec.*")
 # the placeholders `checks.affected` may name: the run's base ref and the ticket's paths
@@ -53,6 +53,8 @@ class RepoConfig:
         None  # a command run once in each new worktree, with ORCHESTRATE_MAIN_ROOT set
     )
     ci_ignore: tuple = ()  # the pull request checks that never decide the CI verdict
+    # The repository's playbook: absolute, `~`, or relative to the repository; None names none.
+    playbook: str | None = None
 
 
 def _path(root, value, dotted):
@@ -133,6 +135,16 @@ def _ci_ignore(body):
     return tuple(value)
 
 
+def _playbook(data):
+    """`playbook`: one path, absolute, `~` or relative to the repository; none named leaves the default in place."""
+    value = data.get("playbook")
+    if value is not None and not (isinstance(value, str) and value.strip()):
+        raise ConfigError(
+            f"{CONFIG_PATH}: playbook must be a non-empty path — write playbook: .orchestrate/playbook.md"
+        )
+    return value
+
+
 def _test_patterns(body):
     value = body.get("patterns", list(DEFAULT_TEST_PATTERNS))
     if (
@@ -191,6 +203,7 @@ def load(root):
         raise ConfigError(
             f"{CONFIG_PATH}: rulebook must be a non-empty path — write rulebook: docs/rulebook.md"
         )
+    playbook = _playbook(data)
     setup = _worktree_setup(data.get("worktree", {}))
     ignore = _ci_ignore(data.get("ci", {}))
-    return RepoConfig(plans, mode, checks, patterns, rulebook, setup, ignore)
+    return RepoConfig(plans, mode, checks, patterns, rulebook, setup, ignore, playbook)

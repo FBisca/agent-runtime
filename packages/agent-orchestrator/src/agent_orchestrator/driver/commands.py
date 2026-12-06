@@ -26,7 +26,7 @@ from ..invariants import checked_write as ledger
 from ..plan import PlanError
 from ..report_rules import require
 from ..runtime_client import approval_refusal
-from . import prune
+from . import playbook, prune
 from .answers import decide
 from .archive import report_crash
 from .book import checkpoint, claim, release, task_summary, unit_summary
@@ -104,6 +104,7 @@ def read_repo_config(args):
         "complete",
         "launch",
         "reroute",
+        "playbook",
     ):
         return None
     where = Path(args.repo).resolve() if args.repo else Path(plan).resolve().parent
@@ -463,7 +464,12 @@ def await_wake(args):
         if line:
             return line
         if run_finished(run_dir):
-            return "finished -> %s" % (run_dir / "retro.md")
+            return " · ".join(
+                [
+                    "finished -> %s" % (run_dir / "retro.md"),
+                    *_playbook_lines(repo_root(Path(args.plan), args.repo), run_dir),
+                ]
+            )
         gone = driver_gone(run_dir, lock_path)
         if gone:
             return gone
@@ -532,10 +538,30 @@ def dispatch(args, extra):
     return _ledger_command(args)
 
 
+def _playbook_command(args):
+    """`playbook brief <plan>`: the playbook agent's brief for the run, its pending copies seeded first."""
+    repo = repo_root(Path(args.plan), args.repo)
+    return playbook.brief_for(run_dir_of(args), repo, yaml_plan.repo_config(repo))
+
+
+def _playbook_lines(repo, run_dir):
+    """The clauses a run's end gives its pending playbook copies, one per copy that differs from its live playbook."""
+    return playbook.finish_lines(Path(run_dir), repo, yaml_plan.repo_config(repo))
+
+
 def _status_command(args):
-    """`status <plan> [--json]`: the state and its tickets drawn for a person, the whole record for a script."""
+    """`status <plan> [--json]`: the state and its tickets drawn for a person, the whole record for a script.
+
+    A finished run's pending playbook copies are drawn under its tickets: the same clauses `await` prints when it
+    ends the run."""
     status = plan_status(args)
-    return status if args.json else render_status(status)
+    if args.json:
+        return status
+    drawn = [render_status(status)]
+    run_dir = Path(status["run_dir"])
+    if status["repo"] and run_finished(run_dir):
+        drawn.extend(_playbook_lines(Path(status["repo"]), run_dir))
+    return "\n".join(drawn)
 
 
 def _context_command(args):
@@ -635,6 +661,7 @@ def _ledger_command(args):
 _READS = {
     "status": _status_command,
     "complete": complete_person_ticket,
+    "playbook": _playbook_command,
 }
 _RUNS = {"run": drive, "await": await_wake, "decide": decide, "reroute": reroute}
 _INSPECTS = {"context": _context_command, "evidence": rebuild_evidence, "workbench": workbench.run}
