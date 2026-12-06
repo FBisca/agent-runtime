@@ -36,6 +36,7 @@ __all__ = [
     "CI_EXCERPT_CHARS",
     "CI_STEP_LINES",
     "CONTRACT",
+    "CONTEXT_LEVELS",
     "FENCE",
     "DECISION_KEYS",
     "DRIVER_ID",
@@ -48,7 +49,10 @@ __all__ = [
     "IntentUnsettled",
     "JsonRefusal",
     "Lifecycle",
+    "MACHINE_LEVELS",
+    "MACHINE_STEP",
     "MATRIX",
+    "OPEN",
     "PACKET_TEXT",
     "PARKED",
     "PARK_ASK_EVERY",
@@ -62,6 +66,7 @@ __all__ = [
     "Refused",
     "Routes",
     "SILENT",
+    "STATEMENTS",
     "STEPS",
     "SpawnSurface",
     "Spawning",
@@ -72,6 +77,7 @@ __all__ = [
     "USAGE_COLUMNS",
     "Unreadable",
     "VERDICTS",
+    "WAITING",
     "YAML_ARCHIVE_ACCEPTANCE",
     "acceptance_context",
     "add_await_command",
@@ -90,6 +96,7 @@ __all__ = [
     "add_status_command",
     "add_task_commands",
     "add_workbench_commands",
+    "agents_context",
     "approval_recovery",
     "approval_refusal",
     "archive_retry_allowed",
@@ -102,6 +109,7 @@ __all__ = [
     "await_wake",
     "bind",
     "block",
+    "brief",
     "bullets",
     "build_parser",
     "cell",
@@ -114,7 +122,11 @@ __all__ = [
     "checkpoint",
     "claim",
     "collection",
+    "compaction_text",
     "complete_person_ticket",
+    "context_levels",
+    "context_samples",
+    "context_text",
     "context_verdict",
     "contracts",
     "copy",
@@ -160,6 +172,8 @@ __all__ = [
     "load_approved",
     "lock_held",
     "log_tail",
+    "machine_levels",
+    "machine_minutes",
     "main",
     "merge_state",
     "merged_snapshot",
@@ -200,6 +214,7 @@ __all__ = [
     "repo_config",
     "repo_key",
     "repo_root",
+    "report_facts",
     "report_crash",
     "reported_attempt",
     "require",
@@ -210,6 +225,7 @@ __all__ = [
     "review_brief",
     "rereview_text",
     "reroute",
+    "review_rounds",
     "rulebook",
     "routed",
     "routes",
@@ -241,6 +257,7 @@ __all__ = [
     "tdd_skill_path",
     "terminal_gone",
     "time",
+    "time_text",
     "timeutil",
     "unique_checks",
     "unit_attempt",
@@ -364,6 +381,21 @@ from .commands import read_repo_config as read_repo_config
 from .commands import rebuild_evidence as rebuild_evidence
 from .commands import rebuild_metrics as rebuild_metrics
 from .engine import Driver as Driver
+from .facts import CONTEXT_LEVELS as CONTEXT_LEVELS
+from .facts import MACHINE_LEVELS as MACHINE_LEVELS
+from .facts import MACHINE_STEP as MACHINE_STEP
+from .facts import OPEN as OPEN
+from .facts import WAITING as WAITING
+from .facts import agents_context as agents_context
+from .facts import compaction_text as compaction_text
+from .facts import context_levels as context_levels
+from .facts import context_samples as context_samples
+from .facts import context_text as context_text
+from .facts import machine_levels as machine_levels
+from .facts import machine_minutes as machine_minutes
+from .facts import report_facts as report_facts
+from .facts import review_rounds as review_rounds
+from .facts import time_text as time_text
 from .findings import Findings as Findings
 from .gates import STEPS as STEPS
 from .gates import Gates as Gates
@@ -382,6 +414,7 @@ from .local_ci import LocalCi as LocalCi
 from .local_ci import command_of as command_of
 from .local_ci import require_command as require_command
 from .local_ci import tail_lines as tail_lines
+from .playbook import brief as brief
 from .pointers import BRIEF as BRIEF
 from .pointers import TDD_SKILL_ENV as TDD_SKILL_ENV
 from .pointers import TDD_SKILL_PLACES as TDD_SKILL_PLACES
@@ -492,6 +525,7 @@ from .verdict import attention as attention
 from .watch import ACCEPTED_STATES as ACCEPTED_STATES
 from .watch import MESSAGE_TEXT_LIMIT as MESSAGE_TEXT_LIMIT
 from .watch import PAYLOAD_WARNINGS as PAYLOAD_WARNINGS
+from .watch import STATEMENTS as STATEMENTS
 from .watch import Attention as Attention
 from .watch import archive_retry_allowed as archive_retry_allowed
 from .watch import archive_retry_refusal as archive_retry_refusal
