@@ -3,8 +3,10 @@
 import json
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from agent_orchestrator.driver.watch import Attention
 from fixtures import assignment, envelope, report_wait, resume_id, spawn_id, wait_result
 from test_gates import GateFixture
 
@@ -230,3 +232,79 @@ class PromptBlocked(GateFixture, unittest.TestCase):
         reason = self.request()["reason"]
         self.assertIn("cannot reach the database", reason)
         self.assertNotIn("hc read", reason)
+
+
+class WatchedRun(Attention):
+    """The idle watchdog over one unit, on an injected clock: what it asks the Lead and what it remembers."""
+
+    def __init__(self, gate=None):
+        self.args = SimpleNamespace(idle_minutes=20, working_minutes=30)
+        self.ticks, self.working_since, self.requests = {}, {}, []
+        self.now = 0
+        self.task_record = {
+            "status": "ACTIVE",
+            "gate": gate,
+            "packet": {"task_id": "t1", "worker": "demo-t1"},
+        }
+        self.plan_path = "p.yaml"
+
+    def clock(self):
+        return self.now
+
+    def units(self):
+        return {"t1": self.task_record}
+
+    def unit_assignments(self, unit):
+        return {spawn_id("demo-t1")}
+
+    def log(self, *args, **kwargs):
+        pass
+
+    def request(self, task_id, kind, reason):
+        self.requests.append(reason)
+
+    def tick(self, minutes, runtime_state):
+        self.now = minutes * 60
+        self.idle_ticks([assignment("demo-t1", "working", runtime_state)])
+
+
+@pytest.mark.spec("One idle watchdog")
+def test_a_unit_quiet_for_idle_minutes_asks_the_lead_and_a_change_restarts_the_quiet_time():
+    run = WatchedRun()
+    run.tick(0, "idle")
+    run.tick(19, "idle")
+    assert run.requests == []
+    run.tick(20, "idle")
+    assert len(run.requests) == 1
+    run.tick(25, "done")  # a change restarts the quiet time
+    run.tick(44, "done")
+    assert len(run.requests) == 1
+    run.tick(45, "done")
+    assert len(run.requests) == 2
+
+
+@pytest.mark.spec("One idle watchdog")
+def test_a_working_agent_is_not_counted_until_it_has_worked_for_working_minutes():
+    run = WatchedRun()
+    run.tick(0, "working")
+    run.tick(29, "working")
+    run.tick(40, "working")
+    assert run.requests == []
+    run.tick(61, "working")
+    assert len(run.requests) == 1
+    assert "working for 61 minutes" in run.requests[0]
+
+
+@pytest.mark.spec("One idle watchdog")
+def test_a_skipped_unit_loses_its_working_window_and_quiet_time():
+    run = WatchedRun()
+    run.tick(0, "working")
+    run.tick(40, "working")
+    assert run.working_since and run.ticks
+    run.task_record["gate"] = "requested"
+    run.tick(50, "working")
+    assert run.working_since == {} and run.ticks == {}
+    run.task_record["gate"] = None
+    run.tick(60, "working")  # back at work: a fresh window, not the one it left
+    run.tick(85, "working")
+    assert run.requests == []
