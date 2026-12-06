@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 import pytest
-from fixtures import assignment, load_script, resume_id, wait_result
+from fixtures import assignment, load_script, report_wait, resume_id, spawn_id, wait_result
 from test_gates import GateFixture
 
 pytestmark = pytest.mark.integration
@@ -72,3 +72,80 @@ class NotStartedTests(GateFixture, unittest.TestCase):
         )
         self.assertEqual(self.wake_lines("decision"), [])
         self.assertEqual(self.task("t1r1")["gate"], "reviewing")
+
+    def reviewer_stuck(self, nth=1):
+        """A wait step in which the runtime says the reviewer's nth start produced nothing."""
+        entry = assignment("demo-t1-review", "working", "idle", id=spawn_id("demo-t1-review", nth))
+        entry = dict(entry, attention="not_started", next=NOT_STARTED_NEXT)
+        return wait_result([entry], reason="attention")
+
+    def reviewer_spawns(self):
+        return [c for c in self.calls("spawn") if c["args"]["name"] == "demo-t1-review"]
+
+    @pytest.mark.spec("Not-started attempts reach the Lead")
+    def test_a_reviewer_that_never_started_is_replaced_by_a_fresh_one_and_the_lead_is_not_asked(
+        self,
+    ):
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.reviewer_stuck(),
+                self.report_of_replacement(),
+            ]
+        )
+        self.run_driver()
+        spawns = self.reviewer_spawns()
+        self.assertEqual(len(spawns), 2, "the stuck reviewer was not replaced by a fresh spawn")
+        self.assertEqual(self.calls("stop")[0]["args"]["name"], "demo-t1-review")
+        self.assertEqual(
+            spawns[1]["args"]["task"], spawns[0]["args"]["task"]
+        )  # the first-review brief
+        self.assertFalse((self.run_dir / "t1" / "request.json").exists(), "the Lead was asked")
+        self.assertEqual(self.wake_lines("decision"), [])
+        self.assertEqual(self.unit_ticks(), [])
+
+    def report_of_replacement(self):
+        return report_wait(
+            "demo-t1-review", "complete", text=self.review(), id=spawn_id("demo-t1-review", 2)
+        )
+
+    @pytest.mark.spec("Not-started attempts reach the Lead")
+    def test_a_reviewer_already_replaced_that_never_started_again_reaches_the_lead(self):
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.reviewer_stuck(1),
+                self.reviewer_stuck(2),
+                self.skipped(),
+            ]
+        )
+        self.run_driver()
+        self.assertEqual(len(self.reviewer_spawns()), 2, "a second replacement was started")
+        request = self.request("t1")
+        self.assertEqual(request["event"], "not_started", request["reason"])
+        self.assertIn("demo-t1-review", request["reason"])
+        self.assertIn(spawn_id("demo-t1-review", 2), request["reason"])
+        self.assertIn("the runtime never resends the task", request["reason"])
+        self.assertIn("look at its terminal", request["reason"])
+        self.assertEqual(self.unit_ticks(), [])
+
+    @pytest.mark.spec("Not-started attempts reach the Lead")
+    def test_a_verdict_on_an_assignment_no_step_owns_ends_nothing(self):
+        stray = dict(
+            assignment("demo-t9", "working", "idle", id=spawn_id("demo-t9")),
+            attention="not_started",
+            next=NOT_STARTED_NEXT,
+        )
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                wait_result([stray], reason="attention"),
+                self.reviewer_done(),
+            ]
+        )
+        self.run_driver()
+        self.assertNotIn("demo-t9", [c["args"]["name"] for c in self.calls("stop")])
+        self.assertFalse((self.run_dir / "t1" / "request.json").exists())
+        self.assertEqual(
+            [c["args"]["name"] for c in self.calls("spawn")], ["demo-t1", "demo-t1-review"]
+        )

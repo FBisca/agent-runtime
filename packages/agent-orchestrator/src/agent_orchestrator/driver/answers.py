@@ -698,9 +698,11 @@ class Answers:
             "its text.",
         )
 
-    def resume_reviewer(self, task_id, text):
+    def resume_reviewer(self, task_id, text, fresh=False):
         """Put `text` to the unit's reviewer in its own session (a gone pane is replaced, and told where its brief
-        is); the new assignment is the one whose verdict the task then waits for."""
+        is); the new assignment is the one whose verdict the task then waits for. `fresh` is a reviewer put on in
+        place of one stopped for never starting: `text` is its whole task, the first-review brief, and the round
+        remembers it was replaced."""
         task = self.task(task_id)
         packet, review = task["packet"], task["review"]
         backend, model = self.gate_step("reviewer", "large")
@@ -712,20 +714,43 @@ class Answers:
             {
                 "kind": "worker",
                 "name": review["name"],
-                "task": "%s Your brief: %s." % (text, Path(review["dir"]) / "task.md"),
+                "task": text
+                if fresh
+                else "%s Your brief: %s." % (text, Path(review["dir"]) / "task.md"),
                 "cwd": packet["checkout"],
                 "cli": backend,
                 "model": model,
                 "effort": self.step_effort("reviewer", "high"),
             },
+            fresh=fresh,
             attempt="%s-%d" % (Path(review["dir"]).name, sent),
         )
         self.nudged = True
         self.mark(
             task_id,
             gate="reviewing",
-            review=dict(self.task(task_id)["review"], assignment_id=assignment_id, sent=sent),
+            review=dict(
+                self.task(task_id)["review"],
+                assignment_id=assignment_id,
+                sent=sent,
+                **({"replaced": True} if fresh else {}),
+            ),
         )
+
+    def not_started(self, task_id, role, assignment_id, reason):
+        """The runtime saw an attempt produce nothing. A reviewer not yet replaced in this round is stopped and a
+        fresh one gets the first-review brief, with no request; a worker, or a reviewer already replaced, is the
+        Lead's, who is told the way out. The attempt is named so the Lead can tell which one never started."""
+        review = self.task(task_id).get("review") or {}
+        if role == "reviewer" and not review.get("replaced"):
+            self.stop_agent(review["name"], self.unit_of(task_id), "not_started")
+            return self.resume_reviewer(
+                task_id,
+                "Read %s and follow it. Hand in the verdict as the text of your `report` call."
+                % (Path(review["dir"]) / "task.md"),
+                fresh=True,
+            )
+        return self.request(task_id, "not_started", "%s (attempt %s)" % (reason, assignment_id))
 
     def contract_error(self, task_id, where, error):
         """A handoff file broke its contract: log it, and the Lead decides."""
