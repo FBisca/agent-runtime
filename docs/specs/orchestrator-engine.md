@@ -211,6 +211,39 @@ The driver SHALL wake the Lead once when an agent's measured context crosses 50,
 - WHEN an agent's context sample is missing, stale or malformed
 - THEN no context wake is sent for it
 
+### Requirement: Review rounds are reported to the Lead
+The driver SHALL wake the Lead once when a unit starts its third review round and once for every round after it.
+
+#### Scenario: a third or later round
+- WHEN a unit's review round 3, 4, 5 or a later one starts
+- THEN one `fact` wake names the unit, the round number, its machine time and the findings the last verdict raised
+
+#### Scenario: early rounds
+- WHEN a unit is in review round 1 or 2
+- THEN no review-round wake is sent
+
+### Requirement: Repeated requests on a unit are reported to the Lead
+The driver SHALL wake the Lead once when a unit's third Lead request opens and once for every request after it.
+
+#### Scenario: a third or later request
+- WHEN a unit's third, fourth or a later Lead request opens, counted over all its attempts
+- THEN one `fact` wake names the unit, the request count, the kinds of its requests in order, and its machine time
+
+#### Scenario: early requests
+- WHEN a unit opens its first or second Lead request
+- THEN no request-count wake is sent
+
+### Requirement: Facts are measured against the Lead's actions
+The run's metrics SHALL count the fact wakes by measure and level, and how many of them the Lead acted on.
+
+#### Scenario: a fact acted on
+- WHEN the Lead decides a request of the unit after a fact wake and before that unit's next fact wake
+- THEN `metrics.json` counts that fact under its measure and level as sent and acted on
+
+#### Scenario: a fact left alone
+- WHEN no such action follows a fact wake before the unit's next fact wake or the end of the run
+- THEN `metrics.json` counts it as sent and not acted on
+
 ### Requirement: One driver per plan
 A second driver SHALL NOT run a plan another live driver runs in the same repository.
 
