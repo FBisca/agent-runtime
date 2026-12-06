@@ -27,4 +27,9 @@ Inputs, each read by you:
 Hand it in as the text of your agent-runtime `report` call, kind=complete, with the assignment id of this brief:
 {"verdict": "pass" | "block", "findings": [{"file": "<path in the checkout>", "line": <int>, "quote": "<the line as written>", "claim": "<what breaks and for whom>", "rule": "<bold title of the rulebook rule it breaks>"}]}
 The report text is the verdict JSON alone, from its `{` to its closing `}`. The worker protocol's compact block (files changed, checks, decisions, remaining work) is a worker's shape; a review has no use for it, and any text beside the JSON refuses the verdict.
-`rule` is optional: leave it out when the finding is your own judgment; both kinds block equally. The verdict is `block` exactly when `findings` has an entry. The driver checks the JSON on receipt and answers a wrong shape at once with the errors; hand in the corrected verdict.
+`rule` is optional: leave it out for your own judgment. Classify each finding with `severity`:
+- `merge-blocker` (default): merging now would break a supported path or leave an approved scenario without required evidence. Name the path or scenario and what breaks or remains unproved.
+- `rollout-blocker`: the defect must be fixed before enabling a feature but cannot be reached in the current shipped configuration. Include `tracking` (URL, `#number`, or issue key) and `unreachable` (the gate and why the affected path cannot bypass it). If current reachability is uncertain, use `merge-blocker`.
+- `advisory`: an optional improvement; no supported behavior or required evidence depends on it.
+
+The verdict is `block` exactly when at least one finding is a merge blocker. Rollout blockers and advisories are recorded for humans, not sent to automatic fixes. The driver does not enforce future product rollout. It checks the JSON on receipt and answers a wrong shape at once with the errors; hand in the corrected verdict.

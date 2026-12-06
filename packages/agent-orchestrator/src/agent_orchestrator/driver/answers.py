@@ -601,6 +601,7 @@ class Answers:
             self.log("review-refused", unit=unit, task=task_id, reason=error, payload=text)
             return self.refuse_verdict(task_id, error)
         self.log("review", unit=unit, task=task_id, commit=task["report"]["head"], **verdict)
+        self.pull.defer_review(unit, task["report"]["head"], verdict.get("findings", []))
         self.mark(task_id, gate="reviewed", verdict=verdict, reviewed_commit=task["report"]["head"])
 
     def refuse_verdict(self, task_id, error):

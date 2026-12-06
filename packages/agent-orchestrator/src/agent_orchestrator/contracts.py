@@ -15,7 +15,7 @@ The report   worker: the text of its agent-runtime `report` call, no file: the l
                 BLOCKED (`blocker`, the reason, goes to the Lead).
 The verdict    reviewer: the text of its agent-runtime `report` call, no file: `{"verdict": "pass"|"block", "findings": [{file,
                 line, quote, claim, rule?}]}`. `rule` is the bold title of the rulebook rule the finding breaks, absent for
-                the reviewer's own judgment; the driver only records it. Block iff there is a finding.
+                the reviewer's own judgment; the driver only records it. Block iff there is a merge blocker.
 `findings.json` driver -> fix round: `source`, `attempt`, and the `items` the worker fixes: a review finding (`id`, `kind`,
                 `source` review, `file`, `line`, `quote`, `claim`, `rule?`) or a converge, verify, CI or conflict item (`kind`,
                 `source`, `check`, `command`, `exit`, `excerpt`, `log_path`).
@@ -171,18 +171,36 @@ class ReviewFinding(Strict):
     quote: str = Field(min_length=1)
     claim: str = Field(min_length=1)
     rule: str | None = None
+    severity: Literal["merge-blocker", "rollout-blocker", "advisory"] = "merge-blocker"
+    tracking: str | None = None
+    unreachable: str | None = None
+
+    @model_validator(mode="after")
+    def rollout_has_evidence(self):
+        if self.severity == "rollout-blocker":
+            for field in ("tracking", "unreachable"):
+                if not text(getattr(self, field)):
+                    raise ValueError("rollout-blocker needs nonblank %s" % field)
+            if not re.fullmatch(
+                r"(?:https?://\S+|#\d+|[A-Za-z][A-Za-z0-9_]*-\d+)", (self.tracking or "").strip()
+            ):
+                raise ValueError("rollout-blocker tracking needs a URL, #number, or issue key")
+        return self
 
 
 class Verdict(Strict):
-    """The reviewer's hand-in: it blocks exactly when it names a finding."""
+    """The reviewer's hand-in: it blocks exactly when it names a merge blocker."""
 
     verdict: Literal["pass", "block"]
     findings: list[ReviewFinding] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def blocks_exactly_when_it_finds(self):
-        if (self.verdict == "block") != bool(self.findings):
-            raise ValueError("verdict block needs at least one finding, and pass has none")
+        blocks_merge = any(f.severity == "merge-blocker" for f in self.findings)
+        if self.verdict == "block" and not blocks_merge:
+            raise ValueError("verdict block needs at least one finding that blocks merge")
+        if self.verdict == "pass" and blocks_merge:
+            raise ValueError("verdict pass cannot contain merge blockers")
         return self
 
 
@@ -345,10 +363,11 @@ def validate_verdict(verdict):
 
 
 def review_items(verdict):
-    """A verdict's findings as the items a fix round carries, numbered R1... in the order the reviewer wrote them."""
+    """A verdict's merge blockers as fix items, numbered by their position in the review."""
     return [
         dict(finding, id="R%d" % number, kind="blocking", source="review")
-        for number, finding in enumerate(verdict["findings"], 1)
+        for number, finding in enumerate(verdict.get("findings", []), 1)
+        if finding.get("severity", "merge-blocker") == "merge-blocker"
     ]
 
 

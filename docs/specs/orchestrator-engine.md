@@ -244,8 +244,20 @@ The driver SHALL return a hand-in whose shape is wrong to the same worker at onc
 A reviewer SHALL hand in its verdict as the text of its agent-runtime `report` call, and the driver SHALL validate it the moment it arrives; there is no review file.
 
 #### Scenario: an accepted verdict
-- WHEN a reviewer's `complete` carries `{"verdict": "pass"|"block", "findings": [{"file", "line", "quote", "claim", "rule"?}]}` that `Verdict` accepts (`block` exactly when it names a finding)
-- THEN the driver appends a `review` event with the commit reviewed, the verdict and the findings to `events.jsonl`, the unit moves to `reviewed`, and `rule` is recorded and never read by the driver: a finding with it and one without it block equally
+- WHEN a reviewer's `complete` carries `{"verdict": "pass"|"block", "findings": [{"file", "line", "quote", "claim", "rule"?, "severity"?}]}` accepted by `Verdict`
+- THEN the driver appends a `review` event with the reviewed commit and all findings to `events.jsonl`, moves the unit to `reviewed`, and records `rule` without using it to decide blocking
+
+#### Scenario: finding severity
+- WHEN a finding omits `severity` or names `merge-blocker`
+- THEN it blocks merge and a verdict is `block` exactly when at least one such finding exists
+
+#### Scenario: nonblocking findings
+- WHEN a finding names `rollout-blocker` or `advisory`
+- THEN it remains visible in the review event and `deferred.md` with its severity and is not sent to automatic fix rounds
+
+#### Scenario: rollout evidence
+- WHEN a rollout blocker lacks a `tracking` reference (URL, `#number`, or issue key) or nonblank `unreachable` rationale for the current shipped/default path
+- THEN the verdict is refused; the recorded rationale is reviewer judgment, not automated enforcement of future product flags
 
 
 ### Requirement: A refused verdict goes back to its reviewer
@@ -281,7 +293,7 @@ A reported commit SHALL be reviewed while its CI runs, and the worker SHALL hear
 
 #### Scenario: both are in
 - WHEN a report is accepted
-- THEN the reviewer starts at once, CI is polled meanwhile, the worker is told nothing, and when the verdict is in and CI has settled on the reported commit the worker gets one fix round carrying the review's findings and the CI failures together, or the unit goes on to the pull request's readiness when the verdict passes and CI is green
+- THEN the reviewer starts at once, CI is polled meanwhile, the worker is told nothing, and when the verdict is in and CI has settled on the reported commit the worker gets one fix round carrying the review's merge blockers and the CI failures together, or the unit goes on to the pull request's readiness when no merge blocker exists and same-head CI is green
 
 #### Scenario: CI is not in yet
 - WHEN the verdict is in and CI is pending, absent or not yet on the reported commit

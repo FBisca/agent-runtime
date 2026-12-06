@@ -46,6 +46,48 @@ class ReviewerFixture(PrFixture):
 
 class VerdictTests(ReviewerFixture, unittest.TestCase):
     @pytest.mark.spec("A verdict is handed in through the runtime")
+    def test_minimal_pass_without_findings_reaches_readiness(self):
+        self.waits([self.worker_done(tests=True), self.reviewer_done('{"verdict": "pass"}')])
+        self.run_driver()
+        self.assertEqual(self.task()["status"], "COMPLETE")
+
+    @pytest.mark.spec("A verdict is handed in through the runtime")
+    @pytest.mark.spec("Review and CI run together")
+    def test_nonblocking_findings_are_deferred_not_sent_to_fix(self):
+        rollout = dict(
+            FINDING,
+            severity="rollout-blocker",
+            tracking="ISSUE-42",
+            unreachable="default path cannot call this",
+        )
+        advisory = dict(FINDING, severity="advisory", claim="consider naming")
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.reviewer_done(block(FINDING, rollout, advisory)),
+                self.worker_done("t1r1"),
+                self.reviewer_again(
+                    json.dumps({"verdict": "pass", "findings": [rollout, advisory]})
+                ),
+            ]
+        )
+        self.run_driver()
+        items = json.loads((self.run_dir / "t1r1" / "findings.json").read_text())["items"]
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["claim"], FINDING["claim"])
+        deferred = (self.run_dir / "deferred.md").read_text()
+        for value in (
+            "rollout-blocker",
+            "ISSUE-42",
+            "default path cannot call this",
+            "advisory",
+            "consider naming",
+        ):
+            self.assertIn(value, deferred)
+        self.assertNotIn("merged-early", deferred)
+        self.assertEqual(self.task("t1r1")["status"], "COMPLETE")
+
+    @pytest.mark.spec("A verdict is handed in through the runtime")
     def test_an_accepted_verdict_is_an_event_and_no_review_file_is_written(self):
         self.waits([self.worker_done(tests=True), self.reviewer_done()])
         self.run_driver()
