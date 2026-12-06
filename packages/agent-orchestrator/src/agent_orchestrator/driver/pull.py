@@ -735,11 +735,42 @@ class Pull:  # noqa: PLR0904
         deferred = self.run_dir / "deferred.md"
         if not deferred.exists():
             deferred.write_text(
-                "# Deferred findings: %s (for the major review after the driver ships)\n\n"
-                % self.slug,
+                "# Deferred findings: %s (for human review)\n\n" % self.slug,
                 encoding="utf-8",
             )
         return deferred
+
+    def defer_review(self, unit, commit, findings):
+        """Keep nonblocking reviewer judgments visible independently of early merges."""
+        nonblocking = [f for f in findings if f.get("severity", "merge-blocker") != "merge-blocker"]
+        if nonblocking:
+            path = self._deferred_file()
+            with path.open("a", encoding="utf-8") as stream:
+                for finding in nonblocking:
+                    stream.write(
+                        "- %s %s [%s] %s:%s: %s\n"
+                        % (
+                            unit.upper(),
+                            commit,
+                            finding["severity"],
+                            finding["file"],
+                            finding["line"],
+                            finding["claim"],
+                        )
+                    )
+                    if finding.get("tracking"):
+                        stream.write("  - Tracking: %s\n" % finding["tracking"])
+                    if finding.get("unreachable"):
+                        stream.write("  - Current path unreachable: %s\n" % finding["unreachable"])
+                    stream.write("  - Quote: %s\n" % finding["quote"])
+                    if finding.get("rule"):
+                        stream.write("  - Rule: %s\n" % finding["rule"])
+            narrate.say(
+                "warn",
+                "review",
+                "%d nonblocking finding(s): %s" % (len(nonblocking), path),
+                task=unit,
+            )
 
     def _defer_merged(self, unit, items, source):
         """The findings a merged-early unit never settled: deferred, tagged with the merge that ended it."""

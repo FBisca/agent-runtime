@@ -80,6 +80,42 @@ class ContractTests(unittest.TestCase):  # noqa: PLR0904
             validate(value)
         self.assertIn(needle, str(caught.exception))
 
+    @pytest.mark.spec("A verdict is handed in through the runtime")
+    def test_severity_controls_verdict_and_rollout_requires_evidence(self):
+        finding = {"file": "a.py", "line": 1, "quote": "x", "claim": "breaks"}
+        rollout = dict(
+            finding,
+            severity="rollout-blocker",
+            tracking="ISSUE-42",
+            unreachable="default path cannot call this",
+        )
+        advisory = dict(finding, severity="advisory")
+        for findings, verdict in [
+            ([finding], "block"),
+            ([dict(finding, severity="merge-blocker")], "block"),
+            ([rollout, advisory], "pass"),
+            ([finding, advisory], "block"),
+        ]:
+            value = {"verdict": verdict, "findings": findings}
+            self.assertEqual(contracts.validate_verdict(value), value)
+        self.rejects(
+            contracts.validate_verdict,
+            {"verdict": "pass", "findings": [dict(rollout, tracking="later")]},
+            "tracking",
+        )
+        for field in ("tracking", "unreachable"):
+            self.rejects(
+                contracts.validate_verdict,
+                {"verdict": "pass", "findings": [dict(rollout, **{field: " "})]},
+                field,
+            )
+        self.rejects(
+            contracts.validate_verdict, {"verdict": "pass", "findings": [finding]}, "block"
+        )
+        self.rejects(
+            contracts.validate_verdict, {"verdict": "block", "findings": [advisory]}, "block"
+        )
+
     def test_S6a_report_accepts_the_checkpoint_shape_with_head_and_pr(self):
         """code-driven-orchestrator/S6a"""
         self.assertEqual(

@@ -40,7 +40,10 @@ def test_a_verdict_in_a_code_fence_is_read():
     [
         ("pass, looks fine", "not the verdict JSON"),
         (json.dumps({"verdict": "block"}), "block needs at least one finding"),
-        (json.dumps({"verdict": "pass", "findings": [FINDING]}), "pass has none"),
+        (
+            json.dumps({"verdict": "pass", "findings": [FINDING]}),
+            "pass cannot contain merge blockers",
+        ),
         (json.dumps({"verdict": "maybe"}), "verdict"),
         (json.dumps({"verdict": "pass", "note": "x"}), "note"),
         (json.dumps({"verdict": "block", "findings": [dict(FINDING, line=0)]}), "findings.0.line"),
