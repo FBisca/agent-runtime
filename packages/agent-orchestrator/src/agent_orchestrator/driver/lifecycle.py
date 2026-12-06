@@ -62,12 +62,15 @@ def _engine_identity():
             value = revision.stdout.strip()
             if revision.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", value):
                 return value
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, UnicodeError):
         pass
     try:
-        return "agent-orchestrator " + importlib.metadata.version("agent-orchestrator")
+        version = importlib.metadata.version("agent-orchestrator")
+        if isinstance(version, str) and version.strip():
+            return "agent-orchestrator " + version
     except (importlib.metadata.PackageNotFoundError, OSError, ValueError):
-        return "unknown"
+        pass
+    return "unknown"
 
 
 _CONTRACT_FIELDS = ("paths", "satisfies", "delivers")

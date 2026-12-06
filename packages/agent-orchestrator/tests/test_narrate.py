@@ -137,6 +137,42 @@ class NarrateTests(unittest.TestCase):
 
 
 class EngineStartupTests(unittest.TestCase):
+    def announce_with_unavailable_git(self, failure, version):
+        from agent_orchestrator.driver import lifecycle
+
+        output = io.StringIO()
+        driver = MagicMock()
+        driver.slug = "demo"
+        driver.model = None
+        driver.repo = "/target/repo"
+        driver.args = SimpleNamespace(base="main", max_workers=1, gate=[], cli="pi")
+        driver.route_source = "recorded"
+        driver.run_dir.__truediv__.return_value.exists.return_value = True
+        with (
+            patch.object(lifecycle.subprocess, "run", side_effect=failure),
+            patch("importlib.metadata.version", return_value=version),
+            patch.object(
+                lifecycle.narrate, "NARRATOR", narrate.Narrator(stream=output, color=False)
+            ),
+        ):
+            lifecycle.Lifecycle._start_announce(driver, {"tickets": []}, {}, [])
+        return output.getvalue(), driver.log.call_args.kwargs["engine"]
+
+    @pytest.mark.spec("Narration")
+    def test_start_survives_missing_or_empty_package_version(self):
+        for version in (None, "", "  "):
+            with self.subTest(version=version):
+                banner, engine = self.announce_with_unavailable_git(FileNotFoundError(), version)
+                self.assertIn("unknown", banner)
+                self.assertEqual(engine, "unknown")
+
+    @pytest.mark.spec("Narration")
+    def test_start_survives_undecodable_git_output(self):
+        failure = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid byte")
+        banner, engine = self.announce_with_unavailable_git(failure, "1.2.3")
+        self.assertIn("agent-orchestrator 1.2.3", banner)
+        self.assertEqual(engine, "agent-orchestrator 1.2.3")
+
     @pytest.mark.spec("Narration")
     def test_start_names_loaded_source_once_not_the_target(self):
         from agent_orchestrator.driver import lifecycle
