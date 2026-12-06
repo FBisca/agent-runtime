@@ -64,8 +64,11 @@ ARCHIVE_REBUILDS = 2
 
 @contextmanager
 def _unit_lock(unit_dir):
-    """The unit's decision lock: `decide` writes its request under it, and so does the hold that adds a message to
-    the same file, so neither writes back a copy the other has already answered."""
+    """The unit's decision lock: `decide` writes its request under it, and so does every driver write to that file, so
+    none writes back a copy another has already answered. Never take it twice on one stack: flock belongs to the open
+    file description, so the second take blocks against the first in the same process for ever. A writer that is
+    called under it is split into an unlocked body (`_write_request_file`, `_close_request`, `_list_held`) and a
+    wrapper that takes the lock."""
     unit_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(unit_dir / ".decide.lock", os.O_CREAT | os.O_RDWR, 0o600)
     with os.fdopen(fd, "w") as lock:
@@ -449,31 +452,37 @@ class Answers:
         self.write_request(task_id)
 
     def write_request(self, task_id):
-        """Write the request file of a `requested` task and its wake. It is written again when it is missing (the driver
-        died before it was on disk) or unreadable (a crash left it empty), so the Lead can always `decide`; the read
-        and the write share `decide`'s lock on the unit, so a repair cannot write back a request the Lead has just
-        answered."""
+        """Write the request file of a `requested` task and its wake, under the unit's decision lock. A caller that
+        already holds that lock calls `_write_request_file` instead: flock belongs to the open file description, so
+        asking for the same lock twice in one process waits on itself for ever."""
         task = self.task(task_id)
-        unit, path = task["packet"]["unit"], Path(task["request"]["path"])
-        with _unit_lock(path.parent):
-            if readable_request(path) is None:
-                candidates = [
-                    self.run_dir / unit / "task.md",
-                    Path((task.get("review") or {}).get("path") or "/nonexistent"),
-                    self.run_dir / task_id / "findings.json",
-                    self.run_dir / "events.jsonl",
-                ]
-                row = contracts.make_request(
-                    unit,
-                    task_id,
-                    task["event"]["kind"],
-                    task["event"]["reason"],
-                    [str(c) for c in candidates if c.exists()],
-                    menu=task["request"].get("menu") or (ARCHIVE_MENU if unit == ARCHIVE else None),
-                    # An intent request keeps the string menu (contract 2): its readers compare the two action names.
-                    typed=task["event"]["kind"] != "intent",
-                )
-                write_atomic(path, json.dumps(row, indent=2) + "\n")
+        with _unit_lock(Path(task["request"]["path"]).parent):
+            self._write_request_file(task)
+
+    def _write_request_file(self, task):
+        """`write_request`'s body, for a caller already holding the unit's lock: the file is written again when it is
+        missing (the driver died before it was on disk) or unreadable (a crash left it empty), so the Lead can always
+        `decide`, and the Lead is woken once per request path."""
+        task_id, unit = task["packet"]["task_id"], task["packet"]["unit"]
+        path = Path(task["request"]["path"])
+        if readable_request(path) is None:
+            candidates = [
+                self.run_dir / unit / "task.md",
+                Path((task.get("review") or {}).get("path") or "/nonexistent"),
+                self.run_dir / task_id / "findings.json",
+                self.run_dir / "events.jsonl",
+            ]
+            row = contracts.make_request(
+                unit,
+                task_id,
+                task["event"]["kind"],
+                task["event"]["reason"],
+                [str(c) for c in candidates if c.exists()],
+                menu=task["request"].get("menu") or (ARCHIVE_MENU if unit == ARCHIVE else None),
+                # An intent request keeps the string menu (contract 2): its readers compare the two action names.
+                typed=task["event"]["kind"] != "intent",
+            )
+            write_atomic(path, json.dumps(row, indent=2) + "\n")
         self.wake(
             "decision",
             unit,
@@ -482,30 +491,33 @@ class Answers:
         )
 
     def close_request(self, task_id, reason):
-        """The unit no longer needs the Lead: its open request is resolved, with the decision that says why. The read
-        and the write share `decide`'s lock on the unit, so a close cannot take back a decision the Lead has just
-        written."""
-        task = self.task(task_id)
-        request = task.get("request")
+        """The unit no longer needs the Lead: its open request is resolved with the decision that says why, under the
+        unit's decision lock. A caller that already holds that lock calls `_close_request` instead."""
+        request = self.task(task_id).get("request")
         if not request:
             return
+        with _unit_lock(Path(request["path"]).parent):
+            self._close_request(request, reason)
+
+    def _close_request(self, request, reason):
+        """`close_request`'s body, for a caller already holding the unit's lock: an open request is resolved with the
+        decision that says why, and one the Lead has answered is left exactly as it is."""
         path = Path(request["path"])
-        with _unit_lock(path.parent):
-            if not path.exists():
-                return
-            document = contracts.load(path, contracts.validate_request)
-            if document["status"] != "open":
-                return
-            decision_path = next_path(path.parent, "decision", ".json")[0]
-            decision = contracts.validate_decision(
-                {"contract": document["contract"], "action": "skip", "reason": reason}
-            )
-            write_atomic(decision_path, json.dumps(decision, indent=2) + "\n")
-            write_atomic(
-                path,
-                json.dumps(dict(document, status="resolved", decision=str(decision_path)), indent=2)
-                + "\n",
-            )
+        if not path.exists():
+            return
+        document = contracts.load(path, contracts.validate_request)
+        if document["status"] != "open":
+            return
+        decision_path = next_path(path.parent, "decision", ".json")[0]
+        decision = contracts.validate_decision(
+            {"contract": document["contract"], "action": "skip", "reason": reason}
+        )
+        write_atomic(decision_path, json.dumps(decision, indent=2) + "\n")
+        write_atomic(
+            path,
+            json.dumps(dict(document, status="resolved", decision=str(decision_path)), indent=2)
+            + "\n",
+        )
 
     def hold(self, task_id, assignment_id, kind, text):
         """A worker message that arrives while its unit has an open request is kept on the task and acted on after the
@@ -535,23 +547,26 @@ class Answers:
         self.wake("held", unit, _held_text(unit, kind, _request_number(request_path), text))
 
     def list_held(self, task_id, request_path, message):
-        """Add a held message to its unit's open request, so a Lead that reads it sees what it was not told. The read
-        and the write share `decide`'s lock on the unit, so a message arriving while the Lead answers cannot write the
-        decision back to `open`; a request file the driver cannot read is written again first, as `step_requested`
-        does."""
+        """Add a held message to its unit's open request, under the unit's decision lock, so a message arriving while
+        the Lead answers cannot write their decision back to `open`; a request file the driver cannot read is written
+        again first, as `step_requested` does."""
         if not request_path:
             return False
-        path = Path(request_path)
-        with _unit_lock(path.parent):
+        with _unit_lock(Path(request_path).parent):
+            return self._list_held(task_id, Path(request_path), message)
+
+    def _list_held(self, task_id, path, message):
+        """`list_held`'s body, for a caller already holding the unit's lock: a broken request is repaired by the
+        unlocked body, never by the locking wrapper, so the lock is not asked for twice."""
+        document = readable_request(path)
+        if document is None:
+            self._write_request_file(self.task(task_id))
             document = readable_request(path)
-            if document is None:
-                self.write_request(task_id)
-                document = readable_request(path)
-            if document is None or document["status"] != "open":
-                return False
-            entries = list(document.get("held") or [])
-            entries.append({"kind": message["kind"], "text": message["text"], "at": message["at"]})
-            write_atomic(path, json.dumps(dict(document, held=entries), indent=2) + "\n")
+        if document is None or document["status"] != "open":
+            return False
+        entries = list(document.get("held") or [])
+        entries.append({"kind": message["kind"], "text": message["text"], "at": message["at"]})
+        write_atomic(path, json.dumps(dict(document, held=entries), indent=2) + "\n")
         return True
 
     def replay_held(self, task, successor_id):

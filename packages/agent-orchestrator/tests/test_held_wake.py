@@ -145,3 +145,29 @@ def test_no_driver_write_puts_an_answered_request_back_to_open(tmp_path, writer)
     after = contracts.load(open_request, contracts.validate_request)
     assert after["status"] == "resolved", "the write keeps the decision that landed beside it"
     assert after["decision"] == str(decision)
+
+
+@pytest.mark.parametrize("broken", ["missing", "empty"])
+def test_a_hold_repairs_a_broken_request_inside_the_lock_it_already_holds(tmp_path, broken):
+    """A crash left the open request missing or empty: the hold repairs it with its own lock in hand, so the repair
+    must not ask for that lock a second time - flock belongs to the open file description and the same process
+    blocks against itself for ever."""
+    driver, open_request = held_driver(tmp_path)
+    if broken == "missing":
+        open_request.unlink()
+    else:
+        open_request.write_text("", encoding="utf-8")
+
+    worker = threading.Thread(
+        target=driver.on_agent_attention, args=(ASSIGNMENT, "decision", MESSAGE), daemon=True
+    )
+    worker.start()
+    worker.join(2)
+    assert not worker.is_alive(), (
+        "the hold waited for the lock it already holds instead of using it"
+    )
+
+    document = contracts.load(open_request, contracts.validate_request)
+    assert document["status"] == "open", "the request a crash lost is written again"
+    assert [h["kind"] for h in document["held"]] == ["decision"]
+    assert MESSAGE in document["held"][0]["text"]
