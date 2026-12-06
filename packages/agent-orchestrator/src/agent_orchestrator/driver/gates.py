@@ -17,8 +17,8 @@ from pathlib import Path
 
 from .. import contracts, invariants, narrate, timeutil
 from .book import ARCHIVE, release
-from .records import merge_state, unit_attempts
-from .report import cell, short
+from .records import last_verdict, merge_state
+from .report import cell
 from .review import rereview_text
 
 # How long a failed worktree removal waits before its one retry. The wait before the first attempt is the
@@ -169,24 +169,28 @@ class Gates:
         # the unit's reviewer: a delta re-review once the unit has been reviewed, else the first review.
         if task["packet"]["unit"] == ARCHIVE:
             return self.mark(task_id, gate="ready-for-ci")
-        reviewed, findings, _ = self.unit_trail(task["packet"]["unit"])
+        unit = task["packet"]["unit"]
+        verdict, judged = self.newest_verdict(unit)
+        if verdict and judged == report["head"]:
+            # The head the last verdict judged: that verdict stands, passing or blocking, and nothing is reviewed again.
+            return self.mark(task_id, gate="reviewed", verdict=verdict, reviewed_commit=judged)
+        reviewed, findings, _ = self.unit_trail(unit)
         self.mark(
             task_id,
             gate="converged",
-            delta={"from": reviewed, "findings": findings, "blocked": self.last_blocked(task)}
+            delta={
+                "from": reviewed,
+                "findings": findings,
+                "blocked": bool(verdict) and verdict["verdict"] == "block",
+            }
             if reviewed
             else None,
         )
 
-    def last_blocked(self, task):
-        """Whether the unit's newest verdict blocked: a re-review that blocks again goes to the Lead."""
+    def newest_verdict(self, unit):
+        """(the verdict, the commit it judged) of the unit's newest verdict, else (None, "")."""
         with self.book() as data:
-            verdicts = [
-                t["verdict"]
-                for t in unit_attempts(data, task["packet"]["unit"])
-                if t.get("verdict")
-            ]
-        return bool(verdicts) and verdicts[0]["verdict"] == "block"
+            return last_verdict(data, unit)
 
     def step_converged(self, task_id):
         """The report is accepted: the reviewer starts, and CI is already running against the same commit. The first
@@ -261,7 +265,7 @@ class Gates:
         """The verdict is in; the worker hears nothing until CI is in too, and then hears it once: the review's
         findings and the CI failures together. CI's deadline is the idle watchdog's, as every wait on a check."""
         task = self.task(task_id)
-        packet, verdict = task["packet"], task["verdict"]
+        verdict = task["verdict"]
         try:
             url = self.pr_url(task_id)[0]
         except (contracts.ContractError, ValueError) as error:
@@ -278,13 +282,6 @@ class Gates:
             narrate.say("wait", "ci", "review is in; waiting for CI on %s" % url, task=task_id)
             return False
         found = contracts.review_items(verdict)
-        if found and (task.get("delta") or {}).get("blocked"):
-            return self.request(
-                task_id,
-                "review",
-                "%s is still blocked after its re-review; last: %s"
-                % (packet["unit"], "; ".join(short(i) for i in found)),
-            )
         if state == "error":
             return self.request(task_id, "ci", "gh pr checks failed for %s" % url)
         if state == "failed":

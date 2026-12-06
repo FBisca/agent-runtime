@@ -234,6 +234,14 @@ def unit_attempts(data, unit):
     return [task for _, task in tasks]
 
 
+def last_verdict(data, unit):
+    """(the verdict, the commit it judged) of the unit's newest attempt that holds one, else (None, "")."""
+    for task in unit_attempts(data, unit):
+        if task.get("verdict"):
+            return task["verdict"], task.get("reviewed_commit") or ""
+    return None, ""
+
+
 def unit_attempt(data, unit):
     """The unit's newest attempt, whatever its ledger status."""
     return next(iter(unit_attempts(data, unit)), None)

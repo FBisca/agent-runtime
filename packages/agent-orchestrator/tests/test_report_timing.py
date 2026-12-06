@@ -21,9 +21,9 @@ class ReportTimingTests(GateFixture, unittest.TestCase):
         del report  # a worker hands its report in with its complete: a turn that ended carries none
         return wait_result([assignment("demo-t1", "working", runtime_state="idle")])
 
-    def worker_done(self, task_id="t1", tests=False, report=None, name="demo-t1"):
+    def worker_done(self, task_id="t1", tests=False, report=None, name="demo-t1", commit=None):
         """A wait step: the runtime delivers the worker's completion message."""
-        del task_id, tests, report  # this step carries no report and no test file
+        del task_id, tests, report, commit  # this step carries no report and no test file
         return wait_result([assignment(name, "complete")])
 
     def answer(self):

@@ -26,7 +26,7 @@ from ..ci_log import FAILED_BUCKETS, PENDING_BUCKETS, logs_readable, placeholder
 from ..invariants import PARKED, next_path
 from .book import ARCHIVE, checkpoint
 from .local_ci import LocalCi
-from .records import merge_state, open_attempt, reported_attempt, unit_attempt
+from .records import last_verdict, merge_state, open_attempt, reported_attempt, unit_attempt
 from .report import item_text
 from .runtime import head_of
 
@@ -440,7 +440,12 @@ class Pull:  # noqa: PLR0904
             "excerpt": excerpt,
             "log_path": str(log),
         }
-        return self.fail_gate(task_id, report, "conflict", [item], rebase=True)
+        with self.book() as data:
+            verdict, judged = last_verdict(data, unit)
+        # The findings of a verdict on the head being rebased are still open; a verdict on an older head judged code
+        # that has since changed.
+        found = contracts.review_items(verdict) if verdict and judged == report["head"] else []
+        return self.fail_gate(task_id, report, "conflict", [item, *found], rebase=True)
 
     def _pr_files(self, url):
         """The paths a pull request changes, or None when `gh` cannot say."""
