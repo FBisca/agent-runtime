@@ -4,6 +4,7 @@ worker whose contract changed is resumed on its next packet."""
 
 import json
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -453,6 +454,7 @@ class ReapproveTests(DrainFixture, unittest.TestCase):
                 wait_result(self.working("demo-t1", "demo-t3")),
                 done,
                 wait_result(self.working("demo-t1-review", "demo-t3"), run=[self.reapprove_argv()]),
+                self.worker_done("t1r1", tests=True),
                 wait_result(self.working("demo-t3"), reason="timeout"),
             ]
         )
@@ -471,6 +473,15 @@ class ReapproveTests(DrainFixture, unittest.TestCase):
         self.assertIn("t1r1", resumes[0]["args"]["task"])
         self.assertEqual([r for r in self.calls("resume") if "t3" in r["args"]["name"]], [])
         self.assertEqual(self.task("t1")["gate"], "superseded")
+        # the fix round and its re-review are judged against the adopted contract, not the superseded task.md
+        round_brief = (self.run_dir / "t1r1" / "task.md").read_text(encoding="utf-8")
+        self.assertIn(str(packet), round_brief)
+        self.assertNotIn(str(self.run_dir / "t1" / "task.md"), round_brief)
+        self.assertNotIn(str(self.run_dir / "t1" / "task.md"), resumes[0]["args"]["task"])
+        rereviews = [r for r in self.calls("resume") if r["args"]["name"] == "demo-t1-review"]
+        self.assertEqual(len(rereviews), 1)
+        brief = Path(rereviews[0]["args"]["task"].split()[1])  # "Read <brief> and follow it ..."
+        self.assertIn(str(packet), brief.read_text(encoding="utf-8"))
 
     def reapproved(self, data):
         """The re-approved plan's file with `data`'s tickets and its new approval block kept: the Lead's second hand

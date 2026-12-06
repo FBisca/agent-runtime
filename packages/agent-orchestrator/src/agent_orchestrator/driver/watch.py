@@ -20,7 +20,7 @@ from .. import contracts, events, narrate
 from .. import ledger as ledgers
 from ..invariants import PARKED
 from ..report_rules import require
-from .records import is_agent, ready
+from .records import is_agent, ready, unit_task_md
 from .report import cell
 from .verdict import ATTENTION, VERDICTS, attention
 
@@ -423,7 +423,7 @@ class Attention:  # noqa: PLR0904
                     "You ended without a report; finish the task, then hand it in. Your task is %s (task_id `%s`) "
                     "and its work is in your checkout: hand in the report JSON as the text of your "
                     "agent-runtime `report` call."
-                    % (self.run_dir / self.unit_of(task_id) / "task.md", task_id),
+                    % (unit_task_md(self.run_dir, self.unit_of(task_id)), task_id),
                 )
             progress = self.last_progress(task_id)
             if progress:

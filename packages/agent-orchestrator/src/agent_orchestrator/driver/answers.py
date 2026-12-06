@@ -24,6 +24,7 @@ from ..invariants import next_path
 from ..timeutil import iso as now
 from .book import ARCHIVE, checkpoint
 from .handoff import read_hand_in, read_verdict
+from .records import unit_task_md
 from .report import cell
 from .state import JsonRefusal, Refused, numbered, write_atomic
 from .watch import (
@@ -467,7 +468,7 @@ class Answers:
         path = Path(task["request"]["path"])
         if readable_request(path) is None:
             candidates = [
-                self.run_dir / unit / "task.md",
+                unit_task_md(self.run_dir, unit),
                 Path((task.get("review") or {}).get("path") or "/nonexistent"),
                 self.run_dir / task_id / "findings.json",
                 self.run_dir / "events.jsonl",

@@ -13,7 +13,7 @@ from typing import Any
 
 from .pointers import collection, owned_collections, owned_scope
 from .prompts import block, bullets, render
-from .records import CHECK_INSTRUCTIONS
+from .records import CHECK_INSTRUCTIONS, unit_task_md
 from .report import describe
 
 
@@ -24,7 +24,7 @@ def _worker_values(run_dir, task):
     return {
         "contract": run_dir / "contract.md",
         "unit": packet["unit"].upper(),
-        "task_md": run_dir / packet["unit"] / "task.md",
+        "task_md": unit_task_md(run_dir, packet["unit"]),
         "checkout": packet["checkout"],
         "branch": task["checkout_at_claim"]["branch"],
         "scope": owned_scope(packet["checkout"], packet["owns"]),
