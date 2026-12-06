@@ -427,6 +427,26 @@ def add_complete_command(commands):
     sub.add_argument("--state-dir", default=yaml_plan.DEFAULT_STATE)
 
 
+def add_playbook_commands(commands):
+    """`playbook brief`: the playbook agent's brief for a run, its pending copies seeded."""
+    playbook_commands = commands.add_parser(
+        "playbook",
+        help="The playbook agent's brief for a run: its stalls, both playbooks' paths and the pending copies",
+    ).add_subparsers(dest="playbook_command", required=True)
+    brief = playbook_commands.add_parser(
+        "brief", help="Print the playbook agent's brief for a run, seeding its pending copies"
+    )
+    brief.add_argument("plan")
+    brief.add_argument(
+        "--state-dir",
+        default="~/.local/state/orchestrate",
+        help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
+    )
+    brief.add_argument(
+        "--repo", help="Repository root of a YAML plan; default the plan file's repository"
+    )
+
+
 def add_launch_command(commands):
     """`launch`: check the plan, then start `run` in a terminal of its own."""
     sub = commands.add_parser(
@@ -453,6 +473,7 @@ BUILDERS = (
     add_reroute_command,
     add_status_command,
     add_complete_command,
+    add_playbook_commands,
     add_launch_command,
 )
 

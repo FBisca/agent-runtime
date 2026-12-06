@@ -93,6 +93,7 @@ __all__ = [
     "add_metrics_command",
     "add_plan_commands",
     "add_plans_commands",
+    "add_playbook_commands",
     "add_reroute_command",
     "add_run_command",
     "add_status_command",
@@ -112,6 +113,7 @@ __all__ = [
     "bind",
     "block",
     "brief",
+    "brief_for",
     "bullets",
     "build_parser",
     "cell",
@@ -146,6 +148,7 @@ __all__ = [
     "evidence",
     "failure_line",
     "findings_text",
+    "finish_lines",
     "foreign_attempt",
     "forwarded",
     "ci_process",
@@ -192,10 +195,12 @@ __all__ = [
     "now",
     "numbered",
     "open_attempt",
+    "orchestration_playbook",
     "owned_collections",
     "owned_paths",
     "owned_scope",
     "pane_name",
+    "pending",
     "plan_home",
     "plan_slug",
     "plan_state_of",
@@ -217,6 +222,7 @@ __all__ = [
     "render_status",
     "repo_config",
     "repo_key",
+    "repo_playbook",
     "repo_root",
     "report_facts",
     "report_crash",
@@ -366,6 +372,7 @@ from .cli import add_ledger_command as add_ledger_command
 from .cli import add_metrics_command as add_metrics_command
 from .cli import add_plan_commands as add_plan_commands
 from .cli import add_plans_commands as add_plans_commands
+from .cli import add_playbook_commands as add_playbook_commands
 from .cli import add_reroute_command as add_reroute_command
 from .cli import add_run_command as add_run_command
 from .cli import add_status_command as add_status_command
@@ -430,6 +437,11 @@ from .local_ci import command_of as command_of
 from .local_ci import require_command as require_command
 from .local_ci import tail_lines as tail_lines
 from .playbook import brief as brief
+from .playbook import brief_for as brief_for
+from .playbook import finish_lines as finish_lines
+from .playbook import orchestration_playbook as orchestration_playbook
+from .playbook import pending as pending
+from .playbook import repo_playbook as repo_playbook
 from .pointers import BRIEF as BRIEF
 from .pointers import TDD_SKILL_ENV as TDD_SKILL_ENV
 from .pointers import TDD_SKILL_PLACES as TDD_SKILL_PLACES

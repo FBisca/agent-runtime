@@ -1050,6 +1050,32 @@ The driver SHALL wake the Lead the moment it holds a worker's message behind its
 - WHEN the Lead reads the open request after a message was held
 - THEN the request file's `held` list carries that message's kind, text and arrival time
 
+### Requirement: The playbook brief is rendered for a run
+`orchestrate.py playbook brief <plan>` SHALL print the playbook agent's brief filled with the run's stalls and the paths of both playbooks and their pending copies.
+
+#### Scenario: the brief carries the stalls and the paths
+- WHEN the Lead runs `playbook brief` on a live or finished run
+- THEN the printed brief holds, per unit with a request or a fact wake, its requests with the Lead's decisions and reasons, its held messages and its fact wakes, then the orchestration playbook's path, the repository playbook's path, and the path of each pending copy
+
+#### Scenario: the repository playbook's path
+- WHEN `.orchestrate/config.yaml` names `playbook: <path>`, or names none
+- THEN the brief names that path, or `.orchestrate/playbook.md` when none is named, and says the file is empty when it does not exist
+
+#### Scenario: rewrites chain within a run
+- WHEN `playbook brief` runs and the run holds no pending copy of a playbook, or already holds one
+- THEN the pending copy is seeded from the live playbook (empty when it is missing), or the one already there is kept unchanged
+
+### Requirement: A finished run names its pending playbook rewrites
+The run's finish summary SHALL name each pending playbook copy that differs from its live playbook, and SHALL leave the live playbook unchanged.
+
+#### Scenario: a pending rewrite differs
+- WHEN a run finishes holding a pending copy that differs from its live playbook
+- THEN the finish summary names the pending path, the live path and the lines added and removed, and the live file is unchanged
+
+#### Scenario: no rewrite
+- WHEN a run finishes with no pending copy, or with one equal to its live playbook
+- THEN the finish summary says nothing about playbooks
+
 ### Requirement: The orchestration playbook stays within its ceiling
 The suite SHALL hold the shipped orchestration playbook to 250 lines and to categories that each carry Signs, Cause and Unblock.
 

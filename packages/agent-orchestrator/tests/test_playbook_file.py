@@ -21,12 +21,8 @@ CEILING = 250
 PARTS = ("Signs", "Cause", "Unblock")
 
 FACTS = {
-    "unit": "t4",
-    "request": "request.2: the worker asks whether the start receipt is signed.",
-    "machine_time": "46 minutes, summed over 2 attempts",
-    "review_rounds": "2",
-    "context": "worker 61% of 200k",
-    "held": "blocked: the endpoint has no start receipt.",
+    "stalls": "### t4\n- request #2 · blocked: the worker asks whether the start receipt is signed.\n"
+    "  - held blocked: the endpoint has no start receipt.\n- fact: t4 · time 45 min · machine 46 min",
     "orchestration_playbook": "/engine/playbook.md",
     "repo_playbook": "/repo/.orchestrate/playbook.md",
     "pending_orchestration": "/run/playbook/orchestration.md",
