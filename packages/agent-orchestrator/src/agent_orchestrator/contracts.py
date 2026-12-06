@@ -282,15 +282,11 @@ def _problems(error: ValidationError, what: str) -> list[str]:
     return messages
 
 
-def _problem(error: ValidationError, what: str) -> str:
-    return _problems(error, what)[0]
-
-
 def _check(model, value, what):
     try:
         model.model_validate(value)
     except ValidationError as error:
-        raise ContractError(_problem(error, what)) from None
+        raise ContractError("; ".join(_problems(error, what))) from None
     return value
 
 
@@ -405,19 +401,22 @@ def validate_findings(findings):
 
 
 def validate_decision(decision):
+    """A Lead's decision, every problem named at once."""
     need(isinstance(decision, dict), "decision must be a JSON object")
-    need(
-        decision.get("contract") in LEAD_SUPPORTED,
-        "decision: contract must be one of %s" % ", ".join(map(str, LEAD_SUPPORTED)),
-    )
-    need(decision.get("action") in ACTIONS, "decision: action must be one of " + ", ".join(ACTIONS))
-    need(text(decision.get("reason")), "decision: reason is required")
-    need(
+    found = []
+    if decision.get("contract") not in LEAD_SUPPORTED:
+        found.append("decision: contract must be one of %s" % ", ".join(map(str, LEAD_SUPPORTED)))
+    if decision.get("action") not in ACTIONS:
+        found.append("decision: action must be one of " + ", ".join(ACTIONS))
+    if not text(decision.get("reason")):
+        found.append("decision: reason is required")
+    if not (
         text(decision.get("answer"))
-        if decision["action"] == "answer"
-        else decision.get("answer") is None,
-        "decision: answer is required for the answer action and for no other",
-    )
+        if decision.get("action") == "answer"
+        else decision.get("answer") is None
+    ):
+        found.append("decision: answer is required for the answer action and for no other")
+    need(not found, "; ".join(found))
     return decision
 
 

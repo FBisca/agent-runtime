@@ -67,20 +67,33 @@ def render(requirement):
     return "\n".join(parts)
 
 
+def _same(a, b):
+    return a.split() == b.split()
+
+
 def apply(text, changes, name):
     """`text` with the change set applied: each modified block replaced whole, each removed block deleted, each
-    added block appended. A change the spec cannot take is refused naming it, so nothing half-applied is written."""
+    added block appended. An added block the spec already holds with the plan's text, whitespace aside, is a ticket's
+    own write and stays as it is. A change the spec cannot take is refused naming it, so nothing half-applied is
+    written."""
     problems = []
     found = blocks(text)
+    lines = text.splitlines(keepends=True)
+    written = {
+        r.title
+        for r in changes.added
+        if r.title in found and _same("".join(lines[slice(*found[r.title])]), render(r))
+    }
     for kind, items in (("modified", changes.modified), ("removed", changes.removed)):
         problems += [f"{kind} {r.title!r}" for r in items if r.title not in found]
-    problems += [f"added {r.title!r}" for r in changes.added if r.title in found]
+    problems += [
+        f"added {r.title!r}" for r in changes.added if r.title in found and r.title not in written
+    ]
     if problems:
         raise ValueError(
             "the plan's requirement changes do not fit %s: %s. Fix the spec or the plan and `retry`, or `skip` and "
             "archive it yourself" % (name, "; ".join(problems))
         )
-    lines = text.splitlines(keepends=True)
     replacement = {r.title: render(r) for r in changes.modified}
     replacement.update({r.title: "" for r in changes.removed})
     for title, (start, end) in sorted(found.items(), key=lambda item: -item[1][0]):
@@ -91,5 +104,5 @@ def apply(text, changes, name):
                     end += 1
             lines[start:end] = [new.rstrip("\n") + "\n"] if new else []
     body = "".join(lines).rstrip("\n")
-    added = "\n".join(render(r) for r in changes.added).rstrip("\n")
+    added = "\n".join(render(r) for r in changes.added if r.title not in written).rstrip("\n")
     return "\n\n".join(part for part in (body, added) if part) + "\n"
