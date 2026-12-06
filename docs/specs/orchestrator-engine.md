@@ -1126,3 +1126,73 @@ A refused verdict, findings file or decision SHALL name every problem it holds i
 #### Scenario: a reviewer's verdict or a Lead's decision holds more than one problem
 - WHEN a reviewer's verdict or a Lead's decision holds more than one problem
 - THEN the refusal names each of them
+
+### Requirement: A task brief lets the worker reach the change
+The task brief SHALL start a worker from its ticket's paths without fencing it in, accept a mutation red for a scenario that already holds, and bound each check it runs.
+
+#### Scenario: paths are a start
+- WHEN a ticket's task brief is written
+- THEN it lists the ticket's paths as where to start and says to edit any other file the change needs, and no line of it limits edits to those paths
+
+#### Scenario: mutation red
+- WHEN the contract, a task brief or a review brief is written
+- THEN it says a scenario that already holds at the base takes as red its test's failing output under a temporary mutation of the code, labelled `mutation red`
+
+#### Scenario: checks under a timeout
+- WHEN a task brief names the checks to run
+- THEN it says to run each under a timeout of a few times its usual run time, and to kill a check that hangs and report it `failed` with a reason
+
+### Requirement: The contract says where each hand-in goes
+The contract SHALL tell a worker where progress, choices, unrelated check failures and host refusals go, so that none of them reaches the Lead as a question.
+
+#### Scenario: progress and choices
+- WHEN the contract is written
+- THEN it says progress goes in `report(kind=progress)`, a plain message is only for a question the worker needs answered, and a choice the Lead need not make is taken and listed in the report's `decisions`
+
+#### Scenario: an unrelated failing check
+- WHEN the contract is written
+- THEN it says a check that fails for a cause the change did not touch is handed in COMPLETE with that check `failed` and a reason, never BLOCKED
+
+#### Scenario: a host refusal
+- WHEN the contract is written
+- THEN it says that when the host refuses a push, a pull request or an install, the worker commits locally and hands in BLOCKED naming the command and the refusal
+
+### Requirement: A fix round asks for the cause, not the instance
+The briefs of a fix round SHALL ask for a failing test per finding and a search for the same pattern, and SHALL keep a Lead's ruling in the worker's report.
+
+#### Scenario: red first and the pattern
+- WHEN a review fix round's brief is written
+- THEN it asks for a failing test per finding before its fix, and for a search of the code for the same pattern, the other places fixed or listed in the report's `notes`
+
+#### Scenario: the ruling is kept
+- WHEN a Lead's answer is sent to a worker
+- THEN its brief tells the worker to copy the Lead's ruling into its report's `notes`
+
+### Requirement: A re-review judges the fix
+The re-review brief SHALL bound a block to the earlier findings and the fix's own changes, and SHALL treat a recorded Lead ruling as settled.
+
+#### Scenario: what a re-review blocks on
+- WHEN a re-review brief is written
+- THEN it says to block only on an earlier finding that still holds or on a defect inside `since..head`, and to hand in anything else as advisory
+
+#### Scenario: a ruling is settled
+- WHEN a re-review brief is written
+- THEN it says a Lead ruling in the worker's report `notes` is settled and is not raised again
+
+### Requirement: A plan gap found in review goes to the Lead
+A reviewer that finds the ticket leaves a behaviour undecided SHALL ask the Lead, and the driver SHALL raise no fix round for it.
+
+#### Scenario: the brief says so
+- WHEN a review brief is written
+- THEN it says a behaviour the ticket and plan leave undecided is handed in as `report(kind=decision)` with the question, not as a finding
+
+#### Scenario: the driver asks the Lead
+- WHEN a reviewer hands in `report(kind=decision)` while its unit is at `reviewing`
+- THEN the Lead is asked with the reviewer's question and no fix round is raised
+
+### Requirement: A refused report names every problem
+A refused report SHALL name every problem it holds in one refusal, and the contract's example SHALL hold only fields the worker fills.
+
+#### Scenario: no driver-owned field in the example
+- WHEN the contract is written
+- THEN its report example holds neither `review_rounds` nor `usage`, and a routed COMPLETE report without them is accepted
