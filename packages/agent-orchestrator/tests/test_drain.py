@@ -411,6 +411,75 @@ class ReapproveTests(DrainFixture, unittest.TestCase):
             "tests/test_b.py", (self.run_dir / "t1" / "task.v3.md").read_text(encoding="utf-8")
         )
 
+    @pytest.mark.spec("A re-approval reaches running workers")
+    def test_a_reworded_scenario_or_requirement_reaches_the_worker_with_its_old_and_new_text(self):
+        def then(data):
+            data["requirements"]["added"][0]["scenarios"][0]["then"] = "b, and more"
+
+        def when(data):
+            data["requirements"]["added"][0]["scenarios"][0]["when"] = "a happens"
+
+        def name(data):
+            data["requirements"]["added"][0]["scenarios"][0]["name"] = "a named one"
+
+        def shall(data):
+            data["requirements"]["added"][0]["shall"] = "The demo SHALL deliver more."
+
+        # S1 and S3 share one requirement: its `shall` reaches both tickets, a scenario's own text only its ticket
+        for label, change, note, t3 in (
+            ("then", then, "S1 then: b -> b, and more", 0),
+            ("when", when, "S1 when: a -> a happens", 0),
+            ("name", name, "S1 name:", 0),
+            (
+                "shall",
+                shall,
+                "S1 shall: The demo SHALL deliver. -> The demo SHALL deliver more.",
+                1,
+            ),
+        ):
+            with self.subTest(changed=label):
+                self.setUp()
+                self.drive_through_a_reapproval(self.edit(change))
+                packet = (self.run_dir / "t1" / "task.v2.md").read_text(encoding="utf-8")
+                self.assertIn(note, packet)
+                resumes = [r for r in self.calls("resume") if r["args"]["name"] == "demo-t1"]
+                self.assertEqual(len(resumes), 1)
+                self.assertIn("task.v2.md", resumes[0]["args"]["task"])
+                self.assertEqual(
+                    len([r for r in self.calls("resume") if "t3" in r["args"]["name"]]), t3
+                )
+
+    @pytest.mark.spec("A re-approval reaches running workers")
+    def test_a_handed_in_ticket_whose_contract_changed_gets_an_amended_fix_round(self):
+        reworded = self.edit(
+            lambda data: data["requirements"]["added"][0]["scenarios"][0].update(then="b, and more")
+        )
+        done = self.worker_done(tests=True)
+        done["write"].append([str(self.plan), reworded])
+        self.waits(
+            [
+                wait_result(self.working("demo-t1", "demo-t3")),
+                done,
+                wait_result(self.working("demo-t1-review", "demo-t3"), run=[self.reapprove_argv()]),
+                wait_result(self.working("demo-t3"), reason="timeout"),
+            ]
+        )
+        self.run_driver()
+        (amended,) = self.run_events("amended")
+        self.assertEqual(amended["reason"], REASON)
+        packet = self.run_dir / "t1" / "task.v2.md"
+        self.assertIn("S1 then: b -> b, and more", packet.read_text(encoding="utf-8"))
+        findings = json.loads((self.run_dir / "t1r1" / "findings.json").read_text(encoding="utf-8"))
+        self.assertEqual(findings["source"], "amended")
+        named = json.dumps(findings["items"])
+        self.assertIn("S1 then: b -> b, and more", named)
+        self.assertIn("task.v2.md", named)
+        resumes = [r for r in self.calls("resume") if r["args"]["name"] == "demo-t1"]
+        self.assertEqual(len(resumes), 1)
+        self.assertIn("t1r1", resumes[0]["args"]["task"])
+        self.assertEqual([r for r in self.calls("resume") if "t3" in r["args"]["name"]], [])
+        self.assertEqual(self.task("t1")["gate"], "superseded")
+
     def reapproved(self, data):
         """The re-approved plan's file with `data`'s tickets and its new approval block kept: the Lead's second hand
         edit."""

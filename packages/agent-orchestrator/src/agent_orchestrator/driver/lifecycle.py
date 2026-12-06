@@ -34,6 +34,51 @@ from .runtime import runtime_call
 from .state import enter_plan_state, legacy_imports, state_layout
 from .ticket_dispatch import CONTRACT
 
+_CONTRACT_FIELDS = ("paths", "satisfies", "delivers")
+_SCENARIO_FIELDS = ("name", "when", "then")  # a requirement's own sentence is its `shall`
+
+
+def _scenario_texts(model):
+    """Each scenario of the plan by id, with the sentence of the requirement that holds it."""
+    return {
+        s.id: (s, r)
+        for r in model.requirements.added + model.requirements.modified
+        for s in r.scenarios
+    }
+
+
+def _contract_changes(held, model):
+    """{ticket id (lower): (old ticket, new ticket, change lines)} for each ticket whose contract the re-approval
+    moved: its own `paths`, `satisfies` or `delivers`, or the text of a scenario it satisfies (a scenario's `name`,
+    `when` or `then`, or its requirement's `shall`). A line reads `<field>: <old> -> <new>`, and for a scenario
+    `S<n> <field>: <old> -> <new>`."""
+    before, scenarios_before = {t.id.lower(): t for t in held.tickets}, _scenario_texts(held)
+    scenarios_after = _scenario_texts(model)
+    changed = {}
+    for ticket in model.tickets:
+        old = before.get(ticket.id.lower())
+        if old is None:
+            continue
+        lines = [
+            "- %s: %s -> %s" % (field, show(getattr(old, field)), show(getattr(ticket, field)))
+            for field in _CONTRACT_FIELDS
+            if getattr(old, field) != getattr(ticket, field)
+        ]
+        for sid in ticket.satisfies:
+            if sid not in scenarios_before or sid not in scenarios_after:
+                continue  # a scenario the ticket just gained is in its `satisfies` line
+            (was, was_req), (now_, now_req) = scenarios_before[sid], scenarios_after[sid]
+            pairs = [(f, getattr(was, f), getattr(now_, f)) for f in _SCENARIO_FIELDS]
+            pairs.append(("shall", was_req.shall, now_req.shall))
+            lines += [
+                "- %s %s: %s -> %s" % (sid, field, show(old_text or ""), show(new_text or ""))
+                for field, old_text, new_text in pairs
+                if old_text != new_text
+            ]
+        if lines:
+            changed[ticket.id.lower()] = (old, ticket, lines)
+    return changed
+
 
 def metrics(samples):
     """Normalize per-request observations. Never price tokens using guessed rates."""
@@ -233,11 +278,15 @@ class Lifecycle:
             route_source=self.route_source,
         )
 
-    def next_packet(self, task_id, task, row, plan, old, new):
-        """Write the attempt's next packet `task.v<n>.md`, set its ownership reservation to the new paths and resume
-        its worker on the packet; True when a live worker was told. Two workers never share a checkout, so the new
-        paths cannot clash with another attempt's reservation."""
-        packet, unit = task["packet"], task["packet"]["unit"]
+    def contract_changes(self, held):
+        """The tickets the adopted plan changed against `held`: `_contract_changes` of the model the run now holds."""
+        return _contract_changes(held, self.model)
+
+    def write_packet(self, task_id, task, row, plan, changes):
+        """Write the attempt's next packet `task.v<n>.md` and set its ownership reservation to the new paths; the
+        packet's path. Two workers never share a checkout, so the new paths cannot clash with another attempt's
+        reservation."""
+        packet = task["packet"]
         scenarios = [plan["scenarios"][sid] for sid in satisfied(row, plan["scenarios"])[0]]
         fields = self.contract_fields(row, scenarios)
         successor = dict(packet, **fields)
@@ -245,11 +294,6 @@ class Lifecycle:
         task_dir.mkdir(exist_ok=True, mode=0o700)
         version = next(n for n in range(2, 1000) if not (task_dir / ("task.v%d.md" % n)).exists())
         packet_md = task_dir / ("task.v%d.md" % version)
-        changes = [
-            "- %s: %s -> %s" % (field, show(getattr(old, field)), show(getattr(new, field)))
-            for field in ("paths", "satisfies", "delivers")
-            if getattr(old, field) != getattr(new, field)
-        ]
         packet_md.write_text(
             self.task_text(plan, row, successor, scenarios, task_dir) + self._amended_note(changes),
             encoding="utf-8",
@@ -259,6 +303,12 @@ class Lifecycle:
                 fields
             )  # the ownership reservation: the new paths
             data["tasks"][task_id]["updated_at"] = now()
+        return packet_md
+
+    def next_packet(self, task_id, task, row, plan, changes):
+        """Write the attempt's next packet and resume its worker on it; True when a live worker was told."""
+        packet, unit = task["packet"], task["packet"]["unit"]
+        packet_md = self.write_packet(task_id, task, row, plan, changes)
         name = packet["worker"]
         resumed = self.resume_worker(
             task_id,

@@ -42,7 +42,7 @@ SUPPORTED = (2,)  # what it reads
 LIMIT = 65536
 STATUSES = ("PARTIAL", "BLOCKED", "COMPLETE")
 REPORT_SUPPORTED = (1, 2, 3)  # a report may also be contract 3 (`covers`); no other file is
-SOURCES = ("converge", "verify", "review", "ci", "conflict")
+SOURCES = ("converge", "verify", "review", "ci", "conflict", "amended")
 ACTIONS = (
     "retry",
     "retry one class up",
@@ -77,7 +77,7 @@ Status = Literal[
     "PARTIAL", "BLOCKED", "COMPLETE"
 ]  # the ledger's: a reported unit is PARTIAL until it merges
 ReportStatus = Literal["BLOCKED", "COMPLETE"]  # a hand-in's: finished, or stuck with a reason
-Source = Literal["converge", "verify", "review", "ci", "conflict"]
+Source = Literal["converge", "verify", "review", "ci", "conflict", "amended"]
 ReportContract = Literal[1, 2, 3]
 Action = Literal["retry", "retry one class up", "fresh worker", "mark blocked", "skip", "answer"]
 
@@ -219,7 +219,7 @@ class GateItem(Strict):
 
     id: str = Field(min_length=1)
     kind: Literal["blocking"]
-    source: Literal["converge", "verify", "ci", "conflict"]
+    source: Literal["converge", "verify", "ci", "conflict", "amended"]
     check: str = Field(min_length=1)
     command: str = Field(min_length=1)
     exit: int
