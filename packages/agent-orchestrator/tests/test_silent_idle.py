@@ -159,3 +159,25 @@ class ReviewerAnswer(GateFixture, unittest.TestCase):
     def request_file(self, nth):
         path = self.run_dir / "t1" / ("request.json" if nth == 1 else "request.%d.json" % nth)
         return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.spec("One idle watchdog")
+def test_S28_an_idle_unit_waiting_for_ci_with_no_checks_says_so_and_names_the_ways_out():
+    from types import SimpleNamespace
+
+    from agent_orchestrator.driver.watch import Attention
+
+    task = {"gate": "ready-for-ci", "ci_state": "none"}
+    reason = Attention.idle_reason(SimpleNamespace(plan_path="p.yaml"), task, "t1", 20, None, None)  # ty: ignore[invalid-argument-type]
+    assert "no checks were reported on its pull request" in reason
+    assert "--local-ci" in reason
+    assert "skip" in reason
+
+
+@pytest.mark.spec("One idle watchdog")
+def test_S27_a_blocked_assignment_without_a_report_reads_as_a_terminal_waiting_on_a_prompt():
+    from agent_orchestrator.driver.verdict import ATTENTION
+
+    text = ATTENTION["blocked"]
+    assert "prompt" in text
+    assert "hc read" in text

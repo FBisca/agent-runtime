@@ -17,7 +17,11 @@ TURN_ENDED = SILENT + (
     "error",
 )  # runtime_state of a `working` assignment that needs attention
 ATTENTION = {
-    "blocked": "reported blocked",
+    # `wait` blocks an assignment when its terminal waits on a prompt the worker cannot answer.
+    "blocked": (
+        "is blocked and handed in no report: its terminal waits on a prompt (a permission dialog or a login); "
+        "read it with `hc read`, settle it, then answer or retry"
+    ),
     "decision": "asked for a decision",
     "exited": "ended without a report",
     # The way out is the driver's, because the runtime never resends the task: the worker's terminal is the only

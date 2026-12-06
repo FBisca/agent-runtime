@@ -79,6 +79,18 @@ class HandInTests(GateFixture, unittest.TestCase):
         self.assertEqual(self.request_files(), [])
 
     @pytest.mark.spec("A refused hand-in goes back to its sender")
+    def test_a_report_with_several_problems_is_refused_naming_each_of_them(self):
+        """S25"""
+        bad = self.amended(remaining=["x"], summary="", checks=[{"command": "t", "outcome": "ok"}])
+        self.waits(
+            [self.worker_done(tests=True, report=bad), self.corrected(), self.reviewer_done()]
+        )
+        self.run_driver()
+        (refused,) = self.refusals()
+        for named in ("remaining", "summary", "outcome"):
+            self.assertIn(named, refused["reason"])
+
+    @pytest.mark.spec("A refused hand-in goes back to its sender")
     def test_the_third_refusal_asks_the_lead(self):
         bad = self.amended(contract=4)
         self.waits([*self.repeated(self.worker_done(report=bad)), self.skipped()])
