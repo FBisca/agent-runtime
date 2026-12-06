@@ -104,7 +104,7 @@ class Narrator:
         print(self.line(kind, step, text, unit, attempt, now, stream), file=stream, flush=True)
         return True
 
-    def banner(self, plan, goal, statuses, repo, base, max_workers, gates, routes):  # noqa: PLR0913
+    def banner(self, plan, goal, statuses, repo, base, max_workers, gates, routes, engine=None):  # noqa: PLR0913
         """The logo and the run's card: the plan, its tickets, where it builds and what each class and step runs on.
         `routes` is the ledger's record of them (`routes.record`)."""
         stream = self.stream or sys.stderr
@@ -124,6 +124,8 @@ class Narrator:
         )
         lines = [paint(line, "36") for line in LOGO] + [""]
         lines.append(row("plan", "%s · %s" % (plan, self.shorten(goal))))
+        if engine is not None:
+            lines.append(row("engine", engine))
         lines.append(row("tickets", tickets))
         lines.append(row("repo", "%s · base %s" % (self.shorten(repo), base)))
         lines.append(row("workers", "max %d" % max_workers))
