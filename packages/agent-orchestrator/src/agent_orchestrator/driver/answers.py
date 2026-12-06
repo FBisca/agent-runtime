@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -59,6 +60,17 @@ ARCHIVE_MENU = ("retry", "skip")  # the archive has no worker to fix, answer or 
 
 
 ARCHIVE_REBUILDS = 2
+
+
+@contextmanager
+def _unit_lock(unit_dir):
+    """The unit's decision lock: `decide` writes its request under it, and so does the hold that adds a message to
+    the same file, so neither writes back a copy the other has already answered."""
+    unit_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fd = os.open(unit_dir / ".decide.lock", os.O_CREAT | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield lock
 
 
 def readable_request(path):
@@ -286,10 +298,7 @@ def decided(args, source):
     _, ledger_path, run_dir = _engine().plan_home(args)
     unit = args.unit.lower()
     unit_dir = run_dir / unit
-    unit_dir.mkdir(parents=True, exist_ok=True)
-    fd = os.open(unit_dir / ".decide.lock", os.O_CREAT | os.O_RDWR, 0o600)
-    with os.fdopen(fd, "w") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with _unit_lock(unit_dir):
         requests, request = _open_request(args, unit, unit_dir)
         version = _contract_version(request, named)
         menu = contracts.menu_actions(request)
@@ -441,28 +450,30 @@ class Answers:
 
     def write_request(self, task_id):
         """Write the request file of a `requested` task and its wake. It is written again when it is missing (the driver
-        died before it was on disk) or unreadable (a crash left it empty), so the Lead can always `decide`."""
+        died before it was on disk) or unreadable (a crash left it empty), so the Lead can always `decide`; the read
+        and the write share `decide`'s lock on the unit, so a repair cannot write back a request the Lead has just
+        answered."""
         task = self.task(task_id)
         unit, path = task["packet"]["unit"], Path(task["request"]["path"])
-        if readable_request(path) is None:
-            candidates = [
-                self.run_dir / unit / "task.md",
-                Path((task.get("review") or {}).get("path") or "/nonexistent"),
-                self.run_dir / task_id / "findings.json",
-                self.run_dir / "events.jsonl",
-            ]
-            row = contracts.make_request(
-                unit,
-                task_id,
-                task["event"]["kind"],
-                task["event"]["reason"],
-                [str(c) for c in candidates if c.exists()],
-                menu=task["request"].get("menu") or (ARCHIVE_MENU if unit == ARCHIVE else None),
-                # An intent request keeps the string menu (contract 2): its readers compare the two action names.
-                typed=task["event"]["kind"] != "intent",
-            )
-            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            write_atomic(path, json.dumps(row, indent=2) + "\n")
+        with _unit_lock(path.parent):
+            if readable_request(path) is None:
+                candidates = [
+                    self.run_dir / unit / "task.md",
+                    Path((task.get("review") or {}).get("path") or "/nonexistent"),
+                    self.run_dir / task_id / "findings.json",
+                    self.run_dir / "events.jsonl",
+                ]
+                row = contracts.make_request(
+                    unit,
+                    task_id,
+                    task["event"]["kind"],
+                    task["event"]["reason"],
+                    [str(c) for c in candidates if c.exists()],
+                    menu=task["request"].get("menu") or (ARCHIVE_MENU if unit == ARCHIVE else None),
+                    # An intent request keeps the string menu (contract 2): its readers compare the two action names.
+                    typed=task["event"]["kind"] != "intent",
+                )
+                write_atomic(path, json.dumps(row, indent=2) + "\n")
         self.wake(
             "decision",
             unit,
@@ -471,27 +482,30 @@ class Answers:
         )
 
     def close_request(self, task_id, reason):
-        """The unit no longer needs the Lead: its open request is resolved, with the decision that says why."""
+        """The unit no longer needs the Lead: its open request is resolved, with the decision that says why. The read
+        and the write share `decide`'s lock on the unit, so a close cannot take back a decision the Lead has just
+        written."""
         task = self.task(task_id)
         request = task.get("request")
         if not request:
             return
         path = Path(request["path"])
-        if not path.exists():
-            return
-        document = contracts.load(path, contracts.validate_request)
-        if document["status"] != "open":
-            return
-        decision_path = next_path(path.parent, "decision", ".json")[0]
-        decision = contracts.validate_decision(
-            {"contract": document["contract"], "action": "skip", "reason": reason}
-        )
-        write_atomic(decision_path, json.dumps(decision, indent=2) + "\n")
-        write_atomic(
-            path,
-            json.dumps(dict(document, status="resolved", decision=str(decision_path)), indent=2)
-            + "\n",
-        )
+        with _unit_lock(path.parent):
+            if not path.exists():
+                return
+            document = contracts.load(path, contracts.validate_request)
+            if document["status"] != "open":
+                return
+            decision_path = next_path(path.parent, "decision", ".json")[0]
+            decision = contracts.validate_decision(
+                {"contract": document["contract"], "action": "skip", "reason": reason}
+            )
+            write_atomic(decision_path, json.dumps(decision, indent=2) + "\n")
+            write_atomic(
+                path,
+                json.dumps(dict(document, status="resolved", decision=str(decision_path)), indent=2)
+                + "\n",
+            )
 
     def hold(self, task_id, assignment_id, kind, text):
         """A worker message that arrives while its unit has an open request is kept on the task and acted on after the
@@ -521,20 +535,23 @@ class Answers:
         self.wake("held", unit, _held_text(unit, kind, _request_number(request_path), text))
 
     def list_held(self, task_id, request_path, message):
-        """Add a held message to its unit's open request, so a Lead that reads it sees what it was not told. A request
-        file the driver cannot read is written again first, as `step_requested` does."""
+        """Add a held message to its unit's open request, so a Lead that reads it sees what it was not told. The read
+        and the write share `decide`'s lock on the unit, so a message arriving while the Lead answers cannot write the
+        decision back to `open`; a request file the driver cannot read is written again first, as `step_requested`
+        does."""
         if not request_path:
             return False
         path = Path(request_path)
-        document = readable_request(path)
-        if document is None:
-            self.write_request(task_id)
+        with _unit_lock(path.parent):
             document = readable_request(path)
-        if document is None or document["status"] != "open":
-            return False
-        entries = list(document.get("held") or [])
-        entries.append({"kind": message["kind"], "text": message["text"], "at": message["at"]})
-        write_atomic(path, json.dumps(dict(document, held=entries), indent=2) + "\n")
+            if document is None:
+                self.write_request(task_id)
+                document = readable_request(path)
+            if document is None or document["status"] != "open":
+                return False
+            entries = list(document.get("held") or [])
+            entries.append({"kind": message["kind"], "text": message["text"], "at": message["at"]})
+            write_atomic(path, json.dumps(dict(document, held=entries), indent=2) + "\n")
         return True
 
     def replay_held(self, task, successor_id):
