@@ -414,20 +414,30 @@ class Attention:  # noqa: PLR0904
         if silent and role != "worker":
             return None
         if role == "worker":
-            if silent:
-                return None
             if kind == "exited" and not self.task(task_id).get("resumed_empty"):
                 # the first time a worker ends without a report it is resumed; only a second time asks the Lead
                 self.mark(task_id, resumed_empty=True)
                 return self.nudge(
                     task_id,
-                    "You ended without a report; hand it in. Your task is %s (task_id `%s`) and its work is in "
-                    "your checkout: finish it if it is not finished, then hand in the report JSON as the text "
-                    "of your agent-runtime `report` call."
+                    "You ended without a report; finish the task, then hand it in. Your task is %s (task_id `%s`) "
+                    "and its work is in your checkout: hand in the report JSON as the text of your "
+                    "agent-runtime `report` call."
                     % (self.run_dir / self.unit_of(task_id) / "task.md", task_id),
                 )
+            progress = self.last_progress(task_id)
+            if progress:
+                reason += "; its last progress report: " + progress
             return self.request(task_id, kind, reason)
         self.request(task_id, role, reason)
+
+    def last_progress(self, task_id):
+        """The text of the unit's last progress report, from the log: the ledger is not written for progress."""
+        texts = [
+            row.get("text")
+            for row in events.read(self.run_dir / "events.jsonl")
+            if row.get("kind") == "worker-progress" and row.get("task") == task_id
+        ]
+        return (texts[-1] if texts else "")[:MESSAGE_TEXT_LIMIT]
 
     def wake(self, kind, unit, text, key=None, measure=None, level=None):
         """Append one wake for the Lead, unless a wake of this kind with the same `key` is already there.

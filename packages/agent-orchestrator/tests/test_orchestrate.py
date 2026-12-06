@@ -185,6 +185,13 @@ class WorkflowTests(unittest.TestCase):
             **{"class": "small"},
         )
 
+    @pytest.mark.spec("A refused report names every problem")
+    def test_a_routed_complete_report_without_the_fields_the_driver_fills_is_accepted(self):
+        app.claim(self.data, self.routed())
+        app.bind(self.data, "validation", "child")
+        done = app.checkpoint(self.data, "validation", self.report())
+        self.assertEqual(done["status"], "COMPLETE")
+
     def test_routed_packet_records_its_cell_and_completion_records_usage(self):
         routed = self.routed()
         for bad in (
@@ -201,7 +208,6 @@ class WorkflowTests(unittest.TestCase):
         app.claim(self.data, routed)
         app.bind(self.data, "validation", "child")
         for bad in (
-            self.report(),
             dict(self.report(), review_rounds=-1, usage="unknown"),
             dict(self.report(), review_rounds=1, usage=""),
         ):

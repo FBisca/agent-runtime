@@ -573,3 +573,13 @@ class TierBriefTests(unittest.TestCase):
         (full,) = [line for line in text.splitlines() if "uv run pytest -n auto" in line]
         self.assertIn("do not run", full)
         self.assertIn("CI", full)
+
+
+class ContractExampleTests(unittest.TestCase):
+    @pytest.mark.spec("A refused report names every problem")
+    def test_the_contract_example_holds_no_driver_owned_field_and_report_accepts_it(self):
+        from agent_orchestrator import driver
+
+        keys = contract_report_keys(driver.CONTRACT)
+        self.assertEqual([k for k in ("review_rounds", "usage") if k in keys], [])
+        self.assertEqual(contracts.validate_report(report())["task_id"], "t1")
