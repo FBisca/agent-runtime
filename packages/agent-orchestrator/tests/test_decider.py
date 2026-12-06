@@ -20,6 +20,7 @@ from fixtures import (
     spawn_id,
     wait_result,
 )
+from test_gates import GateFixture
 
 pytestmark = pytest.mark.integration
 
@@ -612,3 +613,24 @@ class PersonOwnedTests(DeciderFixture, unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReviewerDecisionTests(GateFixture, unittest.TestCase):
+    @pytest.mark.spec("A plan gap found in review goes to the Lead")
+    def test_a_reviewer_decision_report_asks_the_lead_and_raises_no_fix_round(self):
+        question = "What does an empty list return?"
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                report_wait("demo-t1-review", "decision", text=question),
+                self.skipped(),
+            ]
+        )
+        self.run_driver()
+        request = self.request("t1")
+        self.assertIn(question, request["reason"])
+        self.assertIn("demo-t1-review", request["reason"])
+        self.assertNotIn("t1r1", self.ledger()["tasks"])
+        self.assertEqual(self.calls("resume"), [])
+        (wake,) = self.wake_lines("decision")
+        self.assertIn(question, wake)

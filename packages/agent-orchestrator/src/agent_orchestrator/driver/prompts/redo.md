@@ -11,4 +11,3 @@ Checkout contents: $checkout_contents
 Scope contents: $scope_contents
 Commit and push to the same branch. Run before you hand in: $checks.
 $check_instructions
-Report review_rounds 0: the driver counts failed rounds.

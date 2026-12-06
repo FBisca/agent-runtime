@@ -38,7 +38,7 @@ def whole(value):
 # repository, so the rule names no runner, flag or file of its own: the repository's instructions supply those.
 CHECK_INSTRUCTIONS = (
     "Run the checks above, then run only the test files you wrote or changed; leave every other test to CI. "
-    "Run each command in the foreground under a timeout, read its failures from that run's output or "
+    "Run each command in the foreground under a timeout of a few times its usual run time; kill a check that hangs and report it `failed` with a reason. Read its failures from that run's output or "
     "log, and re-run only the tests that failed."
 )
 
@@ -64,12 +64,6 @@ def require_completable(task, report):
     """The rules a COMPLETE report meets, apart from the ledger's own state. Raises ValueError naming the first
     that fails; the hand-in and `checkpoint` share it. CI judges the tests, so no check outcome is held here."""
     require(report.get("acceptance_met") is True, "acceptance criteria are not confirmed")
-    if routed(task["packet"]):
-        require("review_rounds" in report, "a routed task needs review_rounds")
-        require(
-            isinstance(report.get("usage"), str) and report["usage"].strip(),
-            "a routed task needs usage (the runtime's metric line, or unknown)",
-        )
 
 
 def context_verdict(sample, reserve, max_age=300):

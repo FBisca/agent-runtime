@@ -17,6 +17,8 @@ $rulebook
 2. Name what a user or caller would hit: wrong behaviour, data loss, a lost wake, a plan or run that cannot finish or restart, a scenario the ticket satisfies that no test proves, a test that still passes with the change reverted. A test proves its scenario when it asserts the THEN on the real code path; the report's `red` holds each covering test's failing output from before the fix.
 3. When a claim depends on how a library or tool behaves, read its documentation (the repository's docs, or context7) and say in the claim what it says.
 4. Each finding is one specific, checkable claim about one line, quoted as the file shows it.
+A behaviour the ticket and plan leave undecided is handed in as `report(kind=decision)` with the question, not as a finding; the Lead answers.
+A scenario that already holds at the base has no failing test before the change: accept as its red the failing output of its test under a temporary mutation of the code, labelled `mutation red`.
 
 ## The verdict
 Hand it in as the text of your agent-runtime `report` call, kind=complete, with the assignment id of this brief:
