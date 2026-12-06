@@ -100,6 +100,7 @@ class Pull:  # noqa: PLR0904
 
     def __init__(self, driver):
         self.driver = driver
+        self._waits_logged = set()
 
     def __getattr__(self, name):
         """The engine behind the lane: the record, the log and the report are the Driver's own, and only
@@ -407,6 +408,9 @@ class Pull:  # noqa: PLR0904
         unit = self.unit_of(task_id)
         blocker = self._conflicting_ticket(task_id, url)
         if blocker:  # a rebase now would be redone when that ticket merges
+            if (unit, blocker) not in self._waits_logged:  # once, not on every poll
+                self._waits_logged.add((unit, blocker))
+                self.log("conflict-wait", unit=unit, task=task_id, pr=url, waits_for=blocker)
             narrate.say(
                 "wait",
                 "merge",
