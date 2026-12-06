@@ -213,15 +213,9 @@ class LedgerContentionOutcome(Drives, GateFixture, unittest.TestCase):
             pass
 
     def crashed_step(self):
-        """A wait answer the loop cannot read: one message that is not an object, so an exception escapes it."""
-        return {
-            "reason": "messages",
-            "messages": [42],
-            "assignments": [],
-            "unfinished": [],
-            "receipt": "r-bad",
-            "more": False,
-        }
+        """A wait during which the ledger is overwritten with something unreadable, so an exception escapes the loop
+        (a failed `wait` itself is retried, not a crash)."""
+        return wait_result(write=[[str(self.state_dir / "demo.json"), "{"]])
 
     @pytest.mark.spec("The ledger lock is bounded")
     def test_a_lead_command_holding_the_ledger_across_a_booking_is_waited_out(self):

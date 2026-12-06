@@ -4,6 +4,7 @@ import json
 import unittest
 from pathlib import Path
 
+import fake_runtime
 import pytest
 import yaml
 from fixtures import (
@@ -588,6 +589,45 @@ class RecoveryTests(GateFixture, unittest.TestCase):  # noqa: PLR0904
         self.assertEqual(self.spawned(), ["demo-t1"])
         (wake,) = self.wakes_of("stranded")
         self.assertIn("t1", wake["text"])
+
+
+class WaitFailureTests(GateFixture, unittest.TestCase):
+    """The runtime's `wait` refusing or failing is news about the runtime, not a reason for the driver to stop."""
+
+    REFUSAL = "the runtime lost its socket"
+
+    def failing_waits(self, count):
+        """The runtime fails its first `count` `wait` calls, and answers the scripted ones after that."""
+        answer, left = self.runtime_process, [count]
+
+        def process(argv, timeout=None):
+            if argv[2:3] == ["wait"] and left[0] > 0:
+                left[0] -= 1
+                return fake_runtime.Completed(argv, 1, "", self.REFUSAL)
+            return answer(argv, timeout=timeout)
+
+        self.runtime_process = process
+
+    @pytest.mark.spec("A failed wait does not stop the driver")
+    def test_a_failed_wait_is_logged_and_the_next_tick_waits_again(self):
+        self.failing_waits(2)
+        self.waits([self.worker_done(tests=True), self.reviewer_done()])
+        self.run_driver()
+        failed = self.run_events("wait-failed")
+        self.assertEqual(len(failed), 2)
+        for row in failed:
+            self.assertIn(self.REFUSAL, row["error"])
+        self.assertEqual(self.run_events("crash"), [])
+        self.assertEqual(self.task()["status"], "COMPLETE")
+
+    @pytest.mark.spec("A failed wait does not stop the driver")
+    def test_a_wait_that_keeps_failing_makes_the_idle_watchdog_ask_the_lead_once(self):
+        self.failing_waits(5)
+        self.waits([self.skipped()])
+        self.run_driver("--idle-minutes", "0")
+        (escalation,) = [e for e in self.run_events("escalation") if e["cause"] == "idle"]
+        self.assertEqual(escalation["unit"], "t1")
+        self.assertIn(self.REFUSAL, self.request()["reason"])
 
 
 if __name__ == "__main__":
