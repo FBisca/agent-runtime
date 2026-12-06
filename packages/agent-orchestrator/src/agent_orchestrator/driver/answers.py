@@ -70,6 +70,17 @@ def readable_request(path):
         return None
 
 
+def _request_number(request_path):
+    """The number a request file carries: `request.json` is #1, `request.2.json` is #2."""
+    digits = Path(request_path or "").stem.removeprefix("request").removeprefix(".")
+    return int(digits) if digits.isdigit() else 1
+
+
+def _held_text(unit, kind, number, text):
+    """What the Lead is told the moment a worker's message is held behind an open request."""
+    return "%s sent %s while request #%d is open: %s" % (unit, kind, number, text)
+
+
 def decision_version(path):
     """The contract version a decision file names, or None when it names none or cannot be read."""
     try:
@@ -484,7 +495,8 @@ class Answers:
 
     def hold(self, task_id, assignment_id, kind, text):
         """A worker message that arrives while its unit has an open request is kept on the task and acted on after the
-        decision. The event that caused the request, and a repeat of a held message, are not held."""
+        decision. The event that caused the request, and a repeat of a held message, are not held. Every held message
+        is also listed in the open request and wakes the Lead at once, so no answer is given blind."""
         with self.book() as data:
             task = data["tasks"][task_id]
             held = task.setdefault("held", [])
@@ -492,8 +504,10 @@ class Answers:
                 h["assignment_id"] == assignment_id and h["kind"] == kind for h in held
             ):
                 return
-            held.append({"at": now(), "kind": kind, "assignment_id": assignment_id, "text": text})
+            message = {"at": now(), "kind": kind, "assignment_id": assignment_id, "text": text}
+            held.append(message)
             unit = task["packet"]["unit"]
+            request_path = (task.get("request") or {}).get("path")
         self.log(
             "held",
             unit=unit,
@@ -502,6 +516,26 @@ class Answers:
             assignment_id=assignment_id,
             text=cell(text, 200),
         )
+        # The request first, the wake after: the Lead a wake sends to the request finds the message there.
+        self.list_held(task_id, request_path, message)
+        self.wake("held", unit, _held_text(unit, kind, _request_number(request_path), text))
+
+    def list_held(self, task_id, request_path, message):
+        """Add a held message to its unit's open request, so a Lead that reads it sees what it was not told. A request
+        file the driver cannot read is written again first, as `step_requested` does."""
+        if not request_path:
+            return False
+        path = Path(request_path)
+        document = readable_request(path)
+        if document is None:
+            self.write_request(task_id)
+            document = readable_request(path)
+        if document is None or document["status"] != "open":
+            return False
+        entries = list(document.get("held") or [])
+        entries.append({"kind": message["kind"], "text": message["text"], "at": message["at"]})
+        write_atomic(path, json.dumps(dict(document, held=entries), indent=2) + "\n")
+        return True
 
     def replay_held(self, task, successor_id):
         """After a decision handed the unit on: a held blocked or decision message that the Lead has not seen becomes
