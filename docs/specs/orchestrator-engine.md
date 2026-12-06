@@ -979,3 +979,15 @@ The driver SHALL wake the Lead the moment it holds a worker's message behind its
 #### Scenario: the open request lists it
 - WHEN the Lead reads the open request after a message was held
 - THEN the request file's `held` list carries that message's kind, text and arrival time
+
+### Requirement: The orchestration playbook stays within its ceiling
+The suite SHALL hold the shipped orchestration playbook to 250 lines and to categories that each carry Signs, Cause and Unblock.
+
+#### Scenario: over the ceiling
+- WHEN the shipped orchestration playbook holds more than 250 lines
+- THEN the suite fails naming the line count and the ceiling
+
+#### Scenario: a category without its parts
+- WHEN a category of the shipped playbook lacks Signs, Cause or Unblock
+- THEN the suite fails naming the category and the missing part
+

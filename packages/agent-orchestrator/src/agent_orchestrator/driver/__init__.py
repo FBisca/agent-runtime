@@ -109,6 +109,7 @@ __all__ = [
     "await_wake",
     "bind",
     "block",
+    "brief",
     "bullets",
     "build_parser",
     "cell",
@@ -413,6 +414,7 @@ from .local_ci import LocalCi as LocalCi
 from .local_ci import command_of as command_of
 from .local_ci import require_command as require_command
 from .local_ci import tail_lines as tail_lines
+from .playbook import brief as brief
 from .pointers import BRIEF as BRIEF
 from .pointers import TDD_SKILL_ENV as TDD_SKILL_ENV
 from .pointers import TDD_SKILL_PLACES as TDD_SKILL_PLACES
