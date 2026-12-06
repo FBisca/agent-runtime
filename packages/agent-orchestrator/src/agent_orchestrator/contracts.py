@@ -35,6 +35,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from .report_rules import require_report
+
 VERSION = 2  # what the driver writes
 SUPPORTED = (2,)  # what it reads
 LIMIT = 65536
@@ -264,19 +266,24 @@ class Request(Strict):
     decision: str | None = None
 
 
+def _problems(error: ValidationError, what: str) -> list[str]:
+    """One deterministic message per validation failure: the field, then what is wrong with it."""
+    messages = []
+    for item in error.errors():
+        field = ".".join(str(part) for part in item.get("loc", ())) or what
+        if item.get("type", "") == "missing":
+            messages.append("%s: %s is required" % (what, field))
+            continue
+        message = str(item.get("msg", "is invalid"))
+        messages.append(
+            "%s: %s %s"
+            % (what, field, message[0].lower() + message[1:] if message else "is invalid")
+        )
+    return messages
+
+
 def _problem(error: ValidationError, what: str) -> str:
-    """One deterministic message from a validation failure: the field, then what is wrong with it."""
-    first = error.errors()[0]
-    field = ".".join(str(part) for part in first.get("loc", ())) or what
-    kind = first.get("type", "")
-    if kind == "missing":
-        return "%s: %s is required" % (what, field)
-    message = str(first.get("msg", "is invalid"))
-    return "%s: %s %s" % (
-        what,
-        field,
-        message[0].lower() + message[1:] if message else "is invalid",
-    )
+    return _problems(error, what)[0]
 
 
 def _check(model, value, what):
@@ -323,14 +330,35 @@ def validate_covers(report):
 
 
 def validate_report(report):
+    """The report's every problem at once, so a worker fixes them in one pass rather than one per refusal."""
     need(isinstance(report, dict), "report must be a JSON object")
-    need(
-        report.get("contract") in REPORT_SUPPORTED,
-        "report: contract must be one of %s" % ", ".join(map(str, REPORT_SUPPORTED)),
+    found = []
+
+    def collect(step):
+        try:
+            step()
+        except ValueError as error:
+            if str(error) not in found:
+                found.append(str(error))
+
+    collect(
+        lambda: need(
+            report.get("contract") in REPORT_SUPPORTED,
+            "report: contract must be one of %s" % ", ".join(map(str, REPORT_SUPPORTED)),
+        )
     )
-    validate_covers(report)
-    _check(Report, report, "report")
-    validate_clarifications(report, "report")
+    if report.get("contract") in REPORT_SUPPORTED:
+        collect(lambda: validate_covers(report))
+    try:
+        Report.model_validate(report)
+    except ValidationError as error:
+        for message in _problems(error, "report"):
+            if message not in found:
+                found.append(message)
+    collect(lambda: validate_clarifications(report, "report"))
+    collect(lambda: require_report(report))
+    if found:
+        raise ContractError("; ".join(found))
     return report
 
 
