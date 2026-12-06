@@ -724,6 +724,38 @@ class RebaseItemsTests(unittest.TestCase):
         self.assertEqual(self.conflict_items("h2"), ["BR1", "R1"])
 
 
+class ConflictWaitEventTests(unittest.TestCase):
+    @pytest.mark.spec("A conflicting pull request is rebased")
+    def test_a_conflict_that_waits_on_another_ticket_logs_one_event_naming_it(self):
+        files = {"pr-t1": ["a.py"], "pr-t2": ["a.py"]}
+        events, failed = [], []
+        driver = SimpleNamespace(
+            run_dir=Path("."),
+            unit_of=lambda task_id: task_id,
+            gh=lambda argv, **_: (
+                0,
+                json.dumps({"files": [{"path": p} for p in files[argv[2]]]}),
+                "",
+            ),
+            log=lambda kind, **fields: events.append((kind, fields)),
+            fail_gate=lambda *a, **k: failed.append(a),
+            pr_of=lambda task_id: "pr-" + task_id,
+            units=lambda: {u: {"packet": {"task_id": u}} for u in ("t1", "t2")},
+            model=SimpleNamespace(tickets=[SimpleNamespace(id="T2"), SimpleNamespace(id="T1")]),
+        )
+        lane = Pull(driver)
+        for name in driver.__dict__:  # the lane resolves these through its driver
+            setattr(lane, name, getattr(driver, name))
+        view = {"mergeStateStatus": "DIRTY", "mergeable": "CONFLICTING"}
+        for _ in range(3):  # three polls, one event
+            self.assertFalse(lane.conflict("t1", "pr-t1", view))
+        self.assertEqual(failed, [])
+        self.assertEqual(
+            events,
+            [("conflict-wait", {"unit": "t1", "task": "t1", "pr": "pr-t1", "waits_for": "t2"})],
+        )
+
+
 class EarlyMergeTests(PrFixture, unittest.TestCase):
     @pytest.mark.spec("A merged unit completes")
     def test_S7a_a_merged_early_ledger_task_keeps_the_checks_of_the_stored_report(self):

@@ -28,20 +28,23 @@ def blocks(text):
     return found
 
 
-def read_titles(spec):
+def read_text(spec):
     try:
-        return set(blocks(Path(spec).read_text(encoding="utf-8")))
+        return Path(spec).read_text(encoding="utf-8")
     except FileNotFoundError:
-        return set()
+        return ""
 
 
 def change_problems(changes, spec, name):
     """Each change the spec at `spec` cannot take, naming the title, the spec and the fix."""
-    titles = read_titles(spec)
+    text = read_text(spec)
+    titles = set(blocks(text))
+    written = written_titles(text, changes.added)
     problems = [
-        f"requirements.added: {r.title!r} already exists in {name} — move it to modified, or rename it"
+        f"requirements.added: {r.title!r} already exists in {name} with text that differs from the plan — "
+        "move it to modified, or rename it"
         for r in changes.added
-        if r.title in titles
+        if r.title in titles and r.title not in written
     ]
     for kind, items in (("modified", changes.modified), ("removed", changes.removed)):
         problems += [
@@ -71,6 +74,18 @@ def _same(a, b):
     return a.split() == b.split()
 
 
+def written_titles(text, added):
+    """The titles of `added` requirements the spec `text` already holds with the plan's own rendered text, whitespace
+    aside: a ticket wrote them. The archive and `plan check` both ask this, so they cannot disagree."""
+    found = blocks(text)
+    lines = text.splitlines(keepends=True)
+    return {
+        r.title
+        for r in added
+        if r.title in found and _same("".join(lines[slice(*found[r.title])]), render(r))
+    }
+
+
 def apply(text, changes, name):
     """`text` with the change set applied: each modified block replaced whole, each removed block deleted, each
     added block appended. An added block the spec already holds with the plan's text, whitespace aside, is a ticket's
@@ -79,11 +94,7 @@ def apply(text, changes, name):
     problems = []
     found = blocks(text)
     lines = text.splitlines(keepends=True)
-    written = {
-        r.title
-        for r in changes.added
-        if r.title in found and _same("".join(lines[slice(*found[r.title])]), render(r))
-    }
+    written = written_titles(text, changes.added)
     for kind, items in (("modified", changes.modified), ("removed", changes.removed)):
         problems += [f"{kind} {r.title!r}" for r in items if r.title not in found]
     problems += [

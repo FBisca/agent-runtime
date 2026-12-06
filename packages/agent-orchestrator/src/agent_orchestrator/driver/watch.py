@@ -359,8 +359,9 @@ class Attention:  # noqa: PLR0904
         moves its gate on, so a missing file is reported as a contract error.
 
         `silent` is a live agent whose turn ended (runtime idle or done): it may be waiting on a background job, so
-        it is not an exit. A worker whose report is already on disk advances; every other role keeps waiting for its
-        own `complete`, and only the idle watchdog asks the Lead (One idle watchdog)."""
+        it is not an exit. A worker whose report is already on disk advances; a worker whose turn ended without a
+        complete or blocked report is resumed once, and then the Lead is asked; every other role keeps waiting for
+        its own `complete`."""
         hit = self.attention_hit(assignment_id)
         if not hit:
             return self.unclaimed_attention(assignment_id, kind, text, quiet=quiet, silent=silent)
