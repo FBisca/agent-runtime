@@ -8,7 +8,8 @@ Kinds the driver writes today: `start`, `import` (a run dir written by the previ
 ledger status changed), `route` (the route a worker was dispatched on: `unit`, `task`, `class`, `backend`, `model`,
 `effort`, `effort_source`, `source`), `intent` and `agent` (an agent is about to be started / is bound), `stop`, `finding`,
 `round` (a failed gate), `escalation` (a unit raised a request for the Lead), `attention` (a unit paused), `decision`, `usage`,
-`idle` (a loop iteration that made no progress), `error`, `wake` (a line for the Lead was written to `wakes.jsonl`),
+`idle` (a loop iteration that made no progress), `error`, `wake` (a line for the Lead was written to `wakes.jsonl`; a
+`fact` also carries the `measure` and `level` it states, so the rollup counts it without reading its line),
 `held`, `held-acted` and `held-dropped` (a worker message that arrived while its unit had an open request),
 `message-unmatched` (a message that is not a report came from an assignment no open step holds: `assignment_id`, `message_kind`, `text`), `finish`
 (the run ended; `orchestrate.py await` reads it), `contract-error` (a handoff file broke its contract: `where`, `error`),
@@ -105,9 +106,32 @@ def sum_usage(values):
     return values if len(values) > 1 else values[0]
 
 
+def fact_counts(rows):
+    """The fact wakes by measure and level, and how many of them the Lead acted on.
+
+    A fact is acted on when the Lead decides a request of its unit after the fact and before that unit's next
+    fact; the next fact closes a fact, and so does the run's end, as sent and not acted on. The wake's own measure
+    and level are what it is counted under, so no caller parses a fact's key or its line to read them back.
+    """
+    counts, stated = {}, {}
+    for row in rows:
+        if row.get("kind") == "wake" and row.get("wake") == "fact" and row.get("measure"):
+            cell = counts.setdefault(row["measure"], {}).setdefault(
+                str(row.get("level")), {"sent": 0, "acted": 0}
+            )
+            cell["sent"] += 1
+            stated[row.get("unit")] = cell
+        elif row.get("kind") == "decision":
+            cell = stated.pop(row.get("unit"), None)
+            if cell is not None:
+                cell["acted"] += 1
+    return counts
+
+
 def rollup(events, slug):  # noqa: PLR0912
     """metrics.json from the log: per unit the route, failed gates, escalations (deciders called plus pauses), decider
-    calls, findings by kind and worker usage. The lead's own model turns are 0 by construction (the driver is code)."""
+    calls, findings by kind and worker usage, and the fact wakes by measure and level with how many the Lead acted on.
+    The lead's own model turns are 0 by construction (the driver is code)."""
     units = {}
 
     def unit_of(row):
@@ -171,4 +195,10 @@ def rollup(events, slug):  # noqa: PLR0912
             "findings": entry["findings"],
             "usage": sum_usage(values),
         }
-    return {"slug": slug, "lead": {"model_turns": 0}, "tickets": tickets, "events": counts}
+    return {
+        "slug": slug,
+        "lead": {"model_turns": 0},
+        "tickets": tickets,
+        "events": counts,
+        "facts": fact_counts(events),
+    }
