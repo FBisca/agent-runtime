@@ -722,6 +722,21 @@ A worker whose process ended or whose turn needs a person without a report SHALL
 - WHEN the resumed worker ends without a report again
 - THEN the Lead is asked
 
+### Requirement: An agent whose turn ends without a hand-in is answered
+A worker whose turn ends with no complete or blocked report SHALL be resumed once, and the Lead SHALL be asked when it happens again.
+
+#### Scenario: a worker's turn ends without a hand-in
+- WHEN a worker's turn ends while the runtime lists its assignment as working (`idle` or `done`) and no complete or blocked report has arrived for the attempt
+- THEN the driver resumes it once with "You ended without a report; finish the task, then hand it in" and writes no request
+
+#### Scenario: it ends again
+- WHEN the resumed worker's turn ends again with no complete or blocked report
+- THEN the Lead is asked once, naming the worker and the text of its last progress report
+
+#### Scenario: a late reviewer complete
+- WHEN a reviewer whose idle request is still undecided reports `complete`
+- THEN its verdict is taken as for any reviewer and the request closes as resolved by the worker with a decision that says so; once the Lead has decided, a late `complete` is ignored
+
 ### Requirement: The ledger lock is bounded
 The driver and every Lead command SHALL take the ledger lock through one helper and one deadline rule.
 

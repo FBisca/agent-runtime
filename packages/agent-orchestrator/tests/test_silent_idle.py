@@ -14,15 +14,50 @@ REVIEWER = "demo-t1-review"
 
 
 class SilentWorker(GateFixture, unittest.TestCase):
-    def silent_worker(self, write=()):
-        return wait_result([assignment("demo-t1", "working", "idle")], write=write)
+    def silent_worker(self, runtime_state="idle", nth=0):
+        entry = assignment(
+            "demo-t1", "working", runtime_state, id=resume_id("demo-t1", nth) if nth else None
+        )
+        return wait_result([entry])
 
-    @pytest.mark.spec("One idle watchdog")
-    def test_the_idle_request_names_the_worker(self):
-        """orchestrator-audit-fixes/S11"""
-        self.waits([self.silent_worker()] * 5 + [self.skipped()])
+    def progress(self, text):
+        entry = assignment("demo-t1", "working", "working")
+        return wait_result([entry], [envelope(entry, "progress", text)])
+
+    @pytest.mark.spec("An agent whose turn ends without a hand-in is answered")
+    def test_a_worker_whose_turn_ends_is_resumed_once_and_no_request_is_written(self):
+        for runtime_state in ("idle", "done"):
+            with self.subTest(runtime_state=runtime_state):
+                self.setUp()
+                finished = self.worker_done(tests=True)
+                finished["assignments"][0]["assignment_id"] = resume_id("demo-t1")
+                finished["messages"][0]["assignment_id"] = resume_id("demo-t1")
+                self.waits([self.silent_worker(runtime_state), finished])
+                self.run_driver("--idle-minutes", "0")
+                (call,) = self.calls("resume")
+                self.assertIn(
+                    "You ended without a report; finish the task, then hand it in",
+                    call["args"]["task"],
+                )
+                self.assertFalse((self.run_dir / "t1" / "request.json").exists())
+
+    @pytest.mark.spec("An agent whose turn ends without a hand-in is answered")
+    def test_a_resumed_worker_that_ends_again_asks_the_lead_once_with_its_last_progress(self):
+        self.waits(
+            [
+                self.progress("PARTIAL: schema done, tests left"),
+                self.silent_worker(),
+                self.silent_worker(nth=1),
+                self.silent_worker(nth=1),
+                self.skipped(),
+            ]
+        )
         self.run_driver("--idle-minutes", "0")
-        self.assertIn("demo-t1", self.request()["reason"])
+        self.assertEqual(len(self.calls("resume")), 1)
+        reason = self.request()["reason"]
+        self.assertIn("demo-t1", reason)
+        self.assertIn("PARTIAL: schema done, tests left", reason)
+        self.assertEqual(len(self.wakes()), 1)
 
 
 class LateReviewerComplete(GateFixture, unittest.TestCase):
@@ -34,7 +69,7 @@ class LateReviewerComplete(GateFixture, unittest.TestCase):
     def gates(self):
         return [e["gate"][1] for e in self.run_events("state") if e["task"] == "t1"]
 
-    @pytest.mark.spec("One idle watchdog")
+    @pytest.mark.spec("An agent whose turn ends without a hand-in is answered")
     def test_S10_a_complete_before_the_lead_decides_finishes_the_review_and_closes_the_request(
         self,
     ):
@@ -52,7 +87,7 @@ class LateReviewerComplete(GateFixture, unittest.TestCase):
         self.assertIn("worker", decision["reason"])
         self.assertEqual(len(self.wake_lines("decision")), 1)
 
-    @pytest.mark.spec("One idle watchdog")
+    @pytest.mark.spec("An agent whose turn ends without a hand-in is answered")
     def test_S10_a_complete_after_the_lead_decided_is_ignored(self):
         """orchestrator-audit-fixes/S10 — the decision and the complete reach the driver in
         one wait, the decision first: the request is no longer undecided."""
