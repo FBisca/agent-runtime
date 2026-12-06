@@ -421,15 +421,19 @@ class Attention:  # noqa: PLR0904
             return self.request(task_id, kind, reason)
         self.request(task_id, role, reason)
 
-    def wake(self, kind, unit, text, key=None):
-        """Append one wake for the Lead, unless a wake of this kind with the same `key` is already there."""
+    def wake(self, kind, unit, text, key=None, measure=None, level=None):
+        """Append one wake for the Lead, unless a wake of this kind with the same `key` is already there.
+
+        `measure` and `level` name what a fact states, and the run's metrics count it under them: a fact's key and
+        its line carry a name and a number, and reading them back would make the metrics depend on their wording.
+        """
         path = self.run_dir / "wakes.jsonl"
         if key is not None and any(
             w.get("kind") == kind and w.get("key") == key for w in events.read(path)
         ):
             return False
-        events.append(path, kind, unit=unit, text=text, key=key)
-        self.log("wake", wake=kind, unit=unit, text=text)
+        events.append(path, kind, unit=unit, text=text, key=key, measure=measure, level=level)
+        self.log("wake", wake=kind, unit=unit, text=text, measure=measure, level=level)
         self.alert(text, kind)
         return True
 

@@ -62,6 +62,8 @@ __all__ = [
     "PlanError",
     "Pull",
     "PullSurface",
+    "REQUEST_FACTS_FROM",
+    "REVIEW_FACTS_FROM",
     "ROUTE",
     "Refused",
     "Routes",
@@ -143,6 +145,7 @@ __all__ = [
     "events",
     "evidence",
     "failure_line",
+    "findings_text",
     "foreign_attempt",
     "forwarded",
     "ci_process",
@@ -217,6 +220,8 @@ __all__ = [
     "repo_root",
     "report_facts",
     "report_crash",
+    "request_kinds",
+    "requests_text",
     "reported_attempt",
     "require",
     "require_completable",
@@ -227,6 +232,8 @@ __all__ = [
     "rereview_text",
     "reroute",
     "review_rounds",
+    "review_starts",
+    "round_text",
     "rulebook",
     "routed",
     "routes",
@@ -386,16 +393,23 @@ from .facts import CONTEXT_LEVELS as CONTEXT_LEVELS
 from .facts import MACHINE_LEVELS as MACHINE_LEVELS
 from .facts import MACHINE_STEP as MACHINE_STEP
 from .facts import OPEN as OPEN
+from .facts import REQUEST_FACTS_FROM as REQUEST_FACTS_FROM
+from .facts import REVIEW_FACTS_FROM as REVIEW_FACTS_FROM
 from .facts import WAITING as WAITING
 from .facts import agents_context as agents_context
 from .facts import compaction_text as compaction_text
 from .facts import context_levels as context_levels
 from .facts import context_samples as context_samples
 from .facts import context_text as context_text
+from .facts import findings_text as findings_text
 from .facts import machine_levels as machine_levels
 from .facts import machine_minutes as machine_minutes
 from .facts import report_facts as report_facts
+from .facts import request_kinds as request_kinds
+from .facts import requests_text as requests_text
 from .facts import review_rounds as review_rounds
+from .facts import review_starts as review_starts
+from .facts import round_text as round_text
 from .facts import time_text as time_text
 from .findings import Findings as Findings
 from .gates import STEPS as STEPS

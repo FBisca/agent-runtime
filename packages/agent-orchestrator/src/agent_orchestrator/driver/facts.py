@@ -1,9 +1,10 @@
-"""The facts a run states about its units: a unit's machine time, and its agents' context.
+"""The facts a run states about its units: a unit's machine time, its agents' context and its iteration.
 
 A fact is a reading, not a recommendation: it names what the run measured and asks the Lead for nothing, so the Lead
 decides from its own instructions. Every number here is derived from the run's own record - `state` events for the
-gates a unit spent machine time in, `usage` events for the tokens an agent's context holds - so a restarted drive
-reads the same numbers, and `wake`'s key keeps each level to one line whatever the round.
+gates a unit spent machine time in and the review rounds it started, `usage` events for the tokens an agent's context
+holds, `review` events for the findings a verdict raised and `escalation` events for the requests it opened - so a
+restarted drive reads the same numbers, and `wake`'s key keeps each level to one line whatever the round.
 """
 
 from datetime import datetime, timezone
@@ -15,6 +16,8 @@ from .records import context_verdict
 MACHINE_LEVELS = (30, 45, 60, 90)  # minutes: the first four, then every MACHINE_STEP past the last
 MACHINE_STEP = 30
 CONTEXT_LEVELS = (50, 75, 100)  # percent of an agent's effective window
+REVIEW_FACTS_FROM = 3  # the review round a unit's rounds are stated from, and every round after it
+REQUEST_FACTS_FROM = 3  # the Lead request a unit's count is stated from, and every one after it
 # A gate where the unit waits on a person or on a merge: no work runs, so no machine time passes.
 WAITING = ("awaiting-merge", "requested", "blocked", "decided")
 OPEN = ("COMPLETE", "RELEASED")
@@ -77,6 +80,69 @@ def machine_levels(minutes):
 def review_rounds(rows, unit):
     """How many review rounds the unit's work has been through: one `review` event per verdict it was reviewed on."""
     return sum(1 for row in rows if row.get("kind") == "review" and row.get("unit") == unit)
+
+
+def _entered(row, gate):
+    """Whether a `state` event entered `gate`: it carries [the gate before, the gate after]."""
+    gates = row.get("gate")
+    return isinstance(gates, list) and len(gates) == 2 and gates[1] == gate and gates[0] != gate
+
+
+def review_starts(rows, unit):
+    """(round, the findings the last verdict raised) for each review the unit started, oldest first.
+
+    A review round is one review of the unit's change, so the round a review starts is the verdicts accepted before
+    it plus one: a hand-in the driver refused ends no round, and the fix round that comes back for another review
+    starts the next one.
+    """
+    starts, raised = [], []
+    for row in rows:
+        if row.get("unit") != unit:
+            continue
+        if row.get("kind") == "review":
+            raised.append(row.get("findings") or [])
+        elif row.get("kind") == "state" and _entered(row, "reviewing"):
+            starts.append((len(raised) + 1, raised[-1] if raised else []))
+    return starts
+
+
+def findings_text(findings):
+    """The findings a verdict raised on one line, each as where it is and what breaks there, or `none`."""
+    lines = [
+        "%s:%s %s" % (found.get("file"), found.get("line"), found.get("claim"))
+        for found in findings or []
+        if isinstance(found, dict)
+    ]
+    return "; ".join(lines) or "none"
+
+
+def round_text(unit, number, minutes, findings):
+    """The line a review-round fact carries: which round, the machine time behind it and what the last verdict raised."""
+    return "%s · review round %d · machine %d min · last verdict: %s" % (
+        unit,
+        number,
+        int(minutes),
+        findings_text(findings),
+    )
+
+
+def request_kinds(rows, unit):
+    """The kinds of the Lead requests the unit opened, in the order they opened, over all its attempts."""
+    return tuple(
+        row.get("cause") or "unknown"
+        for row in rows
+        if row.get("kind") == "escalation" and row.get("unit") == unit
+    )
+
+
+def requests_text(unit, count, kinds, minutes):
+    """The line a request-count fact carries: how many the unit opened, of what, and the machine time behind them."""
+    return "%s · requests %d · machine %d min · %s" % (
+        unit,
+        count,
+        int(minutes),
+        ", ".join(kinds),
+    )
 
 
 def _agent_names(data, unit):
@@ -195,7 +261,8 @@ def report_facts(driver, moment=None):
     """State this round's facts, and return how many lines were written.
 
     Each level is written once, keyed by the unit and the level, so neither a later round nor a restarted drive
-    repeats one: what the run has already told the Lead is read from the wake log, not from a process's memory.
+    repeats one: what the run has already told the Lead is read from the wake log, not from a process's memory. A
+    unit's machine time is read once for the facts that carry it, so one round states one moment's figures.
     """
     moment = moment or timeutil.now()
     data = ledgers.snapshot(driver.ledger_path) or {}
@@ -205,14 +272,16 @@ def report_facts(driver, moment=None):
     rows = events.read(driver.run_dir / "events.jsonl")
     written = 0
     for unit in units:
-        written += _time_facts(driver, data, rows, unit, moment)
+        minutes = machine_minutes(rows, unit, moment)
+        written += _time_facts(driver, data, rows, unit, minutes)
+        written += _round_facts(driver, rows, unit, minutes)
+        written += _request_facts(driver, rows, unit, minutes)
         written += _context_facts(driver, data, rows, unit)
     return written
 
 
-def _time_facts(driver, data, rows, unit, moment):
+def _time_facts(driver, data, rows, unit, minutes):
     """One line per level of the unit's machine time that no earlier round reported."""
-    minutes = machine_minutes(rows, unit, moment)
     rounds, context = review_rounds(rows, unit), agents_context(data, unit)
     written = 0
     for level in machine_levels(minutes):
@@ -221,6 +290,43 @@ def _time_facts(driver, data, rows, unit, moment):
             unit,
             time_text(unit, level, minutes, rounds, context),
             key="%s:time:%d" % (unit, level),
+            measure="time",
+            level=level,
+        ):
+            written += 1
+    return written
+
+
+def _round_facts(driver, rows, unit, minutes):
+    """One line per review round the unit started from its third on: each round is its own fact, with no cap."""
+    written = 0
+    for number, findings in review_starts(rows, unit):
+        if number < REVIEW_FACTS_FROM:
+            continue
+        if driver.wake(
+            "fact",
+            unit,
+            round_text(unit, number, minutes, findings),
+            key="%s:review_round:%d" % (unit, number),
+            measure="review_round",
+            level=number,
+        ):
+            written += 1
+    return written
+
+
+def _request_facts(driver, rows, unit, minutes):
+    """One line per Lead request the unit opened from its third on: the count, then the kinds that made it."""
+    kinds = request_kinds(rows, unit)
+    written = 0
+    for count in range(REQUEST_FACTS_FROM, len(kinds) + 1):
+        if driver.wake(
+            "fact",
+            unit,
+            requests_text(unit, count, kinds[:count], minutes),
+            key="%s:requests:%d" % (unit, count),
+            measure="requests",
+            level=count,
         ):
             written += 1
     return written
@@ -241,14 +347,19 @@ def _context_facts(driver, data, rows, unit):
                 unit,
                 context_text(unit, level, name, used, window),
                 key="%s:context:%s:%d" % (unit, name, level),
+                measure="context",
+                level=level,
             ):
                 written += 1
         if previous is not None and used < previous:
+            # A compaction has no level: the sample fell, so it happened once at that moment.
             if driver.wake(
                 "fact",
                 unit,
                 compaction_text(unit, name, previous, used),
                 key="%s:compact:%s:%s" % (unit, name, at),
+                measure="compact",
+                level=1,
             ):
                 written += 1
     return written
