@@ -14,9 +14,12 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 from .. import events, evidence, invariants, timeutil, workbench
@@ -484,24 +487,61 @@ def drive(args):
         return drive_locked(driver)
 
 
-def drive_locked(driver):
-    """The run, under its lock. An exception that escapes it, from startup, the loop or the finalization, is logged as
-    `crashed <reason>` and the Lead is woken before it goes on to end the process: `await` then reports the crash instead
-    of polling a run nobody drives."""
+class _Signalled(ledgers.LedgerBusy):
+    """SIGTERM or SIGHUP, raised by the handler into the crash guard. It is a `LedgerBusy` because `report_crash` writes
+    that class's own text as the reason, without an exception-type prefix: the Lead reads `crashed signal SIGTERM`."""
+
+    def __init__(self, number):
+        self.number = number
+        super().__init__("signal " + signal.Signals(number).name)
+
+
+@contextmanager
+def _signals_as_crash():
+    """SIGTERM and SIGHUP raise `_Signalled` where the driver stands, so the crash guard logs them like any other end.
+    Once one has arrived the others are ignored, so a second signal cannot cut the crash report short. Handlers
+    exist only in the main thread; a drive run elsewhere keeps the process's own."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    handled = (signal.SIGTERM, signal.SIGHUP)
+
+    def raise_signalled(number, _frame):
+        for each in handled:
+            signal.signal(each, signal.SIG_IGN)
+        raise _Signalled(number)
+
+    before = [(each, signal.signal(each, raise_signalled)) for each in handled]
     try:
-        driver.start()
+        yield
+    finally:
+        for each, handler in before:
+            signal.signal(each, handler)
+
+
+def drive_locked(driver):
+    """The run, under its lock. An exception that escapes it, from startup, the loop or the finalization, or a SIGTERM or
+    SIGHUP, is logged as `crashed <reason>` and the Lead is woken before it goes on to end the process: `await` then
+    reports the crash instead of polling a run nobody drives."""
+    with _signals_as_crash():
         try:
-            driver.loop()
-            if not driver.stranded:  # a run that leaves a task it cannot settle has not finished
-                driver.log("finish")
-        finally:
+            driver.start()
             try:
-                driver.report_metrics()
+                driver.loop()
+                if (
+                    not driver.stranded
+                ):  # a run that leaves a task it cannot settle has not finished
+                    driver.log("finish")
             finally:
-                driver.report_evidence()
-    except Exception as error:
-        report_crash(driver, error)
-        raise
+                try:
+                    driver.report_metrics()
+                finally:
+                    driver.report_evidence()
+        except Exception as error:
+            report_crash(driver, error)
+            if isinstance(error, _Signalled):
+                raise SystemExit(128 + error.number) from None  # the shell's status for a signal
+            raise
     return {
         "slug": driver.slug,
         "lead": driver.lead,
