@@ -428,7 +428,8 @@ class Spawning:
         self.log("stop", name=name, unit=unit, why=why)
 
     def stop_unit_agents(self, unit, why):
-        """Stop the unit's implementer and reviewer panes (the ones still alive). A pane that will not stop is logged, not fatal."""
+        """Stop the unit's implementer and reviewer panes, except those the runtime says are gone. A pane whose status
+        is unreadable may be live, so it is sent the stop too. A pane that will not stop is logged, not fatal."""
         with self.book() as data:
             names = [
                 n
@@ -436,8 +437,11 @@ class Spawning:
                 if a.get("unit") == unit and a.get("role") in ("worker", "reviewer")
             ]
         for name in names:
-            if not self.pane_alive(name):
-                continue
+            try:
+                if not self.agent_live(name):
+                    continue
+            except (ValueError, OSError, subprocess.TimeoutExpired):
+                pass  # unreadable is not gone: a stop of an agent that is gone is caught below
             try:
                 self.stop_agent(name, unit, why)
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
