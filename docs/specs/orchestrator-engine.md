@@ -689,15 +689,37 @@ A Lead read command SHALL read an unlocked snapshot, and any write it makes SHAL
 - THEN the write takes the lock and revalidates against the current ledger, refusing with `the ledger changed since it was read` when the keys it decided on moved, and writes nothing
 
 ### Requirement: A crashed driver is visible
-A driver that fails SHALL log the crash, wake the Lead and exit non-zero, and `await` SHALL say so.
+A driver that fails or is stopped by a signal SHALL log the crash, wake the Lead and exit non-zero, and `await` SHALL say so.
 
 #### Scenario: a crash
-- WHEN the ledger stays busy past the deadline, or any other exception escapes the driver during startup, the loop or the finalization
-- THEN the driver logs `crashed <reason>` (`crashed ledger busy >60s` for the ledger), writes a `crash` wake without taking the ledger lock, and exits non-zero; a `run` refused because another driver holds the run lock logs no crash
+- WHEN the ledger stays busy past the deadline, any other exception escapes the driver during startup, the loop or the finalization, or the driver receives SIGTERM or SIGHUP
+- THEN the driver logs `crashed <reason>` (`crashed ledger busy >60s` for the ledger, `crashed signal SIGTERM` for a signal), writes a `crash` wake without taking the ledger lock, and exits non-zero; a `run` refused because another driver holds the run lock logs no crash
 
 #### Scenario: await on a dead driver
 - WHEN `await` runs while no driver holds the run lock and the run has not finished
 - THEN it returns `crashed -> <log line>` when the driver logged a crash, and `driver gone without a crash log` when a driver started for the run and died without one; a wake the Lead has not seen is printed first, and a run whose driver has not started or holds the run lock is still awaited
+
+### Requirement: A failed wait does not stop the driver
+A failed runtime `wait` SHALL be logged and the loop SHALL go on, leaving a failure that persists to the idle watchdog.
+
+#### Scenario: one failed wait
+- WHEN the runtime refuses or fails a `wait` call
+- THEN the driver logs `wait-failed` with the runtime's text and waits again on its next tick, with no crash
+
+#### Scenario: wait keeps failing
+- WHEN every `wait` call fails for `--idle-minutes`
+- THEN the idle watchdog asks the Lead once, naming the last wait failure
+
+### Requirement: A fresh spawn never lands on a live pane
+The driver SHALL spawn a fresh agent under a name only when the runtime says no agent holds that name.
+
+#### Scenario: status unknown
+- WHEN the runtime's status for the name is `unknown` for a reason other than not found
+- THEN no spawn runs and the unit is stranded naming the agent and the runtime's reason
+
+#### Scenario: name free
+- WHEN the runtime's status for the name is not found or exited
+- THEN the fresh agent is spawned as before
 
 ### Requirement: Intents before sends
 The driver SHALL book an intent before it spawns or resumes an agent.
