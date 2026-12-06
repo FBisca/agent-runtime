@@ -1193,6 +1193,11 @@ A reviewer that finds the ticket leaves a behaviour undecided SHALL ask the Lead
 ### Requirement: A refused report names every problem
 A refused report SHALL name every problem it holds in one refusal, and the contract's example SHALL hold only fields the worker fills.
 
+#### Scenario: several problems
+- WHEN a worker hands in a report with more than one problem
+- THEN the refusal names each of them
+
 #### Scenario: no driver-owned field in the example
 - WHEN the contract is written
-- THEN its report example holds neither `review_rounds` nor `usage`, and a routed COMPLETE report without them is accepted
+- THEN its report example holds neither `review_rounds` nor `usage`, and `Report` still accepts it
+
