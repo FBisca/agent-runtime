@@ -1126,6 +1126,7 @@ A refused verdict, findings file or decision SHALL name every problem it holds i
 #### Scenario: a reviewer's verdict or a Lead's decision holds more than one problem
 - WHEN a reviewer's verdict or a Lead's decision holds more than one problem
 - THEN the refusal names each of them
+
 ### Requirement: A task brief lets the worker reach the change
 The task brief SHALL start a worker from its ticket's paths without fencing it in, accept a mutation red for a scenario that already holds, and bound each check it runs.
 
