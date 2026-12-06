@@ -201,7 +201,6 @@ class WorkflowTests(unittest.TestCase):
         app.claim(self.data, routed)
         app.bind(self.data, "validation", "child")
         for bad in (
-            self.report(),
             dict(self.report(), review_rounds=-1, usage="unknown"),
             dict(self.report(), review_rounds=1, usage=""),
         ):

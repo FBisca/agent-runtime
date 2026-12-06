@@ -64,6 +64,12 @@ def require_completable(task, report):
     """The rules a COMPLETE report meets, apart from the ledger's own state. Raises ValueError naming the first
     that fails; the hand-in and `checkpoint` share it. CI judges the tests, so no check outcome is held here."""
     require(report.get("acceptance_met") is True, "acceptance criteria are not confirmed")
+    # The driver fills `usage` from the runtime and counts the review rounds itself, so a report may omit both;
+    # one that carries a usage names it.
+    require(
+        "usage" not in report or (isinstance(report["usage"], str) and report["usage"].strip()),
+        "usage is the runtime's metric line, or unknown",
+    )
 
 
 def context_verdict(sample, reserve, max_age=300):
