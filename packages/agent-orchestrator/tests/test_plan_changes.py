@@ -161,3 +161,23 @@ class ArchiveApply(unittest.TestCase):
         with self.assertRaises(ValueError) as refused:
             spec_blocks.apply(SPEC, model.requirements, "docs/specs/demo.md")
         self.assertIn("modified 'Missing'", str(refused.exception))
+
+    @pytest.mark.spec("An archive keeps a requirement a ticket already wrote")
+    def test_an_added_requirement_the_spec_holds_with_the_plans_text_is_left_as_it_is(self):
+        model = Plan.model_validate(plan(added=["Kept", "New"], modified=["Changed"]))
+        written = SPEC.replace(
+            "The demo SHALL keep this.\n\n#### Scenario: kept\n- WHEN a\n- THEN b",
+            "The demo  SHALL do kept.\n\n#### Scenario: kept works\n- WHEN   x\n- THEN y",
+        )
+        text = spec_blocks.apply(written, model.requirements, "docs/specs/demo.md")
+        self.assertIn("The demo  SHALL do kept.\n\n#### Scenario: kept works\n- WHEN   x", text)
+        self.assertEqual(text.count("### Requirement: Kept"), 1)
+        self.assertIn("The demo SHALL do changed.", text)
+        self.assertIn("### Requirement: New\nThe demo SHALL do new.", text)
+
+    @pytest.mark.spec("An archive keeps a requirement a ticket already wrote")
+    def test_an_added_requirement_the_spec_holds_with_other_text_is_refused_naming_its_title(self):
+        model = Plan.model_validate(plan(added=["Kept"]))
+        with self.assertRaises(ValueError) as refused:
+            spec_blocks.apply(SPEC, model.requirements, "docs/specs/demo.md")
+        self.assertIn("added 'Kept'", str(refused.exception))
