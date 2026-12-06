@@ -56,14 +56,18 @@ def refusal(error, scope):
 
 
 def repository_of(args, path=None):
-    """The repository of the command: `--repo`, else the one holding the plan (or directory) named, else the one
-    holding the current directory."""
+    """The repository of the command: `--repo`, else the one the plan (or directory of plans) named belongs to, as
+    `plan.repository` resolves it, else the one holding the current directory."""
     try:
         if args.repo:
             return yaml_plan.repository_root(Path.cwd(), args.repo)
         if path is not None:
-            where = Path(path).expanduser().resolve()
-            return yaml_plan.repository_root(where if where.is_dir() else where.parent)
+            where = Path(path).expanduser()
+            try:
+                return yaml_plan.repository(where)
+            except yaml_plan.NotARepository:
+                where = where.resolve()
+                return yaml_plan.repository_root(where if where.is_dir() else where.parent)
         return yaml_plan.repository_root(Path.cwd())
     except DiscoveryError as error:
         raise refusal(error, "plans") from None

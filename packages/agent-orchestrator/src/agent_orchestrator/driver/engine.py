@@ -113,15 +113,7 @@ class Driver(
     def __init__(self, args):
         self.args = args
         self.plan_path = Path(args.plan).resolve(strict=True)
-        self.repo = (
-            Path(args.repo).resolve()
-            if args.repo
-            else Path(
-                _engine().run(
-                    ["git", "-C", str(self.plan_path.parent), "rev-parse", "--show-toplevel"]
-                )
-            ).resolve()
-        )
+        self.repo = yaml_plan.repository(self.plan_path, args.repo or None)
         self._run_state()
         self._plan_state()
         self._clock_state()

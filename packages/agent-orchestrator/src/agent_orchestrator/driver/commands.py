@@ -110,9 +110,13 @@ def read_repo_config(args):
         "playbook",
     ):
         return None
-    where = Path(args.repo).resolve() if args.repo else Path(plan).resolve().parent
+    if not args.repo:
+        try:
+            return yaml_plan.repo_config(repo_root(Path(plan).resolve(), None))
+        except yaml_plan.NotARepository:
+            return None
     found = subprocess.run(
-        ["git", "-C", str(where), "rev-parse", "--show-toplevel"],
+        ["git", "-C", str(Path(args.repo).resolve()), "rev-parse", "--show-toplevel"],
         capture_output=True,
         text=True,
         timeout=15,
@@ -309,7 +313,7 @@ def _record_person_ticket(ledger_path, seen, ticket, status):
 def launch(args, run_args):
     """Check the plan, then start `run` in a new Herdr terminal. A live driver of the same name is left alone."""
     plan_path = Path(args.plan).resolve(strict=True)
-    repo = _launch_repo(args, plan_path)
+    repo = repo_root(plan_path, args.repo)
     require_yaml(plan_path)
     # The same check `run` makes first, so an unapproved or drifted contract starts no pane. A plan whose `approval`
     # span was lost is the plan the ledger holds the approval of: the check recovers it, as the drive does.
@@ -324,15 +328,6 @@ def launch(args, run_args):
     if name in live_terminals():
         return {"pane": name, "started": False}
     return _launched(name, repo, plan_path, run_args)
-
-
-def _launch_repo(args, plan_path):
-    """The repository a _launched run is rooted at: the one named, or the plan's own checkout."""
-    if args.repo:
-        return Path(args.repo).resolve()
-    return Path(
-        _engine().run(["git", "-C", str(plan_path.parent), "rev-parse", "--show-toplevel"])
-    ).resolve()
 
 
 # Pane and session variables stay out of what the driver inherits: the pane sets its own terminal id, and a Claude

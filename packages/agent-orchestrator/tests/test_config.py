@@ -208,3 +208,57 @@ class WorktreeSetupConfigTests(unittest.TestCase):
             with self.assertRaises(config.ConfigError) as caught:
                 config.load(self.root)
             self.assertIn(dotted, str(caught.exception))
+
+
+class ReposConfigTests(unittest.TestCase):
+    """A plans repository's config: `repos` maps each folder of plans to its code repository."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+
+    def write(self, text):
+        path = self.root / ".orchestrate" / "config.yaml"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def refused(self, text, *needles):
+        self.write(text)
+        with self.assertRaises(config.ConfigError) as caught:
+            config.load(self.root)
+        for needle in needles:
+            self.assertIn(needle, str(caught.exception))
+
+    @pytest.mark.spec("A plans repository's config declares its repositories")
+    def test_the_map_resolves_each_path_and_asks_for_nothing_else(self):
+        self.assertEqual(config.load(self.root).repos, {})
+        self.write("repos:\n  app: ../app\n  home: ~/web\n  abs: /srv/api\n")
+        self.assertEqual(
+            config.load(self.root).repos,
+            {
+                "app": self.root / ".." / "app",
+                "home": Path("~/web").expanduser(),
+                "abs": Path("/srv/api"),
+            },
+        )
+
+    @pytest.mark.spec("A plans repository's config declares its repositories")
+    def test_a_malformed_map_is_refused_naming_its_dotted_path(self):
+        for text, dotted in (
+            ("repos: ../app\n", "repos"),
+            ("repos: {}\n", "repos"),
+            ("repos: [app]\n", "repos"),
+            ("repos:\n  app: ''\n", "repos.app"),
+            ("repos:\n  app: 3\n", "repos.app"),
+            ("repos:\n  a/b: ../x\n", "repos.a/b"),
+            ("repos:\n  '..': ../x\n", "repos.."),
+            ("repos:\n  3: ../x\n", "repos.3"),
+        ):
+            with self.subTest(text=text):
+                self.refused(text, dotted)
+
+    @pytest.mark.spec("A plans repository's config declares its repositories")
+    def test_repos_beside_another_node_is_refused(self):
+        self.refused("repos:\n  app: ../app\nplans:\n  dir: x\n", "plans", "repos")
+        self.refused("repos:\n  app: ../app\nrulebook: x.md\n", "rulebook", "repos")

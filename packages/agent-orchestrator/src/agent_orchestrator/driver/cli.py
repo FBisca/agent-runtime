@@ -18,6 +18,12 @@ from .. import plan as yaml_plan
 from ..plan import PlanError
 from . import __doc__ as ENGINE_DOC
 
+# What every command that names a plan says of --repo: the default is the repository `plan.repository` resolves.
+REPO_HELP = (
+    "Repository root; default the repository the plan belongs to: the one its plans repository's "
+    "`repos` map names for the plan's folder, else the plan file's repository"
+)
+
 
 def add_plan_commands(commands):
     """`plan`: the plan/2 contract's own verbs under one group."""
@@ -29,7 +35,7 @@ def add_plan_commands(commands):
     for verb in ("check", "approve"):
         sub = plan_commands.add_parser(verb)
         sub.add_argument("plan")
-        sub.add_argument("--repo", help="Repository root; default the plan file's repository")
+        sub.add_argument("--repo", help=REPO_HELP)
         sub.add_argument("--state-dir", default=yaml_plan.DEFAULT_STATE)
         if verb == "approve":
             sub.add_argument("--base", default="origin/main")
@@ -137,9 +143,7 @@ def add_metrics_command(commands):
         default="~/.local/state/orchestrate",
         help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
     )
-    sub.add_argument(
-        "--repo", help="Repository root of a YAML plan; default the plan file's repository"
-    )
+    sub.add_argument("--repo", help=REPO_HELP)
 
 
 def add_evidence_command(commands):
@@ -153,9 +157,7 @@ def add_evidence_command(commands):
         default="~/.local/state/orchestrate",
         help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
     )
-    sub.add_argument(
-        "--repo", help="Repository root of a YAML plan; default the plan file's repository"
-    )
+    sub.add_argument("--repo", help=REPO_HELP)
 
 
 def add_run_command(commands):
@@ -212,7 +214,7 @@ def _add_run_workers(sub):
     sub.add_argument(
         "--base", default="origin/main", help="Remote branch each worktree starts from"
     )
-    sub.add_argument("--repo", help="Repository root; default the plan file's repository")
+    sub.add_argument("--repo", help=REPO_HELP)
 
 
 def _positive(text):
@@ -333,9 +335,7 @@ def add_await_command(commands):
         default="~/.local/state/orchestrate",
         help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
     )
-    sub.add_argument(
-        "--repo", help="Repository root of a YAML plan; default the plan file's repository"
-    )
+    sub.add_argument("--repo", help=REPO_HELP)
     sub.add_argument(
         "--poll-seconds", type=float, default=2, help="How often wakes.jsonl is read while waiting"
     )
@@ -366,9 +366,7 @@ def add_decide_command(commands):
         default="~/.local/state/orchestrate",
         help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
     )
-    sub.add_argument(
-        "--repo", help="Repository root of a YAML plan; default the plan file's repository"
-    )
+    sub.add_argument("--repo", help=REPO_HELP)
 
 
 def add_reroute_command(commands):
@@ -394,7 +392,7 @@ def add_reroute_command(commands):
         help="The new route of one step, implementer or reviewer: 'reviewer=codex/gpt-l@xhigh' (repeatable)",
     )
     sub.add_argument("--reason", help="Why the routes change; kept in the run's events.jsonl")
-    sub.add_argument("--repo", help="Repository root; default the plan file's repository")
+    sub.add_argument("--repo", help=REPO_HELP)
     sub.add_argument(
         "--state-dir",
         default="~/.local/state/orchestrate",
@@ -410,7 +408,7 @@ def add_status_command(commands):
     )
     sub.add_argument("plan")
     sub.add_argument("--json", action="store_true", help="Print the answer as JSON")
-    sub.add_argument("--repo", help="Repository root; default the plan file's repository")
+    sub.add_argument("--repo", help=REPO_HELP)
     sub.add_argument("--state-dir", default=yaml_plan.DEFAULT_STATE)
 
 
@@ -423,7 +421,7 @@ def add_complete_command(commands):
     sub.add_argument("plan")
     sub.add_argument("ticket", help="The person-owned ticket, such as T2")
     sub.add_argument("--note", required=True, help="What was done: kept in the ticket's status")
-    sub.add_argument("--repo", help="Repository root; default the plan file's repository")
+    sub.add_argument("--repo", help=REPO_HELP)
     sub.add_argument("--state-dir", default=yaml_plan.DEFAULT_STATE)
 
 
@@ -442,9 +440,7 @@ def add_playbook_commands(commands):
         default="~/.local/state/orchestrate",
         help="Holds <slug>.json and the <slug>/ run directory; a YAML plan's are under <repo-key>/",
     )
-    brief.add_argument(
-        "--repo", help="Repository root of a YAML plan; default the plan file's repository"
-    )
+    brief.add_argument("--repo", help=REPO_HELP)
 
 
 def add_launch_command(commands):
@@ -453,7 +449,7 @@ def add_launch_command(commands):
         "launch", help="Check the plan and start `run` in a Herdr terminal named orchestrate-<slug>"
     )
     sub.add_argument("plan")
-    sub.add_argument("--repo", help="Repository root; default the plan file's repository")
+    sub.add_argument("--repo", help=REPO_HELP)
 
 
 # The parser's command order, one builder each: the help a caller reads lists them in this order.

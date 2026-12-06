@@ -56,14 +56,8 @@ def require_yaml(plan_path):
 
 
 def repo_root(plan_path, repo=None):
-    """The repository a plan belongs to: the one named, else the one holding the plan file."""
-    if repo:
-        return Path(repo).resolve()
-    return Path(
-        _engine().run(
-            ["git", "-C", str(Path(plan_path).resolve().parent), "rev-parse", "--show-toplevel"]
-        )
-    ).resolve()
+    """The repository a plan belongs to: the one named, else the one `plan.repository` resolves for the plan file."""
+    return yaml_plan.repository(plan_path, repo or None)
 
 
 def repo_key(repo):
