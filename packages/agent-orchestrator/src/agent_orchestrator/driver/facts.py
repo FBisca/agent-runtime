@@ -227,7 +227,11 @@ def _time_facts(driver, data, rows, unit, moment):
 
 
 def _context_facts(driver, data, rows, unit):
-    """One line per context level one of the unit's agents crossed, and one per compaction it made."""
+    """One line per context level one of the unit's agents crossed, and one per compaction it made.
+
+    The key names the agent as well as the unit: a unit's worker and its reviewer are two agents, and each crossing
+    its own window is its own fact, not the other's already stated.
+    """
     names = _agent_names(data, unit)
     written = 0
     for name, used, window, previous, at in context_samples(rows, unit, names):
@@ -236,7 +240,7 @@ def _context_facts(driver, data, rows, unit):
                 "fact",
                 unit,
                 context_text(unit, level, name, used, window),
-                key="%s:context:%d" % (unit, level),
+                key="%s:context:%s:%d" % (unit, name, level),
             ):
                 written += 1
         if previous is not None and used < previous:
@@ -244,7 +248,7 @@ def _context_facts(driver, data, rows, unit):
                 "fact",
                 unit,
                 compaction_text(unit, name, previous, used),
-                key="%s:compact:%s" % (unit, at),
+                key="%s:compact:%s:%s" % (unit, name, at),
             ):
                 written += 1
     return written

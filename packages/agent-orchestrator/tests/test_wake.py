@@ -100,15 +100,18 @@ class UnitFactFixture(WakeFixture):
         )
         return driver
 
-    def context_seed(self, rows):
-        """The unit with its one agent in the ledger, and the usage samples the runtime reported in the log."""
+    def context_seed(self, rows, agents=None):
+        """The unit with its agents in the ledger, and the usage samples the runtime reported in the log."""
         self.alias_state(self.plan)
         (self.state_dir / "demo.json").write_text(
             json.dumps(
                 {
                     "version": 1,
                     "tasks": {"t1": {"packet": {"unit": "t1"}, "status": "ACTIVE"}},
-                    "agents": {"demo-t1": {"unit": "t1", "assignment_id": "a1"}},
+                    "agents": {
+                        name: {"unit": "t1", "assignment_id": assignment}
+                        for name, assignment in (agents or {"demo-t1": "a1"}).items()
+                    },
                 }
             ),
             encoding="utf-8",
@@ -782,9 +785,30 @@ class UnitFactTests(UnitFactFixture, unittest.TestCase):
         self.assertEqual(len(wakes), 1, wakes)
         self.assertEqual(
             (wakes[0]["kind"], wakes[0]["key"]),
-            ("fact", "t1:context:50"),
+            ("fact", "t1:context:demo-t1:50"),
         )
         self.assertEqual(wakes[0]["text"], "t1 · context 50% · demo-t1 · 100000 of 200000 tokens")
+
+    @pytest.mark.spec("An agent's context is reported to the Lead")
+    def test_each_agent_of_the_unit_states_its_own_context_level(self):
+        """S4: a worker and a reviewer are two agents, so the reviewer's crossing is its own fact."""
+        self.context_seed(
+            [usage(0, "a1", 100000), usage(1, "a2", 100000)],
+            agents={"demo-t1": "a1", "demo-t1-review": "a2"},
+        )
+        self.assertEqual(facts.report_facts(self.restarted()), 2)
+        wakes = self.wakes()
+        self.assertEqual(len(wakes), 2, wakes)
+        self.assertEqual(
+            [(w["key"], w["text"]) for w in wakes],
+            [
+                ("t1:context:demo-t1:50", "t1 · context 50% · demo-t1 · 100000 of 200000 tokens"),
+                (
+                    "t1:context:demo-t1-review:50",
+                    "t1 · context 50% · demo-t1-review · 100000 of 200000 tokens",
+                ),
+            ],
+        )
 
     @pytest.mark.spec("An agent's context is reported to the Lead")
     def test_a_sample_below_the_one_before_it_is_one_compaction_fact(self):
@@ -793,7 +817,7 @@ class UnitFactTests(UnitFactFixture, unittest.TestCase):
         self.assertEqual(facts.report_facts(self.restarted()), 1)
         wakes = self.wakes()
         self.assertEqual(len(wakes), 1, wakes)
-        self.assertEqual(wakes[0]["key"], "t1:compact:%s" % usage(10, "a1", 40000)["at"])
+        self.assertEqual(wakes[0]["key"], "t1:compact:demo-t1:%s" % usage(10, "a1", 40000)["at"])
         self.assertEqual(wakes[0]["text"], "t1 · compact · demo-t1 · 90000 -> 40000 tokens")
 
 
