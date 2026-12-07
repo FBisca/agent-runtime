@@ -90,6 +90,23 @@ def lead_mark(edge):
     return "lead:%d" % edge
 
 
+# The live start edges whose address or name a new terminal takes.
+TAKEN_EDGES = "active=1 AND ((scope=? AND address=?) OR (starter=? AND name=?))"
+
+
+def end_taken_edges(db, scope, address, starter, name):
+    """End the start edges a new terminal takes over, which means theirs is gone. Its starter may not
+    have heard: an exit no wait returned stays owed to it (`lost_leads`) until one does."""
+    taken = (scope, address, starter, name)
+    db.execute(
+        "INSERT OR IGNORE INTO lost_leads SELECT rowid FROM sub_leads WHERE %s AND NOT EXISTS "
+        "(SELECT 1 FROM attention_marks m WHERE m.assignment='lead:'||sub_leads.rowid AND "
+        "m.source='runtime' AND m.state='exited')" % TAKEN_EDGES,
+        taken,
+    )
+    db.execute("UPDATE sub_leads SET active=0 WHERE %s" % TAKEN_EDGES, taken)
+
+
 def store_path(env):
     """This user's dispatch store file."""
     root = Path(env.get("XDG_STATE_HOME") or Path(env.get("HOME") or Path.home()) / ".local/state")
@@ -197,6 +214,8 @@ class Store(
                 "CREATE TABLE IF NOT EXISTS sub_leads (starter TEXT, name TEXT, scope TEXT, address TEXT, active INTEGER, team TEXT)",
                 # A sub-Lead launch under way: it has no address until hc answers, so it is no edge yet.
                 "CREATE TABLE IF NOT EXISTS lead_launches (starter TEXT, name TEXT, scope TEXT)",
+                # Ended start edges (`sub_leads` rowids) whose exit their starter has not been told.
+                "CREATE TABLE IF NOT EXISTS lost_leads (edge INTEGER PRIMARY KEY)",
                 # The attention a wait has returned, so each episode of a state is returned once. `source`
                 # is the worker's report or the observed runtime: either can change without the other.
                 "CREATE TABLE IF NOT EXISTS attention_marks (assignment TEXT, source TEXT, state TEXT, "
@@ -309,10 +328,7 @@ class Store(
         with self.transaction() as db:
             (scope,) = db.execute("SELECT scope FROM teams WHERE id=?", (starter,)).fetchone()
             db.execute("DELETE FROM lead_launches WHERE starter=? AND name=?", (starter, name))
-            db.execute(
-                "UPDATE sub_leads SET active=0 WHERE (scope=? AND address=?) OR (starter=? AND name=?)",
-                (scope, address, starter, name),
-            )
+            end_taken_edges(db, scope, address, starter, name)
             early = db.execute(
                 "SELECT id FROM teams WHERE scope=? AND lead=? AND rowid>? ORDER BY rowid DESC LIMIT 1",
                 (scope, address, mark),
@@ -491,11 +507,8 @@ class Store(
         )
         db.execute("UPDATE workers SET address=?,active=1 WHERE id=?", (address, row["worker"]))
         # The terminal and the name are now this worker's: a sub-Lead that held either is gone.
-        db.execute(
-            "UPDATE sub_leads SET active=0 WHERE active=1 AND ((scope=? AND address=?) OR "
-            "(starter=? AND name=(SELECT name FROM workers WHERE id=?)))",
-            (scope, address, row["team"], row["worker"]),
-        )
+        (name,) = db.execute("SELECT name FROM workers WHERE id=?", (row["worker"],)).fetchone()
+        end_taken_edges(db, scope, address, row["team"], name)
         db.execute("UPDATE assignments SET state='working',current=1 WHERE id=?", (assignment,))
         db.execute("INSERT OR REPLACE INTO dispatch_turns VALUES (?,?,?)", (assignment, turn, mode))
 
@@ -967,8 +980,9 @@ class Store(
                 leads = [
                     dict(row)
                     for row in db.execute(
-                        "SELECT rowid AS edge,name FROM sub_leads WHERE starter=? AND active=1 "
-                        "ORDER BY rowid",
+                        "SELECT s.rowid AS edge,s.name,l.edge IS NOT NULL AS taken FROM sub_leads s "
+                        "LEFT JOIN lost_leads l ON l.edge=s.rowid "
+                        "WHERE s.starter=? AND (s.active=1 OR l.edge IS NOT NULL) ORDER BY s.rowid",
                         (team,),
                     )
                 ]
@@ -1114,6 +1128,8 @@ class Store(
                     lead.pop("_episode", {}),
                     batch["reason"] is not None,
                 )
+                if lead["taken"] and batch["reason"] is not None:
+                    db.execute("DELETE FROM lost_leads WHERE edge=?", (lead["edge"],))
             for a in assignments:
                 mark_attention(
                     db,

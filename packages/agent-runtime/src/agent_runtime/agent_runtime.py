@@ -396,6 +396,9 @@ SUB_LEAD_NEXT = {
     "the chosen keys with hc keys",
     "error": ERROR_NEXT,
     "exited": "its terminal ended: collect what it left, then stop it",
+    # Exited, and hc has given its address or name away since.
+    "taken": "its terminal is gone and nothing to collect or stop is left: spawn it again if its work "
+    "is still needed",
 }
 
 

@@ -75,11 +75,14 @@ def lead_events(batch, observations):
     """Add `leads`, the sub-Lead states no earlier result returned, and say whether any sub-Lead still
     runs. A sub-Lead is nobody's assignment: its states are events, never unfinished work.
 
-    An edge this read has no observation of (hc did not answer, or it started since) counts as running.
+    A taken edge has exited whatever hc shows now. Any other edge this read has no observation of (hc
+    did not answer, or it started since) counts as running.
     """
     events, running = [], False
     for lead in batch.get("_leads", ()):
         state, turn = observations.get(("lead", lead["edge"]), (None, None))
+        if lead["taken"]:
+            state = "exited"
         running = running or state != "exited"
         if state in ("blocked", "error"):
             held = "%s:%s" % (state, turn)
@@ -87,9 +90,8 @@ def lead_events(batch, observations):
             held = state if state in (None, "exited") else ""
         lead["_episode"] = {"runtime": held}
         if held and held != lead["_marked"].get("runtime"):
-            events.append(
-                {"name": lead["name"], "role": "lead", "state": state, "next": SUB_LEAD_NEXT[state]}
-            )
+            step = SUB_LEAD_NEXT["taken" if lead["taken"] else state]
+            events.append({"name": lead["name"], "role": "lead", "state": state, "next": step})
     if events:
         batch["leads"] = events
     return running

@@ -172,6 +172,72 @@ class SubLeadEventTests(SubLeadCase):
         self.assertEqual(self.events(self.wait()), [("sub", "lead", "blocked")])
 
 
+class TakenSubLeadTests(SubLeadCase):
+    """hc gives a gone terminal's address and name away, perhaps before the starter's next wait."""
+
+    def setUp(self):
+        super().setUp()
+        self.spawn_sub()
+        self.store = Store(self.full_env())
+        self.team = self.team_of("t0")
+        with sqlite3.connect(self.store.path) as db:
+            (self.scope,) = db.execute(
+                "SELECT scope FROM teams WHERE id=?", (self.team,)
+            ).fetchone()
+        self.other = self.store.team(self.scope, "t8", "other-session")
+
+    def bind_worker(self, team, name, address):
+        identity = self.store.register(team, name)
+        self.store.bind(identity["assignment_id"], address, self.scope)
+
+    def start_lead(self, team, name, address):
+        self.store.start_lead(team, name, address, self.store.team_mark())
+
+    @pytest.mark.spec("Sub-Lead events at the starter")
+    def test_an_exit_is_still_returned_after_the_address_or_the_name_was_taken(self):
+        theirs = {"name": "w", "address": "t5", "parent": "t8", "status": "working"}
+        for case, take, now in (
+            ("another Lead's worker", lambda: self.bind_worker(self.other, "w", "t5"), theirs),
+            ("another Lead's sub-Lead", lambda: self.start_lead(self.other, "w", "t5"), theirs),
+            (
+                "the starter's next sub-Lead",
+                lambda: self.start_lead(self.team, "sub", "t6"),
+                dict(SUB, address="t6"),
+            ),
+            (
+                "the starter's next worker",
+                lambda: self.bind_worker(self.team, "sub", "t9"),
+                dict(SUB, address="t9", parent="t0"),
+            ),
+        ):
+            with self.subTest(case):
+                self.spawn_sub()
+                self.show(SUB)
+                self.wait()  # the new sub-Lead runs, and what an earlier case left is heard
+                take()
+                self.show(now)
+                batch = self.wait()
+                self.assertEqual(batch["reason"], "attention", batch)
+                self.assertEqual(self.events(batch), [("sub", "lead", "exited")])
+                self.assertIn("nothing to collect or stop", batch["leads"][0]["next"])
+                self.assertEqual(self.events(self.wait()), [])
+
+    @pytest.mark.spec("Attention once per episode")
+    def test_an_exit_already_returned_or_a_stopped_sub_lead_leaves_nothing_owed(self):
+        for case, end in (
+            ("returned", lambda: (self.show(), self.wait())),
+            ("stopped", lambda: self.call(self.starter, "stop", {"name": "sub"})),
+        ):
+            with self.subTest(case):
+                self.spawn_sub()
+                self.show(SUB)
+                self.wait()
+                end()
+                self.bind_worker(self.other, case, "t5")
+                batch = self.wait()
+                self.assertEqual((batch["reason"], self.events(batch)), ("empty", []))
+
+
 class SubLeadStopTests(SubLeadCase):
     @pytest.mark.spec("Sub-Lead stop")
     def test_stopping_a_sub_lead_ends_its_terminal_and_list_shows_it_stopped(self):
