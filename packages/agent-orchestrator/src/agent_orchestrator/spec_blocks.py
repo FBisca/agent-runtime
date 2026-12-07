@@ -70,13 +70,18 @@ def render(requirement):
     return "\n".join(parts)
 
 
+SCENARIO = re.compile(r"^#### Scenario: .*$", re.MULTILINE)
+
+
 def _same(a, b):
-    return a.split() == b.split()
+    """Equal text, whitespace and scenario heading names aside: a ticket that names a scenario its own way still
+    wrote the plan's requirement."""
+    return SCENARIO.sub("#### Scenario:", a).split() == SCENARIO.sub("#### Scenario:", b).split()
 
 
 def written_titles(text, added):
     """The titles of `added` requirements the spec `text` already holds with the plan's own rendered text, whitespace
-    aside: a ticket wrote them. The archive and `plan check` both ask this, so they cannot disagree."""
+    and scenario heading names aside: a ticket wrote them. The archive and `plan check` both ask this, so they cannot disagree."""
     found = blocks(text)
     lines = text.splitlines(keepends=True)
     return {
@@ -89,14 +94,13 @@ def written_titles(text, added):
 def apply(text, changes, name):
     """`text` with the change set applied: each modified block replaced whole, each removed block deleted, each
     added block appended. An added block the spec already holds with the plan's text, whitespace aside, is a ticket's
-    own write and stays as it is. A change the spec cannot take is refused naming it, so nothing half-applied is
-    written."""
+    own write and stays as it is, and a removed block the spec no longer holds was a ticket's own delete. A change the
+    spec cannot take is refused naming it, so nothing half-applied is written."""
     problems = []
     found = blocks(text)
     lines = text.splitlines(keepends=True)
     written = written_titles(text, changes.added)
-    for kind, items in (("modified", changes.modified), ("removed", changes.removed)):
-        problems += [f"{kind} {r.title!r}" for r in items if r.title not in found]
+    problems += [f"modified {r.title!r}" for r in changes.modified if r.title not in found]
     problems += [
         f"added {r.title!r}" for r in changes.added if r.title in found and r.title not in written
     ]
@@ -106,7 +110,7 @@ def apply(text, changes, name):
             "archive it yourself" % (name, "; ".join(problems))
         )
     replacement = {r.title: render(r) for r in changes.modified}
-    replacement.update({r.title: "" for r in changes.removed})
+    replacement.update({r.title: "" for r in changes.removed if r.title in found})
     for title, (start, end) in sorted(found.items(), key=lambda item: -item[1][0]):
         if title in replacement:
             new = replacement[title]
