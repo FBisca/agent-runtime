@@ -500,7 +500,9 @@ def hc_targeted_verdict(sub, args, is_subagent):
     if sub == "send" and "--force" not in args:
         return None
     parent = worker_parent()
-    if parent and hc_operands(args)[:1] and hc_operands(args)[0] in parent:
+    # Any operand, not only the first: an option's value (`--timeout 5`) is an operand too, and the terminal
+    # may follow it. A parent named as a word of a forced send's text is refused too; that is the rarer error.
+    if parent and any(word in parent for word in hc_operands(args)):
         return (
             "Do not press keys in, interrupt, kill or force-send to your parent (%s): send your result to it "
             "with the report tool, and let the parent answer any dialog itself."

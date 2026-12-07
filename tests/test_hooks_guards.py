@@ -392,6 +392,19 @@ class HcTargetTests(unittest.TestCase):
                 self.assertIn("parent", out["hookSpecificOutput"]["permissionDecisionReason"])
 
     @pytest.mark.spec("Raw hc guard")
+    def test_a_worker_aimed_at_its_parent_is_refused_past_option_values(self):
+        with as_worker():
+            for command in (
+                "hc interrupt --timeout 5 t0",
+                "hc interrupt --timeout 5 orchestrate-reactive-leads",
+                "hc keys --timeout 5 t0 enter",
+                "hc send --force --timeout 5 orchestrate-reactive-leads hi",
+            ):
+                out = run(PRE, bash(command))
+                self.assertTrue(denied(out), command)
+                self.assertIn("parent", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    @pytest.mark.spec("Raw hc guard")
     def test_worker_parent_is_the_parent_address_and_its_hc_name(self):
         answer = {"role": "worker", "parent": "t60t"}
         reply = subprocess.CompletedProcess([], 0, json.dumps({"name": PARENT_NAME}), "")
