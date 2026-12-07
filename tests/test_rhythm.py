@@ -59,7 +59,7 @@ class StopPredicateTests(unittest.TestCase):
     def test_the_refusal_reason_is_the_wait_instruction(self):
         self.assertEqual(
             rhythm.stop_refusal(self.needs(undelivered=2, working=1, unfinished=4)),
-            "agent-runtime: 4 unfinished, 2 undelivered — call wait(all) before ending the turn",
+            "agent-runtime: 4 unfinished, 2 undelivered — call wait before ending the turn",
         )
 
     def test_undelivered_messages_always_block(self):

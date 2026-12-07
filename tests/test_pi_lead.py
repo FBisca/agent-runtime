@@ -364,7 +364,7 @@ class PiLeadTests(ToolCase):
             {"text": "STATUS: COMPLETE", "kind": "complete", "assignment_id": assignment},
         )
         self.assertFalse(reported["isError"], text)
-        waited, text = self.call(session, "wait", {"target": "all", "timeout": 5})
+        waited, text = self.call(session, "wait", {"timeout": 5})
         self.assertFalse(waited["isError"], text)
         batch = waited["structuredContent"]
         self.assertEqual([m["kind"] for m in batch["messages"]], ["complete"])
@@ -412,7 +412,7 @@ class PiLeadTests(ToolCase):
                 },
             )
             self.assertFalse(reported["isError"], text)
-        waited, text = self.call(session, "wait", {"target": "all", "timeout": 5})
+        waited, text = self.call(session, "wait", {"timeout": 5})
         self.assertFalse(waited["isError"], text)
         self.assertEqual(len(waited["structuredContent"]["messages"]), 1)
 
@@ -437,7 +437,7 @@ class PiLeadTests(ToolCase):
 
     @pytest.mark.spec("Pi lead delivery is exactly once")
     def test_S2_a_report_wakes_the_wait_while_another_worker_still_works(self):
-        """agent-runtime/P2-S2 (#31): wait(all) returns the first undelivered report."""
+        """agent-runtime/P2-S2 (#31): wait returns the first undelivered report."""
         self.policy(**RULES)
         session = self.pi_session(self.lead_replies(("w1", "w2")))
         fast, text = self.call(
@@ -463,7 +463,7 @@ class PiLeadTests(ToolCase):
             },
         )
         self.assertFalse(reported["isError"], text)
-        waited, text = self.call(session, "wait", {"target": "all", "timeout": 5})
+        waited, text = self.call(session, "wait", {"timeout": 5})
         self.assertFalse(waited["isError"], text)
         batch = waited["structuredContent"]
         self.assertEqual([m["text"] for m in batch["messages"]], ["fast done"])
@@ -507,7 +507,7 @@ class PiLeadTests(ToolCase):
         )
         self.assertFalse(reported["isError"], text)
         again = self.pi_session(self.lead_replies())
-        waited, text = self.call(again, "wait", {"target": "all", "timeout": 5})
+        waited, text = self.call(again, "wait", {"timeout": 5})
         self.assertFalse(waited["isError"], text)
         batch = waited["structuredContent"]
         self.assertEqual([m["assignment_id"] for m in batch["messages"]], [assignment])
@@ -609,7 +609,7 @@ class PiLeadTests(ToolCase):
                 "jsonrpc": "2.0",
                 "id": 50,
                 "method": "tools/call",
-                "params": {"name": "wait", "arguments": {"target": "all", "timeout": 30}},
+                "params": {"name": "wait", "arguments": {"timeout": 30}},
             }
         )
         write({"jsonrpc": "2.0", "id": 51, "method": "ping"})

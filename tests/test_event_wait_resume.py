@@ -48,8 +48,8 @@ class ResumeAttentionTests(EventRig):
                     self.assertEqual(wait()["reason"], "timeout")
                 else:
                     store.publish("events", "t1", "t0", assignment, "started", progress)
-                    page = store.read(team, "t0", "all")
-                    store.read(team, "t0", "all", receipt=page["receipt"])
+                    page = store.read(team, "t0")
+                    store.read(team, "t0", receipt=page["receipt"])
                 now[0] += 31
                 self.assertTrue(
                     all(a.get("attention") != "not_started" for a in wait()["assignments"])
@@ -81,7 +81,7 @@ class ResumeAttentionTests(EventRig):
             observations.append(assignment)
             return {assignment: "idle", (assignment, "turn"): 3}
 
-        batch = dispatch_wait.wait(store, team, "t0", "all", 0, None, hc_tools.Context(), observe)
+        batch = dispatch_wait.wait(store, team, "t0", 0, None, hc_tools.Context(), observe)
         self.assertEqual(batch["reason"], "attention")
         self.assertEqual(batch["assignments"][0].get("attention"), "not_started")
         self.assertEqual(observations, [assignment])
@@ -95,7 +95,7 @@ class ResumeAttentionTests(EventRig):
         now[0] += 1
         batch = wait()
         self.assertEqual(batch["reason"], "messages")
-        store.read(team, "t0", "all", receipt=batch["receipt"])
+        store.read(team, "t0", receipt=batch["receipt"])
         self.assertEqual(wait()["reason"], "timeout")
         state["turn"] = 5
         self.assertEqual(wait()["reason"], "attention")
@@ -184,7 +184,7 @@ class ResumeAttentionTests(EventRig):
             return {assignment: "idle", (assignment, "turn"): 3}
 
         with self.assertRaises(InterruptedError):
-            dispatch_wait.wait(store, team, "t0", "all", 1, None, ctx, observe)
+            dispatch_wait.wait(store, team, "t0", 1, None, ctx, observe)
         self.assertEqual(store.assignment_state(assignment), "working")
         self.assertEqual(len(self.runs("send")), 1)
         now[0] += 61
@@ -201,7 +201,7 @@ class ResumeAttentionTests(EventRig):
         self.age_mcp_resume(assignment, 61)
         after = self.batch(
             self.rpc,
-            self.rpc.tool("wait", {"target": "all", "timeout": 0, "receipt": batch["receipt"]}),
+            self.rpc.tool("wait", {"timeout": 0, "receipt": batch["receipt"]}),
         )
         self.assertEqual(after["reason"], "timeout")
         self.assertTrue(all("attention" not in a for a in after["assignments"]))

@@ -11,7 +11,7 @@
 const SLEEP_LIMIT = 60; // seconds; a sleep this long parks a turn that a wake has to end
 
 const SLEEP_REASON =
-  "agent-runtime: %s parks the turn while a wake has to arrive on its own; call wait(all) " +
+  "agent-runtime: %s parks the turn while a wake has to arrive on its own; call wait " +
   "instead, which returns the moment a worker reports or the driver books a wake";
 
 // A word that introduces a command without being the command: `time sleep 90` still sleeps.
@@ -56,7 +56,7 @@ export function toWake({ line, seen } = {}) {
 
 /**
  * A `bash` call as Pi's tool-call verdict: a command that sleeps a minute or longer is refused, with
- * the reason naming `wait(all)`; anything shorter, and any other tool, is untouched.
+ * the reason naming `wait`; anything shorter, and any other tool, is untouched.
  */
 export function toToolCall({ toolName, input } = {}) {
   if (String(toolName || "").toLowerCase() !== "bash") return null;

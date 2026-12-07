@@ -64,8 +64,6 @@ from .dispatch_ownership import undelivered_count as undelivered_count
 from .dispatch_read import (
     READ_MEMBERS_SQL,
     READ_MESSAGES_SQL,
-    READ_NAMED_CLAUSE,
-    READ_PINNED_CLAUSE,
     Reads,
     wait_fingerprint,
 )
@@ -772,7 +770,7 @@ class Store(
         a wait the wake ends cannot leave in between and pass for an idle Lead. A Lead it finds idle comes
         back as the private `_nudge` (its terminal address). A message inside a team nudges no one: an
         idle teammate keeps it for its next call. Nor does one to a worker that started a sub-Lead: a
-        worker's terminal is never typed into, and the message lands in its inbox for wait(target=inbox)."""
+        worker's terminal is never typed into, and the message lands in its inbox for its next wait."""
         if max(len(text.encode()), len(json.dumps(text).encode())) > MAX_TEXT_BYTES:
             raise StoreError("message limit is 65536 bytes")
         if message_id is not None and (
@@ -837,7 +835,7 @@ class Store(
                 (own,),
             ).fetchone()
             if up and target == "lead":
-                # A worker starter reads its parent team's inbox (wait target=inbox), not its own team's.
+                # A worker starter reads sub-Lead messages in its parent team's inbox, not its own team's.
                 worker = db.execute(
                     "SELECT w.id,w.team FROM workers w JOIN teams t ON t.id=w.team "
                     "WHERE t.scope=(SELECT scope FROM teams WHERE id=?) AND w.address=? AND w.active=1",
@@ -889,7 +887,6 @@ class Store(
         self,
         team,
         recipient,
-        target,
         receipt=None,
         assignment_ids=None,
         issue_receipt=True,
@@ -903,37 +900,44 @@ class Store(
 
         A pending snapshot creates no receipt; a final snapshot and its receipt
         commit together, so concurrent publications/acks cannot invalidate readiness.
-        Final wait(all) reads also record the team state in that same transaction, except for a
-        partial "messages" result: it leaves the row untouched.
+        A wait's read (`ready` without `inbox`) selects `assignment_ids` plus every assignment that
+        became a member since, so a late one's events are not hidden. Its final reads also record the
+        team state in that same transaction, except for a partial "messages" result: it leaves the row
+        untouched.
         """
         with self.transaction() as db:
             self.acknowledge(db, *(ack or (team, recipient, receipt)))
             if pin:
                 self._pin(db, *pin)
+            waiting = ready is not None and not inbox
             selection = "a.current=1"
             selected_params = []
             if assignment_ids is not None:
                 selection = "a.id IN (%s)" % (",".join("?" for _ in assignment_ids) or "NULL")
                 selected_params = list(assignment_ids)
+            if waiting:
+                selection = "(%s OR a.id IN (SELECT assignment_id FROM (%s)))" % (
+                    selection,
+                    SNAPSHOT_SQL,
+                )
+                selected_params.append(team)
             assignments = [
                 dict(row)
                 for row in db.execute(
                     READ_MEMBERS_SQL.format(selection=selection), [team] + selected_params
                 )
             ]
-            if assignment_ids is None and target not in ("any", "all"):
-                assignments = [a for a in assignments if target in (a["name"], a["assignment_id"])]
-            # Historical reports remain readable for all/any; named reads select that worker's history.
+            members = [  # what an observation asks hc about; not part of the result
+                {
+                    "assignment_id": a["assignment_id"],
+                    "name": a["name"],
+                    "address": a.pop("address"),
+                    "lead": a.pop("lead"),
+                }
+                for a in assignments
+            ]
             query = READ_MESSAGES_SQL
             params = [team, recipient]
-            if assignment_ids is not None and not inbox:
-                query += READ_PINNED_CLAUSE.format(
-                    ids=",".join("?" for _ in assignment_ids) or "NULL"
-                )
-                params.extend(assignment_ids)
-            elif assignment_ids is None and not inbox and target not in ("any", "all"):
-                query += READ_NAMED_CLAUSE
-                params.extend((team, target, target))
             unfinished = [a["assignment_id"] for a in assignments if a["state"] != "complete"]
             # Worst-case fixed fields (receipt, longest reason, a runtime_state added by wait) are
             # budgeted before selection so the receipt below names exactly what fits; usage is attached by wait.
@@ -985,12 +989,12 @@ class Store(
                 reason = "attention"
             elif assignments and not unfinished:
                 reason = "completed"
-            elif target == "any" and messages:
+            elif inbox and messages:
                 reason = "messages"
             # Undelivered: unacked and not named by any receipt for (team, recipient) - the same
             # definition the lead hooks use. Only this page is checked, never the whole queue.
             undelivered = []
-            if ready is not None and not inbox and messages:
+            if ready is not None and messages:
                 ids = [m["message_id"] for m in messages]
                 named = {
                     row[0]
@@ -1001,7 +1005,7 @@ class Store(
                     )
                 }
                 undelivered = [m["message_id"] for m in messages if m["message_id"] not in named]
-                if target == "all" and more and not undelivered:
+                if more and not undelivered:
                     # A replay-only first page must not hide new reports behind it. Keep
                     # replay rows unacked and select only new rows for this wait page.
                     unseen = query + (
@@ -1029,7 +1033,14 @@ class Store(
                 "more": more,
                 "_undelivered": undelivered,
             }
-            if ready is not None and not inbox:
+            if waiting:
+                batch["_members"] = members
+                batch["_leads"] = [
+                    row[0]
+                    for row in db.execute(
+                        "SELECT address FROM sub_leads WHERE starter=? AND active=1", (team,)
+                    )
+                ]
                 idle_since = self.now_ms() - STALL_MS
                 for a in assignments:
                     row = (
@@ -1068,13 +1079,7 @@ class Store(
                     (token, team, recipient, json.dumps([m["message_id"] for m in messages])),
                 )
                 batch["receipt"] = token
-            if (
-                ready is not None
-                and batch["reason"] is not None
-                and batch["reason"] != "messages"
-                and target == "all"
-                and not inbox
-            ):
+            if waiting and batch["reason"] is not None and batch["reason"] != "messages":
                 db.execute(
                     "INSERT INTO last_wait(team,reason,attention,fingerprint) VALUES (?,?,?,?) ON CONFLICT(team) DO UPDATE "
                     "SET reason=excluded.reason,attention=excluded.attention,fingerprint=excluded.fingerprint",

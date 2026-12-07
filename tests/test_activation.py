@@ -63,21 +63,17 @@ class ActivationWiringTest(unittest.TestCase):
         listing = [{"description": d, "inputSchema": s} for _, d, s in mcp_server.TOOLS]
         self.assertLessEqual(count_words(listing), 400)
         text = " ".join(d for _, d, _ in mcp_server.TOOLS).lower()
-        for phrase in ("wait(all)", "receipt", "progress|complete|blocked|decision", "diagnostic"):
+        for phrase in (
+            "wait blocks",
+            "receipt",
+            "progress|complete|blocked|decision",
+            "diagnostic",
+        ):
             self.assertIn(phrase, text)
         desc = {n: d.lower() for n, d, _ in mcp_server.TOOLS}
         self.assertIn("diagnostic", desc["status"])
         self.assertIn("diagnostic", desc["collect"])
         self.assertIn("promptly", desc["spawn"])
-
-    @pytest.mark.spec("Tool schemas and descriptions")
-    def test_S4_wait_and_resume_descriptions_say_delivery_is_pull_only(self):
-        desc = {n: d.lower() for n, d, _ in mcp_server.TOOLS}
-        for name in ("wait", "resume"):
-            self.assertIn("pull-only", desc[name], name)
-            self.assertIn("new wait(all)", desc[name], name)
-        listing = [{"description": d, "inputSchema": s} for _, d, s in mcp_server.TOOLS]
-        self.assertLessEqual(count_words(listing), 400)
 
     @pytest.mark.spec("Tool schemas and descriptions")
     def test_plugin_version_is_bumped_and_consistent(self):
@@ -118,7 +114,7 @@ class ActivationWiringTest(unittest.TestCase):
     def test_descriptions_state_lookup_and_dispatch_rules(self):
         desc = {n: d for n, d, _ in mcp_server.TOOLS}
         self.assertIn("lookup is rejected", desc["spawn"])
-        self.assertIn("per work period", desc["wait"])
+        self.assertIn("blocks until", desc["wait"])
         self.assertIn("required", desc["report"])
         wait = next(s for n, _, s in mcp_server.TOOLS if n == "wait")
         self.assertIn("dispatch allows 0", wait["properties"]["timeout"]["description"])

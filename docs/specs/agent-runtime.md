@@ -94,6 +94,21 @@ A result SHALL stay within the configured byte budget, deferring what does not f
 - WHEN a result, counting JSON framing and the complete envelope, exceeds the batch or payload limit
 - THEN it returns bounded data with `more` and a continuation receipt, deferred messages stay retrievable, and acknowledgments cover only delivered messages
 
+### Requirement: Wait
+`wait` SHALL take no target, return at once with every undelivered event, stay pending while there is none until one lands or its deadline passes, and return `empty` when nothing can arrive.
+
+#### Scenario: undelivered events
+- WHEN a Lead calls `wait` with reports, attention states or messages undelivered
+- THEN it returns at once with all of them and one receipt
+
+#### Scenario: nothing undelivered yet
+- WHEN a Lead with unfinished assignments or live sub-Leads calls `wait` and nothing is undelivered
+- THEN it stays pending until the next event, which it returns, or until its deadline, when it returns a timeout
+
+#### Scenario: nothing can arrive
+- WHEN a Lead with no unfinished assignment, no live sub-Lead and nothing undelivered calls `wait`
+- THEN it returns `empty` at once
+
 ### Requirement: Wait all
 `wait(target=all)` SHALL stay pending until every snapshotted assignment completes, then return all reports in one result.
 

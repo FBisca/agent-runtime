@@ -244,16 +244,14 @@ class ReceiptGatedInboxTests(Rig):
                 session = self.workers[1]
             reply, text = self.call(session, name, dict(arguments, **proof))
             self.assertFalse(reply["isError"], text)
-            bare, text = self.call(session, "wait", {"target": "inbox", "timeout": 0})
+            bare, text = self.call(session, "wait", {"timeout": 0})
             self.assertFalse(bare["isError"], text)
 
     @pytest.mark.spec("Diagnostic fallback")
     def test_valid_receipt_returns_pending_inbox_as_before(self):
         self.prepare()
         self.publish(0, kind="progress", text="pending for lead")
-        batch = self.rpc.get(self.rpc.tool("wait", {"target": "any", "timeout": 0}))["result"][
-            "structuredContent"
-        ]
+        batch = self.rpc.get(self.rpc.tool("wait", {"timeout": 0}))["result"]["structuredContent"]
         self.publish(0, kind="progress", text="second")
         for name, arguments in self.read_calls():
             reply = self.rpc.get(self.rpc.tool(name, dict(arguments, receipt=batch["receipt"])))[

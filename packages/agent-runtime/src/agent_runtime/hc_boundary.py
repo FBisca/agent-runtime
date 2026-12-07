@@ -121,7 +121,7 @@ def message(arguments, env, ctx):
     return result(send([], to, text, env, ctx) or "sent")
 
 
-NUDGE = "agent-runtime: message from %s; call wait(target=inbox)"
+NUDGE = "agent-runtime: message from %s; call wait"
 
 
 def nudge(address, sender, env, ctx):
@@ -135,13 +135,9 @@ def nudge(address, sender, env, ctx):
 
 
 def legacy_wait(arguments, env, ctx):
-    (target,) = need(arguments, "target")
     seconds = legacy_wait_seconds(arguments)
     _, _ = require_hc(env)
-    if target in ("any", "all"):
-        argv = ["wait", "--children", target, "--timeout", str(seconds), "--json"]
-    else:
-        argv = ["wait", worker_name(target), "--timeout", str(seconds), "--json"]
+    argv = ["wait", "--children", "any", "--timeout", str(seconds), "--json"]
     try:
         code, out, err = run(["hc"] + argv, env, ctx, seconds + 10)
         text = out.strip() or err.strip()
@@ -153,11 +149,7 @@ def legacy_wait(arguments, env, ctx):
         if ctx.cancelled.is_set():
             raise
         news = {"exit": None, "output": str(error)}
-    if target in ("any", "all"):
-        workers = lib.list_children("hc", env)
-    else:
-        workers = [lib.status("hc", target, env)]
-    return result({"wait": news, "workers": workers})
+    return result({"wait": news, "workers": lib.list_children("hc", env)})
 
 
 def terminal_gone(error, name):

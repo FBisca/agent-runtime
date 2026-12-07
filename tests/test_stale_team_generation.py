@@ -144,7 +144,7 @@ class OwnershipOutcome(ToolCase):  # noqa: PLR0904
         self.assertFalse(spawned["isError"], "setup: the lead could not spawn: %s" % text)
         owner = self.owner()["generation"]
         other = self.other()
-        result, text = self.call(other, "wait", {"target": "all", "timeout": 3})
+        result, text = self.call(other, "wait", {"timeout": 3})
         self.assertTrue(result["isError"], "the other session's call was served: %s" % text)
         self.assertEqual(
             len(self.teams()), 1, "the other session registered a team: %s" % self.teams()
@@ -207,7 +207,7 @@ class OwnershipOutcome(ToolCase):  # noqa: PLR0904
         self.assertFalse(spawned["isError"], "setup: the lead could not spawn: %s" % text)
         owner = self.owner()["generation"]
         other = self.other()
-        result, text = self.call(other, "wait", {"target": "all", "timeout": 3})
+        result, text = self.call(other, "wait", {"timeout": 3})
         self.assertTrue(result["isError"], "the other session's call was served: %s" % text)
         self.assertIn(LEAD, text, "the refusal does not name the terminal: %s" % text)
         self.assertIn(owner, text, "the refusal does not name the owning generation: %s" % text)

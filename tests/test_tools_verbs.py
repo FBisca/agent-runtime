@@ -63,25 +63,18 @@ class WaitCollectStopReportTests(InProcessToolCase):
             {"terminals": [{"address": "t1", "parent": "t0"}, {"address": "t8", "parent": "tX"}]}
         )
         session = self.start({"ls": {"out": listing}})
-        result, text = self.call(session, "wait", {"target": "any", "timeout": 20})
+        result, text = self.call(session, "wait", {"timeout": 20})
         self.assertFalse(result["isError"], text)
         (argv,) = self.runs("wait")
         self.assertEqual(argv, ["wait", "--children", "any", "--timeout", "20", "--json"])
         workers = json.loads(text)["workers"]
         self.assertEqual([w["runtime"] for w in workers], ["hc"])
 
-    def test_S5_wait_all_and_named_worker(self):
-        session = self.start(
-            {"ls": {"out": json.dumps({"terminals": []})}, "get:w1": {"out": raw("w1", "t0")}}
-        )
-        self.call(session, "wait", {"target": "all"})
-        self.call(session, "wait", {"target": "w1"})
+    def test_S5_wait_asks_hc_for_the_first_news_of_any_child(self):
+        session = self.start({"ls": {"out": json.dumps({"terminals": []})}})
+        self.call(session, "wait", {})
         self.assertEqual(
-            self.runs("wait"),
-            [
-                ["wait", "--children", "all", "--timeout", "170", "--json"],
-                ["wait", "w1", "--timeout", "170", "--json"],
-            ],
+            self.runs("wait"), [["wait", "--children", "any", "--timeout", "170", "--json"]]
         )
 
     def test_S5_wait_returns_hcs_parsed_news_without_truncation(self):
@@ -89,12 +82,12 @@ class WaitCollectStopReportTests(InProcessToolCase):
         session = self.start(
             {"wait": {"out": json.dumps(news)}, "ls": {"out": json.dumps({"terminals": []})}}
         )
-        _, text = self.call(session, "wait", {"target": "any"})
+        _, text = self.call(session, "wait", {})
         self.assertEqual(json.loads(text)["wait"]["news"], news)
 
     def test_S5_wait_timeout_is_capped(self):
         session = self.start({"ls": {"out": json.dumps({"terminals": []})}})
-        self.call(session, "wait", {"target": "any", "timeout": 9999})
+        self.call(session, "wait", {"timeout": 9999})
         self.assertEqual(self.runs("wait")[0][4], "590")
 
     def test_S5_long_wait_does_not_block_ping_and_cancel_ends_it(self):
@@ -110,7 +103,7 @@ class WaitCollectStopReportTests(InProcessToolCase):
                 "jsonrpc": "2.0",
                 "id": 50,
                 "method": "tools/call",
-                "params": {"name": "wait", "arguments": {"target": "any"}},
+                "params": {"name": "wait", "arguments": {}},
             }
         )
         write({"jsonrpc": "2.0", "id": 51, "method": "ping"})
@@ -126,17 +119,16 @@ class WaitCollectStopReportTests(InProcessToolCase):
     def test_unregistered_wait_returns_empty_without_hc_wait(self):
         """supersedes  transport."""
         session = self.start(env={"AGENT_RUNTIME_DISPATCH": "1"})
-        for target in ("any", "all", "w1"):
-            result, text = self.call(session, "wait", {"target": target, "timeout": 0})
-            self.assertFalse(result["isError"], text)
-            self.assertEqual(json.loads(text)["reason"], "empty")
+        result, text = self.call(session, "wait", {"timeout": 0})
+        self.assertFalse(result["isError"], text)
+        self.assertEqual(json.loads(text)["reason"], "empty")
         self.assertEqual(self.runs("wait"), [])
 
     @pytest.mark.spec("Structured report delivery")
     def test_wait_rejects_invalid_timeout(self):
         session = self.start(env={"AGENT_RUNTIME_DISPATCH": "1"})
         for timeout in (-1, True, "3"):
-            result, _ = self.call(session, "wait", {"target": "any", "timeout": timeout})
+            result, _ = self.call(session, "wait", {"timeout": timeout})
             self.assertTrue(result["isError"])
 
     def returned_batch(self, usage_of):
@@ -160,7 +152,7 @@ class WaitCollectStopReportTests(InProcessToolCase):
             mock.patch.object(hc_tools.dispatch_wait, "wait", return_value=batch),
             mock.patch.object(hc_tools.usage, "assignment_usage", side_effect=usage_of) as measure,
         ):
-            result = hc_tools.wait({"target": "all", "timeout": 0}, env, ctx)
+            result = hc_tools.wait({"timeout": 0}, env, ctx)
         return json.loads(result["content"][0]["text"]), measure
 
     @pytest.mark.spec("Wait usage rows")
@@ -318,7 +310,7 @@ class RuntimeGapTests(InProcessToolCase):
         for name, args in (
             ("spawn", {"kind": "worker", "name": "w", "task": "t", "cwd": "/"}),
             ("message", {"to": "w", "text": "t"}),
-            ("wait", {"target": "any"}),
+            ("wait", {}),
             ("stop", {"name": "w"}),
             ("collect", {"name": "w"}),
         ):

@@ -74,7 +74,7 @@ class SubLeadStartTests(SubLeadCase):
         self.assertEqual(lib.resolve(sub_env, hc_runner=lambda _: SUB)["role"], "lead")
         sub = InProcessSession(sub_env)
         sub.handshake()
-        result, text = self.call(sub, "wait", {"target": "inbox", "timeout": 0})
+        result, text = self.call(sub, "wait", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         store = Store(self.full_env())
         self.assertEqual(store.starter(self.team_of("t5")), self.team_of("t0"))
@@ -92,7 +92,7 @@ class SubLeadStartTests(SubLeadCase):
         _, before = hook_lib.lead_check(self.full_env(), who=who)
         self.assertIsNotNone(before)
         self.assertIsNone(rhythm.stop_refusal(before))
-        result, text = self.call(self.starter, "wait", {"target": "all", "timeout": 0})
+        result, text = self.call(self.starter, "wait", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         batch = result["structuredContent"]
         self.assertEqual(batch["unfinished"], [])
@@ -100,6 +100,19 @@ class SubLeadStartTests(SubLeadCase):
         _, found = hook_lib.lead_check(self.full_env(), who=who)
         self.assertIsNotNone(found)
         self.assertIsNone(rhythm.stop_refusal(found))
+
+    @pytest.mark.spec("Wait")
+    def test_a_live_sub_lead_keeps_the_wait_pending_and_an_exited_one_leaves_it_empty(self):
+        self.spawn_sub()
+        result, text = self.call(self.starter, "wait", {"timeout": 0})
+        self.assertFalse(result["isError"], text)
+        self.assertEqual(result["structuredContent"]["reason"], "timeout")
+        replies = json.loads((self.dir / "replies").read_text())
+        replies["ls"] = {"out": json.dumps({"terminals": [STARTER, dict(SUB, state="exited")]})}
+        (self.dir / "replies").write_text(json.dumps(replies))
+        result, text = self.call(self.starter, "wait", {"timeout": 30})
+        self.assertFalse(result["isError"], text)
+        self.assertEqual(result["structuredContent"]["reason"], "empty")
 
 
 class SubLeadStopTests(SubLeadCase):

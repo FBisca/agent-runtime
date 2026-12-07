@@ -781,7 +781,7 @@ def hc_tools_module():
 
 def live_lead_conflict(hc_tools, env):
     """The generation of this terminal's owner when it differs from ours and that team is live, else None.
-    Live means wait(all) still has something for it: unfinished assignments or results not yet acknowledged,
+    Live means `wait` still has something for it: unfinished assignments or results not yet acknowledged,
     or any unacknowledged message to its lead. One hc terminal has one live lead generation. The owner is
     the newest team row that is neither dead nor empty, the same rule the server reads. The check reads in
     one transaction; the team row is inserted later by the tool itself, so a concurrent call under the live
@@ -796,7 +796,7 @@ def live_lead_conflict(hc_tools, env):
         live = (
             db.execute(
                 "SELECT 1 FROM (%s) LIMIT 1" % hc_tools.dispatch.SNAPSHOT_SQL,
-                (owner["id"], "all", "all", "all", "all", "all", "all"),
+                (owner["id"],),
             ).fetchone()
             or db.execute(
                 "SELECT 1 FROM messages WHERE team=? AND recipient=? AND acked=0 LIMIT 1",

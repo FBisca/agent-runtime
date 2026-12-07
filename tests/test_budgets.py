@@ -103,14 +103,14 @@ class BudgetTests(ToolCase):
         listed = self.ask("task", action="list")["structuredContent"]
         self.assertEqual([t["task_id"] for t in listed["tasks"]], created)
         self.assertEqual({t["status"] for t in listed["tasks"]}, {"pending"})
-        waited = self.ask("wait", target="any", timeout=0)["structuredContent"]
+        waited = self.ask("wait", timeout=0)["structuredContent"]
         self.assertEqual([m["message_id"] for m in waited["messages"]], [sent])
 
     @pytest.mark.spec("Bounded results")
     def test_maximum_legal_report_fits_the_complete_wait_envelope(self):
         self.prepare()
         self.seed_report(0, "progress", "é" * 10900)  # 65400 JSON bytes after escaping
-        result = self.ask("wait", target="any", timeout=0)
+        result = self.ask("wait", timeout=0)
         payload = result["structuredContent"]
         self.assertEqual(len(payload["messages"]), 1)
         self.assertEqual(len(payload["messages"][0]["text"]), 10900)
@@ -211,9 +211,7 @@ class BudgetTests(ToolCase):
         while True:
             rounds += 1
             self.assertLess(rounds, 6)
-            batch = dispatch_wait.wait(
-                store, team, "t0", "all", 1, receipt, hc_tools.Context(), observe
-            )
+            batch = dispatch_wait.wait(store, team, "t0", 1, receipt, hc_tools.Context(), observe)
             if batch[
                 "more"
             ]:  # the last page keeps only assignments with unacknowledged results (D26)
@@ -240,9 +238,7 @@ class BudgetTests(ToolCase):
         )  # D2 adds one persisted failure each
         self.assertEqual(len(failures), 32)
         self.assertGreater(rounds, 1)
-        final = dispatch_wait.wait(
-            store, team, "t0", "all", 0, receipt, hc_tools.Context(), observe
-        )
+        final = dispatch_wait.wait(store, team, "t0", 0, receipt, hc_tools.Context(), observe)
         self.assertEqual(final["messages"], [])
 
     @pytest.mark.spec("Wait usage rows")
@@ -267,7 +263,7 @@ class BudgetTests(ToolCase):
             "cost_usd": 1234567890.1234567,
         }
         reserve = MAX_BASE_BYTES  # a piggybacked inbox shares the response, so the budget binds
-        batch = store.read(team, "t0", "all", assignment_ids=ids, reserve=reserve)
+        batch = store.read(team, "t0", assignment_ids=ids, reserve=reserve)
         self.assertTrue(batch["more"])
         for row in batch["assignments"]:
             row["usage"] = dict(widest)
@@ -285,7 +281,6 @@ class BudgetTests(ToolCase):
         batch = store.read(
             team,
             "t0",
-            "any",
             assignment_ids=[],
             inbox=True,
             reserve=MAX_BASE_BYTES + len(',"inbox":'),
@@ -296,9 +291,7 @@ class BudgetTests(ToolCase):
         with self.assertRaises(
             StoreError
         ):  # an unbounded base could starve the inbox: refuse, never "more" with nothing
-            store.read(
-                team, "t0", "any", assignment_ids=[], inbox=True, reserve=MAX_BASE_BYTES + 1000
-            )
+            store.read(team, "t0", assignment_ids=[], inbox=True, reserve=MAX_BASE_BYTES + 1000)
 
     @pytest.mark.spec("Bounded results")
     def test_collect_partial_keeps_the_tail_with_a_single_bounded_trim(self):

@@ -33,7 +33,7 @@ TOOLS = [
     (
         "spawn",
         "Start one agent per task and checkout; include the whole task. "
-        "kind=worker: long tasks; returns promptly with assignment_id; then wait(all). "
+        "kind=worker: long tasks; returns promptly with assignment_id. "
         "kind=lead: sub-Lead, any cwd, no report. "
         "kind=lookup is rejected: use the CLI's subagent tool. "
         "cli: built-in or profile; default claude; a pi lead names an authorized one.",
@@ -69,7 +69,8 @@ TOOLS = [
     (
         "resume",
         "Give a finished, idle or interrupted worker another assignment; returns promptly. A new spawn is not resumption. "
-        "Pass task_id to keep the task. Pull-only: reports landing after this resume returns need a new wait(all).",
+        "Pass task_id to keep the task. Its report, your choice: the runtime wakes an idle Lead with one line when an "
+        "event lands, or wait blocks until the next events or its deadline.",
         schema(
             {
                 "name": text("worker name"),
@@ -82,21 +83,17 @@ TOOLS = [
     ),
     (
         "wait",
-        "Block until children report, need attention or time out (max 590s). target=all with workers returns as soon as a report is "
-        "undelivered: reports, assignment states, unfinished (open work), receipt. "
-        "Wait per work period; pass receipt and wait again for remaining reports. "
-        "No workers left: use target=inbox for peer messages. "
-        "Pull-only: reports landing after this wait returns need a new wait(all).",
+        "Returns every undelivered event (reports, attention, messages) with a receipt; with none, blocks until "
+        "the next events or its deadline; empty: nothing can arrive. Or keep working, your choice: the runtime "
+        "wakes an idle Lead with one line when an event lands.",
         schema(
             {
-                "target": text("any, all, worker name/ID, or inbox"),
                 "timeout": {
                     "type": "integer",
                     "description": "seconds, default 170, max 590; dispatch allows 0",
                 },
                 "receipt": text("acknowledge previous batch"),
-            },
-            ["target"],
+            }
         ),
     ),
     (

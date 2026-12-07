@@ -142,11 +142,11 @@ def working(db, team):
 
 
 def unfinished(db, team):
-    """Same count as Store.unfinished_count (wait(all)'s snapshot), read-only."""
+    """Same count as Store.unfinished_count (the snapshot a wait takes), read-only."""
     return db.execute(
         "SELECT COUNT(*) FROM assignments WHERE state!='complete' AND id IN "
         "(SELECT assignment_id FROM (%s))" % dispatch.SNAPSHOT_SQL,
-        (team, "all", "all", "all", "all", "all", "all"),
+        (team,),
     ).fetchone()[0]
 
 
@@ -283,7 +283,7 @@ def running_wait_task(payload):
     """True when background_tasks holds a not-yet-finished MCP task for the agent-runtime server's `wait`.
     Plugin servers are named `plugin:<plugin>:<server>`; a manually added one is just `<server>`. Status
     values are undocumented, so anything but a terminal status counts as running. Other shapes: no exemption
-    (the `wait` target is not visible here, so a wait of any target exempts)."""
+    (any backgrounded wait exempts)."""
     tasks = payload.get("background_tasks")
     if not isinstance(tasks, list):
         return False

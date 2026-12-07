@@ -20,8 +20,8 @@ plug in.
 What the tools guarantee:
 
 - Reports and peer messages as tool results: `wait` returns reports and assignment states together, with `receipt` acknowledgements and `more` continuations that bound payload size.
-- Early delivery: `wait(target=all)` returns as soon as a report is undelivered; `unfinished` names the assignments still open and the lead waits again for the rest.
-- Pull-only delivery: reports landing after a `wait` returns need a new `wait(target=all)`. A lead's `spawn`, `resume` and `message` results carry `unfinished: N` and a `next` hint while N > 0.
+- Early delivery: `wait` takes no target and returns every undelivered event at once; with none it blocks until the next one or its deadline, and answers `empty` when nothing can arrive. `unfinished` names the assignments still open.
+- Pull-only delivery: reports landing after a `wait` returns need a new `wait`. A lead's `spawn`, `resume` and `message` results carry `unfinished: N` and a `next` hint while N > 0.
 - Durable shared tasks with dependencies and atomic claims (`task`).
 - Idempotent reports: retries are safe, and senders are derived by the server, never self-declared.
 - Failure hygiene: a failed spawn fails its assignment and releases its linked task.
@@ -36,13 +36,13 @@ The hooks in `hooks/` are defence in depth; the CLI and the server are the autho
 
 - A **PreToolUse guard** denies raw `hc` mutations and keeps subagents off the mutating tools.
 - A **SubagentStart hook** tells native subagents what they may call.
-- A **context hook** (Claude SessionStart `compact`/`clear` and UserPromptSubmit) reminds a lead to call `wait(all)` when it has undelivered messages or unseen working assignments, or to check `status` when delivered attention is unchanged.
+- A **context hook** (Claude SessionStart `compact`/`clear` and UserPromptSubmit) reminds a lead to call `wait` when it has undelivered messages or unseen working assignments, or to check `status` when delivered attention is unchanged.
 
-Lead hooks are read-only and fail open: they open the store `mode=ro`, never write, and print nothing on any error (shared helpers in `hooks/hook_lib.py`). Known limit: UserPromptSubmit may fire while a backgrounded `wait(all)` is in flight, so the reminder can repeat; the Stop guard (below) exempts a running backgrounded `wait`.
+Lead hooks are read-only and fail open: they open the store `mode=ro`, never write, and print nothing on any error (shared helpers in `hooks/hook_lib.py`). Known limit: UserPromptSubmit may fire while a backgrounded `wait` is in flight, so the reminder can repeat; the Stop guard (below) exempts a running backgrounded `wait`.
 
 ### Stop guard (Claude, Codex and Pi)
 
-`hooks/stop_guard.py` refuses to end a lead's turn while it has undelivered messages or working assignments it has not seen, telling it to call `wait(all)`. The decision is not the hook's: `rhythm.stop_refusal` in `packages/agent-runtime/src/agent_runtime/rhythm.py` owns the predicate and the reason, so the Claude and Codex Stop hooks and the Pi stop dialect refuse the same state with the same words; the hook only formats the answer. Blocked, decision, failed and already-reported stalled assignments never block. The dialect a refusal is spelled in comes from the harness row (`decision` for Claude and Codex, `json` for Pi), and a host that reads stdout keeps its block-or-silence shape unless it asks for more: `--dialect json` is the flag that makes the entry answer every Stop with the neutral `{"block": <bool>, "reason": <text>}`, the Pi extension's form; without it, an allowed Stop prints nothing on stdout whichever row applies, and a block stays `{"decision":"block"}` for the Claude/Codex dialect.
+`hooks/stop_guard.py` refuses to end a lead's turn while it has undelivered messages or working assignments it has not seen, telling it to call `wait`. The decision is not the hook's: `rhythm.stop_refusal` in `packages/agent-runtime/src/agent_runtime/rhythm.py` owns the predicate and the reason, so the Claude and Codex Stop hooks and the Pi stop dialect refuse the same state with the same words; the hook only formats the answer. Blocked, decision, failed and already-reported stalled assignments never block. The dialect a refusal is spelled in comes from the harness row (`decision` for Claude and Codex, `json` for Pi), and a host that reads stdout keeps its block-or-silence shape unless it asks for more: `--dialect json` is the flag that makes the entry answer every Stop with the neutral `{"block": <bool>, "reason": <text>}`, the Pi extension's form; without it, an allowed Stop prints nothing on stdout whichever row applies, and a block stays `{"decision":"block"}` for the Claude/Codex dialect.
 
 It blocks at most `rhythm.REQUEST_CAP` (3) times per user work period: the count lives in a 0600 file under `$XDG_STATE_HOME/agent-runtime/stop-guard/` (never the dispatch store), is reset by UserPromptSubmit or by a Stop that finds nothing to block on, and when spent the guard allows with one note in the dialect's own channel: one stderr line for `decision` (Claude, Codex), the answer's `reason` when the host asked for `--dialect json`. The file is keyed by scope and terminal, not by the host process: switching harness, or restarting it, in the same terminal sees the budget the previous host spent rather than a fresh set of blocks.
 

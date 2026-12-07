@@ -2,15 +2,15 @@
 
 Lost hints recover on a 0.5s recheck interval. Each hc call in an observation
 (`hc ls`, plus `hc get` per silent live member) has a 1s budget: a probe that misses its budget hides the failure it was sent to see, and the wait answers with the wrong reason. SQLite retains its finite 5s busy timeout. No host/model polling is needed.
-Queued nonterminal any-events require an observation on each call, including
-zero-timeout replay: zero skips waiting for events, not the bounded status probe.
+A wait with unfinished work or a live sub-Lead observes before it answers, including at zero timeout:
+zero skips waiting for events, not the bounded status probe.
 """
 
 import time
 
 from .agent_runtime import ERROR_NEXT, UNREPORTED_NEXT
 from .dispatch_events import Listener, listening
-from .dispatch_store import NOT_STARTED_NEXT, STALL_NEXT
+from .dispatch_store import NOT_STARTED_NEXT, STALL_NEXT, undelivered_count
 
 RECONCILE_INTERVAL = 0.5
 OBSERVE_TIMEOUT = 1.0
@@ -48,7 +48,7 @@ def persist_failures(store, observations):
         store.fail_observed(failures)
 
 
-def reason(batch, target, observations):  # noqa: PLR0912
+def reason(batch, observations):  # noqa: PLR0912
     for assignment in batch["assignments"]:
         runtime = observations.get(assignment["assignment_id"])
         if runtime and assignment["state"] != "complete":
@@ -108,8 +108,6 @@ def reason(batch, target, observations):  # noqa: PLR0912
     for a in batch["assignments"]:
         a.pop("turn", None)
         a.pop("mode", None)  # internal dispatch marker, not part of the result
-    if not batch["assignments"]:
-        return "messages" if batch["messages"] else "empty"
     if "failed" in states:
         return "failed"
     stuck = any(
@@ -124,15 +122,13 @@ def reason(batch, target, observations):  # noqa: PLR0912
         or states.intersection(("blocked", "decision"))
     ):
         return "attention"
-    if not batch["unfinished"]:
-        return "completed"
-    if target == "any" and batch["messages"]:
-        return "messages"
-    # D2: wait(all) returns the first undelivered report instead of waiting for every assignment.
-    # A report already named by a receipt is delivered: it stays readable, but it does not wake the wait.
-    if target == "all" and batch.get("_undelivered"):
-        return "messages"
-    return None
+    # A message already named by a receipt is delivered: it stays readable, but it does not end the wait.
+    if batch.get("_undelivered"):
+        return "completed" if batch["assignments"] and not batch["unfinished"] else "messages"
+    live_lead = any(
+        observations.get(("lead", address)) != "exited" for address in batch.get("_leads", ())
+    )
+    return None if batch["unfinished"] or live_lead else "empty"
 
 
 def pending(store, team, recipient):
@@ -140,65 +136,98 @@ def pending(store, team, recipient):
     return listening(store.directory, (team, recipient))
 
 
-def wait(store, team, recipient, target, timeout, receipt, ctx, observe, inbox=False):  # noqa: PLR0913
+def _read_above(store, box, final, ack, members):
+    """A worker's own inbox as a wait result; `unfinished` still names the work below it."""
+    page = store.read(box[0], box[1], assignment_ids=[], ready=final, inbox=True, ack=ack)
+    page["unfinished"] = [m["assignment_id"] for m in members]
+    return page
+
+
+def _mail(store, box, team, recipient, members, ack, deadline):  # noqa: PLR0913
+    """The inbox above when it ends the wait (undelivered mail, or the deadline of a worker that leads
+    nobody), else None. `more` says the team below has reports too: one receipt names one box."""
+
+    def final(page):
+        if page["_undelivered"]:
+            return "messages"
+        return "timeout" if team is None and time.monotonic() >= deadline else None
+
+    page = _read_above(store, box, final, ack, members)
+    if page["reason"] is None:
+        return None
+    if team:
+        with store.transaction() as db:
+            page["more"] = page["more"] or bool(undelivered_count(db, team, recipient))
+    return page
+
+
+def _with_replay(store, box, batch, members, ack):
+    """A result with nothing from below carries what the inbox above still holds unacknowledged."""
+    if not batch["messages"]:
+        page = _read_above(
+            store, box, lambda p: batch["reason"] if p["messages"] else None, ack, members
+        )
+        if page["reason"] is not None:
+            batch.update({key: page[key] for key in ("messages", "receipt", "more")})
+    return batch
+
+
+def wait(store, team, recipient, timeout, receipt, ctx, observe, above=None):  # noqa: PLR0912, PLR0913
+    """Return every undelivered event at once, else stay pending until one lands or the deadline.
+
+    `team`/`recipient` is the Lead's own box and its team's work; `team` is None for a worker that leads
+    nobody. `above` is a worker's own inbox, (team, worker id): what its Lead and teammates send it.
+    A worker is never `empty`: a message from above can always arrive.
+    """
     deadline = time.monotonic() + timeout
-    members = store.snapshot(
-        team, recipient, "inbox" if inbox else target, receipt, ack=getattr(ctx, "ack", None)
-    )
-    if inbox:
-        members = []  # Inbox delivery never waits on teammates' assignment completion.
+    ack = getattr(ctx, "ack", None)
+    members = store.snapshot(team, recipient, receipt, ack=ack) if team else []
     assignment_ids = [m["assignment_id"] for m in members]
     observations, reconcile_at = {}, 0
     observed, needs_observation = False, False
 
     def ready(batch):
         nonlocal needs_observation
-        resume_due = any(a.get("_resume_turn") is not None for a in batch["assignments"])
-        candidate = (
-            ("messages" if batch["messages"] else None)
-            if inbox
-            else reason(batch, target, observations)
-        )
-        needs_observation = not inbox and (
-            (resume_due and not observed)
-            or (candidate == "messages" and (not observed or time.monotonic() >= reconcile_at))
+        members[:] = batch.pop("_members")
+        candidate = reason(batch, observations)
+        watched = bool(batch["unfinished"]) or bool(batch.pop("_leads"))
+        needs_observation = watched and (
+            not observed or (candidate == "messages" and time.monotonic() >= reconcile_at)
         )
         if needs_observation:
-            return None  # Reconcile overdue resumes and runtime failure, including at zero timeout.
+            return None  # Reconcile overdue resumes and runtime state, including at zero timeout.
+        if candidate == "empty" and above:
+            candidate = None
         return candidate or ("timeout" if time.monotonic() >= deadline else None)
 
     # Register before re-reading: a publication during registration cannot be lost.
-    with Listener(store.directory, owner=(team, recipient)) as listener:
+    with Listener(store.directory, owner=(team, recipient) if team else above) as listener:
         ctx.wake = listener.wake
         try:
             while True:
                 if ctx.cancelled.is_set():
                     raise InterruptedError("cancelled")
-                batch = store.read(
-                    team, recipient, target, assignment_ids=assignment_ids, ready=ready, inbox=inbox
-                )
-                if batch["reason"] is not None:
-                    return batch
-                remaining = deadline - time.monotonic()
-                if needs_observation:
+                if above:
+                    page = _mail(store, above, team, recipient, members, ack, deadline)
+                    if page:
+                        return page
+                if team:
+                    batch = store.read(team, recipient, assignment_ids=assignment_ids, ready=ready)
+                    if batch["reason"] is not None:
+                        if above:
+                            return _with_replay(store, above, batch, members, ack)
+                        return batch
+                now = time.monotonic()
+                remaining = deadline - now
+                if team and (needs_observation or (remaining > 0 and now >= reconcile_at)):
                     budget = min(OBSERVE_TIMEOUT, remaining) if remaining > 0 else OBSERVE_TIMEOUT
                     observations = observe(members, budget)
                     persist_failures(store, observations)
                     observed = True
                     reconcile_at = time.monotonic() + RECONCILE_INTERVAL
-                    continue  # Finalize a fresh atomic snapshot after the bounded probe.
-                if remaining <= 0:
-                    continue
-                if inbox:
-                    listener.wait(min(remaining, RECONCILE_INTERVAL))
-                    continue
-                now = time.monotonic()
-                if now >= reconcile_at:
-                    observations = observe(members, min(OBSERVE_TIMEOUT, remaining))
-                    persist_failures(store, observations)
-                    observed = True
-                    reconcile_at = time.monotonic() + RECONCILE_INTERVAL
                     continue  # Recheck commits that raced the hc observation.
-                listener.wait(min(remaining, reconcile_at - now))
+                if remaining > 0:
+                    pause = reconcile_at - now if team else RECONCILE_INTERVAL
+                    listener.wait(min(remaining, pause))
         finally:
             ctx.wake = None

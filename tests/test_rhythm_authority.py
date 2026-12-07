@@ -37,7 +37,7 @@ class RhythmAuthorityTests(event_helpers.EventRig):
             with self.subTest(verb=name):
                 text = self.refused(name, arguments)
                 self.assertIn("1 undelivered report", text)
-                self.assertIn("wait(all)", text)
+                self.assertIn("call wait to receive", text)
         self.assertEqual(self.runs("run"), started)  # no worker starts
         self.assertEqual(self.runs("kill") + self.runs("rm"), [])  # nor is one stopped
 
@@ -45,12 +45,12 @@ class RhythmAuthorityTests(event_helpers.EventRig):
     def test_S6_wait_all_delivers_and_the_verbs_are_allowed_again(self):
         self.prepare()
         self.publish(0)
-        batch = self.batch(self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": 0}))
+        batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.assertEqual([message["kind"] for message in batch["messages"]], ["complete"])
-        # The receipt acknowledges on the next read: wait(all) is the way out the refusal names.
+        # The receipt acknowledges on the next read: wait is the way out the refusal names.
         self.batch(
             self.rpc,
-            self.rpc.tool("wait", {"target": "all", "timeout": 0, "receipt": batch["receipt"]}),
+            self.rpc.tool("wait", {"timeout": 0, "receipt": batch["receipt"]}),
         )
         sent = self.answer("message", {"to": "w1", "text": "hi"})
         self.assertFalse(sent["isError"], sent)

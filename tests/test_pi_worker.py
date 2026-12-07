@@ -371,7 +371,7 @@ class PiWorkerTests(ToolCase):
             {"text": "STATUS: COMPLETE", "kind": "complete", "assignment_id": assignment},
         )
         self.assertFalse(reported["isError"], text)
-        waited, text = self.call(session, "wait", {"target": "all", "timeout": 5})
+        waited, text = self.call(session, "wait", {"timeout": 5})
         self.assertFalse(waited["isError"], text)
         batch = waited["structuredContent"]
         self.assertEqual([m["kind"] for m in batch["messages"]], ["complete"])
