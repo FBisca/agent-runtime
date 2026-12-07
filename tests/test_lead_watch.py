@@ -377,3 +377,14 @@ class WakeDedupTests(TickCase):
         self.watch.stop()
         self.watch = self.watcher("claude")
         self.assertEqual(self.wake(), self.line("1 event: w1 complete"))
+
+    @pytest.mark.spec("Wake dedup")
+    def test_a_line_hc_could_not_start_to_type_gives_its_events_back(self):
+        self.report(self.seed_worker("w1", "t1"), "t1", "complete")
+
+        def missing(*_):
+            raise FileNotFoundError("hc")
+
+        with mock.patch.object(lead_watch, "type_wake", missing), self.assertRaises(OSError):
+            self.tick()
+        self.assertEqual(self.wake(), self.line("1 event: w1 complete"))

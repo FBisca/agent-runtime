@@ -20,7 +20,9 @@ def read_verdict(text):
     try:
         value = json.loads(FENCE.sub(r"\1", (text or "").strip()))
     except ValueError as error:
-        return None, "the report call's text is not the verdict JSON: %s" % error
+        return None, "the report call's text is not the verdict JSON: %s" % contracts.json_error(
+            error
+        )
     try:
         return contracts.validate_verdict(value), None
     except contracts.ContractError as error:
@@ -34,7 +36,9 @@ def read_hand_in(task, task_id, text):
     try:
         report = json.loads(raw)
     except ValueError as error:
-        return None, "the report call's text is not the report JSON: %s" % error
+        return None, "the report call's text is not the report JSON: %s" % contracts.json_error(
+            error
+        )
     try:
         contracts.validate_report(report)
         require_report(report)

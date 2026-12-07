@@ -178,7 +178,9 @@ def read_decision(source):
     try:
         value = json.loads(raw)
     except ValueError as error:
-        raise Refused("the decision is not valid JSON (%s)" % error, "write " + shape) from None
+        raise Refused(
+            "the decision is not valid JSON (%s)" % contracts.json_error(error), "write " + shape
+        ) from None
     if not isinstance(value, dict):
         raise Refused("the decision is not a JSON object", "write " + shape)
     unknown = sorted(set(value) - DECISION_KEYS)

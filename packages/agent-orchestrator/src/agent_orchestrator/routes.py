@@ -24,6 +24,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from . import contracts
+
 SCHEMA_VERSION = 1
 SUPPORTED_VERSIONS = (1,)
 CLASSES = ("small", "medium", "large")
@@ -259,7 +261,9 @@ def load(path):
         try:
             data = json.loads(raw)
         except ValueError as error:
-            raise RouteError("the route config %s is not valid JSON: %s" % (file, error)) from None
+            raise RouteError(
+                "the route config %s is not valid JSON: %s" % (file, contracts.json_error(error))
+            ) from None
     return validate(data)
 
 

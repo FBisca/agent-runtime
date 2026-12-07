@@ -44,7 +44,7 @@ def read_json(path):
     try:
         return json.loads(raw)
     except ValueError as error:
-        raise ValueError("%s is not valid JSON: %s" % (path, error)) from None
+        raise ValueError("%s is not valid JSON: %s" % (path, contracts.json_error(error))) from None
 
 
 def archive_retry_refusal(state):

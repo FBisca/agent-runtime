@@ -262,6 +262,31 @@ class RawHcTests(unittest.TestCase):
             self.assertIsNone(run(PRE, bash(command)), command)
 
     @pytest.mark.spec("Raw hc guard")
+    def test_help_forms_and_heredoc_text_that_mentions_hc_are_allowed(self):
+        with as_lead():
+            for command in (
+                "hc run --help",
+                "hc rm -h",
+                "hc help run",
+                "cat > note.md <<'EOF'\nthe worker's hook refuses hc run --bg x\nEOF",
+                'cat <<EOF | jq .\n{"answer": "don\'t hc kill w"}\nEOF\necho done',
+                "python3 - <<-END\n\thc rm w\n\tEND",
+            ):
+                self.assertIsNone(run(PRE, bash(command)), command)
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_heredocs_a_shell_runs_or_expands_are_inspected(self):
+        with as_lead():
+            for command in (
+                "bash <<EOF\nhc rm w\nEOF",
+                "sh -s <<'EOF'\nhc kill w\nEOF",
+                "cat <<EOF\n$(hc run x)\nEOF",
+                "cat <<EOF\nok\nEOF\nhc rm w",
+                "hc run -- --help",
+            ):
+                self.assertTrue(denied(run(PRE, bash(command))), command)
+
+    @pytest.mark.spec("Raw hc guard")
     def test_S17_wrapped_and_nested_forms_are_denied(self):
         with as_lead():
             for command in (
