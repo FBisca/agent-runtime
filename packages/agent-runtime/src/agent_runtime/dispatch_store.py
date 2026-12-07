@@ -224,6 +224,10 @@ class Store(
                 # The heartbeat of each MCP server process watching for a Lead; the Stop hook reads it.
                 "CREATE TABLE IF NOT EXISTS watchers (team TEXT, pid INTEGER, beat_ms INTEGER, "
                 "PRIMARY KEY(team,pid))",
+                # The events a wake line has named, one row per event, so no watcher names one again. `source`
+                # is "message", or the "runtime" or "stalled" state of a member and `state` its episode.
+                "CREATE TABLE IF NOT EXISTS announced (subject TEXT, source TEXT, state TEXT, "
+                "PRIMARY KEY(subject,source,state))",
                 # D7: hot wait/read lookups; additive, so 0.2.x writers and user_version are untouched.
                 "CREATE INDEX IF NOT EXISTS idx_assignments_team_current ON assignments(team,current)",
                 "CREATE INDEX IF NOT EXISTS idx_assignments_worker ON assignments(worker)",
@@ -1083,6 +1087,7 @@ class Store(
                     a["_stalled"] = bool(
                         row and row[0] is not None and row[0] <= idle_since and row[1] != row[0]
                     )
+                    a["_stalled_since"] = row[0] if a["_stalled"] else None  # which stall it is
                     resume = (
                         a["state"] == "working"
                         and db.execute(
@@ -1107,6 +1112,7 @@ class Store(
                 if lead["taken"] and batch["reason"] is not None:
                     db.execute("DELETE FROM lost_leads WHERE edge=?", (lead["edge"],))
             for a in assignments:
+                a.pop("_stalled_since", None)
                 mark_attention(
                     db,
                     a["assignment_id"],

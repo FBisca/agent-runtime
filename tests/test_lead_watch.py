@@ -3,9 +3,11 @@ types into the Lead's idle terminal when events land."""
 
 import json
 import sqlite3
+import subprocess
 import sys
 import threading
 import time
+from unittest import mock
 
 import pytest
 from tools_harness import RUNTIME_SRC, ToolCase, hc_in_process
@@ -14,6 +16,7 @@ sys.path.insert(0, str(RUNTIME_SRC))
 sys.path.insert(0, str(RUNTIME_SRC.parents[2] / "hooks"))
 import hook_lib  # noqa: E402
 from agent_runtime import dispatch_store as dispatch  # noqa: E402
+from agent_runtime import lead_watch  # noqa: E402
 from agent_runtime.dispatch_events import Listener  # noqa: E402
 from agent_runtime.lead_watch import LeadWatch  # noqa: E402
 
@@ -144,8 +147,8 @@ class LeadWatcherTests(WatchCase):
         self.assertEqual(self.typed(), [("t0", "agent-runtime: 1 event: w1 complete; call wait")])
 
 
-class LeadWakeTests(WatchCase):
-    """What one look of the watcher types, driven tick by tick."""
+class TickCase(WatchCase):
+    """A watcher of the Lead, driven tick by tick."""
 
     def setUp(self):
         super().setUp()
@@ -164,9 +167,9 @@ class LeadWakeTests(WatchCase):
         replies["ls"] = {"out": json.dumps({"terminals": listed})}
         (self.dir / "replies").write_text(json.dumps(replies))
 
-    def tick(self):
+    def tick(self, watch=None):
         with hc_in_process(self.dir / "bin" / "hc"):
-            self.watch.tick()
+            (watch or self.watch).tick()
 
     def wake(self):
         """The lines one more tick types."""
@@ -176,6 +179,17 @@ class LeadWakeTests(WatchCase):
 
     def line(self, text):
         return [("t0", "agent-runtime: %s; call wait" % text)]
+
+    def stalled_since(self, assignment, at_ms):
+        with sqlite3.connect(dispatch.Store(self.full).path) as db:
+            db.execute(
+                "UPDATE stall_progress SET last_progress_ms=? WHERE assignment=?",
+                (at_ms, assignment),
+            )
+
+
+class LeadWakeTests(TickCase):
+    """What one look of the watcher types."""
 
     def sub_lead(self):
         """A started sub-Lead on t5 that has called the runtime, and its row."""
@@ -199,8 +213,7 @@ class LeadWakeTests(WatchCase):
         self.show(one, two, sub)
         self.report(w1, "t1", "progress")
         self.assertEqual(self.wake(), [])
-        with sqlite3.connect(dispatch.Store(self.full).path) as db:  # w2 has been idle for ages
-            db.execute("UPDATE stall_progress SET last_progress_ms=0 WHERE assignment=?", (w2,))
+        self.stalled_since(w2, 0)  # w2 has been idle for ages
         self.assertEqual(self.wake(), self.line("1 event: w2 stalled"))
         self.report(w1, "t1", "complete")
         self.assertEqual(self.wake(), self.line("1 event: w1 complete"))
@@ -270,3 +283,101 @@ class LeadWakeTests(WatchCase):
         self.watch = self.watcher("pi")
         self.report(self.seed_worker("w1", "t1"), "t1", "complete")
         self.assertEqual(self.wake(), [])
+
+
+class WakeDedupTests(TickCase):
+    """An event is named by one line at most, whichever watcher looks and however often."""
+
+    @pytest.mark.spec("Wake dedup")
+    def test_a_lead_idle_again_hears_only_of_events_that_landed_since(self):
+        w1, w2 = self.seed_worker("w1", "t1"), self.seed_worker("w2", "t2")
+        one, two = terminal("w1", "t1"), terminal("w2", "t2")
+        blocked = dict(two, status="blocked")
+        self.report(w1, "t1", "complete")
+        self.show(one, blocked)
+        self.assertEqual(self.wake(), self.line("2 events: w1 complete · w2 blocked"))
+        self.show(one, blocked, lead="working")
+        self.assertEqual(self.wake(), [])
+        self.show(one, blocked)
+        self.assertEqual(self.wake(), [])
+        self.show(one, dict(two, status="unknown"))  # a look that cannot tell
+        self.assertEqual(self.wake(), [])
+        self.show(one, blocked)
+        self.assertEqual(self.wake(), [])
+        self.watch = self.watcher("claude")  # the server restarted
+        self.assertEqual(self.wake(), [])
+        self.show(one, two)
+        self.assertEqual(self.wake(), [])
+        self.show(one, blocked)  # blocked again: a new event
+        self.assertEqual(self.wake(), self.line("1 event: w2 blocked"))
+        self.show(one, two)
+        self.stalled_since(w2, 0)
+        self.assertEqual(self.wake(), self.line("1 event: w2 stalled"))
+        self.assertEqual(self.wake(), [])
+        self.stalled_since(w2, 1)  # it moved, then stalled again
+        self.assertEqual(self.wake(), self.line("1 event: w2 stalled"))
+
+    @pytest.mark.spec("Wake dedup")
+    def test_an_event_a_wait_returned_is_never_announced(self):
+        w1 = self.seed_worker("w1", "t1")
+        self.seed_worker("w2", "t2")
+        rows = terminal("w1", "t1"), terminal("w2", "t2", status="blocked")
+        self.show(*rows, lead="working")
+        self.report(w1, "t1", "complete")
+        self.assertEqual(self.wake(), [])
+        result, text = self.call(self.lead, "wait", {"timeout": 0})
+        self.assertFalse(result["isError"], text)
+        returned = result["structuredContent"]
+        self.assertEqual([m["kind"] for m in returned["messages"]], ["complete"])
+        self.assertIn("blocked", [a["state"] for a in returned["assignments"]])
+        self.show(*rows)
+        self.assertEqual(self.wake(), [])
+
+    @pytest.mark.spec("Wake dedup")
+    def test_two_servers_of_one_lead_announce_each_event_in_one_line(self):
+        other = self.watcher("claude")
+        w1, w2 = self.seed_worker("w1", "t1"), self.seed_worker("w2", "t2")
+        self.show(terminal("w1", "t1"), terminal("w2", "t2"))
+        self.report(w1, "t1", "complete")
+        self.tick()
+        self.tick(other)
+        self.report(w2, "t2", "complete")
+        self.tick(other)
+        self.tick()
+        self.assertEqual(
+            self.typed(), self.line("1 event: w1 complete") + self.line("1 event: w2 complete")
+        )
+
+    @pytest.mark.spec("Wake dedup")
+    def test_overlapping_looks_of_two_servers_announce_a_state_once(self):
+        other = self.watcher("claude")
+        self.seed_worker("w1", "t1")
+        self.show(terminal("w1", "t1"))
+        observe = other.observe
+
+        def overtaken(members, timeout):
+            seen = observe(members, timeout)  # w1 still working
+            self.show(terminal("w1", "t1", status="blocked"))
+            self.tick()  # the first server looks while this look is under way
+            return seen
+
+        other.observe = overtaken
+        self.tick(other)
+        other.observe = observe
+        self.tick()
+        self.tick(other)
+        self.tick()
+        self.assertEqual(self.typed(), self.line("1 event: w1 blocked"))
+
+    @pytest.mark.spec("Wake dedup")
+    def test_a_line_still_held_when_its_server_exits_is_typed_by_the_next(self):
+        self.report(self.seed_worker("w1", "t1"), "t1", "complete")
+
+        def held(*_):  # hc holds the line behind the person's unfinished draft
+            return subprocess.Popen(["sleep", "60"], stderr=subprocess.PIPE, text=True)
+
+        with mock.patch.object(lead_watch, "type_wake", held):
+            self.tick()
+        self.watch.stop()
+        self.watch = self.watcher("claude")
+        self.assertEqual(self.wake(), self.line("1 event: w1 complete"))
