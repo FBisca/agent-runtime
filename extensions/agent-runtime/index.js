@@ -4,10 +4,11 @@
  *
  * It asks `agent-runtime-hook` for the Stop decision (the same entry Claude Code and Codex run) and
  * turns a block into one more provider request; it watches the lead's driver `wakes.jsonl` and pushes
- * a wake into an idle session instead of the lead sleeping for it; and it refuses a shell command that
- * sleeps a minute or longer, naming `wait` as the way to wait. Every decision is the runtime's:
- * the hook decides the stop, the driver writes the wakes, and the server refuses a mutating verb while
- * the lead has undelivered reports. A Pi session without this extension keeps its own scheduling.
+ * a wake into an idle session instead of the lead sleeping for it; it sends the wake line the Lead's
+ * watcher leaves for this terminal; and it refuses a shell command that sleeps a minute or longer,
+ * naming `wait` as the way to wait. Every decision is the runtime's: the hook decides the stop, the
+ * driver and the watcher write the wakes, and the server refuses a mutating verb while the lead has
+ * undelivered reports. A Pi session without this extension keeps its own scheduling.
  */
 
 import { spawnSync } from "node:child_process";
@@ -26,7 +27,8 @@ const HOOK_TIMEOUT_MS = 5000;
 const HC_TIMEOUT_MS = 2000;
 const STOP_PAYLOAD = { hook_event_name: "Stop", stop_hook_active: false };
 const NUDGE_TYPE = "agent-runtime-stop"; // the guard's reason, as a custom message
-const WAKE_TYPE = "agent-runtime-wake"; // one driver wake, as a custom message
+const WAKE_TYPE = "agent-runtime-wake"; // one wake, the driver's or the watcher's, as a custom message
+const LEAD_WAKES = "pi-lead-wakes"; // where the watcher leaves its lines, a directory per terminal
 const PANE_PREFIX = "orchestrate-"; // the driver's pane, named after the plan it runs
 const PANE_NAME_LIMIT = 32; // hc names allow a-z 0-9 - _ in 1-32 characters
 
@@ -166,6 +168,31 @@ export function pollWakes(pi, options = {}) {
   return pushed;
 }
 
+/**
+ * Send the lines the Lead's watcher left for this terminal, oldest first, and return their texts. Each
+ * is one file, removed before it is sent, so it is sent once. The watcher leaves a line only for an
+ * idle Lead; one that meets a turn begun since then follows it up instead of steering it.
+ */
+export function pollLeadWakes(pi, options = {}) {
+  const env = options.env || process.env;
+  if (!env.HC_TERMINAL_ID) return []; // the watcher serves a Lead by its terminal
+  const box = path.join(stateRoot(env), "agent-runtime", LEAD_WAKES, env.HC_TERMINAL_ID);
+  const sent = [];
+  for (const name of leftIn(box)) {
+    const file = path.join(box, name);
+    let content;
+    try {
+      content = fs.readFileSync(file, "utf8");
+      fs.unlinkSync(file);
+    } catch {
+      continue; // not removed, so not sent: the next poll tries again
+    }
+    send(pi, content, { triggerTurn: true, deliverAs: "followUp" });
+    sent.push(content);
+  }
+  return sent;
+}
+
 /** One run's unseen lines, in file order, with its cursor advanced past all of them. */
 function pushFile(pi, session, file) {
   const lines = readLines(file);
@@ -200,10 +227,15 @@ export function install(pi, options = {}) {
 
   pi.on("tool_call", async (event) => toToolCall(event) || undefined);
 
-  pi.on("session_start", async () => {
+  const poll = () => {
     pollWakes(pi, { env, panes });
+    pollLeadWakes(pi, { env });
+  };
+
+  pi.on("session_start", async () => {
+    poll();
     if (timer) clearInterval(timer);
-    timer = setInterval(() => pollWakes(pi, { env, panes }), WAKE_POLL_MS);
+    timer = setInterval(poll, WAKE_POLL_MS);
     timer.unref?.();
   });
 
@@ -238,6 +270,18 @@ function directories(dir) {
       .sort();
   } catch {
     return []; // no state directory yet: no run has written a wake
+  }
+}
+
+/** The whole lines in a watcher's directory, oldest first by name. */
+function leftIn(box) {
+  try {
+    return fs
+      .readdirSync(box)
+      .filter((name) => name.endsWith(".wake"))
+      .sort();
+  } catch {
+    return []; // no watcher has left this terminal a line
   }
 }
 
@@ -319,8 +363,8 @@ function fingerprint(line) {
   return createHash("sha256").update(line).digest("hex");
 }
 
-function send(pi, content) {
-  pi.sendMessage({ customType: WAKE_TYPE, content, display: true }, { triggerTurn: true });
+function send(pi, content, options = { triggerTurn: true }) {
+  pi.sendMessage({ customType: WAKE_TYPE, content, display: true }, options);
 }
 
 function loadSeen(file) {

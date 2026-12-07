@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 import pytest
+from test_lead_watch import TickCase, terminal
 
 pytestmark = pytest.mark.integration
 
@@ -402,6 +403,76 @@ class WakePushTests(ExtensionCase):
         answer = self.poll()
         self.assertEqual(answer["result"], [])
         self.assertEqual(answer["sent"], [])
+
+
+@pytest.mark.spec("Pi Lead wake")
+class PiLeadWakeTests(TickCase):
+    """A pi Lead's watcher and the extension in its session, meeting only on disk."""
+
+    def setUp(self):
+        super().setUp()
+        self.watch = self.watcher("pi")
+        self.home = Path(self.full["HOME"])
+        self.box = self.home / ".local" / "state" / "agent-runtime" / "pi-lead-wakes"
+
+    def received(self, terminal_id="t0"):
+        """What a session already running in `terminal_id` sends on its next poll."""
+        env = {"PATH": os.environ["PATH"], "HOME": str(self.home), "HC_TERMINAL_ID": terminal_id}
+        # The lines are put aside while the session starts, so only its timer can find them.
+        return session(
+            'const fs = await import("node:fs");'
+            "const box = %s;"
+            "let poll; globalThis.setInterval = (fn) => ((poll = fn), {});"
+            "const held = fs.existsSync(box);"
+            'if (held) fs.renameSync(box, box + ".aside");'
+            "for (const fn of handlers.session_start) await fn({}, {});"
+            'if (held) fs.renameSync(box + ".aside", box);'
+            "poll(); poll();" % json.dumps(str(self.box)),
+            env,
+        )["sent"]
+
+    def wake_message(self, events):
+        return {
+            "message": {
+                "customType": "agent-runtime-wake",
+                "content": "agent-runtime: %s; call wait" % events,
+                "display": True,
+            },
+            "options": {"triggerTurn": True, "deliverAs": "followUp"},
+        }
+
+    def test_an_idle_pi_lead_gets_one_custom_message_that_starts_a_turn_and_no_typed_line(self):
+        self.report(self.seed_worker("w1", "t1"), "t1", "complete")
+        self.tick()
+        self.tick()
+        self.assertEqual(self.received("t1"), [], "another session of the machine takes nothing")
+        self.assertEqual(self.received(), [self.wake_message("1 event: w1 complete")])
+        self.assertEqual(self.received(), [])
+        self.assertEqual(self.typed(), [])
+
+    def test_a_busy_pi_lead_gets_the_wake_as_a_follow_up_after_its_turn(self):
+        w1, w2 = self.seed_worker("w1", "t1"), self.seed_worker("w2", "t2")
+        rows = terminal("w1", "t1"), terminal("w2", "t2")
+        self.show(*rows, lead="working")
+        self.report(w1, "t1", "complete")
+        self.tick()
+        self.report(w2, "t2", "decision")
+        self.tick()
+        self.assertEqual(self.received(), [])
+        self.show(*rows)
+        self.tick()
+        self.assertEqual(
+            self.received(), [self.wake_message("2 events: w1 complete · w2 decision")]
+        )
+
+    def test_a_line_the_watcher_could_not_leave_reaches_the_session_on_a_later_look(self):
+        self.report(self.seed_worker("w1", "t1"), "t1", "complete")
+        self.box.write_text("")  # a file where the directory belongs
+        with self.assertRaises(OSError):
+            self.tick()
+        self.box.unlink()
+        self.tick()
+        self.assertEqual(self.received(), [self.wake_message("1 event: w1 complete")])
 
 
 @pytest.mark.spec("Pi long sleep refused")

@@ -1,10 +1,11 @@
 """One watcher per Lead an MCP server serves, from the Lead's first runtime call until the server exits.
 
-It keeps the heartbeat the Stop hook reads, and types one line into the terminal of an idle Claude or
-Codex Lead when events land that no wait has returned. The line is a signal only: how many events, and
-the agent and kind of each; `wait` returns the events themselves.
+It keeps the heartbeat the Stop hook reads, and gives an idle Lead one line when events land that no
+wait has returned: typed into the terminal of a Claude or Codex Lead, and left on disk for a pi Lead,
+whose agent-runtime extension sends it as a custom message. The line is a signal only: how many events,
+and the agent and kind of each; `wait` returns the events themselves.
 
-Each event is named by one line at most: the store records what a line names before it is typed, so a
+Each event is named by one line at most: the store records what a line names before it is sent, so a
 restarted or second server of the same Lead leaves it alone. A server killed with its line still on the
 way keeps that record: its events are not announced again, and the next `wait` returns them.
 """
@@ -13,6 +14,7 @@ import fcntl
 import os
 import sys
 import threading
+import time
 from contextlib import contextmanager
 
 from . import dispatch_store, dispatch_wait
@@ -23,6 +25,7 @@ from .tool_call import Context
 INTERVAL = 2.0
 NAMED = 5  # headlines a line spells out before it only counts them
 TYPED_CLIS = ("claude", "codex")
+PI_WAKES = "pi-lead-wakes"  # beside the store, a directory per Lead; the pi extension reads it
 IDLE = ("idle", "done")  # hc's words for a program at its prompt
 # The headline of a level-triggered state, by what its episode holds before the turn.
 STATE_KINDS = {
@@ -51,6 +54,15 @@ def wake_line(events):
     )
 
 
+def post_wake(box, line):
+    """Leave `line` in `box` for the pi extension, which takes each `.wake` file once. Every line has
+    its own file, renamed into place: none replaces another and none is read half written."""
+    box.mkdir(mode=0o700, parents=True, exist_ok=True)
+    draft = box / ("%020d-%d" % (time.time_ns(), os.getpid()))
+    draft.write_text(line, encoding="utf-8")
+    draft.rename(draft.with_suffix(".wake"))
+
+
 def state_events(batch):
     """{(subject, source, state): (agent, kind)} of the states in a wait's read that no wait has
     returned. A worker's report is not one of them: it is already a message."""
@@ -74,7 +86,8 @@ class LeadWatch:
 
     def __init__(self, env, team, lead, cli):
         self.env, self.team, self.lead = env, team, lead
-        self.types = cli in TYPED_CLIS
+        self.pi = cli == "pi"
+        self.wakes = self.pi or cli in TYPED_CLIS
         self.store = dispatch_store.Store(env)
         self.ctx = Context()  # cancelling it ends the watcher and the hc call in flight
         self.observe = observer(self.store, team, lead, env, self.ctx)
@@ -110,7 +123,7 @@ class LeadWatch:
 
     def tick(self):
         self.store.beat_watcher(self.team, os.getpid())
-        if not self.settle() or not self.types:
+        if not self.settle() or not self.wakes:
             return
         with self.only_look() as ours:
             # Asked before the events are read: a wait that ends in between has already receipted them.
@@ -141,7 +154,10 @@ class LeadWatch:
 
     def send(self, line, claimed, status):
         try:
-            self.sending = type_wake(self.lead, line, status, self.env), claimed
+            if self.pi:  # never typed: the extension in the Lead's session sends it
+                post_wake(self.store.directory / PI_WAKES / self.lead, line)
+            else:
+                self.sending = type_wake(self.lead, line, status, self.env), claimed
         except OSError:
             self.store.release_wakes(claimed)
             raise

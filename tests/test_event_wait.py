@@ -7,6 +7,7 @@ their own modules beside this one (test_event_wait_batches, ..._resume, ..._stal
 budget, and a move must not edit a test.
 """
 
+import fcntl
 import functools
 import json
 import queue
@@ -791,6 +792,16 @@ class WaitRecordTests(EventRig):
 
 
 class ReasonPrecedenceTests(EventRig):
+    def hold_watcher_looks(self):
+        """Keep the watcher of the lead's server from looking until the test ends. A look holds this
+        lock, so taking it also lets one under way finish."""
+        store = Store(self.env)
+        with sqlite3.connect(store.path) as db:
+            (team,) = db.execute("SELECT id FROM teams WHERE lead='t0'").fetchone()
+        lock = open(store.directory / ("watch-%s.lock" % team), "a")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+
     def test_S5_attention_and_failed_win_over_a_pending_report(self):
         """S5: a blocked, failed or person-needing assignment wins over a pending report."""
 
@@ -890,6 +901,7 @@ class ReasonPrecedenceTests(EventRig):
     @pytest.mark.spec("Wait attention and failure")
     def test_a_queued_message_and_replay_surface_exited_or_interrupted_worker(self):
         self.prepare()
+        self.hold_watcher_looks()  # the `ls` calls counted below are the waits' alone
         for state in ("exited", "interrupted"):
             queued = self.publish(0, "decision")
             self.rows[0]["status"] = state

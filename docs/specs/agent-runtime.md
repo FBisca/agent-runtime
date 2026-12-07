@@ -396,6 +396,17 @@ The runtime SHALL announce each event to a Lead at most once.
 - WHEN two MCP servers serve the same Lead
 - THEN each event is announced in one line only
 
+### Requirement: Pi Lead wake
+A pi Lead SHALL get its wake as a custom message from the agent-runtime extension, never as typed input.
+
+#### Scenario: an idle pi Lead
+- WHEN an event lands for a pi Lead that is idle
+- THEN the extension sends one custom message holding the wake line that starts a turn, and nothing is typed into its terminal
+
+#### Scenario: a busy pi Lead
+- WHEN an event lands for a pi Lead in the middle of a turn
+- THEN the extension delivers the wake as a follow-up after that turn ends
+
 ### Requirement: Sub-Lead context
 A sub-Lead's session context SHALL name its starter and say to send it the decisions it cannot settle alone.
 

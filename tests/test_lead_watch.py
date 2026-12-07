@@ -150,6 +150,8 @@ class LeadWatcherTests(WatchCase):
 class TickCase(WatchCase):
     """A watcher of the Lead, driven tick by tick."""
 
+    in_process = True  # a server process would run a second watcher of this Lead on its own clock
+
     def setUp(self):
         super().setUp()
         self.serve()
@@ -277,12 +279,6 @@ class LeadWakeTests(TickCase):
         self.report(self.seed_worker("w1", "t1"), "t1", "complete")
         with Listener(dispatch.Store(self.full).directory, owner=(team, "t0")):
             self.assertEqual(self.wake(), [])
-
-    @pytest.mark.spec("Lead wake")
-    def test_a_pi_lead_is_never_typed_into(self):
-        self.watch = self.watcher("pi")
-        self.report(self.seed_worker("w1", "t1"), "t1", "complete")
-        self.assertEqual(self.wake(), [])
 
 
 class WakeDedupTests(TickCase):
