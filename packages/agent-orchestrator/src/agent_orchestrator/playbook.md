@@ -13,20 +13,36 @@ Three rules hold for every entry:
 - Rewrite, never append. The playbook stays within 250 lines, so an entry that grows displaces one that stopped
   firing.
 
-## The worker stopped on a permission dialog
+## The worker waits on a live permission dialog
 
-**Signs:** the unit reports `blocked` with no text; a round ends with a blank report or a failed handover; the pane
-shows a permission prompt while the driver narrates "reported blocked"; the unit reports blocked again
-immediately after a resume; several `blocked` requests in a row on one unit, each decided "was a permission
-dialog (since approved)" (force-push, a scratch directory outside the checkout); the worker's COMPLETE held behind
-the open request.
+**Signs:** a request reading "is blocked and handed in no report: its terminal waits on a prompt"; `hc read` of the
+worker still shows the dialog now (a self-expiring one counts down, "denies in"); several such requests in a row on
+one unit (read outside the checkout, a wrapped `bash -c` check, a force-push); the unit reports blocked again right
+after a resume. A `requests 3` or time fact made of these is prompt delay, not a design gap.
 
 **Cause:** the runtime reads the pane's own blocked status as a blocked assignment, so the report arrives blank and
-carries none of the dialog's text; a resume into a dialog pane reads as a refusal.
+carries none of the dialog's text; a resume into a dialog pane reads as a refusal. Some harnesses auto-deny after
+about 60 s, often before the Lead reads the wake.
 
-**Unblock:** read the pane, settle the dialog yourself, then answer or retry with the command it asked about. When
-the worker's COMPLETE is held behind the request, the answer releases it: say the dialog is settled and name what
-landed (the pushed head). A force-push dialog that times out: have the worker merge the base and push plainly.
+**Unblock:** read the command in the pane. Approve it yourself only if it is a read-only lookup or the ticket's own
+check or commit inside its worktree; anything else goes to the user. Send keys only while the dialog is on screen:
+`hc read <worker> | tail -4 | grep -q 'denies in' && hc keys <worker> y`, re-read, and `y` again if it asks to
+confirm. Session-wide (`s`) only for a test command the ticket will repeat. Then `decide <unit> answer`. With
+several self-expiring workers, run a background loop of `hc read` that tells you when "denies in" shows; it only
+notifies, you still read and judge each command.
+
+## The permission dialog closed before the Lead acted
+
+**Signs:** the same "waits on a prompt" request, but `hc read` shows no dialog: it timed out or was settled and the
+worker moved on, finished, or sits idle; a `held` complete behind the open request; stray letters in the worker's
+input box; a finished worker with a prose `report.md` and no report JSON.
+
+**Cause:** the request outlives the dialog it was raised for, and holds whatever the worker sends next.
+
+**Unblock:** send no keys (clear any stray input). `decide <unit> answer`: a held COMPLETE is released by it; a
+worker that finished without handing in is told to send the report JSON through `report`; a denied command it still
+needs is named so it asks again while you watch. A force-push dialog that timed out: have the worker merge the base
+and push plainly.
 
 ## A held message was answered before it arrived
 
@@ -69,8 +85,8 @@ it byte for byte. A second refusal on a small unit means the class was wrong: cl
 
 ## The ticket asks for what the plan never decided
 
-**Signs:** the third request or a later one on one unit; requests for a new contract, endpoint or schema, or for a
-file outside the ticket's paths; the Lead answering design inside decisions; the worker asking for a decision the
+**Signs:** the third request or a later one on one unit (not counting permission-dialog requests); requests for a
+new contract, endpoint or schema, or for a file outside the ticket's paths; the Lead answering design inside decisions; the worker asking for a decision the
 plan already made.
 
 **Cause:** the ticket was under-specified when it was written, so its design is being invented decision by
@@ -94,13 +110,15 @@ for every held unit; when CI supplies no checks, run with `--local-ci` or use `s
 
 ## Two units wait on each other's merge
 
-**Signs:** a second conflict on the same pull request; a sibling merged the files this unit changes; the rebase
-round ran and conflicted again; two tickets waiting on each other.
+**Signs:** a second conflict on the same pull request; a sibling merged the files this unit changes, including a
+worker's `decision` request saying the base advanced and touches them; the rebase round ran and conflicted again;
+two tickets waiting on each other.
 
 **Cause:** two tickets that change the same files were dispatched together, and a mechanical rebase settles text
 but not a semantic conflict.
 
-**Unblock:** let the rebase round run once. On the second conflict, rebase by hand, or serialise the tickets in a
+**Unblock:** a worker's notice before any conflict: `answer` "rebase onto the base and keep both behaviours".
+Otherwise let the rebase round run once. On the second conflict, rebase by hand, or serialise the tickets in a
 plan amendment so the later one starts after the earlier one merges.
 
 ## The driver stopped without finishing
