@@ -60,10 +60,10 @@ The PreToolUse guard SHALL refuse the raw hc commands that mutate another agent,
 
 #### Scenario: mutating hc commands
 - WHEN a Bash call runs `hc run`, `hc send` or `hc kill` as a subagent, or `hc keys`, `hc interrupt`, `hc kill` or `hc send --force` aimed at the worker's parent (Claude or Codex), or a native teammate carrying `agent_id` runs `hc send`
-- THEN the hook denies it with a reason; wrapped, nested and command-substituted forms are inspected
+- THEN the hook denies it with a reason; wrapped, nested and command-substituted forms are inspected, and so is a heredoc body a shell runs or an unquoted body's substitutions
 
 #### Scenario: allowed commands
-- WHEN a lead runs `hc send`, `hc keys` or `hc interrupt`, or a worker sends its result to its parent or runs hc aimed at its own child or a sibling, or reads hc state
+- WHEN a lead runs `hc send`, `hc keys` or `hc interrupt`, or a worker sends its result to its parent or runs hc aimed at its own child or a sibling, or reads hc state or a subcommand's help, or a heredoc body that no shell runs only mentions hc
 - THEN it is allowed without a prompt
 
 ### Requirement: Structured report delivery

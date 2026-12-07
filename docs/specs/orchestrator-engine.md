@@ -314,6 +314,10 @@ The driver SHALL return a hand-in whose shape is wrong to the same worker at onc
 - WHEN the same task's hand-in is refused for the third time
 - THEN the Lead is asked
 
+#### Scenario: a hand-in cut short
+- WHEN a hand-in's JSON ends before an object or array it opened is closed
+- THEN the refusal says the text ends with a bracket still open, not only the parser's own words
+
 ### Requirement: A verdict is handed in through the runtime
 A reviewer SHALL hand in its verdict as the text of its agent-runtime `report` call, and the driver SHALL validate it the moment it arrives; there is no review file.
 

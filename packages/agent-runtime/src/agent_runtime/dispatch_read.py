@@ -40,10 +40,10 @@ READ_MEMBERS_SQL = (
 )
 READ_MESSAGES_SQL = "SELECT body FROM messages WHERE team=? AND recipient=? AND acked=0"
 # A progress report is never delivered by a read, so this is where a Lead finds it: the reports of the
-# worker's current assignment, oldest first.
+# worker's current assignment, oldest first. `status` takes a name or a terminal address, so either finds it.
 PROGRESS_SQL = (
     "SELECT m.body FROM messages m JOIN assignments a ON a.id=m.assignment "
-    "JOIN workers w ON w.id=a.worker WHERE a.team=? AND w.name=? AND a.current=1 "
+    "JOIN workers w ON w.id=a.worker WHERE a.team=? AND ? IN (w.name,w.address) AND a.current=1 "
     "AND json_extract(m.body,'$.kind')='progress' ORDER BY m.seq"
 )
 
@@ -262,7 +262,8 @@ class Reads:
             db.executemany("DELETE FROM announced WHERE subject=? AND source=? AND state=?", events)
 
     def progress_reports(self, team, name):
-        """The progress reports of the current assignment of `team`'s worker `name`, oldest first."""
+        """The progress reports of the current assignment of `team`'s worker `name` (or terminal address), oldest
+        first."""
         with self.reading() as db:
             envelopes = [json.loads(row[0]) for row in db.execute(PROGRESS_SQL, (team, name))]
         return [
