@@ -388,11 +388,28 @@ def runtime_answer():
 
 
 def worker_parent():
-    """The hc parent address of this session when the runtime says it is a spawned worker, else None."""
+    """The identities of this session's hc parent when the runtime says it is a spawned worker: its address
+    and, when hc names it, its name, since a worker may aim at its parent either way. () for anything else."""
     answer = runtime_answer()
-    if answer and answer.get("role") == "worker" and isinstance(answer.get("parent"), str):
-        return answer["parent"] or None
-    return None
+    if not (answer and answer.get("role") == "worker" and isinstance(answer.get("parent"), str)):
+        return ()
+    address = answer["parent"]
+    if not address:
+        return ()
+    name = terminal_name(address)
+    return (address, name) if name else (address,)
+
+
+def terminal_name(address):
+    """The name hc gives a terminal, or None when hc cannot say."""
+    try:
+        done = subprocess.run(
+            ["hc", "get", address, "--json"], capture_output=True, text=True, timeout=3, check=True
+        )
+        name = json.loads(done.stdout).get("name")
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+    return name if isinstance(name, str) and name else None
 
 
 def spawned_worker():
@@ -483,12 +500,13 @@ def hc_targeted_verdict(sub, args, is_subagent):
     if sub == "send" and "--force" not in args:
         return None
     parent = worker_parent()
-    if parent is not None and hc_operands(args)[:1] == [parent]:
+    if parent and hc_operands(args)[:1] and hc_operands(args)[0] in parent:
         return (
             "Do not press keys in, interrupt, kill or force-send to your parent (%s): send your result to it "
-            "with the report tool, and let the parent answer any dialog itself." % parent
+            "with the report tool, and let the parent answer any dialog itself."
+            % " or ".join(parent)
         )
-    if sub == "kill" and parent is None:
+    if sub == "kill" and not parent:
         return hc_refusal(sub)
     return None
 

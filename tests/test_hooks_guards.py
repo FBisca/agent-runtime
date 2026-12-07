@@ -305,14 +305,15 @@ class RawHcTests(unittest.TestCase):
 
 
 PARENT = "t0"
+PARENT_NAME = "orchestrate-reactive-leads"
 
 
 def as_lead():
-    return mock.patch.object(PRE_MODULE, "worker_parent", return_value=None)
+    return mock.patch.object(PRE_MODULE, "worker_parent", return_value=())
 
 
 def as_worker(parent=PARENT):
-    return mock.patch.object(PRE_MODULE, "worker_parent", return_value=parent)
+    return mock.patch.object(PRE_MODULE, "worker_parent", return_value=(parent, PARENT_NAME))
 
 
 class HcTargetTests(unittest.TestCase):
@@ -376,6 +377,31 @@ class HcTargetTests(unittest.TestCase):
                 reason = out["hookSpecificOutput"]["permissionDecisionReason"]
                 self.assertIn("parent", reason)
                 self.assertIn("report", reason)
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_a_worker_may_not_press_keys_to_its_parent_aimed_by_name(self):
+        with as_worker():
+            for command in (
+                "hc keys orchestrate-reactive-leads enter",
+                "hc interrupt orchestrate-reactive-leads",
+                "hc send --force orchestrate-reactive-leads hi",
+                "hc kill orchestrate-reactive-leads",
+            ):
+                out = run(PRE, bash(command))
+                self.assertTrue(denied(out), command)
+                self.assertIn("parent", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_worker_parent_is_the_parent_address_and_its_hc_name(self):
+        answer = {"role": "worker", "parent": "t60t"}
+        reply = subprocess.CompletedProcess([], 0, json.dumps({"name": PARENT_NAME}), "")
+        with (
+            mock.patch.object(PRE_MODULE, "runtime_answer", return_value=answer),
+            mock.patch.object(PRE_MODULE.subprocess, "run", return_value=reply),
+        ):
+            self.assertEqual(PRE_MODULE.worker_parent(), ("t60t", PARENT_NAME))
+        with mock.patch.object(PRE_MODULE, "runtime_answer", return_value={"role": "lead"}):
+            self.assertEqual(PRE_MODULE.worker_parent(), ())
 
     @pytest.mark.spec("Raw hc guard")
     def test_wrapped_and_nested_parent_targeting_forms_are_inspected(self):

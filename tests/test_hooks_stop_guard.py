@@ -808,7 +808,7 @@ class CodexHookTests(HookStoreCase):
         )
         out, err, _ = self.cli.run(
             self.SHIM_CMD,
-            {"tool_name": "Bash", "tool_input": {"command": "hc send w hi"}},
+            {"tool_name": "Bash", "tool_input": {"command": "hc rm w"}},
             args=("--cli", "codex"),
         )
         self.assertTrue(denied(out), err)
