@@ -27,7 +27,7 @@ pytestmark = pytest.mark.integration
 
 
 class EventBatchTests(EventRig):
-    @pytest.mark.spec("Wait all")
+    @pytest.mark.spec("Wait")
     def test_a_pending_wait_returns_the_event_of_an_assignment_that_started_after_it(self):
         """S1: a pending wait returns the next report, whoever it is from, and the caller continues from
         the receipt the batch carried."""
@@ -75,7 +75,7 @@ class EventBatchTests(EventRig):
             ]
         self.assertEqual(json.loads(ids), [report["message_id"]])
 
-    @pytest.mark.spec("Wait all")
+    @pytest.mark.spec("Wait")
     def test_one_wait_returns_all_completed_reports_without_collect(self):
         """S4: both completions published before the wait still yield one completed batch (the early-delivery
         case is test_S1_wait_all_returns_the_first_undelivered_report)."""
@@ -155,7 +155,7 @@ class EventBatchTests(EventRig):
         self.assertEqual(batch["messages"], [])
         self.assertEqual(batch["unfinished"], [assignment])
 
-    @pytest.mark.spec("Wait any and named")
+    @pytest.mark.spec("Wait")
     def test_one_wait_batches_every_queued_event_across_a_worker_s_assignments(self):
         self.prepare()
         old = self.publish(0)

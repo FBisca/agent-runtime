@@ -718,7 +718,7 @@ class WaitRecordTests(EventRig):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0], 0)
 
     @pytest.mark.spec("Wait attention and failure")
-    @pytest.mark.spec("Wait all")
+    @pytest.mark.spec("Wait")
     def test_attention_cleared_during_finalization_cannot_become_early_timeout(self):
         store = Store({"HOME": str(self.dir / "home")})
         team = store.team("events", "t0", "lead")
@@ -753,7 +753,7 @@ class WaitRecordTests(EventRig):
         self.assertEqual(len(receipts), 1)
         self.assertEqual(json.loads(receipts[0][0]), [m["message_id"] for m in batch["messages"]])
 
-    @pytest.mark.spec("Wait any and named")
+    @pytest.mark.spec("Wait")
     def test_concurrent_ack_during_finalization_keeps_batch_and_receipt_consistent(self):
         store = Store({"HOME": str(self.dir / "home")})
         team = store.team("events", "t0", "lead")
