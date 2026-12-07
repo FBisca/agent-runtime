@@ -70,11 +70,11 @@ class PlacementCase(InProcessToolCase):
 
 class ShownWithItsStarterTests(PlacementCase):
     @pytest.mark.spec("Sub-Lead placement")
-    def test_a_sub_lead_starts_as_a_child_of_its_starter_that_outlives_it(self):
+    def test_a_sub_lead_starts_as_a_child_of_its_starter_and_ends_with_it(self):
         (argv,) = self.runs("run")
         self.assertIn("--parent", argv)
         self.assertEqual(argv[argv.index("--parent") + 1], "t0")
-        self.assertIn("--outlive-parent", argv)
+        self.assertNotIn("--outlive-parent", argv)
 
     @pytest.mark.spec("Sub-Lead placement")
     def test_the_starter_lists_its_live_sub_lead_once_as_a_lead(self):
