@@ -381,6 +381,21 @@ A Claude or Codex Lead SHALL get one typed line when an event it must act on lan
 - WHEN events land while the Lead's terminal is working or blocked
 - THEN nothing is typed until the terminal turns idle, and then one line covers every held event
 
+### Requirement: Wake dedup
+The runtime SHALL announce each event to a Lead at most once.
+
+#### Scenario: already announced
+- WHEN a Lead turns idle again after a wake whose events it has not collected
+- THEN no line repeats those events; a line is typed only for events that landed since
+
+#### Scenario: already delivered
+- WHEN a `wait` returns an event before the Lead's terminal turns idle
+- THEN the event is never announced
+
+#### Scenario: two watchers
+- WHEN two MCP servers serve the same Lead
+- THEN each event is announced in one line only
+
 ### Requirement: Sub-Lead context
 A sub-Lead's session context SHALL name its starter and say to send it the decisions it cannot settle alone.
 

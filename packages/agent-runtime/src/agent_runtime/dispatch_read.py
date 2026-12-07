@@ -63,10 +63,17 @@ def mark_attention(db, assignment, marked, current, delivered):
 
     `current` maps each source (the worker's report, the observed runtime) to the state it holds, "" for
     none and None when this read could not tell. A state that differs from its mark has left that episode,
-    so the mark goes at once; the new state is marked only when the result is delivered.
+    so the mark goes at once; the new state is marked only when the result is delivered. A wake line's
+    record of the state it left goes with it, so that state is a new event when it comes back.
     """
     for source, state in current.items():
-        if state is None or state == marked.get(source):
+        if state is None:
+            continue
+        db.execute(
+            "DELETE FROM announced WHERE subject=? AND source=? AND state<>?",
+            (assignment, source, state),
+        )
+        if state == marked.get(source):
             continue
         db.execute(
             "DELETE FROM attention_marks WHERE assignment=? AND source=?", (assignment, source)
@@ -238,6 +245,21 @@ class Reads:
                 (row[0], json.loads(row[1]), row[2])
                 for row in db.execute(UNDELIVERED_MAIL_SQL, (team, recipient))
             ]
+
+    def claim_wakes(self, events):
+        """Those of `events`, (subject, source, state), that no wake line has named, now recorded as
+        named. One transaction, so of two watchers of a Lead only one gets each."""
+        with self.transaction() as db:
+            return [
+                event
+                for event in events
+                if db.execute("INSERT OR IGNORE INTO announced VALUES (?,?,?)", event).rowcount
+            ]
+
+    def release_wakes(self, events):
+        """Give back claimed `events` whose line was not typed, for a later look to claim."""
+        with self.transaction() as db:
+            db.executemany("DELETE FROM announced WHERE subject=? AND source=? AND state=?", events)
 
     def progress_reports(self, team, name):
         """The progress reports of the current assignment of `team`'s worker `name`, oldest first."""
