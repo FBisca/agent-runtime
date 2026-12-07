@@ -163,10 +163,10 @@ class InterruptionTests(unittest.TestCase):
         self.assertEqual(info["state"], "interrupted")
         self.assertEqual(info["next"][0]["verb"], "resume")
 
-    def test_blocked_next_has_ask_the_user_gap_not_raw_keys(self):
+    def test_blocked_next_asks_the_user_then_presses_the_chosen_keys(self):
         rows = status_of(terminal("blocked"), "")["next"]
-        self.assertFalse(any("hc keys" in r["do"] for r in rows))
         self.assertTrue(any(r["gap"] and "ask the user" in r["do"] for r in rows))
+        self.assertTrue(any(r["gap"] and "hc keys" in r["do"] for r in rows))
 
     def test_S14_failed_read_keeps_plain_state(self):
         info = status_of(terminal("idle"), None, read_fails=True)
