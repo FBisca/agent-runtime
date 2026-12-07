@@ -19,8 +19,8 @@ OBSERVE_TIMEOUT = 1.0
 def turn_ended(assignment, observations):
     """Working assignment whose terminal is done/idle after at least one turn finished since dispatch.
 
-    The turn counter counts finished turns, so a just-started CLI is idle at its recorded turn (usually 0)
-    and is not ended. Recorded turn defaults to 0; a resume of a mid-turn worker (mode working) must also
+    hc raises `turn` each time the status leaves `working`, so a just-started CLI is idle at its recorded
+    turn (usually 0) and is not ended. Recorded turn defaults to 0; a resume of a mid-turn worker (mode working) must also
     outlast the turn that was already running. No observed turn fails safe to no attention.
     """
     if assignment["state"] != "working" or observations.get(assignment["assignment_id"]) not in (
@@ -50,8 +50,9 @@ def persist_failures(store, observations):
 
 def episode(assignment, reported, observations, ended, not_started):
     """The level-triggered state each source holds: the worker's report (`reported`, the stored state)
-    and the observed runtime. "" is none; None is a runtime this read did not see. A turn the CLI
-    finished since makes the same runtime state a new episode, even when no wait saw it leave.
+    and the observed runtime. "" is none; None is a runtime this read did not see. A higher `turn` makes
+    the same runtime state a new episode: hc raises it each time the status leaves `working`, so a second
+    prompt counts even when no wait saw the worker work between the two.
     """
     key = assignment["assignment_id"]
     seen, turn = observations.get(key), observations.get((key, "turn"))

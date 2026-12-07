@@ -94,6 +94,13 @@ class RuntimeStatusTests(EventRig):
             self.assertEqual(wait()["reason"], "timeout")
             seen.update(runtime="blocked")
 
+        def second_prompt(store, assignment, seen, wait):
+            seen.update(runtime="blocked", turn=1)
+            self.assertEqual(wait()["reason"], "attention")
+            # Answered, working and at a second prompt before any wait looked: hc raises `turn` each time
+            # the status leaves `working`, a prompt included.
+            seen.update(turn=2)
+
         def later_turn(store, assignment, seen, wait):
             seen.update(runtime="idle", turn=1)
             self.assertEqual(wait()["reason"], "attention")
@@ -108,7 +115,7 @@ class RuntimeStatusTests(EventRig):
             with store.transaction() as db:  # delivered elsewhere, as a piggybacked inbox does
                 db.execute("UPDATE messages SET acked=1")
 
-        for episode in (runtime, later_turn, report):
+        for episode in (runtime, second_prompt, later_turn, report):
             with self.subTest(episode=episode.__name__):
                 store, _, assignment, _, seen, wait = self.stall_rig()
                 episode(store, assignment, seen, wait)
