@@ -162,7 +162,7 @@ A waiting MCP call SHALL leave ping, publication and cancellation responsive and
 
 #### Scenario: an observed failure
 - WHEN `wait` observes a selected worker exited, interrupted or replaced before completion
-- THEN the result carries one persisted failure message, and once its receipt is acknowledged later `wait(all)` snapshots exclude the assignment
+- THEN the result carries one persisted failure message, and once its receipt is acknowledged later `wait` snapshots exclude the assignment
 
 ### Requirement: Unreported workers
 `wait` and `status` SHALL flag a worker that never reported a status after a grace period, without answering for it.
@@ -260,10 +260,10 @@ A task SHALL return to `pending` with no owner when its worker is lost.
 
 #### Scenario: history and waiters
 - WHEN a worker is stopped or removed
-- THEN its committed reports and task history stay readable, an active incomplete assignment is surfaced as unfinished or failed, and later `wait(all)` snapshots exclude stopped or acknowledged assignments (returning `empty` when none remains)
+- THEN its committed reports and task history stay readable, an active incomplete assignment is surfaced as unfinished or failed, and later `wait` snapshots exclude stopped or acknowledged assignments (returning `empty` when none remains)
 
 #### Scenario: a missing or reused terminal
-- WHEN the worker's hc terminal no longer exists, `stop` succeeds and the next `wait(all)` excludes it; when its name now belongs to another lead's terminal, only the caller's record is marked stopped and the other terminal is neither killed nor removed
+- WHEN the worker's hc terminal no longer exists, `stop` succeeds and the next `wait` excludes it; when its name now belongs to another lead's terminal, only the caller's record is marked stopped and the other terminal is neither killed nor removed
 
 ### Requirement: Diagnostic fallback
 `status`, `collect` and `list` SHALL authorize against the dispatch store first and fall back to hc-only state with `delivery_error`, never replacing an accepted report.
@@ -655,10 +655,10 @@ The lead-liveness hooks SHALL apply the same ownership rule as the server.
 - THEN a dead and empty row does not hide the lead's own team and a live or occupied one still owns the terminal
 
 ### Requirement: Lead wait record
-The store SHALL record each lead's last final `wait(all)` and a fingerprint to detect unseen work.
+The store SHALL record each lead's last final `wait` and a fingerprint to detect unseen work.
 
 #### Scenario: recording and comparing
-- WHEN a lead's `wait(all)` returns a final batch
+- WHEN a lead's `wait` returns a final batch
 - THEN the team's last-wait row holds its reason, attention count and current fingerprint, committed with the receipt (narrower and cancelled waits leave it unchanged); a later lead-addressed message, assignment state change or turn changes the computed fingerprint, while outbound and worker peer messages do not
 
 ### Requirement: Lead reminder context
@@ -853,4 +853,4 @@ A live lead SHALL drive both CLIs end to end.
 
 #### Scenario: opt-in live run
 - WHEN a live lead (`AGENT_RUNTIME_LIVE=1`) starts both CLIs, exchanges peer messages, observes completion and a blocker, resumes one assignment and recovers after an MCP restart, and a worker's terminal is killed outside the runtime
-- THEN reports remain attributed, replay works, no hc report text appears, one wait covers each uninterrupted work period, `stop` succeeds and the next `wait(all)` is `empty`
+- THEN reports remain attributed, replay works, no hc report text appears, one wait covers each uninterrupted work period, `stop` succeeds and the next `wait` is `empty`
