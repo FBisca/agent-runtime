@@ -160,8 +160,13 @@ def file_read_only(args, sub):
     return bool(rest) and rest[0] in HC_INFO_FLAGS | {"read", "help"}
 
 
-HC_DENIED = {"run", "send", "kill", "rm"}
-HC_ASKED = {"keys", "interrupt"}
+HC_DENIED = {"run", "rm"}  # create or remove a terminal: no agent runs these from Bash
+HC_TARGETED = {
+    "send",
+    "keys",
+    "interrupt",
+    "kill",
+}  # judged by the caller's role and the terminal aimed at
 MUTATING_TOOLS = {"spawn", "message", "resume", "stop", "report", "task"}
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PATCH_TOOLS = {"apply_patch"}  # Codex file edits; the patch text names every path it touches
@@ -365,11 +370,10 @@ def edited_paths(name, tool_input, cwd):
     return [os.path.join(base, expand_home(path)) for path in paths]
 
 
-def spawned_worker():
-    """Whether the runtime says this session is a spawned worker: `agent-runtime resolve --json` with role worker.
+def runtime_answer():
+    """The runtime's `resolve --json` answer for this session, or None when it cannot be read.
 
-    A spawned worker is its own session with no agent_id, so the runtime's public answer is the only signal. Any
-    failure reads as "not a worker": the hook is defence in depth and the CLI is the authority (D26)."""
+    Any failure reads as "unknown": the hook is defence in depth and the CLI is the authority (D26)."""
     home = os.environ.get("AGENT_RUNTIME_HOME")
     script = os.path.join(expand_home(home), "server", "agent_runtime.py") if home else None
     argv = [sys.executable, script] if script and os.path.isfile(script) else ["agent-runtime"]
@@ -379,8 +383,40 @@ def spawned_worker():
         )
         answer = json.loads(done.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
-    return isinstance(answer, dict) and answer.get("role") == "worker"
+        return None
+    return answer if isinstance(answer, dict) else None
+
+
+def worker_parent():
+    """The identities of this session's hc parent when the runtime says it is a spawned worker: its address
+    and, when hc names it, its name, since a worker may aim at its parent either way. () for anything else."""
+    answer = runtime_answer()
+    if not (answer and answer.get("role") == "worker" and isinstance(answer.get("parent"), str)):
+        return ()
+    address = answer["parent"]
+    if not address:
+        return ()
+    name = terminal_name(address)
+    return (address, name) if name else (address,)
+
+
+def terminal_name(address):
+    """The name hc gives a terminal, or None when hc cannot say."""
+    try:
+        done = subprocess.run(
+            ["hc", "get", address, "--json"], capture_output=True, text=True, timeout=3, check=True
+        )
+        name = json.loads(done.stdout).get("name")
+    except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
+        return None
+    return name if isinstance(name, str) and name else None
+
+
+def spawned_worker():
+    """Whether the runtime says this session is a spawned worker: a session with no agent_id that the runtime
+    resolves as role worker, since a spawned worker's own session is the only signal it has."""
+    answer = runtime_answer()
+    return bool(answer) and answer.get("role") == "worker"
 
 
 def contract_verdict(command, is_subagent, cwd=None):
@@ -431,11 +467,50 @@ def verdict(command, is_subagent, cwd=None):
         if program != "hc":
             continue
         sub = hc_subcommand(args)
-        if sub in HC_ASKED and not is_subagent:
-            result = result or ("ask", "approve to press keys in a worker")
-        elif sub in HC_DENIED | HC_ASKED or (sub == "file" and not file_read_only(args, sub)):
-            return "deny", "Do not run 'hc %s' in Bash: use the agent-runtime tools." % sub
+        if sub in HC_TARGETED:
+            reason = hc_targeted_verdict(sub, args, is_subagent)
+            if reason:
+                return "deny", reason
+        elif sub in HC_DENIED or (sub == "file" and not file_read_only(args, sub)):
+            return "deny", hc_refusal(sub)
     return result
+
+
+def hc_refusal(sub):
+    return "Do not run 'hc %s' in Bash: use the agent-runtime tools." % sub
+
+
+def hc_operands(args):
+    """The words after the hc subcommand that are not options: the first is the terminal it acts on."""
+    sub = hc_subcommand(args)
+    if sub is None:
+        return []
+    rest = args[args.index(sub) + 1 :]
+    return [word for word in rest if not word.startswith("-")]
+
+
+def hc_targeted_verdict(sub, args, is_subagent):
+    """A reason when a Bash hc command that acts on a terminal is refused to this caller, else None.
+
+    A native subagent may not send, press keys, interrupt or kill at all. A Lead may send, press keys and
+    interrupt. A worker may send its result to its parent, but may not press keys in, interrupt, kill or
+    force-send to it: the parent answers its dialogs, and the worker reports through the runtime."""
+    if is_subagent:
+        return hc_refusal(sub)
+    if sub == "send" and "--force" not in args:
+        return None
+    parent = worker_parent()
+    # Any operand, not only the first: an option's value (`--timeout 5`) is an operand too, and the terminal
+    # may follow it. A parent named as a word of a forced send's text is refused too; that is the rarer error.
+    if parent and any(word in parent for word in hc_operands(args)):
+        return (
+            "Do not press keys in, interrupt, kill or force-send to your parent (%s): send your result to it "
+            "with the report tool, and let the parent answer any dialog itself."
+            % " or ".join(parent)
+        )
+    if sub == "kill" and not parent:
+        return hc_refusal(sub)
+    return None
 
 
 ENTRYPOINTS = {"agent-runtime", "agent_runtime.py"}

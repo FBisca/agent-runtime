@@ -9,6 +9,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "agent-runtime" / "src"))
 import pytest  # noqa: E402
@@ -18,6 +19,7 @@ from agent_runtime import (  # noqa: E402
 from hook_harness import (  # noqa: E402
     HOOKS,
     PRE,
+    PRE_MODULE,
     START,
     run_pre,
     run_pre_raw,
@@ -218,35 +220,25 @@ class NativeChildGuardTests(unittest.TestCase):
 class RawHcTests(unittest.TestCase):
     @pytest.mark.spec("Raw hc guard")
     def test_S17_mutating_hc_is_denied_for_every_caller(self):
-        for sub in ("run --bg x", "send w hi", "kill w", "rm w", "file write f", "file edit f"):
-            for extra in ({}, {"agent_id": "sub-1"}):
-                out = run(PRE, bash("hc " + sub, **extra))
-                self.assertTrue(denied(out), (sub, extra))
-                self.assertIn(DENY_TEXT, out["hookSpecificOutput"]["permissionDecisionReason"])
-
-    @pytest.mark.spec("Raw hc guard")
-    def test_S17_keys_and_interrupt_ask_the_main_agent_and_deny_subagents(self):
-        for sub in ("keys w enter", "interrupt w"):
-            out = run(PRE, bash("hc " + sub))["hookSpecificOutput"]
-            self.assertEqual(out["permissionDecision"], "ask", sub)
-            self.assertIn("approve to press keys in a worker", out["permissionDecisionReason"])
-            self.assertTrue(denied(run(PRE, bash("hc " + sub, agent_id="sub-1"))), sub)
-        self.assertEqual(
-            run(PRE, bash("ls; hc keys w enter"))["hookSpecificOutput"]["permissionDecision"], "ask"
-        )
-        self.assertTrue(denied(run(PRE, bash("hc keys w enter; hc kill w"))))
+        with as_lead():
+            for sub in ("run --bg x", "rm w", "kill w", "file write f", "file edit f"):
+                for extra in ({}, {"agent_id": "sub-1"}):
+                    out = run(PRE, bash("hc " + sub, **extra))
+                    self.assertTrue(denied(out), (sub, extra))
+                    self.assertIn(DENY_TEXT, out["hookSpecificOutput"]["permissionDecisionReason"])
 
     @pytest.mark.spec("Raw hc guard")
     def test_S17_command_substitutions_are_inspected(self):
-        for command in (
-            "echo `hc kill w`",
-            'echo "$(hc send w hi)"',
-            "x=$(hc rm w)",
-            "echo $(echo $(hc kill w))",
-            'echo "`hc run x`"',
-        ):
-            self.assertTrue(denied(run(PRE, bash(command))), command)
-        self.assertIsNone(run(PRE, bash("echo $(hc get w) `hc ls`")))
+        with as_lead():
+            for command in (
+                "echo `hc kill w`",
+                'echo "$(hc run w)"',
+                "x=$(hc rm w)",
+                "echo $(echo $(hc kill w))",
+                'echo "`hc run x`"',
+            ):
+                self.assertTrue(denied(run(PRE, bash(command))), command)
+            self.assertIsNone(run(PRE, bash("echo $(hc get w) `hc ls`")))
 
     @pytest.mark.spec("Raw hc guard")
     def test_S17_unparseable_or_non_string_commands_mentioning_hc_are_denied(self):
@@ -271,27 +263,28 @@ class RawHcTests(unittest.TestCase):
 
     @pytest.mark.spec("Raw hc guard")
     def test_S17_wrapped_and_nested_forms_are_denied(self):
-        for command in (
-            "FOO=1 hc send w hi",
-            "timeout 5 hc kill w",
-            "sudo -u x hc rm w",
-            "ls; hc kill w",
-            "ls\nhc send w hi",
-            "sh -c 'hc send w hi'",
-            'bash -lc "hc run x"',
-            "eval 'hc kill w'",
-            "hc exec -- hc send w hi",
-            "if true; then hc rm w; fi",
-            "/usr/local/bin/hc rm w",
-            "env X=1 nohup hc send w hi",
-            "true && (hc kill w)",
-            "xargs -n1 hc rm",
-        ):
-            self.assertTrue(denied(run(PRE, bash(command))), command)
+        with as_lead():
+            for command in (
+                "FOO=1 hc rm w",
+                "timeout 5 hc kill w",
+                "sudo -u x hc rm w",
+                "ls; hc kill w",
+                "ls\nhc rm w",
+                "sh -c 'hc run w'",
+                'bash -lc "hc run x"',
+                "eval 'hc kill w'",
+                "hc exec -- hc rm w",
+                "if true; then hc rm w; fi",
+                "/usr/local/bin/hc rm w",
+                "env X=1 nohup hc rm w",
+                "true && (hc kill w)",
+                "xargs -n1 hc rm",
+            ):
+                self.assertTrue(denied(run(PRE, bash(command))), command)
 
     @pytest.mark.spec("Raw hc guard")
     def test_S17_codex_payload_is_supported_and_ignores_other_tools(self):
-        self.assertTrue(denied(run(PRE, bash("hc send w hi"), "--cli", "codex")))
+        self.assertTrue(denied(run(PRE, bash("hc rm w"), "--cli", "codex")))
         self.assertIsNone(
             run(
                 PRE,
@@ -309,6 +302,130 @@ class RawHcTests(unittest.TestCase):
             [sys.executable, "-B", str(PRE)], input="not json", capture_output=True, text=True
         )
         self.assertEqual((done.returncode, done.stdout.strip()), (0, ""))
+
+
+PARENT = "t0"
+PARENT_NAME = "orchestrate-reactive-leads"
+
+
+def as_lead():
+    return mock.patch.object(PRE_MODULE, "worker_parent", return_value=())
+
+
+def as_worker(parent=PARENT):
+    return mock.patch.object(PRE_MODULE, "worker_parent", return_value=(parent, PARENT_NAME))
+
+
+class HcTargetTests(unittest.TestCase):
+    @pytest.mark.spec("Raw hc guard")
+    def test_a_native_subagent_is_denied_every_hc_that_mutates_or_presses_keys(self):
+        for command in (
+            "hc run x",
+            "hc send w hi",
+            "hc send --force w hi",
+            "hc kill w",
+            "hc keys w enter",
+            "hc interrupt w",
+        ):
+            with as_lead():
+                out = run(PRE, bash(command, agent_id="sub-1"))
+            self.assertTrue(denied(out), command)
+            self.assertIn(DENY_TEXT, out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_a_lead_sends_presses_keys_and_interrupts_without_a_prompt(self):
+        with as_lead():
+            for command in (
+                "hc send w hi",
+                "hc send --force w hi",
+                "hc keys w enter",
+                "hc interrupt w",
+            ):
+                self.assertIsNone(run(PRE, bash(command)), command)
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_a_lead_may_not_kill_or_run_hc_in_bash(self):
+        with as_lead():
+            for command in ("hc kill w", "hc run x"):
+                out = run(PRE, bash(command))
+                self.assertTrue(denied(out), command)
+                self.assertIn(DENY_TEXT, out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_a_worker_sends_its_result_to_its_parent_and_acts_on_children_and_siblings(self):
+        with as_worker():
+            for command in (
+                "hc send t0 done",
+                "hc keys c1 enter",
+                "hc interrupt c1",
+                "hc send s2 hi",
+                "hc read c1",
+            ):
+                self.assertIsNone(run(PRE, bash(command)), command)
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_a_worker_may_not_press_keys_interrupt_kill_or_force_send_to_its_parent(self):
+        with as_worker():
+            for command in (
+                "hc keys t0 enter",
+                "hc interrupt t0",
+                "hc kill t0",
+                "hc send --force t0 hi",
+            ):
+                out = run(PRE, bash(command))
+                self.assertTrue(denied(out), command)
+                reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+                self.assertIn("parent", reason)
+                self.assertIn("report", reason)
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_a_worker_may_not_press_keys_to_its_parent_aimed_by_name(self):
+        with as_worker():
+            for command in (
+                "hc keys orchestrate-reactive-leads enter",
+                "hc interrupt orchestrate-reactive-leads",
+                "hc send --force orchestrate-reactive-leads hi",
+                "hc kill orchestrate-reactive-leads",
+            ):
+                out = run(PRE, bash(command))
+                self.assertTrue(denied(out), command)
+                self.assertIn("parent", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_a_worker_aimed_at_its_parent_is_refused_past_option_values(self):
+        with as_worker():
+            for command in (
+                "hc interrupt --timeout 5 t0",
+                "hc interrupt --timeout 5 orchestrate-reactive-leads",
+                "hc keys --timeout 5 t0 enter",
+                "hc send --force --timeout 5 orchestrate-reactive-leads hi",
+            ):
+                out = run(PRE, bash(command))
+                self.assertTrue(denied(out), command)
+                self.assertIn("parent", out["hookSpecificOutput"]["permissionDecisionReason"])
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_worker_parent_is_the_parent_address_and_its_hc_name(self):
+        answer = {"role": "worker", "parent": "t60t"}
+        reply = subprocess.CompletedProcess([], 0, json.dumps({"name": PARENT_NAME}), "")
+        with (
+            mock.patch.object(PRE_MODULE, "runtime_answer", return_value=answer),
+            mock.patch.object(PRE_MODULE.subprocess, "run", return_value=reply),
+        ):
+            self.assertEqual(PRE_MODULE.worker_parent(), ("t60t", PARENT_NAME))
+        with mock.patch.object(PRE_MODULE, "runtime_answer", return_value={"role": "lead"}):
+            self.assertEqual(PRE_MODULE.worker_parent(), ())
+
+    @pytest.mark.spec("Raw hc guard")
+    def test_wrapped_and_nested_parent_targeting_forms_are_inspected(self):
+        with as_worker():
+            for command in (
+                "timeout 5 hc keys t0 enter",
+                "sh -c 'hc interrupt t0'",
+                "echo $(hc kill t0)",
+                "true && (hc keys t0 enter)",
+            ):
+                self.assertTrue(denied(run(PRE, bash(command))), command)
 
 
 class CallCliTests(unittest.TestCase):

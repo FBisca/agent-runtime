@@ -444,7 +444,10 @@ def hc_next(_name, state):
                 "read the screen and ask the user",
                 "collect",
             ),
-            row("answering the dialog needs the user's say-so", "ask the user what to answer"),
+            row(
+                "answering the dialog needs the user's say-so",
+                "ask the user what to answer, then press the chosen keys with hc keys",
+            ),
         ]
     if state == "unreported":
         return [row(*step) for step in UNREPORTED_STEPS]
