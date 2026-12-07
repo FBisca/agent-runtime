@@ -660,11 +660,11 @@ The context hook SHALL remind a lead of unseen work in one action-aware line and
 - THEN the hook prints nothing
 
 ### Requirement: Stop guard
-The Stop hook SHALL block a lead's turn from ending while it has unseen work.
+The Stop hook SHALL block a lead's turn from ending while it has unseen work it will not be woken for.
 
 #### Scenario: unseen work
-- WHEN a Claude or Codex lead (or a worker leading its own children) ends its turn with undelivered messages or unseen working assignments
-- THEN Stop blocks with `agent-runtime: N unfinished, M undelivered — call wait(all) before ending the turn`
+- WHEN a Claude or Codex lead (or a worker leading its own children) ends its turn with undelivered messages, or with unseen working assignments and no running watcher
+- THEN Stop blocks with `agent-runtime: N unfinished, M undelivered — call wait before ending the turn`
 
 #### Scenario: nothing to wait for
 - WHEN only blocked, decision or failed assignments remain, the last wait's reason is not timeout and the fingerprint is unchanged, or the only working assignments left carry a reported unchanged stall
@@ -673,6 +673,13 @@ The Stop hook SHALL block a lead's turn from ending while it has unseen work.
 #### Scenario: a worker with its own assignment
 - WHEN a caller leads no team but holds a current assignment in state pending or working
 - THEN Stop blocks with a reason naming `report complete` and `report blocked`; with no such assignment, or only teams of dead or superseded generations, it allows
+
+### Requirement: Stop with a live watcher
+A Lead whose watcher is running SHALL end its turn while work runs and nothing is undelivered.
+
+#### Scenario: work runs under a watcher
+- WHEN a Claude, Codex or pi Lead with a running watcher ends its turn with working assignments or live sub-Leads and nothing undelivered
+- THEN Stop allows without spending budget
 
 ### Requirement: Stop guard budget
 The Stop guard SHALL block at most three times before it allows with a note.

@@ -159,7 +159,7 @@ def unfinished(db, team):
 
 
 def needs(db, team, lead):
-    """dict(undelivered, working, unfinished, seen, attention) for one team."""
+    """dict(undelivered, working, unfinished, seen, attention, watched) for one team."""
     last = dispatch.last_wait_state(db, team)
     seen = bool(last and last[0] != "timeout" and last[2] == last[3])
     attention = last[1] if (last is not None and seen) else 0
@@ -169,6 +169,7 @@ def needs(db, team, lead):
         "unfinished": unfinished(db, team),
         "seen": seen,
         "attention": attention,
+        "watched": dispatch.watcher_running(db, team),
     }
 
 
