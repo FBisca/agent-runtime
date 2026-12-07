@@ -67,8 +67,8 @@ required, and the lead needs an `hc` terminal to start workers from.
 
 Pi has no Stop or PreToolUse hook, so the rhythm Claude Code and Codex get from theirs arrives in a Pi session
 through the extension in `extensions/agent-runtime/`. It translates, and decides nothing: the hook entry decides
-the stop, the driver writes the wakes, and the server refuses a mutating verb while the lead has undelivered
-reports.
+the stop, the driver and the runtime server write the wakes, and the server refuses a mutating verb while the
+lead has undelivered reports.
 
 - **A turn is kept open while the team works.** At every turn end the extension runs the same entry the other
   hooks run — `agent-runtime-hook stop --cli pi --dialect json` — and turns a block into one more provider request
@@ -87,6 +87,10 @@ reports.
   `$XDG_STATE_HOME/agent-runtime/pi-wakes.json` (`~/.local/state` by default), so a Pi worker — another session on
   the same machine — neither receives the lead's wakes nor spends its cursor. A run whose pane no longer shows the
   session as its lead is left to `await` and to the driver's own `hc send`.
+- **A Lead's wake is a message, never typed.** When events land for a Pi Lead, its runtime server's watcher
+  waits for the terminal to be idle and leaves one line in `$XDG_STATE_HOME/agent-runtime/pi-lead-wakes/`, under the
+  terminal's ID. The extension sends it as an `agent-runtime-wake` message that starts a turn, or follows up a turn
+  begun since, and removes the file first, so it is sent once.
 - **A long sleep is refused.** A `bash` call that sleeps 60 seconds or more is refused, the reason naming
   `wait`, because a sleep parks a turn only a wake can end; a sleep under a minute, and every other tool, is
   left alone. This is defence in depth: the server is the authority.
