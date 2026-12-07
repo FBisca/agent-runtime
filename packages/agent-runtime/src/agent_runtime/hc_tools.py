@@ -473,9 +473,9 @@ SUB_LEAD_LINE = (
 
 
 def start_lead(name, cwd, program, profile, caller, env, ctx):
-    """Start a sub-Lead as a child of the caller's terminal that outlives it, so Herdr shows it in the
-    starter's tab and it keeps running when the starter ends. The store keeps the start edge, which
-    is what makes the parented terminal resolve as a Lead with its own team, not the caller's worker.
+    """Start a sub-Lead as a child of the caller's terminal, so Herdr shows it in the starter's tab and
+    it ends when the starter's program ends. The store keeps the start edge, which is what makes the
+    parented terminal resolve as a Lead with its own team, not the caller's worker.
 
     The launch is recorded before hc starts the terminal, since the sub-Lead's first call may come
     before its edge is recorded. A failure after `hc run` removes the terminal: a sub-Lead the store
@@ -529,10 +529,10 @@ def launched_address(name, cwd, program, profile, caller, env, ctx):
 
 
 def launch_lead(name, cwd, program, caller, env, ctx):
-    """`hc run` under the caller's terminal, outliving it; whether hc sent the first message (None
+    """`hc run` under the caller's terminal, ending with it; whether hc sent the first message (None
     when it did not say). An unparented terminal has no Herdr location, so Herdr would not show it."""
     argv = ["hc", "run", "--bg", "--name", name, "--cwd", cwd, "--parent", caller]
-    argv += ["--outlive-parent", "--json", "--no-notify"]
+    argv += ["--json", "--no-notify"]
     try:
         code, out, err = run(argv + program, env, ctx, SHORT_SECONDS)
     except ToolError as error:

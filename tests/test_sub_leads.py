@@ -83,16 +83,21 @@ class SubLeadStartTests(SubLeadCase):
     @pytest.mark.spec("Sub-Lead start")
     def test_the_starter_s_wait_and_stop_guard_ignore_a_working_sub_lead(self):
         self.spawn_sub()
+        with sqlite3.connect(Store(self.full_env()).path) as db:
+            scope, generation = db.execute(
+                "SELECT scope,generation FROM teams WHERE lead='t0'"
+            ).fetchone()
+        who = (scope, "t0", generation)
+        # Before any wait: a working sub-Lead alone holds no Stop guard.
+        _, before = hook_lib.lead_check(self.full_env(), who=who)
+        self.assertIsNotNone(before)
+        self.assertIsNone(rhythm.stop_refusal(before))
         result, text = self.call(self.starter, "wait", {"target": "all", "timeout": 0})
         self.assertFalse(result["isError"], text)
         batch = result["structuredContent"]
         self.assertEqual(batch["unfinished"], [])
         self.assertEqual(batch["assignments"], [])
-        with sqlite3.connect(Store(self.full_env()).path) as db:
-            scope, generation = db.execute(
-                "SELECT scope,generation FROM teams WHERE lead='t0'"
-            ).fetchone()
-        _, found = hook_lib.lead_check(self.full_env(), who=(scope, "t0", generation))
+        _, found = hook_lib.lead_check(self.full_env(), who=who)
         self.assertIsNotNone(found)
         self.assertIsNone(rhythm.stop_refusal(found))
 
