@@ -409,8 +409,6 @@ class WakePushTests(ExtensionCase):
 class PiLeadWakeTests(TickCase):
     """A pi Lead's watcher and the extension in its session, meeting only on disk."""
 
-    in_process = True  # a server process would run a second watcher of this Lead on its own clock
-
     def setUp(self):
         super().setUp()
         self.watch = self.watcher("pi")

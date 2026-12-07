@@ -150,6 +150,8 @@ class LeadWatcherTests(WatchCase):
 class TickCase(WatchCase):
     """A watcher of the Lead, driven tick by tick."""
 
+    in_process = True  # a server process would run a second watcher of this Lead on its own clock
+
     def setUp(self):
         super().setUp()
         self.serve()
