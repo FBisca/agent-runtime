@@ -974,6 +974,15 @@ class Store(
                 ]
             # Worst-case fixed fields (receipt, longest reason, a runtime_state added by wait) are
             # budgeted before selection so the receipt below names exactly what fits; usage is attached by wait.
+            events = [
+                {
+                    "name": lead["name"],
+                    "role": "lead",
+                    "state": "blocked",
+                    "next": max(lib.SUB_LEAD_NEXT.values(), key=len),
+                }
+                for lead in leads
+            ]
             fixed = len(
                 json.dumps(
                     {
@@ -996,15 +1005,7 @@ class Store(
                             for a in assignments
                         ],
                         "unfinished": unfinished,
-                        "leads": [
-                            {
-                                "name": lead["name"],
-                                "role": "lead",
-                                "state": "blocked",
-                                "next": max(lib.SUB_LEAD_NEXT.values(), key=len),
-                            }
-                            for lead in leads
-                        ],
+                        **({"leads": events} if events else {}),
                         "receipt": "0" * 32,
                         "more": False,
                     },
