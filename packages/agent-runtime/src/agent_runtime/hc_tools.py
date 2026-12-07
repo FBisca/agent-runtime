@@ -685,12 +685,15 @@ def sub_lead_state(terminals, edge, starter):
     return status if status in ("working", "idle", "done", "blocked", "error") else None, turn
 
 
-def wait(arguments, env, ctx):
-    if not dispatch_enabled(env):
-        return legacy_wait(arguments, env, ctx)
-    seconds = wait_seconds(arguments)
-    store, team, above = wait_boxes(env, ctx)
-    recipient = env["HC_TERMINAL_ID"]
+def terminal_status(row):
+    status = row.get("status")
+    return status.get("state") if isinstance(status, dict) else status
+
+
+def observer(store, team, recipient, env, ctx):
+    """`observe(members, timeout)` for the Lead on `recipient`, shared by its wait and its watcher: what
+    `hc ls` shows of the members, of the sub-Leads and, under ("self", "status"), of the Lead's own
+    terminal; {} when hc did not answer."""
     reported = set()  # addresses that ever reported: their null status is never a silent worker
 
     def observe(members, timeout):  # noqa: PLR0912
@@ -703,10 +706,15 @@ def wait(arguments, env, ctx):
                 return {}
         except (ToolError, ValueError):
             return {}
-        observations = {
-            ("lead", edge["edge"]): sub_lead_state(raw["terminals"], edge, recipient)
+        own = next(
+            (r for r in raw["terminals"] if isinstance(r, dict) and r.get("address") == recipient),
+            None,
+        )
+        observations = {("self", "status"): terminal_status(own) if own else None}
+        observations.update(
+            (("lead", edge["edge"]), sub_lead_state(raw["terminals"], edge, recipient))
             for edge in edges
-        }
+        )
         for member in members:
             row = next(
                 (
@@ -718,8 +726,7 @@ def wait(arguments, env, ctx):
             )
             state = "exited"
             if row:
-                state = row.get("status")
-                state = state.get("state") if isinstance(state, dict) else state
+                state = terminal_status(row)
                 if row.get("state") in ("exited", "finished", "interrupted"):
                     state = row["state"]
                 if (row.get("name"), row.get("parent")) != (member["name"], member["lead"]):
@@ -766,6 +773,17 @@ def wait(arguments, env, ctx):
                 turn = status.get("turn") if turn is None and isinstance(status, dict) else turn
                 observations[(member["assignment_id"], "turn")] = turn
         return observations
+
+    return observe
+
+
+def wait(arguments, env, ctx):
+    if not dispatch_enabled(env):
+        return legacy_wait(arguments, env, ctx)
+    seconds = wait_seconds(arguments)
+    store, team, above = wait_boxes(env, ctx)
+    recipient = env["HC_TERMINAL_ID"]
+    observe = observer(store, team, recipient, env, ctx)
 
     try:
         batch = dispatch_wait.wait(
@@ -972,6 +990,11 @@ def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
     )
     if not ctx.actor["worker_id"]:
         ctx.owned_team = ctx.actor["team_id"]
+        serve_lead = ctx.session.get(
+            "serve_lead"
+        )  # only a server process lives to watch for a Lead
+        if serve_lead:
+            serve_lead(ctx.owned_team, caller, info["cli"])
     # The host that owns this session decides what it may mutate; the server is the authority.
     try:
         host_policy.authorize(env, host_policy.host_of(env), info["role"], name, arguments, ctx)

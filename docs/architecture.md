@@ -91,7 +91,7 @@ Worker panes are run by Herdr's [`hc`](https://herdr.dev/core/) CLI. There is no
 | Run helpers | every call goes through `hc` and `run` | `packages/agent-runtime/src/agent_runtime/hc_boundary.py` |
 | Start a worker pane | `hc run --bg --name <n> --cwd <dir> --parent <id> --json <argv>` | `spawn` in `packages/agent-runtime/src/agent_runtime/hc_tools.py` |
 | Terminal state and identity | `hc get <id> --json` (name, parent, status, foreground argv) | `hc_get` in `packages/agent-runtime/src/agent_runtime/agent_runtime.py`, with `hc_state` and `hc_record` there mapping the reply to a worker state |
-| Send text to a terminal | `hc send [flags] <target> <text>` (prompts, resume, peer messages) | `packages/agent-runtime/src/agent_runtime/hc_boundary.py` |
+| Send text to a terminal | `hc send [flags] <target> <text>` (prompts, resume, peer messages without dispatch, and the wake line `packages/agent-runtime/src/agent_runtime/lead_watch.py` types into an idle Claude or Codex Lead) | `packages/agent-runtime/src/agent_runtime/hc_boundary.py` |
 | Read a screen | `hc read <n> --lines N` | `collect` in `packages/agent-runtime/src/agent_runtime/observation.py`; `run_command` in `packages/agent-runtime/src/agent_runtime/agent_runtime.py` for `status` |
 | Wait for news | `hc wait --children any\|all` or `hc wait <n>`, with `--timeout --json` | `wait` in `packages/agent-runtime/src/agent_runtime/hc_tools.py` |
 | List terminals | `hc ls --all --json` | `packages/agent-runtime/src/agent_runtime/hc_tools.py`, `packages/agent-runtime/src/agent_runtime/agent_runtime.py` |

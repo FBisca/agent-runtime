@@ -13,6 +13,7 @@ import threading
 
 from . import (
     hc_tools,  # noqa: E402
+    lead_watch,  # noqa: E402
     profiles,  # noqa: E402
 )
 
@@ -326,7 +327,9 @@ def serve(stdin=None, stdout=None, env=None):
     env = dict(os.environ if env is None else env)
     lock, calls = threading.Lock(), {}
     live = {"lock": threading.Lock(), "threads": set(), "waits": 0}
-    session = {}  # what one server process shares: the session's identity is resolved once
+    watchers = lead_watch.Watchers(env)
+    # What one server process shares: the session's identity, resolved once, and its Leads' watchers.
+    session = {"serve_lead": watchers.serve}
 
     def reply(payload):
         with lock:
@@ -364,6 +367,7 @@ def serve(stdin=None, stdout=None, env=None):
         outcome = handle(message, env)
         if outcome is not None:
             reply(outcome)
+    watchers.close()
     for ctx in list(calls.values()):
         ctx.cancel()
     with live["lock"]:
