@@ -181,6 +181,14 @@ class StatusTests(unittest.TestCase):
         self.assertTrue(all(r["verb"] is not None for r in rows if not r["gap"]))
 
     @pytest.mark.spec("Status and list views")
+    def test_blocked_status_says_read_the_screen_ask_the_user_and_press_the_chosen_keys(self):
+        rows = hc_status(raw("blocked"))["next"]
+        text = " ".join(r["do"] for r in rows)
+        self.assertIn("read the screen", text)
+        self.assertIn("ask the user what to answer", text)
+        self.assertIn("press the chosen keys with hc keys", text)
+
+    @pytest.mark.spec("Status and list views")
     def test_next_rows_lead_with_contract_verbs(self):
         expect = {"done": "collect", "idle": "message", "working": "wait", "exited": "collect"}
         for state, verb in expect.items():
