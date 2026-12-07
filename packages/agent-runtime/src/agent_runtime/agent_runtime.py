@@ -390,6 +390,13 @@ UNREPORTED_NEXT = (
     "worker " + UNREPORTED_WHY + ": " + "; ".join(step[1] for step in UNREPORTED_STEPS)
 )
 ERROR_NEXT = "hc reports an error status: collect it, ask the user, or stop it"
+# wait's `next` for each state of a sub-Lead's terminal that its starter is told about.
+SUB_LEAD_NEXT = {
+    "blocked": "its terminal needs a person: collect its screen, ask the user what to answer, then press "
+    "the chosen keys with hc keys",
+    "error": ERROR_NEXT,
+    "exited": "its terminal ended: collect what it left, then stop it",
+}
 
 
 def never_reported(raw, now=None):

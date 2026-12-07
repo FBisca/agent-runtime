@@ -85,6 +85,11 @@ from .dispatch_tasks import TASKS_LIST_SQL as TASKS_LIST_SQL
 # what it answered before the split, and a caller that reached for them keeps finding them.
 
 
+def lead_mark(edge):
+    """The key a sub-Lead's start edge has in `attention_marks`, apart from every assignment id."""
+    return "lead:%d" % edge
+
+
 def store_path(env):
     """This user's dispatch store file."""
     root = Path(env.get("XDG_STATE_HOME") or Path(env.get("HOME") or Path.home()) / ".local/state")
@@ -327,12 +332,13 @@ class Store(
         return row["address"] if row else None
 
     def sub_leads(self, starter):
-        """Every sub-Lead team `starter` started, the newest edge per name: name, address, active."""
+        """Every sub-Lead team `starter` started, the newest edge per name: edge, name, address,
+        active."""
         with self.reading() as db:
             return [
                 dict(row)
                 for row in db.execute(
-                    "SELECT name,address,active FROM sub_leads s WHERE starter=? AND rowid="
+                    "SELECT rowid AS edge,name,address,active FROM sub_leads s WHERE starter=? AND rowid="
                     "(SELECT MAX(rowid) FROM sub_leads WHERE starter=s.starter AND name=s.name) "
                     "ORDER BY rowid",
                     (starter,),
@@ -807,6 +813,9 @@ class Store(
                 "kind": "message",
                 "text": text,
             }
+            # `lead` that leaves the caller's own team is a sub-Lead reaching its starter.
+            if target == "lead" and team != actor["team_id"]:
+                envelope["role"] = "lead"
             body = json.dumps(envelope, separators=(",", ":"))
             previous = db.execute(
                 "SELECT body FROM messages WHERE id=?", (envelope["message_id"],)
@@ -953,6 +962,16 @@ class Store(
             query = READ_MESSAGES_SQL
             params = [team, recipient]
             unfinished = [a["assignment_id"] for a in assignments if a["state"] != "complete"]
+            leads = []
+            if waiting:
+                leads = [
+                    dict(row)
+                    for row in db.execute(
+                        "SELECT rowid AS edge,name FROM sub_leads WHERE starter=? AND active=1 "
+                        "ORDER BY rowid",
+                        (team,),
+                    )
+                ]
             # Worst-case fixed fields (receipt, longest reason, a runtime_state added by wait) are
             # budgeted before selection so the receipt below names exactly what fits; usage is attached by wait.
             fixed = len(
@@ -977,6 +996,15 @@ class Store(
                             for a in assignments
                         ],
                         "unfinished": unfinished,
+                        "leads": [
+                            {
+                                "name": lead["name"],
+                                "role": "lead",
+                                "state": "blocked",
+                                "next": max(lib.SUB_LEAD_NEXT.values(), key=len),
+                            }
+                            for lead in leads
+                        ],
                         "receipt": "0" * 32,
                         "more": False,
                     },
@@ -1049,12 +1077,9 @@ class Store(
             }
             if waiting:
                 batch["_members"] = members
-                batch["_leads"] = [
-                    row[0]
-                    for row in db.execute(
-                        "SELECT address FROM sub_leads WHERE starter=? AND active=1", (team,)
-                    )
-                ]
+                for lead in leads:
+                    lead["_marked"] = attention_marks(db, lead_mark(lead["edge"]))
+                batch["_leads"] = leads
                 idle_since = self.now_ms() - STALL_MS
                 for a in assignments:
                     row = (
@@ -1080,6 +1105,14 @@ class Store(
                     a["_marked"] = attention_marks(db, a["assignment_id"])
             if ready is not None:
                 batch["reason"] = ready(batch)
+            for lead in leads:
+                mark_attention(
+                    db,
+                    lead_mark(lead["edge"]),
+                    lead.pop("_marked", {}),
+                    lead.pop("_episode", {}),
+                    batch["reason"] is not None,
+                )
             for a in assignments:
                 mark_attention(
                     db,

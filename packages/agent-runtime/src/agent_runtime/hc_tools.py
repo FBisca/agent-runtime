@@ -669,6 +669,22 @@ def wait_boxes(env, ctx):
     return ctx.store, team, (actor["team_id"], actor["recipient"])
 
 
+def sub_lead_state(terminals, edge, starter):
+    """(state, turn) of the terminal a start edge names, as `hc ls` lists it. hc reuses addresses, so a
+    terminal of another name or parent at that address means the sub-Lead's own is gone."""
+    row = next(
+        (r for r in terminals if isinstance(r, dict) and r.get("address") == edge["address"]), None
+    )
+    if row is None or (row.get("name"), row.get("parent") or starter) != (edge["name"], starter):
+        return "exited", None
+    status, turn = row.get("status"), row.get("turn")
+    if isinstance(status, dict):
+        status, turn = status.get("state"), status.get("turn") if turn is None else turn
+    if {row.get("state"), status} & {"exited", "finished", "interrupted"}:
+        return "exited", None
+    return status if status in ("working", "idle", "done", "blocked", "error") else None, turn
+
+
 def wait(arguments, env, ctx):
     if not dispatch_enabled(env):
         return legacy_wait(arguments, env, ctx)
@@ -678,6 +694,8 @@ def wait(arguments, env, ctx):
     reported = set()  # addresses that ever reported: their null status is never a silent worker
 
     def observe(members, timeout):  # noqa: PLR0912
+        # Edges are read before hc is asked: a sub-Lead started in between is not taken for a gone one.
+        edges = [edge for edge in store.sub_leads(team) if edge["active"]] if team else []
         try:
             code, out, _ = run(["hc", "ls", "--all", "--json"], env, ctx, timeout)
             raw = json.loads(out) if code == 0 else None
@@ -685,15 +703,9 @@ def wait(arguments, env, ctx):
                 return {}
         except (ToolError, ValueError):
             return {}
-        live = {
-            r.get("address")
-            for r in raw["terminals"]
-            if isinstance(r, dict) and r.get("state") not in ("exited", "finished", "interrupted")
-        }
         observations = {
-            ("lead", edge["address"]): "exited"
-            for edge in (store.sub_leads(team) if team else ())
-            if edge["active"] and edge["address"] not in live
+            ("lead", edge["edge"]): sub_lead_state(raw["terminals"], edge, recipient)
+            for edge in edges
         }
         for member in members:
             row = next(
