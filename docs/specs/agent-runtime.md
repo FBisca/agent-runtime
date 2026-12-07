@@ -224,9 +224,13 @@ A late report SHALL NOT complete a current assignment or reach another team gene
 ### Requirement: Peer messages
 Teammates SHALL exchange messages through the recipients' tool results with the true sender identity.
 
-#### Scenario: waiting and idle recipients
-- WHEN two teammates exchange messages
-- THEN messages arrive in a waiting recipient's tool result with true sender identity, and an idle recipient retains them for its next call or resume without forced input
+#### Scenario: a waiting recipient
+- WHEN a message lands for a recipient with a pending `wait`
+- THEN it arrives in that wait's result with the true sender identity
+
+#### Scenario: an idle worker
+- WHEN a message lands for an idle worker
+- THEN the worker keeps it for its next call or resume and nothing is typed into its terminal
 
 ### Requirement: Durable shared tasks
 The `task` tool SHALL keep durable tasks with dependencies that every teammate sees identically and claims atomically.
@@ -351,16 +355,31 @@ A starter's `wait` SHALL carry its sub-Leads' messages and their terminals turni
 - WHEN a sub-Lead messages `to=lead`
 - THEN the message arrives in the starter's `wait` result with the true sender identity
 
-### Requirement: Idle Lead nudge
-A Lead that receives a message while it has no pending wait SHALL get one line in its terminal telling it to read its inbox.
+### Requirement: Lead watcher
+The runtime MCP server SHALL run one watcher for each Lead it serves, from that Lead's first runtime call until the server exits.
 
-#### Scenario: an idle recipient
-- WHEN a message lands for a Lead with no pending runtime wait
-- THEN one line naming the sender and `wait(target=inbox)` is typed into the recipient's terminal, and the message stays in its inbox
+#### Scenario: a Lead's first call
+- WHEN a Lead makes its first runtime call through an MCP server
+- THEN that Lead has a running watcher that the Stop hook can read
 
-#### Scenario: a waiting recipient
-- WHEN a message lands for a Lead with a pending `wait(target=inbox)`
-- THEN the message arrives in that wait's result and nothing is typed into the recipient's terminal
+#### Scenario: the server exits
+- WHEN the MCP server serving a Lead exits
+- THEN the Stop hook reads that Lead's watcher as not running
+
+### Requirement: Lead wake
+A Claude or Codex Lead SHALL get one typed line when an event it must act on lands while its terminal is idle, and nothing while its terminal is working or blocked.
+
+#### Scenario: an idle Lead
+- WHEN a report other than progress, an attention state, a message or a sub-Lead state change lands for a Lead whose terminal is idle
+- THEN one line is typed into its terminal holding the event count, one headline per event naming the agent and the kind, and `call wait`
+
+#### Scenario: more than five events
+- WHEN a wake covers more than five events
+- THEN the line holds the first five headlines followed by `+N more`
+
+#### Scenario: a busy Lead
+- WHEN events land while the Lead's terminal is working or blocked
+- THEN nothing is typed until the terminal turns idle, and then one line covers every held event
 
 ### Requirement: Sub-Lead context
 A sub-Lead's session context SHALL name its starter and say to send it the decisions it cannot settle alone.

@@ -1,5 +1,5 @@
-"""A sub-Lead and the Lead that started it exchange messages, and a Lead with no pending wait gets one
-line in its terminal when a message lands for it; a Lead inside a wait gets the message there instead."""
+"""A sub-Lead and the Lead that started it exchange messages through their tool results: a Lead inside a
+wait gets the message there, and sending one types nothing (the recipient's own watcher wakes it)."""
 
 import json
 import sys
@@ -20,8 +20,6 @@ pytestmark = pytest.mark.integration
 
 # The wait's own deadline, far beyond the message that ends it: a wait that answers "timeout" missed it.
 WAIT_DEADLINE = 8
-
-NUDGE = "agent-runtime: message from sub; call wait"
 
 
 class SubLeadMessageCase(SubLeadCase):
@@ -64,14 +62,6 @@ class SubLeadMessageTests(SubLeadMessageCase):
         return [(m["text"], m.get("from"), m["sender"]) for m in messages]
 
 
-class IdleNudgeTests(SubLeadMessageCase):
-    @pytest.mark.spec("Idle Lead nudge")
-    def test_a_lead_with_no_pending_wait_gets_one_line_and_keeps_the_message(self):
-        self.message(self.sub, "lead", "which schema?")
-        self.assertEqual(self.runs("send"), [["send", "t0", NUDGE]])
-        self.assertEqual([m["text"] for m in self.inbox(self.starter)], ["which schema?"])
-
-
 class WaitingLeadTests(SubLeadMessageCase):
     """The starter's wait runs in its own server process, so the sub-Lead's message lands while it waits."""
 
@@ -90,7 +80,7 @@ class WaitingLeadTests(SubLeadMessageCase):
             threading.Event().wait(0.005)
         return request_id
 
-    @pytest.mark.spec("Idle Lead nudge")
+    @pytest.mark.spec("Peer messages")
     def test_a_lead_inside_a_wait_gets_the_message_there_and_nothing_is_typed(self):
         replies = json.loads((self.dir / "replies").read_text())
         waiting = self.start(
@@ -150,7 +140,7 @@ class WorkerStarterTests(SubLeadCase):
             [("use v2", "lead", self.team_of("t1"))],
         )
 
-    @pytest.mark.spec("Idle Lead nudge")
+    @pytest.mark.spec("Peer messages")
     def test_a_worker_starter_reads_its_sub_lead_s_message_in_its_inbox_and_nothing_is_typed(self):
         sent = self.runs("send")
         result, text = self.call(self.sub, "message", {"to": "lead", "text": "which schema?"})

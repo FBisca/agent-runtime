@@ -73,6 +73,7 @@ from .dispatch_read import (
 )
 from .dispatch_read import SNAPSHOT_SQL as SNAPSHOT_SQL
 from .dispatch_read import last_wait_state as last_wait_state
+from .dispatch_read import watcher_running as watcher_running
 from .dispatch_receipts import Receipts
 from .dispatch_stall import NOT_STARTED_NEXT, RESUME_GRACE_MS, STALL_MS, STALL_NEXT, Stall
 from .dispatch_tasks import TASK_REPORT_SQL, TASKS_DONE_SQL, Tasks
@@ -220,6 +221,9 @@ class Store(
                 # is the worker's report or the observed runtime: either can change without the other.
                 "CREATE TABLE IF NOT EXISTS attention_marks (assignment TEXT, source TEXT, state TEXT, "
                 "PRIMARY KEY(assignment,source))",
+                # The heartbeat of each MCP server process watching for a Lead; the Stop hook reads it.
+                "CREATE TABLE IF NOT EXISTS watchers (team TEXT, pid INTEGER, beat_ms INTEGER, "
+                "PRIMARY KEY(team,pid))",
                 # D7: hot wait/read lookups; additive, so 0.2.x writers and user_version are untouched.
                 "CREATE INDEX IF NOT EXISTS idx_assignments_team_current ON assignments(team,current)",
                 "CREATE INDEX IF NOT EXISTS idx_assignments_worker ON assignments(worker)",
@@ -794,16 +798,9 @@ class Store(
             # A pending fast report proves the session only when publication commits.
             return actor
 
-    def peer(self, actor, target, text, message_id=None, ack=None, waiting=None):  # noqa: PLR0913
+    def peer(self, actor, target, text, message_id=None, ack=None):  # noqa: PLR0913
         """Store a message for a teammate: the caller's Lead (`lead`) or worker, and between a sub-Lead
-        and the Lead that started it, which are Leads of two teams joined by the start edge.
-
-        A message to the other Lead of a start edge may need a nudge: `waiting(team, recipient)` tells
-        whether that Lead has a runtime wait pending. It is asked after the commit and before the wake, so
-        a wait the wake ends cannot leave in between and pass for an idle Lead. A Lead it finds idle comes
-        back as the private `_nudge` (its terminal address). A message inside a team nudges no one: an
-        idle teammate keeps it for its next call. Nor does one to a worker that started a sub-Lead: a
-        worker's terminal is never typed into, and the message lands in its inbox for its next wait."""
+        and the Lead that started it, which are Leads of two teams joined by the start edge."""
         if max(len(text.encode()), len(json.dumps(text).encode())) > MAX_TEXT_BYTES:
             raise StoreError("message limit is 65536 bytes")
         if message_id is not None and (
@@ -841,14 +838,6 @@ class Store(
                     "INSERT INTO messages(id,team,recipient,assignment,body) VALUES (?,?,?,NULL,?)",
                     (envelope["message_id"], team, recipient, body),
                 )
-            lead = db.execute("SELECT lead FROM teams WHERE id=?", (team,)).fetchone()[0]
-            crossing = (
-                team != actor["team_id"]
-                and recipient == lead
-                and not self.worker_terminal(db, team, recipient)
-            )
-        if crossing and waiting is not None and not waiting(team, recipient):
-            envelope = dict(envelope, _nudge=recipient)
         dispatch_events.notify(self.directory)
         return envelope
 
@@ -905,19 +894,6 @@ class Store(
         if down:
             return down["team"], down["lead"], "lead"
         raise StoreError("recipient is not an active teammate")
-
-    @staticmethod
-    def worker_terminal(db, team, address):
-        """Whether `address`, the Lead of `team`, is a worker's terminal in the team's scope: a worker that
-        leads its own children or sub-Leads is still a worker."""
-        return (
-            db.execute(
-                "SELECT 1 FROM workers w JOIN teams t ON t.id=w.team JOIN teams own ON own.id=? "
-                "WHERE t.scope=own.scope AND w.address=? AND w.active=1",
-                (team, address),
-            ).fetchone()
-            is not None
-        )
 
     def read(  # noqa: PLR0912, PLR0913, PLR0915
         self,

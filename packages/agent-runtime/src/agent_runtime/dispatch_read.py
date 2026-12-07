@@ -6,6 +6,8 @@ read-only connection without a Store, so the hooks can ask the same question the
 
 import hashlib
 import json
+import os
+import time
 from typing import Any
 
 # What `wait` watches (D26): the current turn of every active worker that is unfinished, plus every
@@ -94,6 +96,45 @@ def with_progress(record, reports, budget):
     return record
 
 
+# A watcher beats every few seconds; one silent this long has stopped, whatever its process is doing.
+WATCHER_STALE_MS = 30_000
+
+# Every message no read has handed `recipient` yet, oldest first, with the worker whose report it is.
+UNDELIVERED_MAIL_SQL = (
+    "SELECT m.id,m.body,w.name FROM messages m LEFT JOIN assignments a ON a.id=m.assignment "
+    "LEFT JOIN workers w ON w.id=a.worker WHERE m.team=? AND m.recipient=? AND m.acked=0 "
+    "AND NOT EXISTS (SELECT 1 FROM receipts r, json_each(r.ids) j WHERE r.team=m.team "
+    "AND r.recipient=m.recipient AND j.value=m.id) ORDER BY m.seq"
+)
+# The sub-Leads a wait of this team observes: the live ones, and those whose exit it has not heard.
+WATCHED_LEADS_SQL = (
+    "SELECT 1 FROM sub_leads s LEFT JOIN lost_leads l ON l.edge=s.rowid "
+    "WHERE s.starter=? AND (s.active=1 OR l.edge IS NOT NULL)"
+)
+
+
+def process_exists(pid):
+    try:
+        os.kill(pid, 0)  # signal 0 delivers nothing: it only asks whether the process is there
+    except OSError:
+        return False
+    return True
+
+
+def watcher_running(db, team, now_ms=None):
+    """Whether an MCP server is watching for `team`'s Lead: a recent heartbeat of a process that still
+    exists, so a killed server reads as gone at once and a hung one when its heartbeat grows stale.
+
+    Reads only, and accepts a read-only connection without a Store; an older store has no watcher."""
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='watchers'"
+    ).fetchone():
+        return False
+    since = (int(time.time() * 1000) if now_ms is None else now_ms) - WATCHER_STALE_MS
+    rows = db.execute("SELECT pid FROM watchers WHERE team=? AND beat_ms>?", (team, since))
+    return any(process_exists(row[0]) for row in rows.fetchall())
+
+
 def wait_fingerprint(db, team):
     """Pure team-state digest; accepts a read-only sqlite connection without a Store.
 
@@ -174,6 +215,29 @@ class Reads:
 
     def unfinished_count(self, team):
         return len(self.unfinished_ids(team))
+
+    def beat_watcher(self, team, pid):
+        with self.transaction() as db:
+            db.execute("INSERT OR REPLACE INTO watchers VALUES (?,?,?)", (team, pid, self.now_ms()))
+
+    def end_watcher(self, team, pid):
+        with self.transaction() as db:
+            db.execute("DELETE FROM watchers WHERE team=? AND pid=?", (team, pid))
+
+    def watched(self, team):
+        """(the members a wait of `team` observes, whether it observes any sub-Lead), read without
+        acknowledging anything."""
+        with self.reading() as db:
+            members = [dict(row) for row in db.execute(SNAPSHOT_SQL, (team,))]
+            return members, db.execute(WATCHED_LEADS_SQL, (team,)).fetchone() is not None
+
+    def undelivered_mail(self, team, recipient):
+        """(message ID, envelope, the reporting worker's name or None) of each undelivered message."""
+        with self.reading() as db:
+            return [
+                (row[0], json.loads(row[1]), row[2])
+                for row in db.execute(UNDELIVERED_MAIL_SQL, (team, recipient))
+            ]
 
     def progress_reports(self, team, name):
         """The progress reports of the current assignment of `team`'s worker `name`, oldest first."""
