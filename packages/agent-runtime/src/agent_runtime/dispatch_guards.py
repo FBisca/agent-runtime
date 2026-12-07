@@ -8,7 +8,7 @@ from . import dispatch_store as dispatch
 from . import host_policy
 from .tool_call import ToolError
 
-WAIT_NUDGE = "call wait(target=all) to receive their reports"
+WAIT_NUDGE = "the runtime wakes you when they report, or wait blocks until they do"
 
 
 # The verbs that change the team: a lead that has not read its reports must not use them.
@@ -46,7 +46,7 @@ def refuse_unread(ctx, scope, generation, caller, name):
         return
     if pending:
         raise ToolError(
-            "refusing %s: %d undelivered report%s; call wait(all) to receive %s, then retry"
+            "refusing %s: %d undelivered report%s; call wait to receive %s, then retry"
             % (name, pending, "" if pending == 1 else "s", "it" if pending == 1 else "them")
         )
 

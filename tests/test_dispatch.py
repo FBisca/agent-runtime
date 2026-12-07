@@ -94,7 +94,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         )
 
     def read(self, lead, **extra):
-        result, text = self.call(lead, "wait", dict(target="all", timeout=0, **extra))
+        result, text = self.call(lead, "wait", dict(timeout=0, **extra))
         self.assertFalse(result["isError"], text)
         self.assertEqual(result["structuredContent"], json.loads(text))
         return result["structuredContent"]
@@ -104,9 +104,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         """The binding and the authorization agree on who owns the terminal: a session that left nothing
         behind never takes the terminal from the lead that still works."""
         lead = self.lead()
-        self.call(
-            lead, "wait", {"target": "all", "timeout": 0}
-        )  # the lead's own team row exists now
+        self.call(lead, "wait", {"timeout": 0})  # the lead's own team row exists now
         store = Store({"HOME": str(self.dir / "home")})
         with store.transaction() as db:
             _, _, team = db.execute(
@@ -200,7 +198,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
             "test", "t9", "t0", identity["assignment_id"], "done", "complete", caller_name="w1"
         )
         store.bind(identity["assignment_id"], "t9", "test")
-        self.assertEqual(store.read(team, "t0", "all")["reason"], "completed")
+        self.assertEqual(store.read(team, "t0")["reason"], "completed")
 
     @pytest.mark.spec("Structured report delivery")
     def test_failure_after_fast_complete_preserves_completion(self):
@@ -211,7 +209,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
             "test", "t9", "t0", identity["assignment_id"], "done", "complete", caller_name="w1"
         )
         store.fail(identity["assignment_id"])
-        batch = store.read(team, "t0", "all")
+        batch = store.read(team, "t0")
         self.assertEqual(batch["reason"], "completed")
         self.assertEqual(batch["unfinished"], [])
 
@@ -242,7 +240,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         store.bind(old["assignment_id"], "t9", "test")
         failed = store.register(team, "w1")
         store.fail(failed["assignment_id"])
-        self.assertEqual(store.read(team, "t0", "all")["unfinished"], [old["assignment_id"]])
+        self.assertEqual(store.read(team, "t0")["unfinished"], [old["assignment_id"]])
 
     @pytest.mark.spec("Stale reports")
     def test_stale_pending_cannot_replace_newer_registration_or_binding(self):
@@ -276,11 +274,19 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
                     "complete",
                     caller_name=name,
                 )
-                batch = store.read(team, "t0", name)
+                batch = store.read(team, "t0")
                 self.assertEqual(
-                    [a["assignment_id"] for a in batch["assignments"]], [current["assignment_id"]]
+                    [a["assignment_id"] for a in batch["assignments"] if a["name"] == name],
+                    [current["assignment_id"]],
                 )
-                self.assertEqual([m["text"] for m in batch["messages"]], ["current"])
+                self.assertEqual(
+                    [
+                        m["text"]
+                        for m in batch["messages"]
+                        if m["worker_id"] == current["worker_id"]
+                    ],
+                    ["current"],
+                )
 
     @pytest.mark.spec("Stale reports")
     def test_stale_pending_cannot_steal_address_from_new_team_generation(self):
@@ -315,8 +321,8 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
             "complete",
             caller_name="new-name",
         )
-        self.assertEqual(store.read(old_team, "t0", "all")["messages"], [])
-        self.assertEqual(store.read(new_team, "t0", "all")["reason"], "completed")
+        self.assertEqual(store.read(old_team, "t0")["messages"], [])
+        self.assertEqual(store.read(new_team, "t0")["reason"], "completed")
 
     @pytest.mark.spec("Receipt acknowledgment")
     def test_replay_and_repeated_ack_are_idempotent(self):
@@ -330,7 +336,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         result, _ = self.call(
             self.lead("other", socket="/hc/other"),
             "wait",
-            {"target": "all", "timeout": 0, "receipt": first["receipt"]},
+            {"timeout": 0, "receipt": first["receipt"]},
         )
         self.assertTrue(result["isError"])
 
@@ -410,7 +416,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
                 padding = MAX_BATCH_BYTES + overflow - len(encode([first, second]))
                 second = self.seed_report(assignment, "y" * (1 + padding), message_id=second_id)
                 self.assertEqual(len(encode([first, second])), MAX_BATCH_BYTES + overflow)
-                result, text = self.call(lead, "wait", {"target": "all", "timeout": 0})
+                result, text = self.call(lead, "wait", {"timeout": 0})
                 self.assertFalse(result["isError"], text)
                 page = result["structuredContent"]
                 self.assertIn('"messages":' + encode(page["messages"]).decode(), text)
@@ -432,7 +438,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         result, text = self.call(
             worker,
             "wait",
-            {"target": "inbox", "timeout": 0, "assignment_id": assignment["assignment_id"]},
+            {"timeout": 0, "assignment_id": assignment["assignment_id"]},
         )
         self.assertFalse(result["isError"], text)
         result, text = self.publish(worker, assignment)
@@ -481,7 +487,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
             },
         )
         assignment = self.spawn(lead)
-        result, _ = self.call(lead, "wait", {"target": "all", "timeout": 2})
+        result, _ = self.call(lead, "wait", {"timeout": 2})
         batch = result["structuredContent"]
         self.assertEqual(batch["reason"], "attention")
         self.assertEqual(batch["unfinished"], [assignment["assignment_id"]])
@@ -535,24 +541,22 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         store.publish(
             "test", "t2", "t0", done["assignment_id"], "ok", "complete", caller_name="done"
         )
-        before = store.snapshot(
-            team, "t0", "all"
-        )  # a wait already in progress keeps its members (S21)
+        before = store.snapshot(team, "t0")  # a wait already in progress keeps its members (S21)
         store.stopped(team, "stopped")
         self.assertEqual(len(before), 3)
         # The unacknowledged complete result is still a member; the stopped worker is not.
-        names = {m["name"] for m in store.snapshot(team, "t0", "all")}
+        names = {m["name"] for m in store.snapshot(team, "t0")}
         self.assertEqual(names, {"done", "live"})
-        batch = store.read(team, "t0", "all", assignment_ids=[m["assignment_id"] for m in before])
+        batch = store.read(team, "t0", assignment_ids=[m["assignment_id"] for m in before])
         self.assertEqual(
             batch["reason"], "attention"
         )  # S21: the in-progress wait still sees the stop
         receipt = batch["receipt"]
         # After acknowledgement, only current unfinished work remains.
-        self.assertEqual([m["name"] for m in store.snapshot(team, "t0", "all", receipt)], ["live"])
+        self.assertEqual([m["name"] for m in store.snapshot(team, "t0", receipt)], ["live"])
         store.stopped(team, "live")
-        self.assertEqual(store.snapshot(team, "t0", "any"), [])
-        self.assertEqual(store.read(team, "t0", "all", assignment_ids=[])["reason"], "empty")
+        self.assertEqual(store.snapshot(team, "t0"), [])
+        self.assertEqual(store.read(team, "t0", assignment_ids=[])["reason"], "empty")
 
     @pytest.mark.spec("Stopped workers")
     def test_address_reuse_surfaces_the_replaced_assignment_once(self):
@@ -563,11 +567,11 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         store.bind(
             b["assignment_id"], "t1", "test"
         )  # a's terminal vanished; the address was reused
-        members = store.snapshot(team, "t0", "all")
+        members = store.snapshot(team, "t0")
         self.assertEqual(
             {m["assignment_id"] for m in members}, {a["assignment_id"], b["assignment_id"]}
         )
-        batch = store.read(team, "t0", "all", assignment_ids=[m["assignment_id"] for m in members])
+        batch = store.read(team, "t0", assignment_ids=[m["assignment_id"] for m in members])
         self.assertEqual(batch["reason"], "attention")
         (failure,) = batch["messages"]
         self.assertEqual(
@@ -576,7 +580,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         self.assertIn("replaced", failure["text"])
         # Once acknowledged the replaced assignment is gone; the live one remains.
         self.assertEqual(
-            [m["assignment_id"] for m in store.snapshot(team, "t0", "all", batch["receipt"])],
+            [m["assignment_id"] for m in store.snapshot(team, "t0", batch["receipt"])],
             [b["assignment_id"]],
         )
 
@@ -589,14 +593,14 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         store.publish("test", "t1", "t0", old["assignment_id"], "stuck", "blocked", caller_name="c")
         new = store.register(team, "c")
         store.bind(new["assignment_id"], "t1", "test")  # resumed before the lead waited
-        members = store.snapshot(team, "t0", "all")
+        members = store.snapshot(team, "t0")
         self.assertEqual(
             {m["assignment_id"] for m in members}, {old["assignment_id"], new["assignment_id"]}
         )
-        batch = store.read(team, "t0", "all", assignment_ids=[m["assignment_id"] for m in members])
+        batch = store.read(team, "t0", assignment_ids=[m["assignment_id"] for m in members])
         self.assertEqual([m["text"] for m in batch["messages"]], ["stuck"])
         self.assertEqual(
-            [m["assignment_id"] for m in store.snapshot(team, "t0", "all", batch["receipt"])],
+            [m["assignment_id"] for m in store.snapshot(team, "t0", batch["receipt"])],
             [new["assignment_id"]],
         )
 
@@ -610,9 +614,9 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         store.publish(
             "test", "t2", "t0", blocked["assignment_id"], "help", "decision", caller_name="b"
         )
-        batch = store.read(team, "t0", "all")
+        batch = store.read(team, "t0")
         # w's terminal exited but the store still says working; b's decision is acknowledged but unanswered.
-        names = {m["name"] for m in store.snapshot(team, "t0", "all", batch["receipt"])}
+        names = {m["name"] for m in store.snapshot(team, "t0", batch["receipt"])}
         self.assertEqual(names, {"w", "b"})
 
     @pytest.mark.spec("Stopped workers")
@@ -620,8 +624,8 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         from agent_runtime import dispatch_wait
 
         batch = {"assignments": [], "messages": [{"message_id": "m"}], "unfinished": []}
-        self.assertEqual(dispatch_wait.reason(batch, "all", {}), "messages")
-        self.assertEqual(dispatch_wait.reason(dict(batch, messages=[]), "all", {}), "empty")
+        self.assertEqual(dispatch_wait.reason(dict(batch, _undelivered=["m"]), {}), "messages")
+        self.assertEqual(dispatch_wait.reason(dict(batch, messages=[]), {}), "empty")
 
     @pytest.mark.spec("Stopped workers")
     def test_acknowledged_completion_leaves_the_next_wait_empty(self):

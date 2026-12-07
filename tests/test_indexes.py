@@ -52,17 +52,17 @@ class IndexTests(unittest.TestCase):
         ds = dispatch_store
         members = ds.READ_MEMBERS_SQL
         queries = [
-            (ds.SNAPSHOT_SQL, ("t",) + ("w",) * 6),
+            (ds.SNAPSHOT_SQL, ("t",)),
             (members.format(selection="a.current=1"), ("t",)),
             (members.format(selection="a.id IN (?)"), ("t", "a")),
-            (
-                ds.READ_MESSAGES_SQL + ds.READ_NAMED_CLAUSE + " ORDER BY seq",
-                ("t", "r", "t", "w", "a"),
+            (  # a wait's read: the members it started with, plus the ones that joined since
+                members.format(
+                    selection="(a.id IN (?) OR a.id IN (SELECT assignment_id FROM (%s)))"
+                    % ds.SNAPSHOT_SQL
+                ),
+                ("t", "a", "t"),
             ),
-            (
-                ds.READ_MESSAGES_SQL + ds.READ_PINNED_CLAUSE.format(ids="?") + " ORDER BY seq",
-                ("t", "r", "a"),
-            ),
+            (ds.READ_MESSAGES_SQL + " ORDER BY seq", ("t", "r")),
             (ds.ACTOR_SQL, ("s", "lead", "addr", "a", "w")),
             (ds.BIND_NEWER_ADDRESS_SQL, ("addr", "s", 1)),
             (ds.BIND_GONE_SQL, ("addr", "w", "s")),

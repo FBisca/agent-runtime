@@ -88,7 +88,7 @@ reports.
   the same machine — neither receives the lead's wakes nor spends its cursor. A run whose pane no longer shows the
   session as its lead is left to `await` and to the driver's own `hc send`.
 - **A long sleep is refused.** A `bash` call that sleeps 60 seconds or more is refused, the reason naming
-  `wait(all)`, because a sleep parks a turn only a wake can end; a sleep under a minute, and every other tool, is
+  `wait`, because a sleep parks a turn only a wake can end; a sleep under a minute, and every other tool, is
   left alone. This is defence in depth: the server is the authority.
 
 Register the extension in Pi's own settings (`~/.pi/agent/settings.json`). The installer prints this entry and

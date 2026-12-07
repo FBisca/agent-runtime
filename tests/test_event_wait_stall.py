@@ -111,7 +111,7 @@ class StallAttentionTests(EventRig):
         store, team, assignment, now, state, wait = self.stall_rig()
         wait()
         now[0] += 15 * 60
-        store.read(team, "t0", "all", ready=lambda batch: None)
+        store.read(team, "t0", ready=lambda batch: None)
         self.assertIsNone(self.reported_for(store, assignment))
         self.assertEqual(wait()["reason"], "attention")
         self.assertIsNotNone(self.reported_for(store, assignment))
@@ -123,19 +123,18 @@ class StallAttentionTests(EventRig):
         store.bind(other, "t2", "events", turn=0)
         store.publish("events", "t2", "t0", other, "need input", "blocked")
         now[0] += 3600
-        batch = (
-            wait()
-        )  # The blocked report returns at once, before any observation can start a stall clock.
+        batch = wait()  # The blocked report returns at once, with no stall beside it.
         self.assertEqual(batch["reason"], "attention")
         self.assertEqual(self.stalled(batch), [])
         with store.transaction() as db:
             self.assertEqual(
                 db.execute("SELECT attention FROM last_wait WHERE team=?", (team,)).fetchone()[0], 1
             )
-            self.assertIsNone(
+            self.assertEqual(  # nothing was marked as a reported stall
                 db.execute(
-                    "SELECT 1 FROM stall_progress WHERE assignment=?", (assignment,)
-                ).fetchone()
+                    "SELECT COUNT(*) FROM stall_progress WHERE stall_reported_for IS NOT NULL"
+                ).fetchone()[0],
+                0,
             )
 
     @pytest.mark.spec("Stalled workers")

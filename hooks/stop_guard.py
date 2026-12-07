@@ -62,7 +62,7 @@ def main(argv=None):
     if lead and caps.can_park_wait and hook_lib.running_wait_task(payload):
         return emit(
             dialect, False, answered=bool(explicit)
-        )  # only a lead's wait(all) delivers; a worker's way out is its report, not a parked wait
+        )  # only a lead's wait delivers; a worker's way out is its report, not a parked wait
     allowed, first_time = hook_lib.spend_budget(os.environ, who)
     if allowed:
         return emit(dialect, True, reason)

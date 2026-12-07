@@ -46,7 +46,7 @@ class StopFailureTests(event_helpers.EventRig):
         (self.dir / "replies").write_text(json.dumps(self.replies))
 
     def wait(self, timeout=0, **extra):
-        result = self.rpc_call("wait", dict({"target": "all", "timeout": timeout}, **extra))
+        result = self.rpc_call("wait", dict({"timeout": timeout}, **extra))
         return result["structuredContent"]
 
     def rpc_call(self, name, arguments):

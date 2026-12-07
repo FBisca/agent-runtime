@@ -5,7 +5,7 @@
  * It asks `agent-runtime-hook` for the Stop decision (the same entry Claude Code and Codex run) and
  * turns a block into one more provider request; it watches the lead's driver `wakes.jsonl` and pushes
  * a wake into an idle session instead of the lead sleeping for it; and it refuses a shell command that
- * sleeps a minute or longer, naming `wait(all)` as the way to wait. Every decision is the runtime's:
+ * sleeps a minute or longer, naming `wait` as the way to wait. Every decision is the runtime's:
  * the hook decides the stop, the driver writes the wakes, and the server refuses a mutating verb while
  * the lead has undelivered reports. A Pi session without this extension keeps its own scheduling.
  */

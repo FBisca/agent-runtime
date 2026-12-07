@@ -114,7 +114,7 @@ def envelope(assignment_entry, kind, text=None):
 
 
 def wait_result(assignments=(), messages=(), write=(), replace=(), run=(), reason=None):
-    """What `wait(all)` answers, with `reason` derived the way the runtime does unless given."""
+    """What `wait` answers, with `reason` derived the way the runtime does unless given."""
     assignments = [dict(a) for a in assignments]
     unfinished = [a["assignment_id"] for a in assignments if a["state"] != "complete"]
     states = {a["state"] for a in assignments}

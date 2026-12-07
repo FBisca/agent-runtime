@@ -50,7 +50,7 @@ class ActivationTests(ToolCase):
                 tools = (lead.send("tools/list") or {})["result"]["tools"]
                 report_schema = next((t["inputSchema"] for t in tools if t["name"] == "report"), {})
                 self.assertEqual(report_schema["required"], ["text"])
-                result, text = self.call(lead, "wait", {"target": "any", "timeout": 20})
+                result, text = self.call(lead, "wait", {"timeout": 20})
                 self.assertFalse(result["isError"], text)
                 self.assertEqual(
                     json.loads(text),

@@ -1,4 +1,4 @@
-"""The read path `wait` uses: the snapshot a wait freezes, the unfinished count it reports, and the
+"""The read path `wait` uses: the snapshot a wait starts from, the unfinished count it reports, and the
 team-state digest that decides whether anything changed since the last wait.
 
 The queries are literals, so the reader sees the whole rule; the digest is pure and accepts a
@@ -8,15 +8,15 @@ import hashlib
 import json
 from typing import Any
 
+# What `wait` watches (D26): the current turn of every active worker that is unfinished, plus every
+# assignment whose result is not acknowledged yet.
 SNAPSHOT_SQL = (
     "SELECT a.id AS assignment_id,d.turn,d.mode,w.name,w.address,t.lead FROM assignments a "
     "LEFT JOIN dispatch_turns d ON d.assignment=a.id "
     "JOIN workers w ON w.id=a.worker JOIN teams t ON t.id=a.team "
-    "WHERE a.team=? AND (a.current=1 OR a.id=? OR (? IN ('all','any') AND EXISTS "
-    "(SELECT 1 FROM messages m WHERE m.assignment=a.id AND m.acked=0))) "
-    "AND (? IN ('all','any') OR w.name=? OR a.id=?) "
-    # D26: all/any cover unfinished work of active workers plus results not yet acknowledged.
-    "AND (? NOT IN ('all','any') OR (w.active=1 AND a.state NOT IN ('complete','failed')) "
+    "WHERE a.team=? AND (a.current=1 OR EXISTS "
+    "(SELECT 1 FROM messages m WHERE m.assignment=a.id AND m.acked=0)) "
+    "AND ((w.active=1 AND a.state NOT IN ('complete','failed')) "
     "OR EXISTS (SELECT 1 FROM messages m WHERE m.assignment=a.id AND m.acked=0)) ORDER BY a.rowid"
 )
 
@@ -32,16 +32,11 @@ SNAPSHOT_SQL = (
 # rule (it lives in agent_runtime.py, outside this ticket's paths).
 READ_MEMBERS_SQL = (
     "SELECT a.id AS assignment_id,a.worker AS worker_id,CASE WHEN a.state='complete' THEN 'complete' "
-    "WHEN a.current=0 OR w.active=0 THEN 'failed' ELSE a.state END AS state,w.name,d.turn,d.mode FROM assignments a LEFT JOIN dispatch_turns d ON d.assignment=a.id "
-    "JOIN workers w ON w.id=a.worker WHERE a.team=? AND {selection} ORDER BY a.rowid"
+    "WHEN a.current=0 OR w.active=0 THEN 'failed' ELSE a.state END AS state,w.name,d.turn,d.mode,w.address,t.lead "
+    "FROM assignments a LEFT JOIN dispatch_turns d ON d.assignment=a.id "
+    "JOIN workers w ON w.id=a.worker JOIN teams t ON t.id=a.team WHERE a.team=? AND {selection} ORDER BY a.rowid"
 )
 READ_MESSAGES_SQL = "SELECT body FROM messages WHERE team=? AND recipient=? AND acked=0"
-
-
-READ_NAMED_CLAUSE = " AND assignment IN (SELECT id FROM assignments WHERE worker IN (SELECT id FROM workers WHERE team=? AND name=?) OR id=?)"
-
-
-READ_PINNED_CLAUSE = " AND (assignment IN ({ids}) OR assignment IS NULL)"
 
 
 def wait_fingerprint(db, team):
@@ -104,22 +99,23 @@ class Reads:
         Store's own, and only what this module owns lives here."""
         raise AttributeError(name)
 
-    def snapshot(self, team, recipient, target, receipt=None, ack=None):
-        """Acknowledge the previous result and freeze membership before listening."""
+    def snapshot(self, team, recipient, receipt=None, ack=None):
+        """Acknowledge the previous result and take the membership a wait starts from before listening."""
         with self.transaction() as db:
             self.acknowledge(db, *(ack or (team, recipient, receipt)))
+            return [dict(row) for row in db.execute(SNAPSHOT_SQL, (team,))]
+
+    def unfinished_ids(self, team):
+        """Unfinished members of the snapshot a wait takes, read without acknowledging anything."""
+        with self.transaction() as db:
             return [
-                dict(row)
+                row[0]
                 for row in db.execute(
-                    SNAPSHOT_SQL, (team, target, target, target, target, target, target)
+                    "SELECT id FROM assignments WHERE state!='complete' AND id IN "
+                    "(SELECT assignment_id FROM (%s)) ORDER BY rowid" % SNAPSHOT_SQL,
+                    (team,),
                 )
             ]
 
     def unfinished_count(self, team):
-        """Unfinished members of wait(all)'s snapshot, read without acknowledging anything."""
-        with self.transaction() as db:
-            return db.execute(
-                "SELECT COUNT(*) FROM assignments WHERE state!='complete' AND id IN "
-                "(SELECT assignment_id FROM (%s))" % SNAPSHOT_SQL,
-                (team, "all", "all", "all", "all", "all", "all"),
-            ).fetchone()[0]
+        return len(self.unfinished_ids(team))

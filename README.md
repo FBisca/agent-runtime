@@ -68,8 +68,8 @@ Then ask in plain words, from inside an `hc` terminal:
 
 | You say | Lead calls |
 |---|---|
-| "Ask Codex to review this diff" | `spawn(cli="codex", task=…)`, then `wait(target="all")` |
-| "Have Claude and Codex both try this" | two `spawn`s, one `wait(target="all")` |
+| "Ask Codex to review this diff" | `spawn(cli="codex", task=…)`, then `wait()` |
+| "Have Claude and Codex both try this" | two `spawn`s, one `wait()` |
 | "Tell the reviewer to also check tests" | `message(to="codex-review", text=…)` |
 | "What is it doing?" | `status(name=…)` |
 

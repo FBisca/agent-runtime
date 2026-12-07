@@ -209,9 +209,7 @@ class CallTests(unittest.TestCase):  # noqa: PLR0904
             extra_env={"CODEX_THREAD_ID": "W1"},
         )
         self.assertEqual(code, 0, err)
-        code, out, err = self.call(
-            "wait", "--lead", "L1", "--json", '{"target": "all", "timeout": 0}'
-        )
+        code, out, err = self.call("wait", "--lead", "L1", "--json", '{"timeout": 0}')
         self.assertEqual(code, 0, err)
         result = json.loads(out)
         self.assertEqual(result["reason"], "completed")
@@ -251,9 +249,7 @@ class CallTests(unittest.TestCase):  # noqa: PLR0904
             extra_env={"CODEX_THREAD_ID": "W1"},
         )
         self.assertEqual(code, 0, err)
-        code, out, err = self.call(
-            "wait", "--lead", "L1", "--json", '{"target": "all", "timeout": 0}'
-        )
+        code, out, err = self.call("wait", "--lead", "L1", "--json", '{"timeout": 0}')
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(out)["reason"], "completed")
 
@@ -281,9 +277,7 @@ class CallTests(unittest.TestCase):  # noqa: PLR0904
         code, out, err = self.call("status", "--lead", "L2", "--json", '{"name": "w1"}')
         self.assertEqual(code, 2)
         self.assertIn("L1", err)
-        code, out, err = self.call(
-            "wait", "--lead", "L1", "--json", '{"target": "all", "timeout": 0}'
-        )
+        code, out, err = self.call("wait", "--lead", "L1", "--json", '{"timeout": 0}')
         self.assertEqual(code, 0, err)
         result = json.loads(out)
         self.assertEqual(result["reason"], "completed")
@@ -357,9 +351,7 @@ class CallTests(unittest.TestCase):  # noqa: PLR0904
             extra_env={"CODEX_THREAD_ID": "W1"},
         )
         self.assertEqual(code, 0, out + err)
-        code, out, err = self.call(
-            "wait", "--lead", "L1", "--json", '{"target": "all", "timeout": 0}'
-        )
+        code, out, err = self.call("wait", "--lead", "L1", "--json", '{"timeout": 0}')
         self.assertEqual(code, 0, out + err)
         self.assertEqual(
             [(m["assignment_id"], m["text"]) for m in json.loads(out)["messages"]],
@@ -473,37 +465,27 @@ class CallTests(unittest.TestCase):  # noqa: PLR0904
             self.set_ancestors(
                 [(5000, form), (5001, "/bin/zsh -c eval"), (7001, "claude"), self.SERVER]
             )
-            code, out, err = self.call(
-                "wait", "--lead", "L1", "--json", '{"target": "all", "timeout": 0}'
-            )
+            code, out, err = self.call("wait", "--lead", "L1", "--json", '{"timeout": 0}')
             self.assert_refused_without_dispatch(code, err, "7001 (claude)")
 
     def test_ancestry_S4_orphaned_nohup_shell_reparented_to_pid_1_is_refused(self):
         self.set_ancestors([(5000, "sh -c sleep 1; agent-runtime call wait")])
-        code, out, err = self.call(
-            "wait", "--lead", "L1", "--json", '{"target": "all", "timeout": 0}'
-        )
+        code, out, err = self.call("wait", "--lead", "L1", "--json", '{"timeout": 0}')
         self.assert_refused_without_dispatch(code, err, "pid 1")
 
     def test_ancestry_S4_process_named_like_the_server_does_not_stop_the_walk(self):
         self.set_ancestors([(5000, "herdr-core bash -c probe"), (7001, "claude"), self.SERVER])
-        code, out, err = self.call(
-            "wait", "--lead", "L1", "--json", '{"target": "all", "timeout": 0}'
-        )
+        code, out, err = self.call("wait", "--lead", "L1", "--json", '{"timeout": 0}')
         self.assert_refused_without_dispatch(code, err, "7001 (claude)")
 
     def test_ancestry_S4_hc_exec_daemon_reparented_to_pid_1_is_refused(self):
         self.set_ancestors([(5000, "/bin/sh -c probe"), (5001, "hc --hc-launchd")])
-        code, out, err = self.call(
-            "wait", "--lead", "L1", "--json", '{"target": "all", "timeout": 0}'
-        )
+        code, out, err = self.call("wait", "--lead", "L1", "--json", '{"timeout": 0}')
         self.assert_refused_without_dispatch(code, err, "pid 1")
 
     def test_ancestry_S4_claude_as_the_terminal_root_is_refused(self):
         self.set_ancestors([(5000, "/bin/zsh -c probe"), (6000, "claude --agent implementer")])
-        code, out, err = self.call(
-            "wait", "--lead", "L1", "--json", '{"target": "all", "timeout": 0}'
-        )
+        code, out, err = self.call("wait", "--lead", "L1", "--json", '{"timeout": 0}')
         self.assert_refused_without_dispatch(code, err, "6000 (claude)")
 
 

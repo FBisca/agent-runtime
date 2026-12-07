@@ -29,7 +29,7 @@ class RuntimeStatusTests(EventRig):
         replies = json.loads((self.dir / "replies").read_text())
         replies["ls"] = {"out": json.dumps({"terminals": self.rows}), "sleep": 0.5}
         (self.dir / "replies").write_text(json.dumps(replies))
-        batch = self.batch(self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": 5}))
+        batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 5}))
         self.assertEqual(batch["reason"], "failed")
 
     @pytest.mark.spec("Wait attention and failure")
@@ -48,7 +48,7 @@ class RuntimeStatusTests(EventRig):
             return {assignment: "exited"}
 
         observe = mock.Mock(side_effect=complete_during_probe)
-        batch = dispatch_wait.wait(store, team, "t0", "any", 1, None, hc_tools.Context(), observe)
+        batch = dispatch_wait.wait(store, team, "t0", 1, None, hc_tools.Context(), observe)
         self.assertEqual(batch["reason"], "completed")
         self.assertEqual(batch["unfinished"], [])
         self.assertEqual(batch["messages"][0], progress)
@@ -148,7 +148,7 @@ class RuntimeStatusTests(EventRig):
             created_ms=int((time.time() - 60) * 1000),
             exit_code=None,
         )
-        batch = self.batch(self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": 2}))
+        batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 2}))
         self.assertEqual(batch["reason"], "timeout")
         self.assertLessEqual(len([c for c in self.runs("get") if c[1] == "t1"]), 1)
 

@@ -216,14 +216,14 @@ class EventRig(HcCase):
     def wait_all(self, timeout: float = EARLY_DEADLINE):
         """Wait for everything at once. A row that reads an answer carries a deadline far away, so the
         probe it waits for answers; a row that asserts the timeout passes its own short one."""
-        return self.batch(self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": timeout}))
+        return self.batch(self.rpc, self.rpc.tool("wait", {"timeout": timeout}))
 
     def pending(self, rpc, request_id):
         self.assertEqual(rpc.get(rpc.send("ping"))["result"], {})
         with self.assertRaises(queue.Empty):
             rpc.get(request_id, timeout=0.03)
 
-    def begin(self, rpc=None, target="all", timeout=5):
+    def begin(self, rpc=None, timeout=5):
         """Start a wait and return its request id once the wait is inside its listener.
 
         The barrier is the wait's own listener socket: the wait registers it after the membership
@@ -236,7 +236,7 @@ class EventRig(HcCase):
         rpc = rpc or self.rpc
         directory = endpoints(Store(self.env).directory)
         listening = {path.name for path in directory.glob("*.sock")}
-        request_id = rpc.tool("wait", {"target": target, "timeout": timeout})
+        request_id = rpc.tool("wait", {"timeout": timeout})
         deadline = time.monotonic() + timeout + 1
         while not ({path.name for path in directory.glob("*.sock")} - listening):
             self.assertNotIn(request_id, rpc.counts, "wait returned before entering its listener")
@@ -262,8 +262,8 @@ class EventRig(HcCase):
         old = store.register(team, "w1")["assignment_id"]
         store.bind(old, "t1", "events", turn=turn)
         store.publish("events", "t1", "t0", old, "previous task done", "complete")
-        receipt = store.read(team, "t0", "all")["receipt"]
-        store.read(team, "t0", "all", receipt=receipt)
+        receipt = store.read(team, "t0")["receipt"]
+        store.read(team, "t0", receipt=receipt)
         ctx = hc_tools.Context()
         ctx.store, ctx.owned_team, ctx.actor, ctx.ack = store, team, {"scope": "events"}, None
         now[0] += before_resume
@@ -293,7 +293,7 @@ class EventRig(HcCase):
 
         def wait(reopened=None):
             return dispatch_wait.wait(
-                reopened or store, team, "t0", "all", 0.05, None, hc_tools.Context(), observe
+                reopened or store, team, "t0", 0.05, None, hc_tools.Context(), observe
             )
 
         return store, team, assignment, now, state, wait
@@ -305,7 +305,7 @@ class EventRig(HcCase):
         self.replies["ls"] = {"out": json.dumps({"terminals": self.rows})}
         (self.dir / "replies").write_text(json.dumps(self.replies))
         self.publish(0)
-        page = self.batch(self.rpc, self.rpc.tool("wait", {"target": "inbox", "timeout": 0}))
+        page = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         request = self.rpc.tool(
             "resume", {"name": "w1", "task": "next task", "receipt": page["receipt"]}
         )
@@ -335,9 +335,7 @@ class EventRig(HcCase):
             return {assignment: state["runtime"], (assignment, "turn"): state["turn"]}
 
         def wait():
-            return dispatch_wait.wait(
-                store, team, "t0", "all", 0.3, None, hc_tools.Context(), observe
-            )
+            return dispatch_wait.wait(store, team, "t0", 0.3, None, hc_tools.Context(), observe)
 
         return store, team, assignment, now, state, wait
 
@@ -371,6 +369,119 @@ class EventRig(HcCase):
             exit_code=None,
             **extra,
         )
+
+
+class WaitTests(EventRig):
+    def receipt_ids(self, receipt):
+        with Store(self.env).transaction() as db:
+            row = db.execute("SELECT ids FROM receipts WHERE id=?", (receipt,)).fetchone()
+        return json.loads(row[0])
+
+    @pytest.mark.spec("Wait")
+    def test_wait_returns_every_undelivered_event_at_once_under_one_receipt(self):
+        self.prepare()
+        report = self.publish(0, "blocked", "need input")
+        sent, text = self.call(
+            self.workers[1],
+            "message",
+            {
+                "to": "lead",
+                "text": "fyi",
+                "assignment_id": self.assignments[1]["assignment_id"],
+            },
+        )
+        self.assertFalse(sent["isError"], text)
+        self.set_row(1, "blocked")  # an attention state no report carries, beside the reported one
+        started = time.monotonic()
+        batch = self.wait_all()
+        self.assertLess(time.monotonic() - started, EARLY_BOUND)
+        self.assertEqual(batch["reason"], "attention")
+        expected = [report["message_id"], sent["structuredContent"]["message_id"]]
+        self.assertEqual([m["message_id"] for m in batch["messages"]], expected)
+        self.assertEqual([a["state"] for a in batch["assignments"]], ["blocked", "blocked"])
+        self.assertEqual(self.receipt_ids(batch["receipt"]), expected)
+
+    @pytest.mark.spec("Wait")
+    def test_wait_with_nothing_undelivered_stays_pending_until_an_event_or_its_deadline(self):
+        self.prepare()
+        request_id = self.begin()
+        report = self.publish(0)
+        batch = self.batch(self.rpc, request_id)
+        self.assertEqual((batch["reason"], batch["messages"]), ("messages", [report]))
+        started = time.monotonic()
+        late = self.batch(
+            self.rpc, self.rpc.tool("wait", {"timeout": 0.3, "receipt": batch["receipt"]})
+        )
+        self.assertGreaterEqual(time.monotonic() - started, 0.25)
+        self.assertEqual((late["reason"], late["messages"]), ("timeout", []))
+        self.assertEqual(late["unfinished"], [self.assignments[1]["assignment_id"]])
+        # What the wait keeps to itself stays out of the result, whose size budget does not count it.
+        self.assertEqual([key for key in late if key.startswith("_")], [])
+
+    @pytest.mark.spec("Wait")
+    def test_a_worker_s_mail_names_only_the_unfinished_work_below_it(self):
+        self.prepare()
+        proof = {"assignment_id": self.assignments[0]["assignment_id"]}
+        child = self.spawn(self.workers[0], "child", **proof)["assignment_id"]
+        Store(self.env).publish("events", "t3", "t1", child, "child done", "complete")
+        rpc = AsyncRPC(self.workers[0])
+        self.addCleanup(rpc.close)
+        delivered = self.batch(rpc, rpc.tool("wait", {"timeout": 0}))
+        self.assertEqual(delivered["reason"], "completed")  # delivered, never acknowledged
+        self.rpc.get(self.rpc.tool("message", {"to": "w1", "text": "go on"}))
+        mail = self.batch(rpc, rpc.tool("wait", {"timeout": 0}))
+        self.assertEqual([m["text"] for m in mail["messages"]], ["go on"])
+        self.assertEqual(mail["unfinished"], [])
+
+    @pytest.mark.spec("Wait")
+    def test_wait_returns_empty_at_once_when_nothing_can_arrive(self):
+        self.prepare()
+        reports = [self.publish(i) for i in (0, 1)]
+        done = self.wait_all()
+        self.assertEqual((done["reason"], done["messages"]), ("completed", reports))
+        # Delivered but not acknowledged: nothing is undelivered, and the reports stay replayable.
+        started = time.monotonic()
+        replay = self.wait_all()
+        self.assertEqual((replay["reason"], replay["messages"]), ("empty", reports))
+        acked = self.batch(
+            self.rpc,
+            self.rpc.tool("wait", {"timeout": EARLY_DEADLINE, "receipt": replay["receipt"]}),
+        )
+        self.assertEqual((acked["reason"], acked["messages"]), ("empty", []))
+        self.assertLess(time.monotonic() - started, EARLY_BOUND)
+
+    @pytest.mark.spec("Peer messages")
+    def test_a_pending_wait_of_a_worker_gets_its_lead_s_message_with_the_true_sender(self):
+        """A worker's wait carries what its Lead sends, whether or not it leads children of its own."""
+        self.prepare()
+        for index, children in ((1, False), (0, True)):
+            with self.subTest(leads_children=children):
+                proof = {"assignment_id": self.assignments[index]["assignment_id"]}
+                below = []
+                if children:
+                    below = [self.spawn(self.workers[index], "child", **proof)["assignment_id"]]
+                else:
+                    self.call(self.workers[index], "list", proof)
+                rpc = AsyncRPC(self.workers[index])
+                self.addCleanup(rpc.close)
+                request_id = self.begin(rpc, timeout=EARLY_DEADLINE)
+                name = "w%d" % (index + 1)
+                sent = self.rpc.get(self.rpc.tool("message", {"to": name, "text": "go on"}))
+                self.assertFalse(sent["result"]["isError"], sent)
+                batch = self.batch(rpc, request_id)
+                self.assertEqual((batch["reason"], batch["unfinished"]), ("messages", below))
+                self.assertEqual(
+                    [(m["text"], m["from"], m["sender"]) for m in batch["messages"]],
+                    [("go on", "lead", self.assignments[index]["team_id"])],
+                )
+                acked = self.batch(
+                    rpc, rpc.tool("wait", {"timeout": 0, "receipt": batch["receipt"]})
+                )
+                self.assertEqual((acked["reason"], acked["messages"]), ("timeout", []))
+        # A wait makes no team for a worker that leads nobody: it stays a worker to the Stop guard.
+        with Store(self.env).transaction() as db:
+            teams = db.execute("SELECT COUNT(*) FROM teams WHERE lead='t2'").fetchone()[0]
+        self.assertEqual(teams, 0)
 
 
 class WaitRecordTests(EventRig):
@@ -420,7 +531,6 @@ class WaitRecordTests(EventRig):
                     store,
                     team,
                     "t0",
-                    "all",
                     0 if not observation else 1,
                     None,
                     hc_tools.Context(),
@@ -451,15 +561,11 @@ class WaitRecordTests(EventRig):
         store.bind(first, "t1", "events")
         second = store.register(team, "w2")["assignment_id"]
         store.bind(second, "t2", "events")
-        dispatch_wait.wait(
-            store, team, "t0", "all", 0, None, hc_tools.Context(), lambda *_: {}
-        )  # timeout
+        dispatch_wait.wait(store, team, "t0", 0, None, hc_tools.Context(), lambda *_: {})  # timeout
         with store.transaction() as db:
             original = tuple(db.execute("SELECT * FROM last_wait WHERE team=?", (team,)).fetchone())
         store.publish("events", "t1", "t0", first, "half done", "progress")
-        batch = dispatch_wait.wait(
-            store, team, "t0", "all", 1, None, hc_tools.Context(), lambda *_: {}
-        )
+        batch = dispatch_wait.wait(store, team, "t0", 1, None, hc_tools.Context(), lambda *_: {})
         self.assertEqual(batch["reason"], "messages")
         self.assertEqual(batch["unfinished"], [first, second])
         with store.transaction() as db:
@@ -472,21 +578,18 @@ class WaitRecordTests(EventRig):
         store.bind(first, "t1", "events")
         second = store.register(team, "w2")["assignment_id"]
         store.bind(second, "t2", "events")
-        dispatch_wait.wait(store, team, "t0", "all", 0, None, hc_tools.Context(), lambda *_: {})
+        dispatch_wait.wait(store, team, "t0", 0, None, hc_tools.Context(), lambda *_: {})
         with store.transaction() as db:
             original = tuple(db.execute("SELECT * FROM last_wait WHERE team=?", (team,)).fetchone())
         store.publish("events", "t1", "t0", first, "done", "complete")
-        for target in ("any", "w1", "absent"):
-            dispatch_wait.wait(
-                store, team, "t0", target, 0, None, hc_tools.Context(), lambda *_: {}
+        dispatch_wait.wait(store, team, "t0", 0, None, hc_tools.Context(), lambda *_: {})
+        with store.transaction() as db:
+            self.assertEqual(
+                tuple(db.execute("SELECT * FROM last_wait WHERE team=?", (team,)).fetchone()),
+                original,
             )
-            with store.transaction() as db:
-                self.assertEqual(
-                    tuple(db.execute("SELECT * FROM last_wait WHERE team=?", (team,)).fetchone()),
-                    original,
-                )
-        store.read(team, "t0", "all", ready=lambda batch: None)
-        store.read(team, "t0", "all")
+        store.read(team, "t0", ready=lambda batch: None)
+        store.read(team, "t0")
         ctx = hc_tools.Context()
 
         def cancel(*_):
@@ -494,7 +597,7 @@ class WaitRecordTests(EventRig):
             return {}
 
         with self.assertRaises(InterruptedError):
-            dispatch_wait.wait(store, team, "t0", "all", 1, None, ctx, cancel)
+            dispatch_wait.wait(store, team, "t0", 1, None, ctx, cancel)
         with store.transaction() as db:
             self.assertEqual(
                 tuple(db.execute("SELECT * FROM last_wait WHERE team=?", (team,)).fetchone()),
@@ -506,7 +609,7 @@ class WaitRecordTests(EventRig):
                 "BEGIN SELECT RAISE(ABORT, 'reject wait'); END"
             )
         with self.assertRaisesRegex(sqlite3.IntegrityError, "reject wait"):
-            dispatch_wait.wait(store, team, "t0", "all", 0, None, hc_tools.Context(), lambda *_: {})
+            dispatch_wait.wait(store, team, "t0", 0, None, hc_tools.Context(), lambda *_: {})
         with store.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0], before)
             self.assertEqual(
@@ -522,9 +625,7 @@ class WaitRecordTests(EventRig):
         store.bind(assignment, "t1", "events", turn=0)
         second = store.register(team, "w2")["assignment_id"]
         store.bind(second, "t2", "events", turn=0)
-        batch = dispatch_wait.wait(
-            store, team, "t0", "all", 0, None, hc_tools.Context(), lambda *_: {}
-        )
+        batch = dispatch_wait.wait(store, team, "t0", 0, None, hc_tools.Context(), lambda *_: {})
         self.assertEqual(batch["reason"], "timeout")
 
         def fingerprint():
@@ -584,9 +685,7 @@ class WaitRecordTests(EventRig):
             store.publish("events", "t1", "t0", first, "done", "complete"),
             store.publish("events", "t2", "t0", second, "done", "complete"),
         ]
-        batch = dispatch_wait.wait(
-            store, team, "t0", "all", 1, None, hc_tools.Context(), lambda *_: {}
-        )
+        batch = dispatch_wait.wait(store, team, "t0", 1, None, hc_tools.Context(), lambda *_: {})
         self.assertEqual(batch["reason"], "completed")
         self.assertEqual(batch["messages"], reports)
         self.assertEqual(batch["unfinished"], [])
@@ -613,9 +712,7 @@ class WaitRecordTests(EventRig):
                 "BEGIN SELECT RAISE(ABORT, 'reject wait'); END"
             )
         with self.assertRaisesRegex(sqlite3.IntegrityError, "reject wait"):
-            dispatch_wait.wait(
-                other, team2, "t0", "all", 1, None, hc_tools.Context(), lambda *_: {}
-            )
+            dispatch_wait.wait(other, team2, "t0", 1, None, hc_tools.Context(), lambda *_: {})
         with other.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0], 0)
 
@@ -642,9 +739,7 @@ class WaitRecordTests(EventRig):
             return {}
 
         with mock.patch.object(store, "read", side_effect=read_then_progress):
-            batch = dispatch_wait.wait(
-                store, team, "t0", "all", 3, None, hc_tools.Context(), finish
-            )
+            batch = dispatch_wait.wait(store, team, "t0", 3, None, hc_tools.Context(), finish)
         self.assertTrue(raced)
         self.assertIn(batch["reason"], ("attention", "completed"))
         if batch["reason"] == "attention":
@@ -664,7 +759,7 @@ class WaitRecordTests(EventRig):
         assignment = store.register(team, "w1")["assignment_id"]
         store.bind(assignment, "t1", "events")
         progress = store.publish("events", "t1", "t0", assignment, "progress", "progress")
-        prior = store.read(team, "t0", "any")
+        prior = store.read(team, "t0")
         original_read, raced = store.read, False
 
         def read_then_ack(*args, **kwargs):
@@ -681,9 +776,7 @@ class WaitRecordTests(EventRig):
             return {}
 
         with mock.patch.object(store, "read", side_effect=read_then_ack):
-            batch = dispatch_wait.wait(
-                store, team, "t0", "any", 3, None, hc_tools.Context(), publish_next
-            )
+            batch = dispatch_wait.wait(store, team, "t0", 3, None, hc_tools.Context(), publish_next)
         self.assertTrue(raced)
         self.assertEqual(batch["reason"], "messages")
         self.assertTrue(batch["messages"])
@@ -713,9 +806,7 @@ class ReasonPrecedenceTests(EventRig):
         store, team, first, second = rig()
         store.publish("events", "t1", "t0", first, "half done", "progress")
         store.publish("events", "t1", "t0", first, "need input", "blocked")
-        batch = dispatch_wait.wait(
-            store, team, "t0", "all", 1, None, hc_tools.Context(), lambda *_: {}
-        )
+        batch = dispatch_wait.wait(store, team, "t0", 1, None, hc_tools.Context(), lambda *_: {})
         self.assertEqual(batch["reason"], "attention")
         self.assertEqual(batch["unfinished"], [first, second])
         for runtime, expected in (
@@ -730,9 +821,7 @@ class ReasonPrecedenceTests(EventRig):
                 def observe(*_):
                     return {first: runtime, (first, "turn"): 0}
 
-                batch = dispatch_wait.wait(
-                    store, team, "t0", "all", 1, None, hc_tools.Context(), observe
-                )
+                batch = dispatch_wait.wait(store, team, "t0", 1, None, hc_tools.Context(), observe)
                 self.assertEqual(batch["reason"], expected)
                 self.assertEqual(batch["unfinished"], [first, second])
         # A stalled assignment wins over a pending report too.
@@ -768,9 +857,7 @@ class ReasonPrecedenceTests(EventRig):
                 ):  # D2: persisted, so a fresh assignment replaces the failed one
                     self.batch(
                         self.rpc,
-                        self.rpc.tool(
-                            "wait", {"target": "all", "timeout": 0, "receipt": batch["receipt"]}
-                        ),
+                        self.rpc.tool("wait", {"timeout": 0, "receipt": batch["receipt"]}),
                     )
                     self.rows[0]["status"] = "working"
                     self.replies["ls"]["out"] = json.dumps({"terminals": self.rows})
@@ -797,9 +884,7 @@ class ReasonPrecedenceTests(EventRig):
             self.assertEqual(len(batch["unfinished"]), 2)
         self.publish(0)
         self.publish(1)
-        self.assertEqual(
-            self.batch(self.rpc, self.rpc.tool("wait", {"target": "all"}))["reason"], "completed"
-        )
+        self.assertEqual(self.batch(self.rpc, self.rpc.tool("wait", {}))["reason"], "completed")
 
     @pytest.mark.spec("Wait attention and failure")
     def test_queued_progress_and_replay_surface_exited_or_interrupted_worker(self):
@@ -816,7 +901,7 @@ class ReasonPrecedenceTests(EventRig):
                     before = len(self.runs("ls"))
                     batch = self.batch(
                         self.rpc,
-                        self.rpc.tool("wait", {"target": "any", "timeout": 0 if replay else 1}),
+                        self.rpc.tool("wait", {"timeout": 0 if replay else 1}),
                     )
                     self.assertEqual(batch["reason"], "failed")
                     # D2: the observed failure is persisted once; a replay re-reads it without probing again.
@@ -834,9 +919,7 @@ class ReasonPrecedenceTests(EventRig):
                         self.assertEqual(w1["runtime_state"], state)
                         self.assertEqual(len(self.runs("ls")), before + 1)
             receipt = batch["receipt"]
-            self.batch(
-                self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": 0, "receipt": receipt})
-            )
+            self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0, "receipt": receipt}))
             # The failed assignment is cleared; a fresh one for the same name continues the scenario.
             self.rows[0]["status"] = "working"
             self.replies["ls"]["out"] = json.dumps({"terminals": self.rows})
@@ -848,6 +931,6 @@ class ReasonPrecedenceTests(EventRig):
             )["result"]["structuredContent"]
         self.publish(0)
         self.publish(1)
-        complete = self.batch(self.rpc, self.rpc.tool("wait", {"target": "any", "timeout": 0}))
+        complete = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.assertEqual(complete["reason"], "completed")
         self.assertEqual(complete["unfinished"], [])

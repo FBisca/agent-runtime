@@ -35,14 +35,14 @@ class PeerDispatchTests(event_helpers.EventRig):
         started = self.count_sessions()
         self.prepare()
         self.tool("stop", name="w1")
-        self.batch(self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": 0}))
+        self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.assertEqual(started, ["t0"])
 
-    NUDGE = "call wait(target=all) to receive their reports"
+    NUDGE = "the runtime wakes you when they report, or wait blocks until they do"
 
     def read_reports(self):
-        """One wait(all) page hands the lead its reports; until then the server refuses a mutating verb."""
-        return self.batch(self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": 0}))
+        """One wait page hands the lead its reports; until then the server refuses a mutating verb."""
+        return self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
 
     @pytest.mark.spec("Pending work on results")
     def test_S2_lead_spawn_resume_message_results_carry_unfinished_count_and_wait_nudge(self):
@@ -90,14 +90,14 @@ class PeerDispatchTests(event_helpers.EventRig):
         self.prepare()
         self.tool("stop", name="w1")
         Store(self.env).fail_observed({self.assignments[1]["assignment_id"]: "exited"})
-        batch = self.batch(self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": 0}))
+        batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.assertEqual(batch["reason"], "failed")
         sent = self.tool("message", to="w2", text="still there?", receipt=batch["receipt"])[
             "structuredContent"
         ]
         self.assertNotIn("unfinished", sent)
         self.assertNotIn("next", sent)
-        empty = self.batch(self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": 0}))
+        empty = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.assertEqual(empty["unfinished"], [])
 
     @pytest.mark.spec("Pending work on results")
@@ -145,7 +145,7 @@ class PeerDispatchTests(event_helpers.EventRig):
         for argv in self.runs("run"):
             self.assertIn("first runtime call", argv[-1])
         self.assertIn("codex", self.runs("run")[-1])
-        batch = self.batch(self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": 0}))
+        batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.assertEqual(set(batch["unfinished"]), {a["assignment_id"] for a in resumed})
         self.replies["send"] = {"rc": 1, "err": "permission dialog"}
         (self.dir / "replies").write_text(json.dumps(self.replies))
@@ -153,8 +153,8 @@ class PeerDispatchTests(event_helpers.EventRig):
             "result"
         ]
         self.assertTrue(failed["isError"])
-        batch = self.batch(self.rpc, self.rpc.tool("wait", {"target": "w1", "timeout": 0}))
-        self.assertEqual(batch["unfinished"], [resumed[0]["assignment_id"]])
+        batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
+        self.assertEqual(set(batch["unfinished"]), {a["assignment_id"] for a in resumed})
         old, _ = self.call(
             self.workers[0],
             "report",
@@ -191,7 +191,6 @@ class PeerDispatchTests(event_helpers.EventRig):
             self.workers[1],
             "wait",
             {
-                "target": "inbox",
                 "timeout": 0,
                 "assignment_id": self.assignments[1]["assignment_id"],
             },
@@ -202,15 +201,15 @@ class PeerDispatchTests(event_helpers.EventRig):
         inbox = result["structuredContent"]
         self.assertEqual(inbox["messages"], [event])
         empty, text = self.call(
-            self.workers[1], "wait", {"target": "inbox", "timeout": 0, "receipt": inbox["receipt"]}
+            self.workers[1], "wait", {"timeout": 0, "receipt": inbox["receipt"]}
         )
         self.assertFalse(empty["isError"], text)
         self.assertEqual(empty["structuredContent"]["messages"], [])
         self.publish(0)  # Completed workers must still block for future inbox data.
-        delivered = self.batch(self.rpc, self.rpc.tool("wait", {"target": "any", "timeout": 0}))
+        delivered = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.tool("status", name="w1", receipt=delivered["receipt"])
         worker_rpc = AsyncRPC(self.workers[0])
-        request_id = worker_rpc.tool("wait", {"target": "any", "timeout": 3})
+        request_id = worker_rpc.tool("wait", {"timeout": 3})
         directory = endpoints(Store(self.env).directory)
         deadline = time.monotonic() + 2
         while not list(directory.glob("*.sock")):
@@ -231,7 +230,7 @@ class PeerDispatchTests(event_helpers.EventRig):
             "result"
         ]
         self.assertFalse(to_lead["isError"])
-        received = self.batch(self.rpc, self.rpc.tool("wait", {"target": "any", "timeout": 0}))
+        received = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.assertEqual(
             received["messages"][0]["message_id"], to_lead["structuredContent"]["message_id"]
         )
@@ -270,7 +269,7 @@ class PeerDispatchTests(event_helpers.EventRig):
         self.assertEqual(sent["structuredContent"]["team_id"], fresh[0]["team_id"])
         store = Store(self.env)
         received = store.read(
-            fresh[1]["team_id"], fresh[1]["worker_id"], "any", assignment_ids=[], inbox=True
+            fresh[1]["team_id"], fresh[1]["worker_id"], assignment_ids=[], inbox=True
         )
         self.assertEqual([m["text"] for m in received["messages"]], ["new team"])
 
@@ -321,7 +320,7 @@ class PeerDispatchTests(event_helpers.EventRig):
         with store.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM callers").fetchone()[0], 0)
         self.assertEqual(
-            store.read(fresh[1]["team_id"], fresh[1]["worker_id"], "any", inbox=True)["messages"],
+            store.read(fresh[1]["team_id"], fresh[1]["worker_id"], inbox=True)["messages"],
             [],
         )
 
@@ -335,7 +334,7 @@ class PeerDispatchTests(event_helpers.EventRig):
         self.assertFalse(sent["isError"], text)
         for proof in (None, self.assignments[0]["assignment_id"]):
             with self.subTest(proof=proof):
-                arguments = {"target": "inbox", "timeout": 0}
+                arguments = {"timeout": 0}
                 if proof:
                     arguments["assignment_id"] = proof
                 denied, text = self.call(self.workers[0], "wait", arguments)
@@ -347,7 +346,7 @@ class PeerDispatchTests(event_helpers.EventRig):
             worker = Session(new_env, new_cli=cli)
             try:
                 worker.handshake()
-                arguments = {"target": "inbox", "timeout": 0}
+                arguments = {"timeout": 0}
                 if not restart:
                     arguments["assignment_id"] = fresh[0]["assignment_id"]
                 received, text = self.call(worker, "wait", arguments)
@@ -404,16 +403,14 @@ class PeerDispatchTests(event_helpers.EventRig):
     def test_piggyback_ack_is_atomic_and_invalid_or_foreign_receipts_do_not_act(self):
         self.prepare()
         self.publish(0, "progress", "first")
-        first = self.batch(self.rpc, self.rpc.tool("wait", {"target": "any", "timeout": 0}))
+        first = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.tool("status", name="w1", receipt=first["receipt"])
         self.assertEqual(
-            self.batch(self.rpc, self.rpc.tool("wait", {"target": "any", "timeout": 0}))[
-                "messages"
-            ],
+            self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))["messages"],
             [],
         )
         progress = self.publish(0, "progress", "second")
-        second = self.batch(self.rpc, self.rpc.tool("wait", {"target": "any", "timeout": 0}))
+        second = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.tool("message", to="w1", text="original", message_id="retry")
         conflict = self.rpc.get(
             self.rpc.tool(
@@ -428,9 +425,7 @@ class PeerDispatchTests(event_helpers.EventRig):
         )["result"]
         self.assertTrue(conflict["isError"])
         self.assertEqual(
-            self.batch(self.rpc, self.rpc.tool("wait", {"target": "any", "timeout": 0}))[
-                "messages"
-            ],
+            self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))["messages"],
             [progress],
         )
         denied, _ = self.call(
@@ -452,9 +447,7 @@ class PeerDispatchTests(event_helpers.EventRig):
         final = self.tool("message", to="w2", text="valid ack", receipt=second["receipt"])
         self.assertTrue(final["structuredContent"]["message_id"])
         self.assertEqual(
-            self.batch(self.rpc, self.rpc.tool("wait", {"target": "any", "timeout": 0}))[
-                "messages"
-            ],
+            self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))["messages"],
             [],
         )
 
@@ -475,21 +468,21 @@ class PeerDispatchTests(event_helpers.EventRig):
         """S1: the queued report returns at once; the stop still surfaces the assignment as failed."""
         self.prepare()
         progress = self.publish(0, "progress")
-        request_id = self.rpc.tool("wait", {"target": "all", "timeout": 5})
+        request_id = self.rpc.tool("wait", {"timeout": 5})
         batch = self.batch(self.rpc, request_id)
         self.assertEqual(batch["reason"], "messages")
         self.assertEqual(batch["messages"], [progress])
         self.tool("stop", name="w1")
-        batch = self.batch(self.rpc, self.rpc.tool("wait", {"target": "all", "timeout": 5}))
+        batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 5}))
         self.assertEqual(batch["reason"], "failed")
         self.assertEqual(batch["messages"], [progress])
         self.assertEqual(len(batch["unfinished"]), 2)
-        replay = self.batch(self.rpc, self.rpc.tool("wait", {"target": "w1", "timeout": 0}))
+        replay = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.assertEqual(replay["messages"], [progress])
         complete = self.publish(1)
         self.read_reports()  # a report read but not acknowledged no longer refuses the stop
         self.tool("stop", name="w2")
-        completed = self.batch(self.rpc, self.rpc.tool("wait", {"target": "w2", "timeout": 0}))
-        self.assertEqual(completed["reason"], "completed")
-        self.assertEqual(completed["messages"], [complete])
-        self.assertEqual(completed["unfinished"], [])
+        completed = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
+        self.assertEqual(completed["messages"], [progress, complete])
+        self.assertEqual([a["state"] for a in completed["assignments"]], ["failed", "complete"])
+        self.assertEqual(completed["unfinished"], [self.assignments[0]["assignment_id"]])

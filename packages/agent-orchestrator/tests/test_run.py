@@ -208,6 +208,8 @@ class RunTests(RunFixture, unittest.TestCase):
         later = self.calls()[self.calls_reset :]
         self.assertTrue(later and all(c["lead"] == "orchestrate:stored" for c in later))
         self.assertIn("wait", [c["tool"] for c in later])
+        # `wait` takes no target: the runtime refuses a call that names one.
+        self.assertEqual([c["args"] for c in later if "target" in c["args"]], [])
 
     def test_S14_restart_with_status_reset_to_todo_does_not_respawn_a_bound_ticket(self):
         """code-driven-orchestrator/S14"""

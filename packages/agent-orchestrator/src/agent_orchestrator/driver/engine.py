@@ -346,7 +346,7 @@ class Driver(
 
     def _loop_settle(self, dispatched, acted):
         """Wait on the runtime, take what it reported, and answer whether the run has gone idle."""
-        wait = {"target": "all", "timeout": self.args.wait_seconds}
+        wait = {"timeout": self.args.wait_seconds}
         if self.receipt:
             wait["receipt"] = self.receipt
         try:

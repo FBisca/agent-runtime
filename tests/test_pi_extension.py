@@ -4,7 +4,7 @@
 so both are driven here rather than through a live Pi session: a failing case fails on the translation
 or on the wiring, not on a model. The hook's own decision is `tests/test_lead_rhythm.py`'s; what is
 proven here is that the extension asks the documented entry, carries the hook's reason word for word,
-pushes a wake once, and refuses a long sleep naming `wait(all)`.
+pushes a wake once, and refuses a long sleep naming `wait`.
 """
 
 import json
@@ -23,7 +23,7 @@ EXTENSION = ROOT / "extensions" / "agent-runtime"
 HANDLERS = EXTENSION / "handlers.mjs"
 INDEX = EXTENSION / "index.js"
 HOOK = ROOT / "bin" / "agent-runtime-hook"
-REASON = "agent-runtime: 2 unfinished, 1 undelivered — call wait(all) before ending the turn"
+REASON = "agent-runtime: 2 unfinished, 1 undelivered — call wait before ending the turn"
 WORKER_REASON = (
     "agent-runtime: assignment a1 is still open — end this turn with `report complete`, or "
     "`report blocked` if you cannot finish"
@@ -406,7 +406,7 @@ class WakePushTests(ExtensionCase):
 
 @pytest.mark.spec("Pi long sleep refused")
 class LongSleepTests(unittest.TestCase):
-    """S8: a sleep of 60 seconds or more is refused naming `wait(all)`; anything shorter is untouched."""
+    """S8: a sleep of 60 seconds or more is refused naming `wait`; anything shorter is untouched."""
 
     def tool_call(self, command):
         return session(
@@ -416,10 +416,10 @@ class LongSleepTests(unittest.TestCase):
             {"PATH": os.environ["PATH"], "HOME": tempfile.gettempdir()},
         )
 
-    def test_S8_a_sleep_of_a_minute_or_more_is_refused_naming_wait_all(self):
+    def test_S8_a_sleep_of_a_minute_or_more_is_refused_naming_wait(self):
         answer = self.tool_call("sleep 90")
         self.assertTrue(answer["result"]["block"], answer)
-        self.assertIn("wait(all)", answer["result"]["reason"])
+        self.assertIn("call wait instead", answer["result"]["reason"])
         self.assertIn("90", answer["result"]["reason"], "the refusal names how long it waits")
 
     def test_S8_a_sleep_shorter_than_a_minute_is_untouched(self):

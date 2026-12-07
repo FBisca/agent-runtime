@@ -268,6 +268,28 @@ class ToolListTests(ServerCase):
         self.assertIn(
             "kind=lead", spawn["description"]
         )  # the lead kind is explained inside the budget
+        for name in ("wait", "resume"):
+            with self.subTest(tool=name):
+                description = tools[TOOLS.index(name)]["description"]
+                self.assertIn("wakes an idle Lead with one line when an event lands", description)
+                self.assertIn("blocks until the next events or its deadline", description)
+                self.assertIn("your choice", description)
+
+    @pytest.mark.spec("Tool schemas and descriptions")
+    def test_wait_publishes_no_target_and_refuses_a_call_that_names_one(self):
+        session = self.start()
+        session.handshake()
+        tools = session.send("tools/list")["result"]["tools"]
+        schema = tools[TOOLS.index("wait")]["inputSchema"]
+        self.assertNotIn("target", schema["properties"])
+        self.assertEqual(schema["required"], [])
+        for target in ("all", "any", "inbox", "w1"):
+            with self.subTest(target=target):
+                result = session.send(
+                    "tools/call", {"name": "wait", "arguments": {"target": target}}
+                )["result"]
+                self.assertTrue(result["isError"])
+                self.assertIn("wait takes no target", result["content"][0]["text"])
 
     @pytest.mark.spec("Tool schemas and descriptions")
     def test_spawn_schema_publishes_the_worker_lookup_and_lead_kinds(self):

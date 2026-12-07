@@ -21,7 +21,7 @@ pytestmark = pytest.mark.integration
 # The wait's own deadline, far beyond the message that ends it: a wait that answers "timeout" missed it.
 WAIT_DEADLINE = 8
 
-NUDGE = "agent-runtime: message from sub; call wait(target=inbox)"
+NUDGE = "agent-runtime: message from sub; call wait"
 
 
 class SubLeadMessageCase(SubLeadCase):
@@ -37,7 +37,7 @@ class SubLeadMessageCase(SubLeadCase):
         self.inbox(self.sub)
 
     def inbox(self, session):
-        result, text = self.call(session, "wait", {"target": "inbox", "timeout": 0})
+        result, text = self.call(session, "wait", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         return result["structuredContent"]["messages"]
 
@@ -74,14 +74,14 @@ class IdleNudgeTests(SubLeadMessageCase):
 class WaitingLeadTests(SubLeadMessageCase):
     """The starter's wait runs in its own server process, so the sub-Lead's message lands while it waits."""
 
-    def begin_inbox_wait(self, rpc, timeout):
-        """Start the starter's wait(target=inbox) and return its request id once the wait is listening.
+    def begin_wait(self, rpc, timeout):
+        """Start the starter's wait and return its request id once the wait is listening.
 
         The barrier is the wait's own listener socket: a socket name that was not there before means the
         wait is inside its listener."""
         directory = endpoints(Store(self.full_env()).directory)
         before = {path.name for path in directory.glob("*.sock")}
-        request_id = rpc.tool("wait", {"target": "inbox", "timeout": timeout})
+        request_id = rpc.tool("wait", {"timeout": timeout})
         deadline = time.monotonic() + timeout
         while not ({path.name for path in directory.glob("*.sock")} - before):
             self.assertNotIn(request_id, rpc.counts, "wait returned before entering its listener")
@@ -97,7 +97,7 @@ class WaitingLeadTests(SubLeadMessageCase):
         )
         rpc = AsyncRPC(waiting)
         self.addCleanup(rpc.close)
-        request_id = self.begin_inbox_wait(rpc, WAIT_DEADLINE)
+        request_id = self.begin_wait(rpc, WAIT_DEADLINE)
         self.message(self.sub, "lead", "which schema?")
         result = rpc.get(request_id)["result"]
         self.assertFalse(result["isError"], result)
@@ -137,15 +137,13 @@ class WorkerStarterTests(SubLeadCase):
             self.full_env(HC_TERMINAL_ID="t5", CODEX_THREAD_ID="sub-session")
         )
         self.sub.handshake()
-        self.assertFalse(
-            self.call(self.sub, "wait", {"target": "inbox", "timeout": 0})[0]["isError"]
-        )
+        self.assertFalse(self.call(self.sub, "wait", {"timeout": 0})[0]["isError"])
 
     @pytest.mark.spec("Sub-Lead messages")
     def test_a_worker_messages_the_sub_lead_it_started_by_name(self):
         result, text = self.call(self.worker, "message", {"to": "sub", "text": "use v2"})
         self.assertFalse(result["isError"], text)
-        result, text = self.call(self.sub, "wait", {"target": "inbox", "timeout": 0})
+        result, text = self.call(self.sub, "wait", {"timeout": 0})
         self.assertEqual(
             [(m["text"], m["from"], m["sender"]) for m in result["structuredContent"]["messages"]],
             [("use v2", "lead", self.team_of("t1"))],
@@ -157,7 +155,7 @@ class WorkerStarterTests(SubLeadCase):
         result, text = self.call(self.sub, "message", {"to": "lead", "text": "which schema?"})
         self.assertFalse(result["isError"], text)
         self.assertEqual(self.runs("send"), sent)
-        result, text = self.call(self.worker, "wait", {"target": "inbox", "timeout": 0})
+        result, text = self.call(self.worker, "wait", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         self.assertEqual(
             [m["text"] for m in result["structuredContent"]["messages"]], ["which schema?"]

@@ -652,15 +652,28 @@ def resume(arguments, env, ctx):  # noqa: PLR0912
     return result(out or "turn ended")
 
 
+NO_TARGET = (
+    "wait takes no target: call it without one and it returns every undelivered event, or blocks "
+    "until the next one"
+)
+
+
+def wait_boxes(env, ctx):
+    """(store, the team the caller leads or None, a worker's own inbox or None)."""
+    actor = getattr(ctx, "actor", None)
+    if not (actor and actor.get("worker_id")):
+        return (*lead_store(env, ctx), None)
+    # A wait must not make a worker a Lead: only a team it already leads is watched.
+    team = ctx.store.owned_team(actor["scope"], actor["address"], ctx.generation)
+    return ctx.store, team, (actor["team_id"], actor["recipient"])
+
+
 def wait(arguments, env, ctx):
     if not dispatch_enabled(env):
         return legacy_wait(arguments, env, ctx)
-    (target,) = need(arguments, "target")
     seconds = wait_seconds(arguments)
-    actor = getattr(ctx, "actor", None)
-    inbox = target == "inbox" or bool(actor and actor["worker_id"] and target == "any")
-    store, team = (ctx.store, actor["team_id"]) if inbox and actor else lead_store(env, ctx)
-    recipient = actor["recipient"] if inbox and actor else env["HC_TERMINAL_ID"]
+    store, team, above = wait_boxes(env, ctx)
+    recipient = env["HC_TERMINAL_ID"]
     reported = set()  # addresses that ever reported: their null status is never a silent worker
 
     def observe(members, timeout):  # noqa: PLR0912
@@ -671,7 +684,16 @@ def wait(arguments, env, ctx):
                 return {}
         except (ToolError, ValueError):
             return {}
-        observations = {}
+        live = {
+            r.get("address")
+            for r in raw["terminals"]
+            if isinstance(r, dict) and r.get("state") not in ("exited", "finished", "interrupted")
+        }
+        observations = {
+            ("lead", edge["address"]): "exited"
+            for edge in (store.sub_leads(team) if team else ())
+            if edge["active"] and edge["address"] not in live
+        }
         for member in members:
             row = next(
                 (
@@ -734,15 +756,7 @@ def wait(arguments, env, ctx):
 
     try:
         batch = dispatch_wait.wait(
-            store,
-            team,
-            recipient,
-            target,
-            seconds,
-            arguments.get("receipt"),
-            ctx,
-            observe,
-            inbox=inbox,
+            store, team, recipient, seconds, arguments.get("receipt"), ctx, observe, above=above
         )
     except InterruptedError:
         raise ToolError("cancelled")
@@ -880,6 +894,9 @@ def diagnostic(name, arguments, env, ctx, error):
 
 
 def call(name, arguments, env, ctx):
+    # Refused before anything is resolved or acknowledged.
+    if name == "wait" and "target" in arguments:
+        return result(NO_TARGET, True)
     try:
         try:
             return call_dispatch(name, arguments, env, ctx)
@@ -983,7 +1000,6 @@ def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
         inbox = ctx.store.read(
             ctx.actor["team_id"],
             ctx.actor["recipient"],
-            "any",
             assignment_ids=[],
             inbox=True,
             ack=ctx.ack,

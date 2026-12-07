@@ -423,7 +423,7 @@ class LeadContextTests(HookStoreCase):
             )  # each run pins a generation of its own, so seed per run
             self.assertEqual(out["hookSpecificOutput"]["hookEventName"], payload["hook_event_name"])
             self.assertEqual(
-                self.line(out), "agent-runtime: 2 unfinished, 1 undelivered — call wait(all)"
+                self.line(out), "agent-runtime: 2 unfinished, 1 undelivered — call wait"
             )
 
     @pytest.mark.spec("Lead reminder context")
@@ -436,7 +436,7 @@ class LeadContextTests(HookStoreCase):
 
         self.assertEqual(
             self.line(self.in_process(self.PROMPT, seed)),
-            "agent-runtime: 1 unfinished, 0 undelivered — call wait(all)",
+            "agent-runtime: 1 unfinished, 0 undelivered — call wait",
         )
 
     @pytest.mark.spec("Lead reminder context")
@@ -575,7 +575,7 @@ class LeadContextTests(HookStoreCase):
             outs = self.hook_twice(self.PROMPT, seed, env)
             self.assertEqual(
                 [self.line(o) for o in outs],
-                ["agent-runtime: 1 unfinished, 0 undelivered — call wait(all)"] * 2,
+                ["agent-runtime: 1 unfinished, 0 undelivered — call wait"] * 2,
             )
             before = snapshot()
             self.hook_twice(

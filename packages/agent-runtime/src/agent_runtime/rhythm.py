@@ -65,7 +65,7 @@ def capabilities(cli):
         raise KeyError("no rhythm capabilities for harness %r" % (cli,)) from None
 
 
-REASON = "agent-runtime: %d unfinished, %d undelivered — call wait(all) before ending the turn"
+REASON = "agent-runtime: %d unfinished, %d undelivered — call wait before ending the turn"
 BUDGET_SPENT = (
     "agent-runtime: stop guard budget spent; allowing the stop (resets on your next prompt)"
 )

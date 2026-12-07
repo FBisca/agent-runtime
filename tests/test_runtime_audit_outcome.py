@@ -697,7 +697,7 @@ class McpServerOutcome(FakeHc):
 
     def hold_waits(self, wire):
         for index in range(WAITS):
-            wire.tool(1000 + index, "wait", {"target": "all", "timeout": 120})
+            wire.tool(1000 + index, "wait", {"timeout": 120})
         self.held("wait", WAITS)
         early = [r for r in (wire.answer(1000 + i, 0) for i in range(WAITS)) if r]
         self.assertEqual(early, [], "harness: held waits returned early")
@@ -725,7 +725,7 @@ class McpServerOutcome(FakeHc):
     def test_S11_the_57th_wait_is_refused_at_once_while_non_wait_tools_and_ping_are_served(self):
         wire = self.wire()
         self.hold_waits(wire)
-        wire.tool(1999, "wait", {"target": "all", "timeout": 120})
+        wire.tool(1999, "wait", {"timeout": 120})
         extra = wire.answer(1999, 5)
         self.assertIsNotNone(extra, "the 57th wait was queued, not refused at once")
         reason = refusal_text(extra)
@@ -768,7 +768,7 @@ class McpServerOutcome(FakeHc):
 
     def test_control_a_held_wait_does_not_block_other_calls(self):
         wire = self.wire()
-        wire.tool(1, "wait", {"target": "all", "timeout": 120})
+        wire.tool(1, "wait", {"timeout": 120})
         self.held("wait", 1)
         wire.tool(2, "status", {"name": "w1"})
         self.assertIsNotNone(wire.answer(2, 15))
