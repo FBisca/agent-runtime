@@ -105,11 +105,17 @@ class Reads:
             self.acknowledge(db, *(ack or (team, recipient, receipt)))
             return [dict(row) for row in db.execute(SNAPSHOT_SQL, (team,))]
 
-    def unfinished_count(self, team):
+    def unfinished_ids(self, team):
         """Unfinished members of the snapshot a wait takes, read without acknowledging anything."""
         with self.transaction() as db:
-            return db.execute(
-                "SELECT COUNT(*) FROM assignments WHERE state!='complete' AND id IN "
-                "(SELECT assignment_id FROM (%s))" % SNAPSHOT_SQL,
-                (team,),
-            ).fetchone()[0]
+            return [
+                row[0]
+                for row in db.execute(
+                    "SELECT id FROM assignments WHERE state!='complete' AND id IN "
+                    "(SELECT assignment_id FROM (%s)) ORDER BY rowid" % SNAPSHOT_SQL,
+                    (team,),
+                )
+            ]
+
+    def unfinished_count(self, team):
+        return len(self.unfinished_ids(team))

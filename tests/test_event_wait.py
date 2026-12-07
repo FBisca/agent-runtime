@@ -415,6 +415,23 @@ class WaitTests(EventRig):
         self.assertGreaterEqual(time.monotonic() - started, 0.25)
         self.assertEqual((late["reason"], late["messages"]), ("timeout", []))
         self.assertEqual(late["unfinished"], [self.assignments[1]["assignment_id"]])
+        # What the wait keeps to itself stays out of the result, whose size budget does not count it.
+        self.assertEqual([key for key in late if key.startswith("_")], [])
+
+    @pytest.mark.spec("Wait")
+    def test_a_worker_s_mail_names_only_the_unfinished_work_below_it(self):
+        self.prepare()
+        proof = {"assignment_id": self.assignments[0]["assignment_id"]}
+        child = self.spawn(self.workers[0], "child", **proof)["assignment_id"]
+        Store(self.env).publish("events", "t3", "t1", child, "child done", "complete")
+        rpc = AsyncRPC(self.workers[0])
+        self.addCleanup(rpc.close)
+        delivered = self.batch(rpc, rpc.tool("wait", {"timeout": 0}))
+        self.assertEqual(delivered["reason"], "completed")  # delivered, never acknowledged
+        self.rpc.get(self.rpc.tool("message", {"to": "w1", "text": "go on"}))
+        mail = self.batch(rpc, rpc.tool("wait", {"timeout": 0}))
+        self.assertEqual([m["text"] for m in mail["messages"]], ["go on"])
+        self.assertEqual(mail["unfinished"], [])
 
     @pytest.mark.spec("Wait")
     def test_wait_returns_empty_at_once_when_nothing_can_arrive(self):
@@ -440,8 +457,9 @@ class WaitTests(EventRig):
         for index, children in ((1, False), (0, True)):
             with self.subTest(leads_children=children):
                 proof = {"assignment_id": self.assignments[index]["assignment_id"]}
+                below = []
                 if children:
-                    self.spawn(self.workers[index], "child", **proof)
+                    below = [self.spawn(self.workers[index], "child", **proof)["assignment_id"]]
                 else:
                     self.call(self.workers[index], "list", proof)
                 rpc = AsyncRPC(self.workers[index])
@@ -451,7 +469,7 @@ class WaitTests(EventRig):
                 sent = self.rpc.get(self.rpc.tool("message", {"to": name, "text": "go on"}))
                 self.assertFalse(sent["result"]["isError"], sent)
                 batch = self.batch(rpc, request_id)
-                self.assertEqual(batch["reason"], "messages")
+                self.assertEqual((batch["reason"], batch["unfinished"]), ("messages", below))
                 self.assertEqual(
                     [(m["text"], m["from"], m["sender"]) for m in batch["messages"]],
                     [("go on", "lead", self.assignments[index]["team_id"])],

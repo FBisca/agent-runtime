@@ -136,37 +136,35 @@ def pending(store, team, recipient):
     return listening(store.directory, (team, recipient))
 
 
-def _read_above(store, box, final, ack, members):
-    """A worker's own inbox as a wait result; `unfinished` still names the work below it."""
-    page = store.read(box[0], box[1], assignment_ids=[], ready=final, inbox=True, ack=ack)
-    page["unfinished"] = [m["assignment_id"] for m in members]
-    return page
+def _read_above(store, box, final, ack):
+    """A worker's own inbox as a wait result."""
+    return store.read(box[0], box[1], assignment_ids=[], ready=final, inbox=True, ack=ack)
 
 
-def _mail(store, box, team, recipient, members, ack, deadline):  # noqa: PLR0913
+def _mail(store, box, team, recipient, ack, deadline):  # noqa: PLR0913
     """The inbox above when it ends the wait (undelivered mail, or the deadline of a worker that leads
-    nobody), else None. `more` says the team below has reports too: one receipt names one box."""
+    nobody), else None. `unfinished` still names the work below, and `more` says the team below has
+    reports too: one receipt names one box."""
 
     def final(page):
         if page["_undelivered"]:
             return "messages"
         return "timeout" if team is None and time.monotonic() >= deadline else None
 
-    page = _read_above(store, box, final, ack, members)
+    page = _read_above(store, box, final, ack)
     if page["reason"] is None:
         return None
     if team:
+        page["unfinished"] = store.unfinished_ids(team)
         with store.transaction() as db:
             page["more"] = page["more"] or bool(undelivered_count(db, team, recipient))
     return page
 
 
-def _with_replay(store, box, batch, members, ack):
+def _with_replay(store, box, batch, ack):
     """A result with nothing from below carries what the inbox above still holds unacknowledged."""
     if not batch["messages"]:
-        page = _read_above(
-            store, box, lambda p: batch["reason"] if p["messages"] else None, ack, members
-        )
+        page = _read_above(store, box, lambda p: batch["reason"] if p["messages"] else None, ack)
         if page["reason"] is not None:
             batch.update({key: page[key] for key in ("messages", "receipt", "more")})
     return batch
@@ -190,8 +188,8 @@ def wait(store, team, recipient, timeout, receipt, ctx, observe, above=None):  #
         nonlocal needs_observation
         members[:] = batch.pop("_members")
         candidate = reason(batch, observations)
-        watched = bool(batch["unfinished"]) or bool(batch.pop("_leads"))
-        needs_observation = watched and (
+        leads = batch.pop("_leads")  # popped whatever else holds: it is not part of the result
+        needs_observation = bool(batch["unfinished"] or leads) and (
             not observed or (candidate == "messages" and time.monotonic() >= reconcile_at)
         )
         if needs_observation:
@@ -208,14 +206,14 @@ def wait(store, team, recipient, timeout, receipt, ctx, observe, above=None):  #
                 if ctx.cancelled.is_set():
                     raise InterruptedError("cancelled")
                 if above:
-                    page = _mail(store, above, team, recipient, members, ack, deadline)
+                    page = _mail(store, above, team, recipient, ack, deadline)
                     if page:
                         return page
                 if team:
                     batch = store.read(team, recipient, assignment_ids=assignment_ids, ready=ready)
                     if batch["reason"] is not None:
                         if above:
-                            return _with_replay(store, above, batch, members, ack)
+                            return _with_replay(store, above, batch, ack)
                         return batch
                 now = time.monotonic()
                 remaining = deadline - now
