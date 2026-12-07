@@ -182,7 +182,7 @@ A run launched inside an hc terminal SHALL send each new wake to that terminal o
 
 #### Scenario: a wake is sent once
 - WHEN `launch` runs inside an hc terminal
-- THEN the run is given that terminal, and each new wake (`stranded`, `not-dispatched`, `person`, `idle`, `crash`, `fact`, `held`) is sent to it once with `hc send`, never with `--force` or `interrupt`; a `fact` wake's line reads as a fact, not as a request for a decision
+- THEN the run is given that terminal, and each new wake (`stranded`, `not-dispatched`, `person`, `idle`, `crash`, `fact`, `held`, `expired`) is sent to it once with `hc send`, never with `--force` or `interrupt`; a `fact` or `expired` wake's line reads as a statement, not as a request for a decision
 
 #### Scenario: a failed send
 - WHEN a send fails
@@ -1221,11 +1221,19 @@ A refused report SHALL name every problem it holds in one refusal, and the contr
 - THEN its report example holds neither `review_rounds` nor `usage`, and `Report` still accepts it
 
 ### Requirement: A worker waiting on a prompt is named as such
-A worker whose terminal waits on a prompt SHALL reach the Lead as a terminal waiting on a prompt, not as a worker that reported blocked.
+A worker whose terminal waits on a prompt SHALL reach the Lead as a terminal waiting on a prompt, not as a worker that reported blocked, in a request that lasts no longer than the prompt.
 
 #### Scenario: `wait` reports a worker's assignment blocked by its terminal and the worker handed in no report
 - WHEN `wait` reports a worker's assignment blocked by its terminal and the worker handed in no report
 - THEN the request says its terminal waits on a prompt (a permission dialog or a login) and to read it with `hc read`, settle it, then answer or retry
+
+#### Scenario: the prompt is gone
+- WHEN the request is still open and `wait` reports the assignment `working` with a runtime state of working, idle or done
+- THEN the request is expired, the unit goes back to the step it was on, and one `expired` wake says the prompt is gone and to send no keys
+
+#### Scenario: the waiting worker completes
+- WHEN the assignment the request was raised for sends `complete` before the Lead decides
+- THEN the request is resolved and the hand-in is read, not held
 
 ### Requirement: An idle unit waiting on CI says so
 The idle request for a unit waiting on CI SHALL say what CI reported.
