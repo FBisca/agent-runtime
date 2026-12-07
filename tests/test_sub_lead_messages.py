@@ -49,11 +49,12 @@ class SubLeadMessageCase(SubLeadCase):
 
 class SubLeadMessageTests(SubLeadMessageCase):
     @pytest.mark.spec("Sub-Lead messages")
+    @pytest.mark.spec("Sub-Lead events at the starter")
     def test_a_sub_lead_and_its_starter_read_each_other_s_messages_with_the_true_sender(self):
         self.message(self.sub, "lead", "which schema?")
-        self.assertEqual(
-            self.seen(self.inbox(self.starter)), [("which schema?", "sub", self.team_of("t5"))]
-        )
+        received = self.inbox(self.starter)
+        self.assertEqual(self.seen(received), [("which schema?", "sub", self.team_of("t5"))])
+        self.assertEqual([m.get("role") for m in received], ["lead"])
         self.message(self.starter, "sub", "use v2")
         self.assertEqual(self.seen(self.inbox(self.sub)), [("use v2", "lead", self.team_of("t0"))])
 

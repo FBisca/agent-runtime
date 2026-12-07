@@ -85,6 +85,28 @@ from .dispatch_tasks import TASKS_LIST_SQL as TASKS_LIST_SQL
 # what it answered before the split, and a caller that reached for them keeps finding them.
 
 
+def lead_mark(edge):
+    """The key a sub-Lead's start edge has in `attention_marks`, apart from every assignment id."""
+    return "lead:%d" % edge
+
+
+# The live start edges whose address or name a new terminal takes.
+TAKEN_EDGES = "active=1 AND ((scope=? AND address=?) OR (starter=? AND name=?))"
+
+
+def end_taken_edges(db, scope, address, starter, name):
+    """End the start edges a new terminal takes over, which means theirs is gone. Its starter may not
+    have heard: an exit no wait returned stays owed to it (`lost_leads`) until one does."""
+    taken = (scope, address, starter, name)
+    db.execute(
+        "INSERT OR IGNORE INTO lost_leads SELECT rowid FROM sub_leads WHERE %s AND NOT EXISTS "
+        "(SELECT 1 FROM attention_marks m WHERE m.assignment='lead:'||sub_leads.rowid AND "
+        "m.source='runtime' AND m.state='exited')" % TAKEN_EDGES,
+        taken,
+    )
+    db.execute("UPDATE sub_leads SET active=0 WHERE %s" % TAKEN_EDGES, taken)
+
+
 def store_path(env):
     """This user's dispatch store file."""
     root = Path(env.get("XDG_STATE_HOME") or Path(env.get("HOME") or Path.home()) / ".local/state")
@@ -192,6 +214,8 @@ class Store(
                 "CREATE TABLE IF NOT EXISTS sub_leads (starter TEXT, name TEXT, scope TEXT, address TEXT, active INTEGER, team TEXT)",
                 # A sub-Lead launch under way: it has no address until hc answers, so it is no edge yet.
                 "CREATE TABLE IF NOT EXISTS lead_launches (starter TEXT, name TEXT, scope TEXT)",
+                # Ended start edges (`sub_leads` rowids) whose exit their starter has not been told.
+                "CREATE TABLE IF NOT EXISTS lost_leads (edge INTEGER PRIMARY KEY)",
                 # The attention a wait has returned, so each episode of a state is returned once. `source`
                 # is the worker's report or the observed runtime: either can change without the other.
                 "CREATE TABLE IF NOT EXISTS attention_marks (assignment TEXT, source TEXT, state TEXT, "
@@ -304,10 +328,7 @@ class Store(
         with self.transaction() as db:
             (scope,) = db.execute("SELECT scope FROM teams WHERE id=?", (starter,)).fetchone()
             db.execute("DELETE FROM lead_launches WHERE starter=? AND name=?", (starter, name))
-            db.execute(
-                "UPDATE sub_leads SET active=0 WHERE (scope=? AND address=?) OR (starter=? AND name=?)",
-                (scope, address, starter, name),
-            )
+            end_taken_edges(db, scope, address, starter, name)
             early = db.execute(
                 "SELECT id FROM teams WHERE scope=? AND lead=? AND rowid>? ORDER BY rowid DESC LIMIT 1",
                 (scope, address, mark),
@@ -327,12 +348,13 @@ class Store(
         return row["address"] if row else None
 
     def sub_leads(self, starter):
-        """Every sub-Lead team `starter` started, the newest edge per name: name, address, active."""
+        """Every sub-Lead team `starter` started, the newest edge per name: edge, name, address,
+        active."""
         with self.reading() as db:
             return [
                 dict(row)
                 for row in db.execute(
-                    "SELECT name,address,active FROM sub_leads s WHERE starter=? AND rowid="
+                    "SELECT rowid AS edge,name,address,active FROM sub_leads s WHERE starter=? AND rowid="
                     "(SELECT MAX(rowid) FROM sub_leads WHERE starter=s.starter AND name=s.name) "
                     "ORDER BY rowid",
                     (starter,),
@@ -485,11 +507,8 @@ class Store(
         )
         db.execute("UPDATE workers SET address=?,active=1 WHERE id=?", (address, row["worker"]))
         # The terminal and the name are now this worker's: a sub-Lead that held either is gone.
-        db.execute(
-            "UPDATE sub_leads SET active=0 WHERE active=1 AND ((scope=? AND address=?) OR "
-            "(starter=? AND name=(SELECT name FROM workers WHERE id=?)))",
-            (scope, address, row["team"], row["worker"]),
-        )
+        (name,) = db.execute("SELECT name FROM workers WHERE id=?", (row["worker"],)).fetchone()
+        end_taken_edges(db, scope, address, row["team"], name)
         db.execute("UPDATE assignments SET state='working',current=1 WHERE id=?", (assignment,))
         db.execute("INSERT OR REPLACE INTO dispatch_turns VALUES (?,?,?)", (assignment, turn, mode))
 
@@ -807,6 +826,9 @@ class Store(
                 "kind": "message",
                 "text": text,
             }
+            # `lead` that leaves the caller's own team is a sub-Lead reaching its starter.
+            if target == "lead" and team != actor["team_id"]:
+                envelope["role"] = "lead"
             body = json.dumps(envelope, separators=(",", ":"))
             previous = db.execute(
                 "SELECT body FROM messages WHERE id=?", (envelope["message_id"],)
@@ -953,8 +975,28 @@ class Store(
             query = READ_MESSAGES_SQL
             params = [team, recipient]
             unfinished = [a["assignment_id"] for a in assignments if a["state"] != "complete"]
+            leads = []
+            if waiting:
+                leads = [
+                    dict(row)
+                    for row in db.execute(
+                        "SELECT s.rowid AS edge,s.name,l.edge IS NOT NULL AS taken FROM sub_leads s "
+                        "LEFT JOIN lost_leads l ON l.edge=s.rowid "
+                        "WHERE s.starter=? AND (s.active=1 OR l.edge IS NOT NULL) ORDER BY s.rowid",
+                        (team,),
+                    )
+                ]
             # Worst-case fixed fields (receipt, longest reason, a runtime_state added by wait) are
             # budgeted before selection so the receipt below names exactly what fits; usage is attached by wait.
+            events = [
+                {
+                    "name": lead["name"],
+                    "role": "lead",
+                    "state": "blocked",
+                    "next": max(lib.SUB_LEAD_NEXT.values(), key=len),
+                }
+                for lead in leads
+            ]
             fixed = len(
                 json.dumps(
                     {
@@ -977,6 +1019,7 @@ class Store(
                             for a in assignments
                         ],
                         "unfinished": unfinished,
+                        **({"leads": events} if events else {}),
                         "receipt": "0" * 32,
                         "more": False,
                     },
@@ -1049,12 +1092,9 @@ class Store(
             }
             if waiting:
                 batch["_members"] = members
-                batch["_leads"] = [
-                    row[0]
-                    for row in db.execute(
-                        "SELECT address FROM sub_leads WHERE starter=? AND active=1", (team,)
-                    )
-                ]
+                for lead in leads:
+                    lead["_marked"] = attention_marks(db, lead_mark(lead["edge"]))
+                batch["_leads"] = leads
                 idle_since = self.now_ms() - STALL_MS
                 for a in assignments:
                     row = (
@@ -1080,6 +1120,16 @@ class Store(
                     a["_marked"] = attention_marks(db, a["assignment_id"])
             if ready is not None:
                 batch["reason"] = ready(batch)
+            for lead in leads:
+                mark_attention(
+                    db,
+                    lead_mark(lead["edge"]),
+                    lead.pop("_marked", {}),
+                    lead.pop("_episode", {}),
+                    batch["reason"] is not None,
+                )
+                if lead["taken"] and batch["reason"] is not None:
+                    db.execute("DELETE FROM lost_leads WHERE edge=?", (lead["edge"],))
             for a in assignments:
                 mark_attention(
                     db,

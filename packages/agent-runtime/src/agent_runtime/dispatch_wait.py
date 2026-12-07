@@ -8,7 +8,7 @@ zero skips waiting for events, not the bounded status probe.
 
 import time
 
-from .agent_runtime import ERROR_NEXT, UNREPORTED_NEXT
+from .agent_runtime import ERROR_NEXT, SUB_LEAD_NEXT, UNREPORTED_NEXT
 from .dispatch_events import Listener, listening
 from .dispatch_store import NOT_STARTED_NEXT, STALL_NEXT, undelivered_count
 
@@ -71,6 +71,32 @@ def episode(assignment, reported, observations, ended, not_started):
     return {"report": reported if reported in ("blocked", "decision") else "", "runtime": runtime}
 
 
+def lead_events(batch, observations):
+    """Add `leads`, the sub-Lead states no earlier result returned, and say whether any sub-Lead still
+    runs. A sub-Lead is nobody's assignment: its states are events, never unfinished work.
+
+    A taken edge has exited whatever hc shows now. Any other edge this read has no observation of (hc
+    did not answer, or it started since) counts as running.
+    """
+    events, running = [], False
+    for lead in batch.get("_leads", ()):
+        state, turn = observations.get(("lead", lead["edge"]), (None, None))
+        if lead["taken"]:
+            state = "exited"
+        running = running or state != "exited"
+        if state in ("blocked", "error"):
+            held = "%s:%s" % (state, turn)
+        else:
+            held = state if state in (None, "exited") else ""
+        lead["_episode"] = {"runtime": held}
+        if held and held != lead["_marked"].get("runtime"):
+            step = SUB_LEAD_NEXT["taken" if lead["taken"] else state]
+            events.append({"name": lead["name"], "role": "lead", "state": state, "next": step})
+    if events:
+        batch["leads"] = events
+    return running
+
+
 def reason(batch, observations):  # noqa: PLR0912
     reported = {a["assignment_id"]: a["state"] for a in batch["assignments"]}
     for assignment in batch["assignments"]:
@@ -120,6 +146,7 @@ def reason(batch, observations):  # noqa: PLR0912
             a["attention"], a["next"] = "not_started", NOT_STARTED_NEXT
         elif runtime in NEEDS_PERSON_STATES:
             a["next"] = UNREPORTED_NEXT if runtime == "unreported" else ERROR_NEXT
+    running_lead = lead_events(batch, observations)
     batch["unfinished"] = [
         a["assignment_id"] for a in batch["assignments"] if a["state"] != "complete"
     ]
@@ -145,15 +172,12 @@ def reason(batch, observations):  # noqa: PLR0912
         a.pop("mode", None)  # internal dispatch marker, not part of the result
     if "failed" in states:
         return "failed"
-    if fresh or any(a.get("_stalled") for a in batch["assignments"]):
+    if fresh or "leads" in batch or any(a.get("_stalled") for a in batch["assignments"]):
         return "attention"
     # A message already named by a receipt is delivered: it stays readable, but it does not end the wait.
     if batch.get("_undelivered"):
         return "completed" if batch["assignments"] and not batch["unfinished"] else "messages"
-    live_lead = any(
-        observations.get(("lead", address)) != "exited" for address in batch.get("_leads", ())
-    )
-    return None if batch["unfinished"] or live_lead else "empty"
+    return None if batch["unfinished"] or running_lead else "empty"
 
 
 def pending(store, team, recipient):

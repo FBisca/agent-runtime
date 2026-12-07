@@ -336,6 +336,21 @@ A sub-Lead and the Lead that started it SHALL exchange messages the way a worker
 - WHEN a sub-Lead messages `to=lead`, or a Lead messages a sub-Lead it started by name
 - THEN the message arrives in the recipient's tool result with the true sender identity
 
+### Requirement: Sub-Lead events at the starter
+A starter's `wait` SHALL carry its sub-Leads' messages and their terminals turning blocked, error or exited, without counting a sub-Lead as unfinished work.
+
+#### Scenario: a sub-Lead blocks
+- WHEN a sub-Lead's terminal turns blocked
+- THEN the starter's `wait` returns attention naming the sub-Lead with `role` lead and state blocked, and its unfinished list does not hold it
+
+#### Scenario: a sub-Lead ends
+- WHEN a sub-Lead's terminal turns error or exits
+- THEN the starter's `wait` returns attention naming the sub-Lead and that state
+
+#### Scenario: a sub-Lead messages up
+- WHEN a sub-Lead messages `to=lead`
+- THEN the message arrives in the starter's `wait` result with the true sender identity
+
 ### Requirement: Idle Lead nudge
 A Lead that receives a message while it has no pending wait SHALL get one line in its terminal telling it to read its inbox.
 
