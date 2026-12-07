@@ -4,7 +4,9 @@ a wait attaches to the rows it returns. None of it acknowledges a report."""
 import json
 
 from . import agent_runtime as lib
+from . import dispatch_store as dispatch
 from . import usage
+from .dispatch_read import with_progress
 from .hc_boundary import hc
 from .team_session import require_hc
 from .tool_call import ToolError, need, result, worker_name
@@ -54,6 +56,17 @@ def collect(arguments, env, ctx):
 def status(arguments, env, _ctx):
     (name,) = need(arguments, "name")
     return result(lib.status(lib.resolve(env)["runtime"], name, env))
+
+
+def status_progress(record, name, ctx):
+    """A dispatch `status` result with the progress reports of `name`'s assignment, or None when the
+    caller leads no worker of that name that reported any. A worker leads only its own children."""
+    actor = ctx.actor
+    team = actor["team_id"]
+    if actor["worker_id"]:
+        team = ctx.store.owned_team(actor["scope"], actor["address"], ctx.generation)
+    reports = ctx.store.progress_reports(team, name) if team else []
+    return with_progress(record, reports, dispatch.MAX_BASE_BYTES) if reports else None
 
 
 def list_agents(_arguments, env, ctx):

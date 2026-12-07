@@ -30,7 +30,7 @@ class ResumeAttentionTests(EventRig):
         for word in ("resume", "collect", "stop", "never resends"):
             self.assertIn(word, member["next"])
         self.assertEqual(batch["messages"], [])
-        self.assertEqual(wait()["reason"], "attention")
+        self.assertEqual(wait()["reason"], "timeout")  # returned once: no second alert for it
         self.assertEqual(len(self.runs("send")), 1)
         self.assertEqual(store.assignment_state(assignment), "working")
 
@@ -62,7 +62,9 @@ class ResumeAttentionTests(EventRig):
                 store, team, assignment, now, state, wait = self.resume_rig(fast_report=kind)
                 now[0] += 61
                 batch = wait()
-                self.assertEqual([m["kind"] for m in batch["messages"]], [kind])
+                self.assertEqual(
+                    [m["kind"] for m in batch["messages"]], [] if kind == "progress" else [kind]
+                )
                 self.assertTrue(
                     all(a.get("attention") != "not_started" for a in batch["assignments"])
                 )
@@ -93,9 +95,6 @@ class ResumeAttentionTests(EventRig):
         )
         state["runtime"], state["turn"] = "idle", 4
         now[0] += 1
-        batch = wait()
-        self.assertEqual(batch["reason"], "messages")
-        store.read(team, "t0", receipt=batch["receipt"])
         self.assertEqual(wait()["reason"], "timeout")
         state["turn"] = 5
         self.assertEqual(wait()["reason"], "attention")
@@ -194,9 +193,9 @@ class ResumeAttentionTests(EventRig):
         """S13: a report wakes the real IPC wait and suppresses overdue-resume attention after ack."""
         assignment = self.prepare_mcp_resume()
         request = self.begin()
-        self.publish(0, kind="progress", text="new task started")
+        self.publish(0, kind="decision", text="new task started")
         batch = self.batch(self.rpc, request)
-        self.assertEqual(batch["reason"], "messages")
+        self.assertEqual(batch["reason"], "attention")
         self.assertEqual([m["assignment_id"] for m in batch["messages"]], [assignment])
         self.age_mcp_resume(assignment, 61)
         after = self.batch(

@@ -413,6 +413,20 @@ class StopGuardTests(StopGuardCase):
         self.assertEqual(self.stop()[0]["decision"], "block")
 
     @pytest.mark.spec("Stop guard")
+    def test_a_runtime_state_a_wait_returned_counts_as_seen(self):
+        # A later wait stays pending on it, so nagging for one would never clear.
+        ident = self.unseen()
+        self.sql(
+            self.store,
+            "INSERT INTO attention_marks VALUES (?,'runtime','blocked:1')",
+            ident["assignment_id"],
+        )
+        self.assertIsNone(self.stop()[0])
+        self.assertIsNone(self.prompt())
+        self.sql(self.store, "DROP TABLE attention_marks")  # older store: nothing was marked
+        self.assertEqual(self.stop()[0]["decision"], "block")
+
+    @pytest.mark.spec("Stop guard")
     def test_recovery_after_a_stall_batch_that_was_the_last_wait_is_unseen(self):
         ident = self.unseen()
         self.sql(

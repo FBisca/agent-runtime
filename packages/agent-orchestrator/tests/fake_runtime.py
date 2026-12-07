@@ -201,6 +201,7 @@ def process(argv, timeout=None):  # noqa: PLR0912, PLR0915
                         text=True,
                     ).stdout.strip()
                     message["text"] = message["text"].replace("@HEAD", head)
+        keep_progress(home, answered)
         return Completed(argv, 0, json.dumps(answered))
     if tool == "status":
         states = read_json(os.path.join(home, "states.json"))
@@ -222,7 +223,11 @@ def process(argv, timeout=None):  # noqa: PLR0912, PLR0915
                 0,
                 json.dumps({"name": args["name"], "state": "unknown", "native": {"error": reason}}),
             )
-        return Completed(argv, 0, json.dumps({"name": args["name"], "state": state}))
+        record = {"name": args["name"], "state": state}
+        progress = (read_json(os.path.join(home, "progress.json")) or {}).get(args["name"])
+        if progress:
+            record["progress"] = progress
+        return Completed(argv, 0, json.dumps(record))
     if tool == "stop":
         states = read_json(os.path.join(home, "states.json"))
         states[args["name"]] = "exited"
@@ -247,6 +252,22 @@ def process(argv, timeout=None):  # noqa: PLR0912, PLR0915
             os.replace(fixed, os.path.join(home, "checks.json"))
         return Completed(argv, 0, json.dumps(assignment))
     return Completed(argv, 0, json.dumps({}))
+
+
+def keep_progress(home, answered):
+    """As the runtime does: a progress report a step names is no message of `wait`; `status` holds it."""
+    messages = answered.get("messages") or []
+    if not any(message["kind"] == "progress" for message in messages):
+        return
+    path = os.path.join(home, "progress.json")
+    kept = read_json(path) or {}
+    for message in messages:
+        if message["kind"] == "progress":
+            kept.setdefault(message["worker_id"].removeprefix("w-"), []).append(
+                {key: message[key] for key in ("message_id", "assignment_id", "text")}
+            )
+    write_json(path, kept)
+    answered["messages"] = [m for m in messages if m["kind"] != "progress"]
 
 
 def wait_answer(home, step):

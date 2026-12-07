@@ -83,7 +83,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         args.update(extra)
         return self.call(worker, "report", args)
 
-    def seed_report(self, assignment, text, kind="progress", message_id=None):
+    def seed_report(self, assignment, text, kind="decision", message_id=None):
         """A report of worker w1 written through the store, as its first publish leaves it (the assignment binds to
         the worker's address). For a test about what the lead does with many reports, not about publishing one: it
         starts no worker session and makes no call. Returns the envelope the lead will read."""

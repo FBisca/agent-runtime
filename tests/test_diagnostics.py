@@ -203,7 +203,7 @@ class ReceiptGatedInboxTests(Rig):
     @pytest.mark.spec("Diagnostic fallback")
     def test_receipt_free_reads_carry_no_inbox_and_acknowledge_nothing(self):
         self.prepare()
-        self.publish(0, kind="progress", text="pending for lead")
+        self.publish(0, kind="decision", text="pending for lead")
         before = self.unacked()
         for name, arguments in self.read_calls():
             reply = self.rpc.get(self.rpc.tool(name, arguments))["result"]
@@ -250,9 +250,9 @@ class ReceiptGatedInboxTests(Rig):
     @pytest.mark.spec("Diagnostic fallback")
     def test_valid_receipt_returns_pending_inbox_as_before(self):
         self.prepare()
-        self.publish(0, kind="progress", text="pending for lead")
+        self.publish(0, kind="decision", text="pending for lead")
         batch = self.rpc.get(self.rpc.tool("wait", {"timeout": 0}))["result"]["structuredContent"]
-        self.publish(0, kind="progress", text="second")
+        self.publish(0, kind="decision", text="second")
         for name, arguments in self.read_calls():
             reply = self.rpc.get(self.rpc.tool(name, dict(arguments, receipt=batch["receipt"])))[
                 "result"
@@ -261,4 +261,4 @@ class ReceiptGatedInboxTests(Rig):
             payload = reply["structuredContent"]
             self.assertEqual([m["text"] for m in payload["inbox"]["messages"]], ["second"], name)
             batch = {"receipt": payload["inbox"]["receipt"]}
-            self.publish(0, kind="progress", text="second")
+            self.publish(0, kind="decision", text="second")
