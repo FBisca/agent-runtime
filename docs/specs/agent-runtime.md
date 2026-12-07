@@ -27,10 +27,11 @@ Under structured dispatch (`AGENT_RUNTIME_DISPATCH=1`, set in both Claude and Co
 
 #### Scenario: hc status mapping
 - WHEN `status <name>` runs under hc
-- THEN it prints `name, runtime, role, parent, state, turn, native, next`, `state` is working, idle, done, blocked, error, exited or unknown, and a blocked worker's `next` asks the user rather than offering raw `hc keys`
+- THEN it prints `name, runtime, role, parent, state, turn, native, next`, `state` is working, idle, done, blocked, error, exited or unknown, and a blocked worker's `next` names reading its screen, asking the user what to answer and pressing the chosen keys with `hc keys`
 
 #### Scenario: herdmates and native
-- WHEN `status` runs under herdmates it maps `herdr pane get` output; under native `state` is unknown and `next` points to the return value or SendMessage
+- WHEN `status` runs under herdmates or native
+- THEN under herdmates it maps `herdr pane get` output; under native `state` is unknown and `next` points to the return value or SendMessage
 
 #### Scenario: list
 - WHEN `list` runs under hc
@@ -62,8 +63,8 @@ The PreToolUse guard SHALL refuse the raw hc commands that mutate another agent,
 - THEN the hook denies it with a reason; wrapped, nested and command-substituted forms are inspected
 
 #### Scenario: allowed commands
-- WHEN a lead runs `hc send`, or a worker sends its result to its parent or runs hc aimed at its own child or a sibling, or reads hc state
-- THEN it is allowed
+- WHEN a lead runs `hc send`, `hc keys` or `hc interrupt`, or a worker sends its result to its parent or runs hc aimed at its own child or a sibling, or reads hc state
+- THEN it is allowed without a prompt
 
 ### Requirement: Structured report delivery
 `report` SHALL publish an idempotent, server-attributed event that the lead receives through a tool result and that survives a restart.
@@ -130,24 +131,6 @@ A progress report SHALL never end a wait or wake a Lead, and SHALL be readable t
 #### Scenario: progress read on request
 - WHEN the Lead calls `status` with the worker's name
 - THEN the result holds that assignment's progress reports, oldest first, within the result byte budget
-
-### Requirement: Wait all
-`wait(target=all)` SHALL stay pending until every snapshotted assignment completes, then return all reports in one result.
-
-#### Scenario: partial progress
-- WHEN progress or one worker's complete report arrives while another selected assignment runs
-- THEN the same call remains pending and later returns the accumulated reports together
-
-#### Scenario: every assignment complete
-- WHEN every snapshotted assignment reports complete
-- THEN it returns `completed`, all reports and an empty unfinished list, without status or collect calls
-
-### Requirement: Wait any and named
-`wait(target=any)` SHALL return the first eligible event and any queued eligible batch, and a named wait SHALL filter to the selected worker.
-
-#### Scenario: an eligible event
-- WHEN `wait(any)` has an eligible event
-- THEN it returns it with any already queued eligible batch, and a named wait returns only the selected worker's or assignment's events
 
 ### Requirement: Wait deadline and cancellation
 A wait SHALL end at its deadline, on cancellation or when nothing is selected without losing messages or stopping workers.
@@ -309,21 +292,25 @@ The ten runtime tools SHALL publish schemas and instructions that support the di
 
 #### Scenario: tools/list
 - WHEN a client lists tools
-- THEN all ten tools including `task` are listed, total descriptions stay within 400 words, `wait` and `resume` say delivery is pull-only so reports landing later need a new `wait(all)`, and `spawn` publishes optional string `model` and `instructions_file`, an `agent` property whose description says the agent needs the `report` tool and that `none` means no role, and `effort` as an enum of `low`, `medium`, `high`, `xhigh`, `max`
+- THEN all ten tools including `task` are listed, total descriptions stay within 400 words, `wait` and `resume` describe both ways to receive events, the runtime waking an idle Lead with one line when an event lands and `wait` blocking until the next events or its deadline, and leave the choice to the Lead, and `spawn` publishes optional string `model` and `instructions_file`, an `agent` property whose description says the agent needs the `report` tool and that `none` means no role, and `effort` as an enum of `low`, `medium`, `high`, `xhigh`, `max`
 
 #### Scenario: spawn kinds
 - WHEN a client lists tools
 - THEN `spawn` publishes `kind` as an enum of `worker`, `lookup` and `lead`
 
+#### Scenario: no wait target
+- WHEN a client lists tools or calls `wait` with a `target`
+- THEN `wait` publishes no `target`, and a call naming one is refused with a reason saying `wait` takes no target
+
 ### Requirement: Sub-Lead start
-`spawn` with `kind=lead` SHALL start an unparented Lead in the given directory and record the calling Lead as its starter.
+`spawn` with `kind=lead` SHALL start a Lead in the given directory as a child of the caller's terminal and record the calling Lead as its starter.
 
 #### Scenario: a Lead starts a sub-Lead
 - WHEN a Lead spawns `kind=lead` with a name, a task and a directory
-- THEN the terminal starts without an hc parent, resolves as `role=lead`, and its first runtime call registers a team whose starter is the caller's team
+- THEN the terminal starts with the caller's terminal as its hc parent, resolves as `role=lead`, and its first runtime call registers a team whose starter is the caller's team
 
 #### Scenario: the starter waits
-- WHEN the starter calls `wait(target=all)` or ends its turn while a sub-Lead it started is working
+- WHEN the starter calls `wait` or ends its turn while a sub-Lead it started is working
 - THEN the sub-Lead is not listed as unfinished work and does not hold the starter's Stop guard
 
 ### Requirement: Sub-Lead stop
@@ -427,11 +414,11 @@ A sub-Lead's session context SHALL name its starter and say to send it the decis
 - THEN it puts the decision to its user and messages the user's choice back to the sub-Lead
 
 ### Requirement: Sub-Lead placement
-A sub-Lead SHALL run as a child of its starter's terminal that outlives the starter and SHALL act as a Lead.
+A sub-Lead SHALL run as a child of its starter's terminal that ends with the starter and SHALL act as a Lead.
 
 #### Scenario: shown with its starter
 - WHEN a Lead spawns `kind=lead`
-- THEN the sub-Lead's terminal has the starter's terminal as its hc parent, is kept running when the starter's program ends, and is listed by hc in the starter's Herdr workspace and tab
+- THEN the sub-Lead's terminal has the starter's terminal as its hc parent, ends when the starter's program ends, and is listed by hc in the starter's Herdr workspace and tab
 
 #### Scenario: a Lead despite its parent
 - WHEN an active sub-Lead calls a runtime tool or `agent-runtime resolve` while hc reports its starter as parent
@@ -471,11 +458,11 @@ A worker SHALL bind to its lead across hc scopes with its assignment id.
 - THEN the worker's first runtime call with its assignment id binds and its reports reach the lead
 
 ### Requirement: Pending work on results
-A lead with unfinished assignments SHALL be told to wait on every spawn, resume and message result.
+A lead with unfinished assignments SHALL be told on every spawn, resume and message result how it receives their reports.
 
 #### Scenario: unfinished work
 - WHEN a lead (including a worker leading its own children) with N > 0 unfinished assignments gets a `spawn`, `resume` or `message` result
-- THEN it carries `unfinished: N`, counting the assignment that call created, and a `next` telling it to call `wait(target=all)`
+- THEN it carries `unfinished` N, counting the assignment that call created, and a `next` saying the runtime wakes it when they report, or `wait` blocks until they do
 
 #### Scenario: nothing unfinished
 - WHEN the caller has no unfinished assignments as lead, or is a worker messaging its lead or a peer
@@ -679,7 +666,7 @@ The context hook SHALL remind a lead of unseen work in one action-aware line and
 
 #### Scenario: work for the lead
 - WHEN Claude SessionStart fires with `source` compact or clear, Codex SessionStart (compact or clear) fires, or UserPromptSubmit fires on either, for a lead with undelivered messages or unseen working assignments
-- THEN `additionalContext` is `agent-runtime: N unfinished, M undelivered — call wait(all)`; when the last delivered wait reported attention and the fingerprint is unchanged it is `agent-runtime: N workers need you — check status`
+- THEN `additionalContext` is `agent-runtime: N unfinished, M undelivered — call wait`; when the last delivered wait reported attention and the fingerprint is unchanged it is `agent-runtime: N workers need you — check status`
 
 #### Scenario: nothing to say
 - WHEN the caller leads no team with needs, its team's generation differs from the hook's, or SessionStart `source` is startup, resume or fork
