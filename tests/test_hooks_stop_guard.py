@@ -634,6 +634,53 @@ class StopGuardTests(StopGuardCase):
         self.assertEqual((code, out), (0, {"block": True, "reason": self.REASON % (1, 0)}), err)
 
 
+class WatchedStopTests(StopGuardCase):
+    """What a running watcher lets a lead's Stop leave behind, and what it does not."""
+
+    @pytest.mark.spec("Stop with a live watcher")
+    def test_a_running_watcher_lets_every_harness_end_the_turn_without_spending_budget(self):
+        allowed = {
+            (): None,
+            ("--cli", "codex"): None,
+            ("--cli", "pi", "--dialect", "json"): {"block": False, "reason": ""},
+        }
+        self.store.beat_watcher(self.team_id, os.getpid())
+        self.sql(  # a live sub-Lead first, then a working assignment beside it
+            self.store,
+            "INSERT INTO sub_leads VALUES (?,'sub','scope','t8',1,NULL)",
+            self.team_id,
+        )
+        for work in ("a live sub-Lead", "a working assignment"):
+            if work == "a working assignment":
+                self.unseen()
+            for args, answer in allowed.items():
+                with self.subTest(work=work, args=args):
+                    self.assertEqual(self.stop(args=args), (answer, ""))
+        self.assertIsNone(self.budget())
+
+    @pytest.mark.spec("Stop guard")
+    def test_unseen_work_blocks_when_no_watcher_runs(self):
+        self.unseen()
+        gone = 999999999  # no process carries this pid: a server killed before it removed its row
+        long_ago = dispatch_store.Store(self.env, clock=lambda: time.time() - 3600)
+        for case, store, pid in (
+            ("a killed server's heartbeat", self.store, gone),
+            ("a hung server's stale heartbeat", long_ago, os.getpid()),
+        ):
+            with self.subTest(case):
+                store.beat_watcher(self.team_id, pid)
+                self.assertEqual(
+                    self.stop()[0], {"decision": "block", "reason": self.REASON % (1, 0)}
+                )
+
+    @pytest.mark.spec("Stop guard")
+    def test_an_undelivered_message_blocks_even_with_a_running_watcher(self):
+        ident = self.unseen()
+        self.message(self.store, self.team_id, assignment=ident["assignment_id"])
+        self.store.beat_watcher(self.team_id, os.getpid())
+        self.assertEqual(self.stop()[0], {"decision": "block", "reason": self.REASON % (1, 1)})
+
+
 class CodexHookTests(HookStoreCase):
     """The Codex adapter: the shim routes `stop` / `context` subcommands to the same hooks, fed with Codex-shaped
     payloads (docs/verification/codex-hooks.md)."""

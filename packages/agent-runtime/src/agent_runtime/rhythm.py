@@ -75,12 +75,14 @@ def stop_refusal(needs):
     """The lead's stop verdict: the reason its turn must stay open, or None when it may end.
 
     Undelivered messages always block; a working assignment blocks until the lead has seen a wait
-    result (a timeout never counts as seen). Blocked, decision, failed and already-reported stalls
-    never block. `needs` is `hook_lib.needs` (or None when the caller leads no team).
+    result (a timeout never counts as seen), unless a watcher is running, which wakes the lead on its
+    next event. Blocked, decision, failed and already-reported stalls never block. `needs` is
+    `hook_lib.needs` (or None when the caller leads no team).
     """
     if not needs:
         return None
-    if needs["undelivered"] > 0 or (needs["working"] > 0 and not needs["seen"]):
+    unwatched = needs["working"] > 0 and not needs["seen"] and not needs["watched"]
+    if needs["undelivered"] > 0 or unwatched:
         return REASON % (needs["unfinished"], needs["undelivered"])
     return None
 

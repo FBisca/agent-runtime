@@ -53,6 +53,7 @@ class StopPredicateTests(unittest.TestCase):
 
     def needs(self, **overrides):
         state = {"undelivered": 0, "working": 0, "unfinished": 0, "seen": False, "attention": 0}
+        state["watched"] = False
         state.update(overrides)
         return state
 
