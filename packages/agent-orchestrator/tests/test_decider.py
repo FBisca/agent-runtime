@@ -9,10 +9,10 @@ from unittest import mock
 
 import pytest
 from agent_orchestrator import events
+from agent_orchestrator.driver import watch
 from fixtures import (
     RunFixture,
     assignment,
-    envelope,
     load_script,
     recorded_idles,
     report_wait,
@@ -26,13 +26,15 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def message_driver(tmp_path):
+def message_driver(tmp_path, monkeypatch):
     plan = tmp_path / "plan.yaml"
     plan.touch()
     driver = load_script().Driver(
         SimpleNamespace(plan=plan, repo=tmp_path, idle_minutes=1, working_minutes=120)
     )
     driver.slug, driver.run_dir, driver.ledger_path = "demo", tmp_path, tmp_path / "demo.json"
+    driver.lead = "orchestrate:demo"
+    monkeypatch.setattr(watch, "runtime_call", lambda *_: {})  # a runtime with no progress
     with driver.book() as data:
         data["tasks"]["t1r1"] = {
             "assignment_id": spawn_id("demo-t1"),
@@ -55,9 +57,17 @@ def test_worker_progress_is_visible_without_asking_the_lead(message_driver, caps
     monkeypatch.setattr(driver, "clock", lambda: moment)
     driver.idle_ticks([worker])
 
+    # `wait` carries no progress report: the drive reads it from `status`.
+    reports = [{"message_id": "m-1", "assignment_id": worker["assignment_id"], "text": text}]
+    monkeypatch.setattr(
+        watch,
+        "runtime_call",
+        lambda lead, tool, arguments: {"name": arguments["name"], "progress": reports},
+    )
     # The report lands just as the unchanged runtime state would have triggered the watchdog.
     moment = 60
-    driver.receive(wait_result([worker], [envelope(worker, "progress", text)]))
+    driver.receive(wait_result([worker]))
+    driver.receive(wait_result([worker]))  # `status` lists it again: it is recorded once
     driver.idle_ticks([worker])
     driver.refresh_attention()
 

@@ -99,7 +99,7 @@ class BudgetTests(ToolCase):
         budget is under test goes through the server."""
         self.prepare()
         created = self.seed_tasks(3, "backlog")
-        sent = self.seed_report(0, "progress", "x" * 100)
+        sent = self.seed_report(0, "decision", "x" * 100)
         listed = self.ask("task", action="list")["structuredContent"]
         self.assertEqual([t["task_id"] for t in listed["tasks"]], created)
         self.assertEqual({t["status"] for t in listed["tasks"]}, {"pending"})
@@ -109,7 +109,7 @@ class BudgetTests(ToolCase):
     @pytest.mark.spec("Bounded results")
     def test_maximum_legal_report_fits_the_complete_wait_envelope(self):
         self.prepare()
-        self.seed_report(0, "progress", "é" * 10900)  # 65400 JSON bytes after escaping
+        self.seed_report(0, "decision", "é" * 10900)  # 65400 JSON bytes after escaping
         result = self.ask("wait", timeout=0)
         payload = result["structuredContent"]
         self.assertEqual(len(payload["messages"]), 1)
@@ -122,7 +122,7 @@ class BudgetTests(ToolCase):
         self.prepare()
         created = self.seed_tasks(70, "s" * 996)
         sent = [
-            self.seed_report(i, "progress", chr(97 + n) * 60000) for n, i in enumerate((0, 1, 0))
+            self.seed_report(i, "decision", chr(97 + n) * 60000) for n, i in enumerate((0, 1, 0))
         ]
         # Reads piggyback the inbox only with a receipt (D15): the mutating create below delivers the first page.
         seed = self.ask("task", action="create", subject="seed")["structuredContent"]
@@ -200,7 +200,7 @@ class BudgetTests(ToolCase):
             store.bind(assignment, "t%d" % (n + 1), "worst")
             ids.append(
                 store.publish(
-                    "worst", "t%d" % (n + 1), "t0", assignment, chr(97 + n % 26) * 4000, "progress"
+                    "worst", "t%d" % (n + 1), "t0", assignment, chr(97 + n % 26) * 4000, "decision"
                 )["message_id"]
             )
 
@@ -250,7 +250,7 @@ class BudgetTests(ToolCase):
         for n in range(32):
             assignment = store.register(team, "w%02d%s" % (n, "n" * 40))["assignment_id"]
             store.bind(assignment, "t%d" % (n + 1), "usage")
-            store.publish("usage", "t%d" % (n + 1), "t0", assignment, "x" * 4000, "progress")
+            store.publish("usage", "t%d" % (n + 1), "t0", assignment, "x" * 4000, "decision")
             ids.append(assignment)
         widest = {
             "input_tokens": 10**20 - 1,
@@ -275,7 +275,7 @@ class BudgetTests(ToolCase):
         team = store.team("starve", "t0", "lead")
         assignment = store.register(team, "w1")["assignment_id"]
         store.bind(assignment, "t1", "starve")
-        sent = store.publish("starve", "t1", "t0", assignment, "é" * 10900, "progress")[
+        sent = store.publish("starve", "t1", "t0", assignment, "é" * 10900, "decision")[
             "message_id"
         ]
         batch = store.read(

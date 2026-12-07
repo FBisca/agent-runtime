@@ -19,8 +19,8 @@ OBSERVE_TIMEOUT = 1.0
 def turn_ended(assignment, observations):
     """Working assignment whose terminal is done/idle after at least one turn finished since dispatch.
 
-    The turn counter counts finished turns, so a just-started CLI is idle at its recorded turn (usually 0)
-    and is not ended. Recorded turn defaults to 0; a resume of a mid-turn worker (mode working) must also
+    hc raises `turn` each time the status leaves `working`, so a just-started CLI is idle at its recorded
+    turn (usually 0) and is not ended. Recorded turn defaults to 0; a resume of a mid-turn worker (mode working) must also
     outlast the turn that was already running. No observed turn fails safe to no attention.
     """
     if assignment["state"] != "working" or observations.get(assignment["assignment_id"]) not in (
@@ -48,7 +48,31 @@ def persist_failures(store, observations):
         store.fail_observed(failures)
 
 
+def episode(assignment, reported, observations, ended, not_started):
+    """The level-triggered state each source holds: the worker's report (`reported`, the stored state)
+    and the observed runtime. "" is none; None is a runtime this read did not see. A higher `turn` makes
+    the same runtime state a new episode: hc raises it each time the status leaves `working`, so a second
+    prompt counts even when no wait saw the worker work between the two.
+    """
+    key = assignment["assignment_id"]
+    seen, turn = observations.get(key), observations.get((key, "turn"))
+    if assignment["state"] in ("complete", "failed"):
+        runtime = ""
+    elif seen in (None, "unknown"):
+        runtime = None
+    elif seen in ("blocked", "error"):
+        runtime = "%s:%s" % (seen, turn)
+    elif seen == "unreported":
+        runtime = seen
+    elif key in ended:
+        runtime = "ended:%s" % turn
+    else:
+        runtime = "not_started" if key in not_started else ""
+    return {"report": reported if reported in ("blocked", "decision") else "", "runtime": runtime}
+
+
 def reason(batch, observations):  # noqa: PLR0912
+    reported = {a["assignment_id"]: a["state"] for a in batch["assignments"]}
     for assignment in batch["assignments"]:
         runtime = observations.get(assignment["assignment_id"])
         if runtime and assignment["state"] != "complete":
@@ -57,8 +81,6 @@ def reason(batch, observations):  # noqa: PLR0912
                 assignment["state"] = "failed"
             elif runtime == "blocked":
                 assignment["state"] = "blocked"
-            elif runtime in NEEDS_PERSON_STATES:
-                assignment["next"] = UNREPORTED_NEXT if runtime == "unreported" else ERROR_NEXT
     ended = {a["assignment_id"] for a in batch["assignments"] if turn_ended(a, observations)}
     not_started = set()
     for a in batch["assignments"]:
@@ -72,7 +94,6 @@ def reason(batch, observations):  # noqa: PLR0912
             and seen <= baseline
         ):
             not_started.add(a["assignment_id"])
-            a["attention"], a["next"] = "not_started", NOT_STARTED_NEXT
         # Idle is reported only after this call saw the runtime state (failure wins), and never over an
         # attention that already carries its own next step (unreported/error/ended turn).
         if (
@@ -85,6 +106,20 @@ def reason(batch, observations):  # noqa: PLR0912
             a["_stalled"] = False
         elif a.get("_stalled"):
             a["attention"], a["next"] = "stalled", STALL_NEXT
+    # What no earlier result returned: only that ends a wait or carries a next step.
+    fresh = set()
+    for a in batch["assignments"]:
+        key = a["assignment_id"]
+        a["_episode"] = episode(a, reported[key], observations, ended, not_started)
+        marked = a.get("_marked", {})
+        if all(not state or state == marked.get(src) for src, state in a["_episode"].items()):
+            continue
+        fresh.add(key)
+        runtime = a.get("runtime_state")
+        if key in not_started:
+            a["attention"], a["next"] = "not_started", NOT_STARTED_NEXT
+        elif runtime in NEEDS_PERSON_STATES:
+            a["next"] = UNREPORTED_NEXT if runtime == "unreported" else ERROR_NEXT
     batch["unfinished"] = [
         a["assignment_id"] for a in batch["assignments"] if a["state"] != "complete"
     ]
@@ -110,17 +145,7 @@ def reason(batch, observations):  # noqa: PLR0912
         a.pop("mode", None)  # internal dispatch marker, not part of the result
     if "failed" in states:
         return "failed"
-    stuck = any(
-        a.get("runtime_state") in NEEDS_PERSON_STATES and a["state"] != "complete"
-        for a in batch["assignments"]
-    )
-    if (
-        ended
-        or not_started
-        or stuck
-        or any(a.get("_stalled") for a in batch["assignments"])
-        or states.intersection(("blocked", "decision"))
-    ):
+    if fresh or any(a.get("_stalled") for a in batch["assignments"]):
         return "attention"
     # A message already named by a receipt is delivered: it stays readable, but it does not end the wait.
     if batch.get("_undelivered"):

@@ -121,24 +121,32 @@ def undelivered(db, team, lead):
 
 
 def working(db, team):
-    """Current assignments of active workers that are pending or working, except those whose stall was
-    already reported with no progress since (the lead was told; it must not be nagged about them)."""
-    query = (
-        "SELECT COUNT(*) FROM assignments a JOIN workers w ON w.id=a.worker %s "
-        "WHERE a.team=? AND a.current=1 AND w.active=1 AND a.state IN ('pending','working')%s"
-    )
-    if db.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stall_progress'"
-    ).fetchone():
-        return db.execute(
-            query
-            % (
-                "LEFT JOIN stall_progress sp ON sp.assignment=a.id",
-                " AND NOT (sp.stall_reported_for IS NOT NULL AND sp.stall_reported_for=sp.last_progress_ms)",
-            ),
-            (team,),
-        ).fetchone()[0]
-    return db.execute(query % ("", ""), (team,)).fetchone()[0]
+    """Current assignments of active workers that are pending or working, except those a wait already
+    told the lead about and would not return again: a stall with no progress since, or a runtime state
+    that needs the lead. It must not be nagged about them."""
+    join, seen = "", ""
+    tables = {
+        row[0]
+        for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+            "('stall_progress','attention_marks')"
+        )
+    }
+    if "stall_progress" in tables:
+        join = "LEFT JOIN stall_progress sp ON sp.assignment=a.id "
+        seen = " AND NOT (sp.stall_reported_for IS NOT NULL AND sp.stall_reported_for=sp.last_progress_ms)"
+    if "attention_marks" in tables:
+        seen += (
+            " AND NOT EXISTS (SELECT 1 FROM attention_marks m WHERE m.assignment=a.id "
+            "AND m.source='runtime')"
+        )
+    return db.execute(
+        "SELECT COUNT(*) FROM assignments a JOIN workers w ON w.id=a.worker "
+        + join
+        + "WHERE a.team=? AND a.current=1 AND w.active=1 AND a.state IN ('pending','working')"
+        + seen,
+        (team,),
+    ).fetchone()[0]
 
 
 def unfinished(db, team):

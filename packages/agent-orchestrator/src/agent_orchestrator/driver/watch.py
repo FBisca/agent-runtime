@@ -22,6 +22,7 @@ from ..invariants import PARKED
 from ..report_rules import require
 from .records import is_agent, ready, unit_task_md
 from .report import cell
+from .runtime import runtime_call
 from .verdict import ATTENTION, VERDICTS, attention
 
 MESSAGE_TEXT_LIMIT = 500  # how much of a worker's plain message the Lead reads in a reason
@@ -213,6 +214,7 @@ class Attention:  # noqa: PLR0904
         self.received = bool(result.get("messages"))
         self.nudged = False
         self.record_usage(result.get("assignments") or [])
+        self.read_progress(result.get("assignments") or [])  # before anything asks for the last one
         for message in result.get("messages") or []:
             kind, assignment_id = message.get("kind"), message.get("assignment_id")
             text = message.get("text") or ""
@@ -233,7 +235,34 @@ class Attention:  # noqa: PLR0904
                 self.take_verdict(verdict, text)
         self.check_ended(result.get("assignments") or [])
 
-    def on_plain_message(self, assignment_id, kind, text):
+    def read_progress(self, assignments):
+        """Take each open step's new progress reports. They end no `wait` and are in none of its messages, so
+        `status` is asked for them; one already logged is not taken again."""
+        logged = None
+        for row in assignments:
+            assignment_id = row.get("assignment_id")
+            if not self.attention_hit(assignment_id):
+                continue
+            try:
+                answer = runtime_call(self.lead, "status", {"name": row.get("name")})
+            except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+                self.log("progress-unread", assignment_id=assignment_id, error=str(error)[:500])
+                continue
+            if logged is None:
+                logged = {
+                    entry.get("message_id")
+                    for entry in events.read(self.run_dir / "events.jsonl")
+                    if entry.get("kind") == "worker-progress"
+                }
+            for report in answer.get("progress") or []:
+                if report.get("assignment_id") != assignment_id or report["message_id"] in logged:
+                    continue
+                self.received = True
+                self.on_plain_message(
+                    assignment_id, "progress", report.get("text") or "", report["message_id"]
+                )
+
+    def on_plain_message(self, assignment_id, kind, text, message_id=None):
         """Show typed progress without asking the Lead, route plain questions, and warn on unmatched messages."""
         hit = self.attention_hit(assignment_id) if assignment_id else None
         if hit:
@@ -245,6 +274,7 @@ class Attention:  # noqa: PLR0904
             self.log(
                 "worker-progress",
                 assignment_id=assignment_id,
+                message_id=message_id,
                 unit=self.unit_of(task_id),
                 task=task_id,
                 text=text,

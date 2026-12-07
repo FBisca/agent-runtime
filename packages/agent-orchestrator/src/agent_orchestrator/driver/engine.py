@@ -367,8 +367,8 @@ class Driver(
             self.reconciled = True
             recovered = self.reconcile()
             dispatched += recovered
-        # `unfinished` lists assignment ids. A parked unit's assignment stays open in the runtime and makes `wait`
-        # return at once: it is not work, so a run with only parked units left ends.
+        # `unfinished` lists assignment ids. A parked unit's assignment stays open in the runtime: it is not work,
+        # so a run with only parked units left ends.
         parked = self.parked_assignments()
         # An attempt recovered after this wait is one it could not list: the next wait settles it, not `status`.
         idle = (

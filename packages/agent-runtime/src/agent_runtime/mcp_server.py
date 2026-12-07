@@ -98,8 +98,8 @@ TOOLS = [
     ),
     (
         "status",
-        "Diagnostic fallback, not the normal flow: {name, runtime, role, parent, state, turn, native, next[]}. "
-        "state is working|idle|blocked|done|exited|unknown.",
+        "A worker's progress reports (progress[]), else a diagnostic fallback: "
+        "{name, runtime, role, parent, state, turn, native, next[]}. state is working|idle|blocked|done|exited|unknown.",
         schema({"name": text("worker name or address")}, ["name"]),
     ),
     ("list", "Diagnostic: status records of the agents you started.", schema()),

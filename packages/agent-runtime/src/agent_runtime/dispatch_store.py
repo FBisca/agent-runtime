@@ -4,7 +4,9 @@ Limits: 32 active workers per team, 32 messages / 128 KiB per compact JSON
 message array (UTF-8, ensure_ascii=True, separators=(',', ':'), including brackets
 and commas), 65536 bytes per report (UTF-8 and JSON-encoded text). Oversize publication
 fails explicitly; reads never truncate or acknowledge implicitly. A receipt names
-exactly the returned IDs; passing it on the next read acknowledges that page.
+exactly the returned IDs; passing it on the next read acknowledges that page. A
+progress report is stored already acknowledged: no read delivers or counts it, and
+`status` is where it is read.
 Connections/transactions are per operation, allowing separate MCP processes."""
 
 import hashlib as hashlib
@@ -65,6 +67,8 @@ from .dispatch_read import (
     READ_MEMBERS_SQL,
     READ_MESSAGES_SQL,
     Reads,
+    attention_marks,
+    mark_attention,
     wait_fingerprint,
 )
 from .dispatch_read import SNAPSHOT_SQL as SNAPSHOT_SQL
@@ -188,6 +192,10 @@ class Store(
                 "CREATE TABLE IF NOT EXISTS sub_leads (starter TEXT, name TEXT, scope TEXT, address TEXT, active INTEGER, team TEXT)",
                 # A sub-Lead launch under way: it has no address until hc answers, so it is no edge yet.
                 "CREATE TABLE IF NOT EXISTS lead_launches (starter TEXT, name TEXT, scope TEXT)",
+                # The attention a wait has returned, so each episode of a state is returned once. `source`
+                # is the worker's report or the observed runtime: either can change without the other.
+                "CREATE TABLE IF NOT EXISTS attention_marks (assignment TEXT, source TEXT, state TEXT, "
+                "PRIMARY KEY(assignment,source))",
                 # D7: hot wait/read lookups; additive, so 0.2.x writers and user_version are untouched.
                 "CREATE INDEX IF NOT EXISTS idx_assignments_team_current ON assignments(team,current)",
                 "CREATE INDEX IF NOT EXISTS idx_assignments_worker ON assignments(worker)",
@@ -578,7 +586,9 @@ class Store(
         if kind not in REPORT_KINDS:
             raise StoreError("kind must be progress, complete, blocked or decision")
         if max(len(text.encode("utf-8")), len(json.dumps(text).encode("utf-8"))) > MAX_TEXT_BYTES:
-            raise StoreError("report limit is 65536 bytes; split into progress reports")
+            raise StoreError(
+                "report limit is 65536 bytes; write the full result to a file and report its path"
+            )
         if message_id is not None and (
             not isinstance(message_id, str) or not 1 <= len(message_id) <= 128
         ):
@@ -632,8 +642,12 @@ class Store(
             if row["state"] == "complete":
                 raise StoreError("assignment already complete")
             db.execute(
-                "INSERT INTO messages(id,team,recipient,assignment,body) VALUES (?,?,?,?,?)",
-                (message_id, row["team"], row["lead"], assignment, body),
+                "INSERT INTO messages(id,team,recipient,assignment,body,acked) VALUES (?,?,?,?,?,?)",
+                (message_id, row["team"], row["lead"], assignment, body, int(kind == "progress")),
+            )
+            # Any new report ends the episode of the one before it, whether or not a wait saw between them.
+            db.execute(
+                "DELETE FROM attention_marks WHERE assignment=? AND source='report'", (assignment,)
             )
             db.execute(
                 "UPDATE assignments SET state=? WHERE id=?",
@@ -1063,9 +1077,17 @@ class Store(
                         ).fetchone()
                     )
                     a["_resume_turn"] = resume[0] if resume else None
+                    a["_marked"] = attention_marks(db, a["assignment_id"])
             if ready is not None:
                 batch["reason"] = ready(batch)
             for a in assignments:
+                mark_attention(
+                    db,
+                    a["assignment_id"],
+                    a.pop("_marked", {}),
+                    a.pop("_episode", {}),
+                    batch["reason"] is not None,
+                )
                 if a.pop("_stalled", False) and batch["reason"] is not None:
                     db.execute(
                         "UPDATE stall_progress SET stall_reported_for=last_progress_ms WHERE assignment=?",

@@ -109,6 +109,28 @@ A result SHALL stay within the configured byte budget, deferring what does not f
 - WHEN a Lead with no unfinished assignment, no live sub-Lead and nothing undelivered calls `wait`
 - THEN it returns `empty` at once
 
+### Requirement: Attention once per episode
+`wait` SHALL return a level-triggered attention state (blocked, unreported, error, a turn ended without a report) once per episode.
+
+#### Scenario: still in the state
+- WHEN an assignment is still blocked when the Lead calls `wait` again
+- THEN the result carries no attention for it, lists its state as blocked, and the wait stays pending for other events
+
+#### Scenario: a new episode
+- WHEN the assignment leaves the state and enters it again
+- THEN the next `wait` returns attention for it
+
+### Requirement: Progress on request
+A progress report SHALL never end a wait or wake a Lead, and SHALL be readable through `status`.
+
+#### Scenario: progress lands
+- WHEN a worker publishes progress while its Lead's `wait` is pending
+- THEN the wait stays pending and no line is typed into the Lead
+
+#### Scenario: progress read on request
+- WHEN the Lead calls `status` with the worker's name
+- THEN the result holds that assignment's progress reports, oldest first, within the result byte budget
+
 ### Requirement: Wait all
 `wait(target=all)` SHALL stay pending until every snapshotted assignment completes, then return all reports in one result.
 

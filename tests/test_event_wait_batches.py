@@ -36,10 +36,10 @@ class EventBatchTests(EventRig):
         store = Store(self.env)
         late = store.register(self.assignments[0]["team_id"], "later")
         store.bind(late["assignment_id"], "t4", "events")
-        progress = store.publish("events", "t4", "t0", late["assignment_id"], "running", "progress")
+        asked = store.publish("events", "t4", "t0", late["assignment_id"], "which?", "decision")
         batch = self.batch(self.rpc, request_id)
-        self.assertEqual(batch["reason"], "messages")
-        self.assertEqual(batch["messages"], [progress])
+        self.assertEqual(batch["reason"], "attention")
+        self.assertEqual(batch["messages"], [asked])
         expected = [a["assignment_id"] for a in self.assignments] + [late["assignment_id"]]
         self.assertEqual([a["assignment_id"] for a in batch["assignments"]], expected)
         self.assertEqual(batch["unfinished"], expected)
@@ -96,7 +96,8 @@ class EventBatchTests(EventRig):
         team = store.team("events", "t0", "lead")
         assignment = store.register(team, "w1")["assignment_id"]
         store.bind(assignment, "t1", "events")
-        report = store.publish("events", "t1", "t0", assignment, "half done", "progress")
+        sender = store.actor("events", "t1", "t0", "worker", assignment)
+        report = store.peer(sender, "lead", "half done")
         first = dispatch_wait.wait(store, team, "t0", 0, None, hc_tools.Context(), lambda *_: {})
         self.assertEqual(first["reason"], "messages")
         self.assertEqual(first["messages"], [report])
@@ -118,15 +119,14 @@ class EventBatchTests(EventRig):
         team = store.team("events", "t0", "lead")
         assignment = store.register(team, "w1")["assignment_id"]
         store.bind(assignment, "t1", "events")
-        old = [
-            store.publish("events", "t1", "t0", assignment, str(i), "progress") for i in range(2)
-        ]
+        sender = store.actor("events", "t1", "t0", "worker", assignment)
+        old = [store.peer(sender, "lead", str(i)) for i in range(2)]
         with mock.patch.object(dispatch_store, "MAX_MESSAGES", 2):
             first = dispatch_wait.wait(
                 store, team, "t0", 0, None, hc_tools.Context(), lambda *_: {}
             )
             self.assertEqual(first["messages"], old)
-            new = store.publish("events", "t1", "t0", assignment, "new", "progress")
+            new = store.peer(sender, "lead", "new")
             batch = dispatch_wait.wait(
                 store, team, "t0", 0, None, hc_tools.Context(), lambda *_: {}
             )
@@ -166,23 +166,23 @@ class EventBatchTests(EventRig):
             "spawn", {"kind": "worker", "name": "w1", "task": "again", "cwd": "/tmp"}
         )
         self.assignments[0] = self.rpc.get(replacement)["result"]["structuredContent"]
-        first, second = self.publish(0), self.publish(1, "progress")
+        first, second = self.publish(0), self.publish(1, "decision")
         batch = self.batch(self.rpc, self.rpc.tool("wait", {}))
         self.assertEqual(batch["messages"], [old, first, second])
-        self.assertEqual(batch["reason"], "messages")
+        self.assertEqual(batch["reason"], "attention")
 
     @pytest.mark.spec("Wait deadline and cancellation")
     def test_deadline_empty_and_cancel_preserve_replay_and_workers(self):
         """S6: a queued report returns at once; a genuinely empty queue waits for the deadline."""
         self.prepare()
-        progress = self.publish(0, "progress")
+        asked = self.publish(0, "decision")
         started = time.monotonic()
         batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": EARLY_DEADLINE}))
         self.assertLess(
             time.monotonic() - started, EARLY_BOUND
         )  # the undelivered report returns at once
-        self.assertEqual(batch["reason"], "messages")
-        self.assertEqual(batch["messages"], [progress])
+        self.assertEqual(batch["reason"], "attention")
+        self.assertEqual(batch["messages"], [asked])
         started = time.monotonic()
         deadline = self.batch(
             self.rpc, self.rpc.tool("wait", {"timeout": 0.2, "receipt": batch["receipt"]})
@@ -193,7 +193,7 @@ class EventBatchTests(EventRig):
         self.assertLess(time.monotonic() - started, DEADLINE_BOUND)
         self.assertEqual(deadline["reason"], "timeout")
         self.assertEqual(deadline["messages"], [])
-        queued = self.publish(1, "progress")
+        queued = self.publish(1, "decision")
         self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         request_id = self.begin()
         store = Store(self.env)

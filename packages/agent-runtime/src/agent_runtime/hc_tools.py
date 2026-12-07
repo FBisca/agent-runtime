@@ -51,6 +51,7 @@ from .observation import (
     collect,
     list_agents,
     status,
+    status_progress,
 )
 from .operations import (
     OPERATION_ID as OPERATION_ID,
@@ -985,6 +986,10 @@ def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
             payload = outcome["content"][0]["text"]
     if not isinstance(payload, dict):
         payload = {"result": payload}
+    if name == "status" and not outcome.get("isError"):
+        reported = status_progress(payload, arguments["name"], ctx)
+        if reported:
+            payload, outcome = reported, result(reported, structured=True)
     if name in ("spawn", "resume", "message") and not outcome.get("isError"):
         pending = lead_unfinished(name, arguments, ctx, scope, generation, caller)
         if pending:

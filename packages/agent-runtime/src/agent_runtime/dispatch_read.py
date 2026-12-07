@@ -37,6 +37,61 @@ READ_MEMBERS_SQL = (
     "JOIN workers w ON w.id=a.worker JOIN teams t ON t.id=a.team WHERE a.team=? AND {selection} ORDER BY a.rowid"
 )
 READ_MESSAGES_SQL = "SELECT body FROM messages WHERE team=? AND recipient=? AND acked=0"
+# A progress report is never delivered by a read, so this is where a Lead finds it: the reports of the
+# worker's current assignment, oldest first.
+PROGRESS_SQL = (
+    "SELECT m.body FROM messages m JOIN assignments a ON a.id=m.assignment "
+    "JOIN workers w ON w.id=a.worker WHERE a.team=? AND w.name=? AND a.current=1 "
+    "AND json_extract(m.body,'$.kind')='progress' ORDER BY m.seq"
+)
+
+
+def attention_marks(db, assignment):
+    """{source: state} a wait has already returned as attention for this assignment."""
+    return {
+        row[0]: row[1]
+        for row in db.execute(
+            "SELECT source,state FROM attention_marks WHERE assignment=?", (assignment,)
+        )
+    }
+
+
+def mark_attention(db, assignment, marked, current, delivered):
+    """Keep the marks of one assignment in step with what a wait's read found.
+
+    `current` maps each source (the worker's report, the observed runtime) to the state it holds, "" for
+    none and None when this read could not tell. A state that differs from its mark has left that episode,
+    so the mark goes at once; the new state is marked only when the result is delivered.
+    """
+    for source, state in current.items():
+        if state is None or state == marked.get(source):
+            continue
+        db.execute(
+            "DELETE FROM attention_marks WHERE assignment=? AND source=?", (assignment, source)
+        )
+        if state and delivered:
+            db.execute("INSERT INTO attention_marks VALUES (?,?,?)", (assignment, source, state))
+
+
+def with_progress(record, reports, budget):
+    """`record` with the newest `reports` that keep its compact JSON within `budget` bytes, listed oldest
+    first; `progress_omitted` counts the older ones left out."""
+
+    def size(value):
+        return len(json.dumps(value, separators=(",", ":")))  # ASCII, so characters are bytes
+
+    used = size(dict(record, progress=[], progress_omitted=len(reports)))
+    kept = 0
+    for report in reversed(reports):
+        used += size(report) + (1 if kept else 0)
+        if used > budget:
+            break
+        kept += 1
+    omitted = len(reports) - kept
+    record = dict(record, progress=reports[omitted:])
+    if omitted:
+        record["progress_omitted"] = omitted
+    return record
 
 
 def wait_fingerprint(db, team):
@@ -119,3 +174,12 @@ class Reads:
 
     def unfinished_count(self, team):
         return len(self.unfinished_ids(team))
+
+    def progress_reports(self, team, name):
+        """The progress reports of the current assignment of `team`'s worker `name`, oldest first."""
+        with self.reading() as db:
+            envelopes = [json.loads(row[0]) for row in db.execute(PROGRESS_SQL, (team, name))]
+        return [
+            {key: envelope[key] for key in ("message_id", "assignment_id", "text")}
+            for envelope in envelopes
+        ]

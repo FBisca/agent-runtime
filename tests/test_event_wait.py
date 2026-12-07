@@ -564,7 +564,7 @@ class WaitRecordTests(EventRig):
         dispatch_wait.wait(store, team, "t0", 0, None, hc_tools.Context(), lambda *_: {})  # timeout
         with store.transaction() as db:
             original = tuple(db.execute("SELECT * FROM last_wait WHERE team=?", (team,)).fetchone())
-        store.publish("events", "t1", "t0", first, "half done", "progress")
+        store.peer(store.actor("events", "t1", "t0", "narrow-worker", first), "lead", "half done")
         batch = dispatch_wait.wait(store, team, "t0", 1, None, hc_tools.Context(), lambda *_: {})
         self.assertEqual(batch["reason"], "messages")
         self.assertEqual(batch["unfinished"], [first, second])
@@ -758,7 +758,8 @@ class WaitRecordTests(EventRig):
         team = store.team("events", "t0", "lead")
         assignment = store.register(team, "w1")["assignment_id"]
         store.bind(assignment, "t1", "events")
-        progress = store.publish("events", "t1", "t0", assignment, "progress", "progress")
+        sender = store.actor("events", "t1", "t0", "worker", assignment)
+        queued = store.peer(sender, "lead", "queued")
         prior = store.read(team, "t0")
         original_read, raced = store.read, False
 
@@ -772,7 +773,7 @@ class WaitRecordTests(EventRig):
             return batch
 
         def publish_next(*_):
-            store.publish("events", "t1", "t0", assignment, "next progress", "progress")
+            store.peer(sender, "lead", "next")
             return {}
 
         with mock.patch.object(store, "read", side_effect=read_then_ack):
@@ -780,7 +781,7 @@ class WaitRecordTests(EventRig):
         self.assertTrue(raced)
         self.assertEqual(batch["reason"], "messages")
         self.assertTrue(batch["messages"])
-        self.assertIn(batch["messages"][0]["text"], (progress["text"], "next progress"))
+        self.assertIn(batch["messages"][0]["text"], (queued["text"], "next"))
         with store.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0], 2)
             ids = json.loads(
@@ -803,8 +804,12 @@ class ReasonPrecedenceTests(EventRig):
             store.bind(second, "t2", "events")
             return store, team, first, second
 
+        def queue_message(store, assignment):
+            sender = store.actor("events", "t1", "t0", "worker", assignment)
+            store.peer(sender, "lead", "half done")
+
         store, team, first, second = rig()
-        store.publish("events", "t1", "t0", first, "half done", "progress")
+        queue_message(store, first)
         store.publish("events", "t1", "t0", first, "need input", "blocked")
         batch = dispatch_wait.wait(store, team, "t0", 1, None, hc_tools.Context(), lambda *_: {})
         self.assertEqual(batch["reason"], "attention")
@@ -816,7 +821,7 @@ class ReasonPrecedenceTests(EventRig):
         ):
             with self.subTest(runtime=runtime):
                 store, team, first, second = rig()
-                store.publish("events", "t1", "t0", first, "half done", "progress")
+                queue_message(store, first)
 
                 def observe(*_):
                     return {first: runtime, (first, "turn"): 0}
@@ -826,7 +831,8 @@ class ReasonPrecedenceTests(EventRig):
                 self.assertEqual(batch["unfinished"], [first, second])
         # A stalled assignment wins over a pending report too.
         store, team, assignment, now, state, wait = self.stall_rig()
-        store.publish("events", "t1", "t0", assignment, "half done", "progress")
+        wait()  # the first observation starts the idle clock
+        queue_message(store, assignment)
         now[0] += 16 * 60
         batch = wait()
         self.assertEqual(batch["reason"], "attention")
@@ -834,12 +840,12 @@ class ReasonPrecedenceTests(EventRig):
 
     @pytest.mark.spec("Wait attention and failure")
     def test_reports_and_runtime_failures_need_attention_and_ended_turns_need_attention(self):
-        """S1: an undelivered progress report returns at once; the attention report still wins over it."""
         self.prepare()
-        for state in ("idle", "done", "blocked", "interrupted", "exited", "removed"):
+        states = ("idle", "done", "blocked", "interrupted", "exited", "removed")
+        for turn, state in enumerate(states, 1):
             with self.subTest(runtime_state=state):
                 self.rows[0]["status"] = state
-                self.rows[0]["turn"] = 1  # a finished turn since dispatch
+                self.rows[0]["turn"] = turn  # a turn finished since the last row: a new episode
                 self.replies["ls"]["out"] = json.dumps(
                     {"terminals": self.rows[1:] if state == "removed" else self.rows}
                 )
@@ -872,11 +878,6 @@ class ReasonPrecedenceTests(EventRig):
         self.replies["ls"]["out"] = json.dumps({"terminals": self.rows})
         (self.dir / "replies").write_text(json.dumps(self.replies))
         for kind in ("blocked", "decision"):
-            self.publish(0, "progress")
-            first = self.wait_all()
-            self.assertEqual(
-                first["reason"], "messages"
-            )  # the progress report is delivered at once
             event = self.publish(0, kind)
             batch = self.wait_all()
             self.assertEqual(batch["reason"], "attention")
@@ -887,10 +888,10 @@ class ReasonPrecedenceTests(EventRig):
         self.assertEqual(self.batch(self.rpc, self.rpc.tool("wait", {}))["reason"], "completed")
 
     @pytest.mark.spec("Wait attention and failure")
-    def test_queued_progress_and_replay_surface_exited_or_interrupted_worker(self):
+    def test_a_queued_message_and_replay_surface_exited_or_interrupted_worker(self):
         self.prepare()
         for state in ("exited", "interrupted"):
-            progress = self.publish(0, "progress")
+            queued = self.publish(0, "decision")
             self.rows[0]["status"] = state
             self.replies["ls"]["out"] = json.dumps({"terminals": self.rows})
             tmp = self.dir / "next-replies"
@@ -908,11 +909,11 @@ class ReasonPrecedenceTests(EventRig):
                     self.assertEqual(
                         [(m["kind"], m["assignment_id"]) for m in batch["messages"]],
                         [
-                            ("progress", progress["assignment_id"]),
-                            ("failed", progress["assignment_id"]),
+                            ("decision", queued["assignment_id"]),
+                            ("failed", queued["assignment_id"]),
                         ],
                     )
-                    self.assertEqual(batch["messages"][0], progress)
+                    self.assertEqual(batch["messages"][0], queued)
                     self.assertEqual(len(batch["unfinished"]), 2)
                     if not replay:
                         w1 = [a for a in batch["assignments"] if a["name"] == "w1"][0]

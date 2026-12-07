@@ -38,7 +38,7 @@ class StallAttentionTests(EventRig):
 
     @pytest.mark.spec("Stalled workers")
     def test_progress_ends_the_episode_and_a_new_idle_period_stalls_again(self):
-        """S1: an undelivered progress report returns at once; the stall episode still ends with it."""
+        """A progress report ends no wait, but it ends the stall episode."""
         for progress in ("publish", "turn"):
             with self.subTest(progress=progress):
                 store, team, assignment, now, state, wait = self.stall_rig()
@@ -48,9 +48,6 @@ class StallAttentionTests(EventRig):
                 now[0] += 10 * 60
                 if progress == "publish":
                     store.publish("events", "t1", "t0", assignment, "step", "progress")
-                    self.assertEqual(
-                        wait()["reason"], "messages"
-                    )  # the report is delivered at once
                 else:
                     state["turn"] = 1
                 self.assertEqual(wait()["reason"], "timeout")
@@ -98,12 +95,13 @@ class StallAttentionTests(EventRig):
             with self.subTest(runtime=runtime):
                 store, team, assignment, now, state, wait = self.stall_rig()
                 state["runtime"] = runtime
-                wait()
-                now[0] += 3600
                 batch = wait()
                 self.assertEqual(batch["reason"], "attention")
-                self.assertEqual(self.stalled(batch), [])
                 self.assertEqual(batch["assignments"][0]["next"], expected)
+                now[0] += 3600
+                later = wait()
+                self.assertEqual(later["reason"], "timeout")
+                self.assertEqual(self.stalled(later), [])
                 self.assertIsNone(self.reported_for(store, assignment))
 
     @pytest.mark.spec("Stalled workers")

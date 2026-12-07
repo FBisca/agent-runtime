@@ -13,7 +13,7 @@ from test_mcp_server import RUNTIME_SRC
 sys.path.insert(0, str(RUNTIME_SRC))
 import pytest
 from agent_runtime import dispatch_wait, hc_tools
-from agent_runtime.dispatch_store import Store
+from agent_runtime.dispatch_store import MAX_BASE_BYTES, Store
 
 pytestmark = pytest.mark.integration
 
@@ -38,23 +38,123 @@ class RuntimeStatusTests(EventRig):
         team = store.team("events", "t0", "lead")
         assignment = store.register(team, "w1")["assignment_id"]
         store.bind(assignment, "t1", "events")
-        progress = store.publish("events", "t1", "t0", assignment, "progress", "progress")
+        done = []
 
         def complete_during_probe(members, timeout):
             self.assertEqual([m["assignment_id"] for m in members], [assignment])
             self.assertGreater(timeout, 0)
             self.assertLessEqual(timeout, dispatch_wait.OBSERVE_TIMEOUT)
-            store.publish("events", "t1", "t0", assignment, "done", "complete")
+            done.append(store.publish("events", "t1", "t0", assignment, "done", "complete"))
             return {assignment: "exited"}
 
         observe = mock.Mock(side_effect=complete_during_probe)
         batch = dispatch_wait.wait(store, team, "t0", 1, None, hc_tools.Context(), observe)
         self.assertEqual(batch["reason"], "completed")
         self.assertEqual(batch["unfinished"], [])
-        self.assertEqual(batch["messages"][0], progress)
+        self.assertEqual(batch["messages"], done)
         observe.assert_called_once()
         with store.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0], 1)
+
+    @pytest.mark.spec("Attention once per episode")
+    def test_a_state_already_returned_does_not_end_the_next_wait(self):
+        for state, runtime, report in (
+            ("blocked", "blocked", None),
+            ("blocked", "working", "blocked"),
+            ("decision", "working", "decision"),
+            ("working", "unreported", None),
+            ("working", "error", None),
+            ("working", "idle", None),  # a turn that ended without a report
+        ):
+            with self.subTest(runtime=runtime, report=report):
+                store, team, assignment, _, seen, wait = self.stall_rig()
+                other = store.register(team, "w2")["assignment_id"]
+                store.bind(other, "t2", "events")
+                seen.update(runtime=runtime, turn=1)
+                if report:
+                    store.publish("events", "t1", "t0", assignment, "need input", report)
+                self.assertEqual(wait()["reason"], "attention")
+                again = wait()
+                self.assertEqual(again["reason"], "timeout")
+                (row,) = [a for a in again["assignments"] if a["assignment_id"] == assignment]
+                self.assertEqual(row["state"], state)
+                self.assertNotIn("attention", row)
+                self.assertNotIn("next", row)
+                done = store.publish("events", "t2", "t0", other, "done", "complete")
+                event = wait()
+                self.assertEqual(event["reason"], "messages")
+                self.assertIn(done, event["messages"])
+
+    @pytest.mark.spec("Attention once per episode")
+    def test_a_state_left_and_entered_again_needs_attention_again(self):
+        def runtime(store, assignment, seen, wait):
+            seen.update(runtime="blocked")
+            self.assertEqual(wait()["reason"], "attention")
+            seen.update(runtime="working")
+            self.assertEqual(wait()["reason"], "timeout")
+            seen.update(runtime="blocked")
+
+        def second_prompt(store, assignment, seen, wait):
+            seen.update(runtime="blocked", turn=1)
+            self.assertEqual(wait()["reason"], "attention")
+            # Answered, working and at a second prompt before any wait looked: hc raises `turn` each time
+            # the status leaves `working`, a prompt included.
+            seen.update(turn=2)
+
+        def later_turn(store, assignment, seen, wait):
+            seen.update(runtime="idle", turn=1)
+            self.assertEqual(wait()["reason"], "attention")
+            seen.update(turn=2)  # it took a turn no wait saw and ended it without a report
+
+        def report(store, assignment, seen, wait):
+            store.publish("events", "t1", "t0", assignment, "need input", "blocked")
+            first = wait()
+            self.assertEqual(first["reason"], "attention")
+            store.publish("events", "t1", "t0", assignment, "on it", "progress")
+            store.publish("events", "t1", "t0", assignment, "stuck again", "blocked")
+            with store.transaction() as db:  # delivered elsewhere, as a piggybacked inbox does
+                db.execute("UPDATE messages SET acked=1")
+
+        for episode in (runtime, second_prompt, later_turn, report):
+            with self.subTest(episode=episode.__name__):
+                store, _, assignment, _, seen, wait = self.stall_rig()
+                episode(store, assignment, seen, wait)
+                self.assertEqual(wait()["reason"], "attention")
+
+    @pytest.mark.spec("Progress on request")
+    def test_progress_leaves_a_pending_wait_pending_and_types_nothing(self):
+        self.prepare()
+        waiting = self.begin(timeout=30)
+        self.publish(0, "progress", "half way")
+        self.pending(self.rpc, waiting)
+        done = self.publish(0)
+        batch = self.batch(self.rpc, waiting)
+        self.assertEqual(batch["messages"], [done])
+        self.assertEqual(self.runs("send"), [])
+
+    @pytest.mark.spec("Progress on request")
+    def test_status_holds_the_progress_reports_oldest_first_within_the_byte_budget(self):
+        self.prepare()
+
+        def status():
+            answer = self.rpc.get(self.rpc.tool("status", {"name": "w1"}))["result"]
+            body = answer["content"][0]["text"]
+            return body, json.loads(body)
+
+        texts = ["first", "second"]
+        for text in texts:
+            self.publish(0, "progress", text)
+        _, info = status()
+        self.assertEqual([p["text"] for p in info.get("progress", [])], texts)
+        self.assertEqual(info["state"], "working")
+        large = [letter * 40000 for letter in "abc"]
+        for text in large:
+            self.publish(0, "progress", text)
+        body, info = status()
+        self.assertLessEqual(len(body.encode()), MAX_BASE_BYTES)
+        # The newest that fit are kept, still oldest first, and the result says how many are left out.
+        self.assertEqual([p["text"] for p in info["progress"]], large[1:])
+        self.assertEqual(info["progress_omitted"], 3)
 
     @pytest.mark.spec("Unreported workers")
     def test_never_reported_worker_past_grace_needs_attention(self):

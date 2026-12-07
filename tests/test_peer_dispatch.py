@@ -402,14 +402,14 @@ class PeerDispatchTests(event_helpers.EventRig):
     @pytest.mark.spec("Receipt acknowledgment")
     def test_piggyback_ack_is_atomic_and_invalid_or_foreign_receipts_do_not_act(self):
         self.prepare()
-        self.publish(0, "progress", "first")
+        self.publish(0, "decision", "first")
         first = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.tool("status", name="w1", receipt=first["receipt"])
         self.assertEqual(
             self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))["messages"],
             [],
         )
-        progress = self.publish(0, "progress", "second")
+        asked = self.publish(0, "decision", "second")
         second = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
         self.tool("message", to="w1", text="original", message_id="retry")
         conflict = self.rpc.get(
@@ -426,7 +426,7 @@ class PeerDispatchTests(event_helpers.EventRig):
         self.assertTrue(conflict["isError"])
         self.assertEqual(
             self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))["messages"],
-            [progress],
+            [asked],
         )
         denied, _ = self.call(
             self.workers[1],
@@ -467,22 +467,22 @@ class PeerDispatchTests(event_helpers.EventRig):
     def test_stop_wakes_wait_preserves_reports_and_keeps_accepted_completion(self):
         """S1: the queued report returns at once; the stop still surfaces the assignment as failed."""
         self.prepare()
-        progress = self.publish(0, "progress")
+        asked = self.publish(0, "decision")
         request_id = self.rpc.tool("wait", {"timeout": 5})
         batch = self.batch(self.rpc, request_id)
-        self.assertEqual(batch["reason"], "messages")
-        self.assertEqual(batch["messages"], [progress])
+        self.assertEqual(batch["reason"], "attention")
+        self.assertEqual(batch["messages"], [asked])
         self.tool("stop", name="w1")
         batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 5}))
         self.assertEqual(batch["reason"], "failed")
-        self.assertEqual(batch["messages"], [progress])
+        self.assertEqual(batch["messages"], [asked])
         self.assertEqual(len(batch["unfinished"]), 2)
         replay = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
-        self.assertEqual(replay["messages"], [progress])
+        self.assertEqual(replay["messages"], [asked])
         complete = self.publish(1)
         self.read_reports()  # a report read but not acknowledged no longer refuses the stop
         self.tool("stop", name="w2")
         completed = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
-        self.assertEqual(completed["messages"], [progress, complete])
+        self.assertEqual(completed["messages"], [asked, complete])
         self.assertEqual([a["state"] for a in completed["assignments"]], ["failed", "complete"])
         self.assertEqual(completed["unfinished"], [self.assignments[0]["assignment_id"]])
