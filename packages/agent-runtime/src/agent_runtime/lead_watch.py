@@ -3,11 +3,17 @@
 It keeps the heartbeat the Stop hook reads, and types one line into the terminal of an idle Claude or
 Codex Lead when events land that no wait has returned. The line is a signal only: how many events, and
 the agent and kind of each; `wait` returns the events themselves.
+
+Each event is named by one line at most: the store records what a line names before it is typed, so a
+restarted or second server of the same Lead leaves it alone. A server killed with its line still on the
+way keeps that record: its events are not announced again, and the next `wait` returns them.
 """
 
+import fcntl
 import os
 import sys
 import threading
+from contextlib import contextmanager
 
 from . import dispatch_store, dispatch_wait
 from .hc_boundary import type_wake
@@ -46,18 +52,20 @@ def wake_line(events):
 
 
 def state_events(batch):
-    """{key: (agent, kind)} of the states in a wait's read that no wait has returned. A worker's report
-    is not one of them: it is already a message."""
+    """{(subject, source, state): (agent, kind)} of the states in a wait's read that no wait has
+    returned. A worker's report is not one of them: it is already a message."""
     held = [(a["assignment_id"], a) for a in batch["assignments"]] + [
-        (("lead", lead["edge"]), lead) for lead in batch["_leads"]
+        (dispatch_store.lead_mark(lead["edge"]), lead) for lead in batch["_leads"]
     ]
     events = {}
-    for key, member in held:
+    for subject, member in held:
         state = member["_episode"]["runtime"]
         if state and state != member["_marked"].get("runtime"):
-            events[key, state] = (member["name"], STATE_KINDS[state.partition(":")[0]])
+            kind = STATE_KINDS[state.partition(":")[0]]
+            events[subject, "runtime", state] = (member["name"], kind)
         if member.get("_stalled"):
-            events[key, "stalled"] = (member["name"], "stalled")
+            since = str(member["_stalled_since"])
+            events[subject, "stalled", since] = (member["name"], "stalled")
     return events
 
 
@@ -70,8 +78,7 @@ class LeadWatch:
         self.store = dispatch_store.Store(env)
         self.ctx = Context()  # cancelling it ends the watcher and the hc call in flight
         self.observe = observer(self.store, team, lead, env, self.ctx)
-        self.announced = set()  # keys of the events a typed line already covered
-        self.sending = None  # (process, keys) of a line hc has not finished typing
+        self.sending = None  # (process, claimed events) of a line hc has not finished typing
         self.thread = None
 
     def start(self):
@@ -95,45 +102,68 @@ class LeadWatch:
         self.ctx.cancel()
         if self.thread:
             self.thread.join(timeout=10)
-        if self.sending and self.sending[0].poll() is None:
-            self.sending[0].kill()
+        if self.sending:
+            self.sending[0].kill()  # a finished one ignores it
+            self.sending[0].wait()
+            self.settle()
         self.store.end_watcher(self.team, os.getpid())
 
     def tick(self):
         self.store.beat_watcher(self.team, os.getpid())
-        if not self.settle():
+        if not self.settle() or not self.types:
             return
-        # Asked before the events are read: a wait that ends in between has already receipted them.
-        if not self.types or dispatch_wait.pending(self.store, self.team, self.lead):
-            return
-        seen = self.look()
-        if seen is None:
-            return
-        status, events = seen
-        self.announced.intersection_update(events)  # a state that left may come back as a new event
-        fresh = [key for key in events if key not in self.announced]
-        if fresh and status in IDLE:
-            line = wake_line([events[key] for key in fresh])
-            self.sending = type_wake(self.lead, line, status, self.env), fresh
-            self.announced.update(fresh)
+        with self.only_look() as ours:
+            # Asked before the events are read: a wait that ends in between has already receipted them.
+            if not ours or dispatch_wait.pending(self.store, self.team, self.lead):
+                return
+            seen = self.look()
+            if seen is None:
+                return
+            status, events = seen
+            if status not in IDLE:
+                return
+            claimed = self.store.claim_wakes(list(events))
+            if claimed:
+                self.send(wake_line([events[event] for event in claimed]), claimed, status)
+
+    @contextmanager
+    def only_look(self):
+        """Whether this is the only look at the Lead under way, among every server's. Of two that
+        overlap, the one that observed first could read the newer one's state as already left and so
+        make it a new event again."""
+        with open(self.store.directory / ("watch-%s.lock" % self.team), "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
+
+    def send(self, line, claimed, status):
+        try:
+            self.sending = type_wake(self.lead, line, status, self.env), claimed
+        except OSError:
+            self.store.release_wakes(claimed)
+            raise
 
     def settle(self):
         """Whether no line is on its way any more. One hc did not type keeps its events held."""
         if self.sending is None:
             return True
-        process, keys = self.sending
+        process, claimed = self.sending
         if process.poll() is None:
             return False
+        if process.returncode:
+            self.store.release_wakes(claimed)  # first: a failed release is retried whole
         _, err = process.communicate()
         if process.returncode:
-            self.announced.difference_update(keys)
             log("wake not typed, held for the next idle: %s" % err.strip())
         self.sending = None
         return True
 
     def look(self):
-        """(the Lead terminal's status, {key: (agent, kind)} of every event no wait has returned), or
-        None when hc did not answer."""
+        """(the Lead terminal's status, {(subject, source, state): (agent, kind)} of every event no
+        wait has returned), or None when hc did not answer."""
         members, leads = self.store.watched(self.team)
         if not (members or leads or self.store.undelivered_mail(self.team, self.lead)):
             return None, {}  # nothing to tell, so hc is not asked
@@ -157,7 +187,7 @@ class LeadWatch:
         events = {}
         for message_id, envelope, worker in self.store.undelivered_mail(self.team, self.lead):
             kind = "exited" if envelope["kind"] == "failed" else envelope["kind"]
-            events[message_id] = (worker or envelope.get("from"), kind)
+            events[message_id, "message", ""] = (worker or envelope.get("from"), kind)
         events.update(states)
         return observations["self", "status"], events
 
