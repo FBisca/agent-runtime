@@ -529,6 +529,17 @@ def make_findings(source, attempt, items):
     )
 
 
+def json_error(error):
+    """A JSON parse error in words a writer can act on. The parser names what it expected next, so a text that
+    stops with an object or array still open reads as a missing comma ("Expecting ',' delimiter"); say so."""
+    if isinstance(error, json.JSONDecodeError) and not error.doc[error.pos :].strip():
+        return (
+            "%s: the text ends before every { and [ it opened is closed; it is still open there"
+            % error
+        )
+    return str(error)
+
+
 def load(path, validate):
     """Read one handoff file and validate it; every failure names the file."""
     try:
@@ -540,7 +551,7 @@ def load(path, validate):
     try:
         value = json.loads(raw)
     except ValueError as error:
-        raise ContractError("%s: not valid JSON (%s)" % (path, error)) from None
+        raise ContractError("%s: not valid JSON (%s)" % (path, json_error(error))) from None
     try:
         return validate(value)
     except ContractError as error:

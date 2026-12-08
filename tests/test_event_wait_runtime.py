@@ -156,6 +156,14 @@ class RuntimeStatusTests(EventRig):
         self.assertEqual([p["text"] for p in info["progress"]], large[1:])
         self.assertEqual(info["progress_omitted"], 3)
 
+    @pytest.mark.spec("Progress on request")
+    def test_status_by_terminal_address_holds_the_progress_reports_too(self):
+        self.prepare()
+        self.publish(0, "progress", "half way")
+        answer = self.rpc.get(self.rpc.tool("status", {"name": "t1"}))["result"]
+        info = json.loads(answer["content"][0]["text"])
+        self.assertEqual([p["text"] for p in info.get("progress", [])], ["half way"])
+
     @pytest.mark.spec("Unreported workers")
     def test_never_reported_worker_past_grace_needs_attention(self):
         self.prepare()

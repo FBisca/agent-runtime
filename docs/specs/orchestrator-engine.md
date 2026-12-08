@@ -314,6 +314,10 @@ The driver SHALL return a hand-in whose shape is wrong to the same worker at onc
 - WHEN the same task's hand-in is refused for the third time
 - THEN the Lead is asked
 
+#### Scenario: a hand-in cut short
+- WHEN a hand-in's JSON ends before an object or array it opened is closed
+- THEN the refusal says the text ends with a bracket still open, not only the parser's own words
+
 ### Requirement: A verdict is handed in through the runtime
 A reviewer SHALL hand in its verdict as the text of its agent-runtime `report` call, and the driver SHALL validate it the moment it arrives; there is no review file.
 
@@ -1125,11 +1129,15 @@ A conflict fix round SHALL deliver the blocking findings of the unit's newest ve
 - THEN the rebase brief lists only the rebase item
 
 ### Requirement: An archive keeps a requirement a ticket already wrote
-The archive SHALL count an added requirement that the spec already holds with the plan's text as applied, and SHALL refuse one the spec holds with other text.
+The archive SHALL count an added requirement that the spec already holds with the plan's text, and a removed requirement the spec no longer holds, as applied, and SHALL refuse an added one the spec holds with other text.
 
 #### Scenario: the same text
-- WHEN the spec already holds an added requirement's title with the text the plan renders for it, whitespace aside
+- WHEN the spec already holds an added requirement's title with the text the plan renders for it, whitespace and scenario heading names aside
 - THEN the archive leaves that block as it is, applies the plan's other changes, and raises no refusal for it
+
+#### Scenario: a removal a ticket already made
+- WHEN the spec no longer holds a removed requirement's title
+- THEN the archive applies the plan's other changes and raises no refusal for it
 
 #### Scenario: other text
 - WHEN the spec holds an added requirement's title with text that differs from the plan's

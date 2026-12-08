@@ -5,6 +5,7 @@ import json
 import unittest
 
 import pytest
+from agent_orchestrator.driver.handoff import read_hand_in
 from fixtures import report_wait, resume_id
 from test_gates import GateFixture
 
@@ -141,3 +142,12 @@ def test_the_plan_close_lists_the_notes_the_run_recorded(tmp_path):
         Archive._run_notes(SimpleNamespace(run_dir=tmp_path / "none"))  # ty: ignore[invalid-argument-type]
         == ""
     )
+
+
+class CutShortTests(unittest.TestCase):
+    @pytest.mark.spec("A refused hand-in goes back to its sender")
+    def test_a_hand_in_that_ends_with_an_object_open_says_so(self):
+        report, error = read_hand_in({}, "t1", '{"task_id": "t1", "covers": {"S1": "a::b"}')
+        self.assertIsNone(report)
+        self.assertIn("ends before", error)
+        self.assertIn("still open", error)

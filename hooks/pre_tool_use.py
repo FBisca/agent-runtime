@@ -106,6 +106,49 @@ def substitutions(command):
     return found
 
 
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][\w.-]*)\2")
+STDIN_RUNNERS = SHELLS | {"source", ".", "xargs", "eval"}
+
+
+def unquoted(prefix):
+    """Whether the text before an operator closes every quote it opens, so the operator is the shell's own."""
+    try:
+        shlex.split(prefix)
+    except ValueError:
+        return False
+    return True
+
+
+def split_heredocs(command):
+    """`command` with its heredoc bodies taken out, and the parts of those bodies a shell runs.
+
+    A body is data to the program that reads it, so text that only mentions hc is no hc call. A body a shell
+    reads (`bash <<EOF`, `cat <<EOF | sh`) runs whole, and an unquoted delimiter's body still runs its
+    substitutions: those parts come back to be inspected like any other command."""
+    lines = command.split("\n")
+    kept, executed, i = [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        kept.append(line)
+        i += 1
+        for found in HEREDOC.finditer(line):
+            if not unquoted(line[: found.start()]):
+                continue
+            strip, quote, delimiter = found.groups()
+            body = []
+            while i < len(lines) and (lines[i].lstrip("\t") if strip else lines[i]) != delimiter:
+                body.append(lines[i])
+                i += 1
+            i += 1  # the delimiter's own line
+            text = "\n".join(body)
+            words = re.findall(r"[^\s;&|()<>]+", line)
+            if any(os.path.basename(word) in STDIN_RUNNERS for word in words):
+                executed.append(text)
+            elif not quote:
+                executed += substitutions(text)
+    return "\n".join(kept), executed
+
+
 def invocations(command, depth=0):  # noqa: PLR0912
     """Yield (program basename, args) for each simple command, descending into sh -c and substitutions."""
     if depth < 3:
@@ -146,12 +189,15 @@ def invocations(command, depth=0):  # noqa: PLR0912
 
 
 def hc_subcommand(args):
-    """First non-option argument of hc; None when only options (or info flags) are present."""
-    for arg in args:
+    """First non-option argument of hc; None when only options are present, or when an info flag asks for help:
+    before the subcommand, or after it but before a `--`, after which words are text."""
+    for i, arg in enumerate(args):
         if arg in HC_INFO_FLAGS:
             return None
         if not arg.startswith("-"):
-            return arg
+            rest = args[i + 1 :]
+            rest = rest[: rest.index("--")] if "--" in rest else rest
+            return None if HC_INFO_FLAGS.intersection(rest) else arg
     return None
 
 
@@ -445,6 +491,9 @@ def verdict(command, is_subagent, cwd=None):
                 "Cannot parse this command and it mentions hc: use the agent-runtime tools.",
             )
         return None
+    # The receipts and approve check reads the whole text, bodies included; only hc calls skip a body's data.
+    reason = contract_verdict(command, is_subagent, cwd)
+    command, executed = split_heredocs(command)
     try:
         list(segments(command))
     except ValueError:
@@ -454,10 +503,9 @@ def verdict(command, is_subagent, cwd=None):
                 "Cannot parse this command and it mentions hc: use the agent-runtime tools.",
             )
     result = None
-    reason = contract_verdict(command, is_subagent, cwd)
     if reason:
         return "deny", reason
-    for program, args in invocations(command):
+    for program, args in (call for part in (command, *executed) for call in invocations(part)):
         runtime_args = entrypoint_args(program, args)
         if runtime_args is not None:
             gated = call_verdict(runtime_args, is_subagent)
