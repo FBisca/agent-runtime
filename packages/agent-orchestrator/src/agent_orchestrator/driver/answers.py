@@ -436,6 +436,8 @@ class Answers:
             asked["menu"] = list(asks["menu"])
         if asks.get("intent"):
             asked["intent"] = list(asks["intent"])
+        if asks.get("prompt"):
+            asked["prompt"] = asks["prompt"]
         task.update(
             event={"at": now(), "kind": kind, "reason": reason},
             gate="requested",
@@ -521,6 +523,48 @@ class Answers:
             json.dumps(dict(document, status="resolved", decision=str(decision_path)), indent=2)
             + "\n",
         )
+
+    def expire_prompts(self, assignments):
+        """Expire each prompt request whose dialog is gone: its agent is back at work, or ended its turn, with no
+        report of its own."""
+        back = {
+            a.get("assignment_id")
+            for a in assignments
+            if a.get("state") == "working" and a.get("runtime_state") in ("working", "idle", "done")
+        }
+        with self.book() as data:
+            gone = [
+                task_id
+                for task_id, task in data["tasks"].items()
+                if task.get("gate") == "requested" and task["request"].get("prompt") in back
+            ]
+        for task_id in gone:
+            self.expire_prompt(task_id)
+
+    def expire_prompt(self, task_id):
+        """Close one prompt request and hand the unit back to the step it interrupted. A request the Lead has already
+        decided is left to the decision."""
+        task = self.task(task_id)
+        request, unit = task["request"], task["packet"]["unit"]
+        path = Path(request["path"])
+        with _unit_lock(path.parent):
+            document = readable_request(path)
+            if document is None or document["status"] != "open":
+                return
+            self.mark(task_id, gate=request["from_gate"], held=[])
+            self._close_request(request, "expired: the prompt is gone")
+        number = _request_number(path)
+        narrate.say("info", None, "the prompt is gone; request #%d expired" % number, task=task_id)
+        self.write_status(unit.upper(), "IN PROGRESS")
+        self.log("request-resolved", unit=unit, task=task_id, by="driver")
+        self.wake(
+            "expired",
+            unit,
+            "%s: the prompt is gone, request #%d expired; send no keys, nothing to decide"
+            % (unit, number),
+            key=str(path),
+        )
+        self.replay_held(task, task_id)  # what arrived behind it still reaches the Lead
 
     def hold(self, task_id, assignment_id, kind, text):
         """A worker message that arrives while its unit has an open request is kept on the task and acted on after the

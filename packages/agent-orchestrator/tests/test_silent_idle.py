@@ -234,6 +234,29 @@ class PromptBlocked(GateFixture, unittest.TestCase):
         self.assertNotIn("hc read", reason)
 
 
+class PromptSettled(GateFixture, unittest.TestCase):
+    def prompt(self):
+        return wait_result([assignment("demo-t1", "blocked", "blocked")])
+
+    @pytest.mark.spec("A worker waiting on a prompt is named as such")
+    def test_a_prompt_request_expires_once_the_dialog_is_gone(self):
+        working = wait_result([assignment("demo-t1", "working", "working")])
+        self.waits([self.prompt(), working, working, self.worker_done(tests=True)])
+        self.run_driver()
+        self.assertEqual(self.request()["status"], "resolved")
+        (wake,) = self.wake_lines("expired")
+        self.assertIn("send no keys", str(wake))
+        self.assertEqual(self.calls("resume"), [])
+
+    @pytest.mark.spec("A worker waiting on a prompt is named as such")
+    def test_a_complete_releases_its_own_prompt_request(self):
+        self.waits([self.prompt(), self.worker_done(tests=True), self.reviewer_done()])
+        self.run_driver()
+        self.assertEqual(self.request()["status"], "resolved")
+        self.assertEqual(self.wake_lines("held"), [])
+        self.assertEqual(self.task()["gate"], "done")
+
+
 class WatchedRun(Attention):
     """The idle watchdog over one unit, on an injected clock: what it asks the Lead and what it remembers."""
 

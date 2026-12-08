@@ -27,19 +27,19 @@ about 60 s, often before the Lead reads the wake.
 **Unblock:** read the command in the pane. Approve it yourself only if it is a read-only lookup or the ticket's own
 check or commit inside its worktree; anything else goes to the user. Send keys only while the dialog is on screen:
 `hc read <worker> | tail -4 | grep -q 'denies in' && hc keys <worker> y`, re-read, and `y` again if it asks to
-confirm. Session-wide (`s`) only for a test command the ticket will repeat. Then `decide <unit> answer`. With
+confirm. Session-wide (`s`) only for a test command the ticket will repeat. The driver expires the request once the
+dialog is gone; `decide <unit> answer` only if it is still open. With
 several self-expiring workers, run a background loop of `hc read` that tells you when "denies in" shows; it only
 notifies, you still read and judge each command.
 
 ## The permission dialog closed before the Lead acted
 
-**Signs:** the same "waits on a prompt" request, but `hc read` shows no dialog: it timed out or was settled and the
-worker moved on, finished, or sits idle; a `held` complete behind the open request; stray letters in the worker's
-input box; a finished worker with a prose `report.md` and no report JSON.
+**Signs:** an `expired` wake, or `hc read` shows no dialog behind a "waits on a prompt" request; stray letters in
+the worker's input box; a finished worker with a prose `report.md` and no report JSON.
 
-**Cause:** the request outlives the dialog it was raised for, and holds whatever the worker sends next.
+**Cause:** the dialog timed out or was settled, and the worker moved on without what it asked for.
 
-**Unblock:** send no keys (clear any stray input). `decide <unit> answer`: a held COMPLETE is released by it; a
+**Unblock:** send no keys (clear any stray input). The driver expires the request and reads a COMPLETE itself. A
 worker that finished without handing in is told to send the report JSON through `report`; a denied command it still
 needs is named so it asks again while you watch. A force-push dialog that timed out: have the worker merge the base
 and push plainly.

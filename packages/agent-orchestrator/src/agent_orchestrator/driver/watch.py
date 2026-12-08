@@ -31,7 +31,7 @@ ACCEPTED_STATES = ("ACCEPTED",)
 
 PAYLOAD_WARNINGS = 2  # how often a hand-in is refused to its sender before the Lead is asked
 
-STATEMENTS = ("fact",)  # a fact states what the run measured: its notice asks for no answer
+STATEMENTS = ("fact", "expired")  # each states what the run saw: its notice asks for no answer
 
 
 def read_json(path):
@@ -233,6 +233,8 @@ class Attention:  # noqa: PLR0904
                 self.take_report(handin, text)
             if verdict:  # so is a verdict
                 self.take_verdict(verdict, text)
+        # after the messages (a complete releases its own request), before the states are read for new attention
+        self.expire_prompts(result.get("assignments") or [])
         self.check_ended(result.get("assignments") or [])
 
     def read_progress(self, assignments):
@@ -304,7 +306,7 @@ class Attention:  # noqa: PLR0904
             return ("verdict", task["packet"]["task_id"])
         if not gate and task.get("assignment_id") == assignment_id:
             return ("handin", task["packet"]["task_id"])
-        if gate == "requested" and self.escalated_reviewer(task, assignment_id):
+        if gate == "requested" and self.settled_by_complete(task, assignment_id):
             return ("closing", task["packet"]["task_id"])
         if gate == "requested" and task.get("assignment_id") == assignment_id:
             return ("held", (task["packet"]["task_id"], text))
@@ -325,10 +327,16 @@ class Attention:  # noqa: PLR0904
                 elif what == "verdict":
                     verdict = value
                 elif what == "closing":
-                    task["gate"] = (
-                        "reviewing"  # the verdict the reviewer finished counts, decided or not
-                    )
-                    closing = verdict = value
+                    task["gate"] = task["request"]["from_gate"]
+                    # the complete supersedes whatever its sender said while the request was open
+                    task["held"] = [
+                        h for h in task.get("held") or [] if h["assignment_id"] != assignment_id
+                    ]
+                    closing = value
+                    if task["gate"] == "reviewing":
+                        verdict = value
+                    else:
+                        handin = value
                 else:
                     held = value
                 break
@@ -341,10 +349,10 @@ class Attention:  # noqa: PLR0904
         return closing, held, handin, verdict
 
     def resolved_by_worker(self, closing, assignment_id):
-        """A reviewer's complete resolved the request before the Lead decided: the record says which one."""
+        """An agent's complete resolved the request before the Lead decided: the record says which one."""
         self.close_request(
             closing,
-            "resolved by the worker: the reviewer reported complete before the Lead decided",
+            "resolved by the worker: it reported complete before the Lead decided",
         )
         self.write_status(self.unit_of(closing).upper(), "IN PROGRESS")
         self.log(
@@ -355,17 +363,18 @@ class Attention:  # noqa: PLR0904
             assignment_id=assignment_id,
         )
 
-    def escalated_reviewer(self, task, assignment_id):
-        """True when `assignment_id` is the unit's reviewer, the unit's open request is the idle request raised while
-        that reviewer was working, and the Lead has not decided it: the verdict the reviewer finished still counts.
-        Once the Lead decides, the unit has moved on and a late `complete` is not acted on (One idle watchdog)."""
+    def settled_by_complete(self, task, assignment_id):
+        """True when this agent's `complete` answers the unit's undecided request: the prompt request raised for its
+        own terminal, or the idle request raised while it was the reviewer at work. Once the Lead decides, the unit
+        has moved on and a late `complete` is not acted on here (One idle watchdog)."""
         request = task.get("request") or {}
         review = task.get("review") or {}
-        if not (
+        idle_review = (
             request.get("kind") == "idle"
             and request.get("from_gate") == "reviewing"
             and review.get("assignment_id") == assignment_id
-        ):
+        )
+        if not (idle_review or request.get("prompt") == assignment_id):
             return False
         try:
             document = contracts.load(request["path"], contracts.validate_request)
@@ -397,10 +406,11 @@ class Attention:  # noqa: PLR0904
             return self.unclaimed_attention(assignment_id, kind, text, quiet=quiet, silent=silent)
         task_id, role, name = hit
         reason = "%s %s%s" % (name, ATTENTION[kind], ": " + text if text else "")
-        kind = (
-            "blocked" if kind == "prompt" else kind
-        )  # the request and the hold know one blocked kind
-        return self.answer_attention(task_id, role, assignment_id, kind, reason, silent)
+        asks = {}
+        if kind == "prompt":
+            kind = "blocked"  # the request and the hold know one blocked kind
+            asks["prompt"] = assignment_id  # whose dialog the request is about: it expires with it
+        return self.answer_attention(task_id, role, assignment_id, kind, reason, silent, **asks)
 
     def attention_hit(self, assignment_id):
         """(task id, role, name) of the step this assignment belongs to, or None when no open step holds it."""
@@ -430,7 +440,7 @@ class Attention:  # noqa: PLR0904
                 "assignment %s %s; already handled, ignored" % (assignment_id, ATTENTION[kind]),
             )
 
-    def answer_attention(self, task_id, role, assignment_id, kind, reason, silent):
+    def answer_attention(self, task_id, role, assignment_id, kind, reason, silent, **asks):
         """What the step does with the attention its own agent raised."""
         if role == "held":
             return (
@@ -458,8 +468,8 @@ class Attention:  # noqa: PLR0904
             progress = self.last_progress(task_id)
             if progress:
                 reason += "; its last progress report: " + progress
-            return self.request(task_id, kind, reason)
-        self.request(task_id, role, reason)
+            return self.request(task_id, kind, reason, **asks)
+        self.request(task_id, role, reason, **asks)
 
     def last_progress(self, task_id):
         """The text of the unit's last progress report, from the log: the ledger is not written for progress."""
