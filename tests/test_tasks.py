@@ -283,7 +283,9 @@ class TaskTests(ToolCase):
             {"name": "w1", "assignment_id": self.assignments[0]["assignment_id"]},
         )
         self.assertFalse(done["isError"])
-        batch = self.rpc.get(self.rpc.tool("wait", {"timeout": 0}))["result"]["structuredContent"]
+        batch = self.rpc.get(self.rpc.tool("receive_events", {"timeout": 0}))["result"][
+            "structuredContent"
+        ]
         self.assertEqual(
             batch["unfinished"].__len__(), 2
         )  # diagnostics never completed an assignment

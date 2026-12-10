@@ -654,8 +654,8 @@ def resume(arguments, env, ctx):  # noqa: PLR0912
 
 
 NO_TARGET = (
-    "wait takes no target: call it without one and it returns every undelivered event, or blocks "
-    "until the next one"
+    "receive_events takes no target: call it without one and it returns every undelivered event, "
+    "or blocks until the next one"
 )
 
 
@@ -885,7 +885,7 @@ HANDLERS = {
     "spawn": spawn,
     "message": message,
     "resume": resume,
-    "wait": wait,
+    "receive_events": wait,
     "status": status,
     "list": list_agents,
     "collect": collect,
@@ -926,7 +926,7 @@ def diagnostic(name, arguments, env, ctx, error):
 
 def call(name, arguments, env, ctx):
     # Refused before anything is resolved or acknowledged.
-    if name == "wait" and "target" in arguments:
+    if name == "receive_events" and "target" in arguments:
         return result(NO_TARGET, True)
     try:
         try:
@@ -1010,7 +1010,7 @@ def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
             if ctx.ack[:2] != (own_team, caller):
                 raise ToolError("foreign receipt")
     outcome = HANDLERS[name](arguments, env, ctx)
-    if name == "wait":
+    if name == "receive_events":
         return outcome
     outcome = bounded(outcome)
     payload = outcome.get("structuredContent")

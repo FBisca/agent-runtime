@@ -77,7 +77,7 @@ class WorkerToolTests(unittest.TestCase):
 
     def test_it_may_report_and_read_its_team(self):
         """the Pi worker tool set."""
-        for tool in ("report", "message", "wait", "status", "collect", "list"):
+        for tool in ("report", "message", "receive_events", "status", "collect", "list"):
             self.assertIsNone(self.allowed(tool), tool)
 
     def test_it_may_list_the_tasks(self):

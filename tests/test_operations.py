@@ -326,7 +326,7 @@ class OperationReplayTests(Operations):
             hc_tools.hc_server(self.env), "t100", "t0", first["assignment_id"], "done", "complete"
         )
         # The report is delivered by a wait page; the server refuses a mutating verb until then.
-        delivered, text = self.call_tool("wait", {"timeout": 0})
+        delivered, text = self.call_tool("receive_events", {"timeout": 0})
         self.assertFalse(delivered["isError"], text)
         self.assertEqual(self.spawned()["state"], "complete")
 
@@ -567,7 +567,7 @@ class OperationLookupTests(Operations):
                 return db.execute("SELECT COUNT(*) FROM messages WHERE acked=0").fetchone()[0]
 
         self.assertEqual(unacked(), 1)
-        out, text = self.call_tool("wait", {"timeout": 5})
+        out, text = self.call_tool("receive_events", {"timeout": 5})
         receipt = json.loads(text)["receipt"]
         self.assertEqual(unacked(), 1, "harness: a wait must not ack by itself")
         out, text = self.call_tool("operation", {"operation_id": "op-1", "receipt": receipt})

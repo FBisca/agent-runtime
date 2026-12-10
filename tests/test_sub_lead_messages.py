@@ -35,7 +35,7 @@ class SubLeadMessageCase(SubLeadCase):
         self.inbox(self.sub)
 
     def inbox(self, session):
-        result, text = self.call(session, "wait", {"timeout": 0})
+        result, text = self.call(session, "receive_events", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         return result["structuredContent"]["messages"]
 
@@ -72,7 +72,7 @@ class WaitingLeadTests(SubLeadMessageCase):
         wait is inside its listener."""
         directory = endpoints(Store(self.full_env()).directory)
         before = {path.name for path in directory.glob("*.sock")}
-        request_id = rpc.tool("wait", {"timeout": timeout})
+        request_id = rpc.tool("receive_events", {"timeout": timeout})
         deadline = time.monotonic() + timeout
         while not ({path.name for path in directory.glob("*.sock")} - before):
             self.assertNotIn(request_id, rpc.counts, "wait returned before entering its listener")
@@ -128,13 +128,13 @@ class WorkerStarterTests(SubLeadCase):
             self.full_env(HC_TERMINAL_ID="t5", CODEX_THREAD_ID="sub-session")
         )
         self.sub.handshake()
-        self.assertFalse(self.call(self.sub, "wait", {"timeout": 0})[0]["isError"])
+        self.assertFalse(self.call(self.sub, "receive_events", {"timeout": 0})[0]["isError"])
 
     @pytest.mark.spec("Sub-Lead messages")
     def test_a_worker_messages_the_sub_lead_it_started_by_name(self):
         result, text = self.call(self.worker, "message", {"to": "sub", "text": "use v2"})
         self.assertFalse(result["isError"], text)
-        result, text = self.call(self.sub, "wait", {"timeout": 0})
+        result, text = self.call(self.sub, "receive_events", {"timeout": 0})
         self.assertEqual(
             [(m["text"], m["from"], m["sender"]) for m in result["structuredContent"]["messages"]],
             [("use v2", "lead", self.team_of("t1"))],
@@ -146,7 +146,7 @@ class WorkerStarterTests(SubLeadCase):
         result, text = self.call(self.sub, "message", {"to": "lead", "text": "which schema?"})
         self.assertFalse(result["isError"], text)
         self.assertEqual(self.runs("send"), sent)
-        result, text = self.call(self.worker, "wait", {"timeout": 0})
+        result, text = self.call(self.worker, "receive_events", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         self.assertEqual(
             [m["text"] for m in result["structuredContent"]["messages"]], ["which schema?"]

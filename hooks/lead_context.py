@@ -55,7 +55,7 @@ def reminder(payload, hook_lib, who):
     if not found:
         return None
     if found["undelivered"] > 0 or (found["working"] > 0 and not found["seen"]):
-        return "agent-runtime: %d unfinished, %d undelivered — call wait" % (
+        return "agent-runtime: %d unfinished, %d undelivered — call receive_events" % (
             found["unfinished"],
             found["undelivered"],
         )

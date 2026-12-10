@@ -94,7 +94,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         )
 
     def read(self, lead, **extra):
-        result, text = self.call(lead, "wait", dict(timeout=0, **extra))
+        result, text = self.call(lead, "receive_events", dict(timeout=0, **extra))
         self.assertFalse(result["isError"], text)
         self.assertEqual(result["structuredContent"], json.loads(text))
         return result["structuredContent"]
@@ -104,7 +104,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         """The binding and the authorization agree on who owns the terminal: a session that left nothing
         behind never takes the terminal from the lead that still works."""
         lead = self.lead()
-        self.call(lead, "wait", {"timeout": 0})  # the lead's own team row exists now
+        self.call(lead, "receive_events", {"timeout": 0})  # the lead's own team row exists now
         store = Store({"HOME": str(self.dir / "home")})
         with store.transaction() as db:
             _, _, team = db.execute(
@@ -335,7 +335,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
             self.assertEqual(self.read(lead, receipt=first["receipt"])["messages"], [])
         result, _ = self.call(
             self.lead("other", socket="/hc/other"),
-            "wait",
+            "receive_events",
             {"timeout": 0, "receipt": first["receipt"]},
         )
         self.assertTrue(result["isError"])
@@ -416,7 +416,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
                 padding = MAX_BATCH_BYTES + overflow - len(encode([first, second]))
                 second = self.seed_report(assignment, "y" * (1 + padding), message_id=second_id)
                 self.assertEqual(len(encode([first, second])), MAX_BATCH_BYTES + overflow)
-                result, text = self.call(lead, "wait", {"timeout": 0})
+                result, text = self.call(lead, "receive_events", {"timeout": 0})
                 self.assertFalse(result["isError"], text)
                 page = result["structuredContent"]
                 self.assertIn('"messages":' + encode(page["messages"]).decode(), text)
@@ -437,7 +437,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
         worker = self.worker()
         result, text = self.call(
             worker,
-            "wait",
+            "receive_events",
             {"timeout": 0, "assignment_id": assignment["assignment_id"]},
         )
         self.assertFalse(result["isError"], text)
@@ -487,7 +487,7 @@ class DispatchTests(ToolCase):  # noqa: PLR0904
             },
         )
         assignment = self.spawn(lead)
-        result, _ = self.call(lead, "wait", {"timeout": 2})
+        result, _ = self.call(lead, "receive_events", {"timeout": 2})
         batch = result["structuredContent"]
         self.assertEqual(batch["reason"], "attention")
         self.assertEqual(batch["unfinished"], [assignment["assignment_id"]])

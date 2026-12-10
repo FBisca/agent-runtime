@@ -213,10 +213,13 @@ class ExistingConfigurationTests(AdapterCase):
         first = self.run_installer("--components", "runtime,codex,pi")
         self.assertEqual(first.returncode, 0, first.stderr)
         bin_dir = self.home / ".local" / "bin"
-        # Only the server entry: none of the hooks, the env, or the per-tool approvals.
+        # An older server entry with a customized receiver and no hooks or env.
         codex = self.home / ".codex" / "config.toml"
         codex.parent.mkdir(parents=True)
-        partial = f'[mcp_servers.agent-runtime]\ncommand = "{bin_dir / "agent-runtime-mcp"}"\n'
+        partial = (
+            f'[mcp_servers.agent-runtime]\ncommand = "{bin_dir / "agent-runtime-mcp"}"\n'
+            "\n[mcp_servers.agent-runtime.tools.wait]\noutput_token_limit = 65536\n"
+        )
         codex.write_text(partial, encoding="utf-8")
         pi = self.home / ".pi" / "agent" / "mcp.json"
         pi.parent.mkdir(parents=True)
@@ -239,6 +242,10 @@ class ExistingConfigurationTests(AdapterCase):
             "~/.codex/config.toml already names this install: it is left as it is", again.stdout
         )
         self.assertIn("check it against yours", again.stdout)
+        self.assertIn(
+            "If you configured tools.wait, move its settings into tools.receive_events and remove tools.wait.",
+            again.stdout,
+        )
         # What the partial config lacks is shown: the hook guards, the env and the approvals.
         for missing in (
             "[[hooks.PreToolUse]]",

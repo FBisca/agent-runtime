@@ -13,7 +13,7 @@ MAX_TEXT_BYTES, MAX_BATCH_BYTES = 65536, 131072
 # structuredContent copies) stays under MAX_RESPONSE_BYTES. A base payload (tool result before an
 # inbox piggyback) stays under MAX_BASE_BYTES, so a legal 64 KiB report always fits beside it.
 MAX_RESPONSE_BYTES, MAX_BASE_BYTES, MAX_PAGE_BYTES = 196608, 98304, 65536
-# `wait` attaches a usage dict to each returned row after this store read. Every figure it can carry,
+# `receive_events` attaches a usage dict to each row after this store read. Every figure it can carry,
 # at a width no real count reaches, is budgeted per row, so the attached response stays under its cap.
 WORST_USAGE = {
     **dict.fromkeys(

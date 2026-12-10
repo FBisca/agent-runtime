@@ -98,7 +98,7 @@ class NativeChildGuardTests(unittest.TestCase):
             for name in ("spawn", "message", "resume", "stop", "report"):
                 self.assertTrue(denied(child(name)), (prefix, name))
             self.assertTrue(denied(child("status", {"name": "w1", "receipt": "r1"})), prefix)
-            self.assertTrue(denied(child("wait", {"target": "all", "receipt": "r1"})), prefix)
+            self.assertTrue(denied(child("receive_events", {"receipt": "r1"})), prefix)
             self.assertIsNone(child("task", {"action": "list"}), prefix)
             self.assertIsNone(child("status", {"name": "w1"}), prefix)
             self.assertIsNone(
@@ -126,7 +126,7 @@ class NativeChildGuardTests(unittest.TestCase):
                     *extra,
                 )
 
-            self.assertTrue(denied(child("wait", {"target": "all"})), prefix)
+            self.assertTrue(denied(child("receive_events")), prefix)
             for name in ("status", "list", "collect", "task"):
                 self.assertTrue(
                     denied(child(name, {"assignment_id": "a1", "action": "list"})), (prefix, name)
@@ -135,7 +135,11 @@ class NativeChildGuardTests(unittest.TestCase):
             for name in ("status", "list", "collect"):
                 self.assertIsNone(child(name, {"name": "w1"}), (prefix, name))
             self.assertIsNone(
-                run(PRE, {"tool_name": prefix + "wait", "tool_input": {"target": "all"}}, *extra),
+                run(
+                    PRE,
+                    {"tool_name": prefix + "receive_events", "tool_input": {}},
+                    *extra,
+                ),
                 prefix,
             )
             self.assertIsNone(
@@ -202,7 +206,7 @@ class NativeChildGuardTests(unittest.TestCase):
     @pytest.mark.spec("Subagent runtime limits")
     def test_subagent_start_notice_names_allowed_reads(self):
         ctx = run(START, {})["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("wait", ctx)
+        self.assertIn("receive_events", ctx)
         self.assertIn("assignment_id", ctx)
         self.assertIn("task list", ctx)
 
@@ -457,13 +461,14 @@ class CallCliTests(unittest.TestCase):
     @pytest.mark.spec("Call guard")
     def test_S6_subagent_is_denied_agent_runtime_call_through_bash(self):
         for command in (
-            'agent-runtime call wait --json \'{"target":"all"}\'',
+            "agent-runtime call receive_events --json '{\"timeout\":0}'",
+            "agent-runtime call wait --json '{\"timeout\":0}'",
             "agent-runtime call spawn --lead L1 --json '{}'",
             'bin/agent-runtime call task --json \'{"action":"list","receipt":"r"}\'',
             "agent-runtime call status --json '{not json'",
             "cd x && agent-runtime call stop --json '{}'",
-            'agent-runtime call --json \'{"target":"all"}\' wait',
-            'agent-runtime call --lead L1 wait --json \'{"target":"all"}\'',
+            "agent-runtime call --json '{\"timeout\":0}' receive_events",
+            "agent-runtime call --lead L1 receive_events --json '{\"timeout\":0}'",
             "agent-runtime call --lead L1 spawn --json '{}'",
             'agent-runtime call status --js \'{"assignment_id":"x"}\'',
             "agent-runtime call status --lead",
@@ -474,12 +479,12 @@ class CallCliTests(unittest.TestCase):
     @pytest.mark.spec("Call guard")
     def test_S6_subagent_is_denied_the_entrypoint_run_by_path_or_python(self):
         for command in (
-            "python3 server/agent_runtime.py call wait --json '{}'",
+            "python3 server/agent_runtime.py call receive_events --json '{}'",
             "python3 -B /x/server/agent_runtime.py call spawn --json '{}'",
-            "/x/server/agent_runtime.py call wait --json '{}'",
+            "/x/server/agent_runtime.py call receive_events --json '{}'",
         ):
             self.assertTrue(denied(run(PRE, bash(command, agent_id="sub-1"))), command)
-        self.assertIsNone(run(PRE, bash("python3 other.py call wait", agent_id="sub-1")))
+        self.assertIsNone(run(PRE, bash("python3 other.py call receive_events", agent_id="sub-1")))
 
     @pytest.mark.spec("Call guard")
     def test_S6_hook_reads_call_arguments_the_way_the_cli_parser_does(self):
@@ -488,14 +493,14 @@ class CallCliTests(unittest.TestCase):
 
         parser = lib.build_parser()
         for argv in (
-            ["wait", "--json", "{}"],
-            ["--json", "{}", "wait"],
-            ["--lead", "L1", "wait"],
+            ["receive_events", "--json", "{}"],
+            ["--json", "{}", "receive_events"],
+            ["--lead", "L1", "receive_events"],
             ["--lead=L1", "spawn", "--json={}"],
             ["status", "--js", "{}"],
             ["status", "--lead"],
             ["--bogus", "status"],
-            ["wait", "extra"],
+            ["receive_events", "extra"],
         ):
             with self.subTest(argv=argv):
                 hook = pre_tool_use.parse_call(argv)
@@ -523,12 +528,13 @@ class CallCliTests(unittest.TestCase):
             out = run(PRE, bash(command))
             self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "ask", command)
         for command in (
+            "agent-runtime call receive_events --json '{}'",
             "agent-runtime call wait --json '{}'",
             "agent-runtime call status --json '{}'",
             'agent-runtime call task --json \'{"action":"list"}\'',
             "agent-runtime status w1",
             "agent-runtime resolve",
-            "agent-runtime call --lead L1 wait --json '{}'",
+            "agent-runtime call --lead L1 receive_events --json '{}'",
             "agent-runtime call --help",
         ):
             self.assertIsNone(run(PRE, bash(command)), command)

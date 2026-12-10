@@ -238,8 +238,9 @@ class Attention:  # noqa: PLR0904
         self.check_ended(result.get("assignments") or [])
 
     def read_progress(self, assignments):
-        """Take each open step's new progress reports. They end no `wait` and are in none of its messages, so
-        `status` is asked for them; one already logged is not taken again."""
+        """Take each open step's new progress reports from `status`, skipping reports we logged already.
+
+        These reports leave `receive_events` pending and stay out of its messages."""
         logged = None
         for row in assignments:
             assignment_id = row.get("assignment_id")
@@ -383,11 +384,10 @@ class Attention:  # noqa: PLR0904
         return document["status"] == "open"
 
     def check_ended(self, assignments):
-        """Attention from assignment states and the runtime's verdicts, as `wait` reports them: `failed`, `blocked`
-        or `decision`, a `working` assignment whose turn ended (idle, done: `silent`) or needs a person
-        (unreported, error), and an attempt the runtime watched produce nothing. The last is the answer to the
-        question the idle tick asks from screen freshness, so it is acted on when `wait` delivers it: the tick would
-        log a worker the runtime has given up on as waiting, for two ticks (20 minutes)."""
+        """Handle attention from `receive_events`: `failed`, `blocked` or `decision`, a `working` assignment
+        whose turn ended (idle, done: `silent`) or needs a person (unreported, error), and an attempt the runtime
+        watched produce nothing. The last answers the question the idle tick asks from screen freshness. Acting
+        on delivery saves two ticks (20 minutes) of logging a worker the runtime has given up on as waiting."""
         for assignment_id, kind, text, silent in attention(assignments):
             self.on_agent_attention(assignment_id, kind, text, quiet=True, silent=silent)
 

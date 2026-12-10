@@ -217,7 +217,7 @@ MUTATING_TOOLS = {"spawn", "message", "resume", "stop", "report", "task"}
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 PATCH_TOOLS = {"apply_patch"}  # Codex file edits; the patch text names every path it touches
 PATCH_PATH = re.compile(r"^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$", re.M)
-SESSION_TOOLS = {"wait"}  # subagents may not block on the lead's inbox
+SESSION_TOOLS = {"receive_events"}  # subagents may not block on the lead's inbox
 TOOL_NAME = re.compile(r"^mcp__(?:plugin_agent-runtime_)?agent-runtime__(\w+)$")
 
 
@@ -620,7 +620,8 @@ def call_verdict(args, is_subagent):
                 "report through your return value."
             )
         return "ask", "approve to run agent-runtime call with arguments the hook cannot read"
-    tool = parsed.tool
+    # The CLI keeps the old spelling for existing scripts.
+    tool = "receive_events" if parsed.tool == "wait" else parsed.tool
     try:
         arguments = json.loads(parsed.json)
     except ValueError:

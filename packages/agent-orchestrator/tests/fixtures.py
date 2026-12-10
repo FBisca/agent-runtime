@@ -67,11 +67,11 @@ ROWS = {
 }
 
 
-# ---- the real shapes of `wait` (agent-runtime server/dispatch_wait.py, dispatch_store.py) ---------------------------
+# The real shapes of `receive_events` (dispatch_wait.py, dispatch_store.py).
 # A result is {reason, messages, assignments, unfinished: [assignment_id], receipt, more}. An assignment entry is
 # {assignment_id, worker_id, state: working|complete|blocked|decision|failed, name}, plus `runtime_state`
-# (idle|done|unreported|error|...) when `wait` observed the terminal. A message envelope has no name: {message_id,
-# team_id, worker_id, assignment_id, sender, recipient, kind: progress|complete|blocked|decision|failed, text}.
+# (idle|done|unreported|error|...) when `receive_events` observed the terminal. A message envelope has no name:
+# {message_id, team_id, worker_id, assignment_id, sender, recipient, kind: progress|complete|blocked|decision|failed, text}.
 
 MESSAGES = iter(range(1, 10**6))
 TURN_ENDED = ("idle", "done")
@@ -114,7 +114,7 @@ def envelope(assignment_entry, kind, text=None):
 
 
 def wait_result(assignments=(), messages=(), write=(), replace=(), run=(), reason=None):
-    """What `wait` answers, with `reason` derived the way the runtime does unless given."""
+    """What `receive_events` answers, with `reason` derived the way the runtime does unless given."""
     assignments = [dict(a) for a in assignments]
     unfinished = [a["assignment_id"] for a in assignments if a["state"] != "complete"]
     states = {a["state"] for a in assignments}
@@ -685,7 +685,7 @@ class RunFixture(_Case):  # noqa: PLR0904
         ]
 
     def decide_step(self, unit, action, reason="because", answer=None, **extra):
-        """A wait step during which the Lead runs `decide`: the fake runtime runs it when the driver calls wait."""
+        """A wait step during which the Lead runs `decide` as the driver calls `receive_events`."""
         return wait_result(run=[self.decide_argv(unit, action, reason, answer)], **extra)
 
     def wakes(self):

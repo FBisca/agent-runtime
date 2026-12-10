@@ -45,12 +45,14 @@ class StopGuardCase(HookStoreCase):
 
     STOP = {"hook_event_name": "Stop", "stop_hook_active": False}
 
-    REASON = "agent-runtime: %d unfinished, %d undelivered — call wait before ending the turn"
+    REASON = (
+        "agent-runtime: %d unfinished, %d undelivered — call receive_events before ending the turn"
+    )
 
     MCP_WAIT = {
         "type": "MCP task",
         "server": "plugin:agent-runtime:agent-runtime",
-        "tool": "wait",
+        "tool": "receive_events",
         "status": "running",
     }
 
@@ -216,7 +218,7 @@ class StopGuardTests(StopGuardCase):
         for variant in (
             {},
             {"server": "agent-runtime"},
-            {"tool": "mcp__plugin_agent-runtime_agent-runtime__wait"},
+            {"tool": "mcp__plugin_agent-runtime_agent-runtime__receive_events"},
             {"status": "pending"},
         ):  # status values are undocumented: anything non-terminal exempts
             out, _ = self.stop(dict(self.STOP, background_tasks=[dict(self.MCP_WAIT, **variant)]))
@@ -228,6 +230,7 @@ class StopGuardTests(StopGuardCase):
         ]
         for other in (
             dict(self.MCP_WAIT, tool="status"),
+            dict(self.MCP_WAIT, tool="wait"),
             dict(self.MCP_WAIT, type="Bash"),
             dict(self.MCP_WAIT, server="plugin:other:other"),
             *terminal,
@@ -401,14 +404,14 @@ class StopGuardTests(StopGuardCase):
             5,
         )
         self.assertIsNone(self.stop()[0])
-        self.assertIsNone(self.prompt())  # no "call wait" line either
+        self.assertIsNone(self.prompt())  # no "call receive_events" line either
         self.sql(
             self.store,
             "UPDATE stall_progress SET last_progress_ms=9 WHERE assignment=?",
             ident["assignment_id"],
         )
         self.assertEqual(self.stop()[0]["decision"], "block")
-        self.assertIn("call wait", self.line(self.prompt()))
+        self.assertIn("call receive_events", self.line(self.prompt()))
         self.sql(self.store, "DROP TABLE stall_progress")  # older store: no reported stalls
         self.assertEqual(self.stop()[0]["decision"], "block")
 
@@ -447,7 +450,7 @@ class StopGuardTests(StopGuardCase):
             ident["assignment_id"],
         )
         self.assertEqual(self.stop()[0]["decision"], "block")
-        self.assertIn("call wait", self.line(self.prompt()))
+        self.assertIn("call receive_events", self.line(self.prompt()))
 
     @pytest.mark.spec("Stop guard")
     def test_turns_after_a_following_wait_do_not_flip_seen(self):
@@ -740,7 +743,7 @@ class CodexHookTests(HookStoreCase):
             {
                 "decision": "block",
                 "reason": "agent-runtime: 1 unfinished, 0 undelivered — "
-                "call wait before ending the turn",
+                "call receive_events before ending the turn",
             },
         )
         self.sql(
@@ -757,7 +760,7 @@ class CodexHookTests(HookStoreCase):
             {
                 "type": "MCP task",
                 "server": "plugin:agent-runtime:agent-runtime",
-                "tool": "wait",
+                "tool": "receive_events",
                 "status": "running",
             }
         ]
@@ -775,7 +778,7 @@ class CodexHookTests(HookStoreCase):
     @pytest.mark.spec("Lead reminder context")
     def test_codex_session_start_and_prompt_carry_the_context_line(self):
         self.worker(self.store, self.team_id)
-        line = "agent-runtime: 1 unfinished, 0 undelivered — call wait"
+        line = "agent-runtime: 1 unfinished, 0 undelivered — call receive_events"
         base = {
             "session_id": "s",
             "cwd": "/",

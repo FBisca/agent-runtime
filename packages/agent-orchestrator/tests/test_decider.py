@@ -57,7 +57,7 @@ def test_worker_progress_is_visible_without_asking_the_lead(message_driver, caps
     monkeypatch.setattr(driver, "clock", lambda: moment)
     driver.idle_ticks([worker])
 
-    # `wait` carries no progress report: the drive reads it from `status`.
+    # `receive_events` carries no progress report: the drive reads it from `status`.
     reports = [{"message_id": "m-1", "assignment_id": worker["assignment_id"], "text": text}]
     monkeypatch.setattr(
         watch,

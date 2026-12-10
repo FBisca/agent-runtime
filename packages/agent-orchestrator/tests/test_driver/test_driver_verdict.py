@@ -1,9 +1,9 @@
-"""`wait`'s own verdict on an attempt has one home: `driver/verdict.py`.
+"""The verdict from `receive_events` on an attempt has one home: `driver/verdict.py`.
 
 The runtime decides an attempt needs a person before the idle tick has watched it long enough to ask: a resume whose
 worker produced nothing, or a turn with no progress for a quarter of an hour. The drive reads that verdict where it
-reads every other `wait` fact, so the module holds the mapping from the payload to what the Lead is told — and only
-the verdict the idle tick must defer to, since One idle watchdog keeps a running turn waiting `--working-minutes`.
+reads the other facts from `receive_events`, so the module maps the verdict the idle tick must defer to onto what
+the Lead is told. One idle watchdog keeps a running turn waiting `--working-minutes`.
 """
 
 import unittest

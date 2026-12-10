@@ -1,4 +1,4 @@
-"""usage the runtime puts on `wait` reaches metrics.json and attempts.jsonl, null where incomplete."""
+"""Usage from `receive_events` reaches metrics.json and attempts.jsonl, null where incomplete."""
 
 import json
 import unittest

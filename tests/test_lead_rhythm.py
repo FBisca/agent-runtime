@@ -45,7 +45,7 @@ class RhythmDialectTests(HookStoreCase):
         answer = self.shim("--cli", "claude")
         assert answer is not None, "the seeded unseen worker must block"
         assert answer["decision"] == "block", answer
-        assert "call wait before" in answer["reason"], answer
+        assert "call receive_events before" in answer["reason"], answer
 
     def test_control_the_codex_payload_changes_nothing_about_the_block(self):
         answer = self.shim("--cli", "codex", payload=CodexHookTests.STOP)

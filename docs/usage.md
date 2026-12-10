@@ -12,8 +12,8 @@ Ask in plain words; the lead agent turns it into tool calls.
 
 | You say | Lead calls |
 |---|---|
-| "Ask Codex to review this diff" | `spawn(kind="worker", cli="codex", name="codex-review", task=…, cwd=…)`, then `wait()` |
-| "Have Claude and Codex both try this" | two `spawn`s (`cli="claude"`, `cli="codex"`), one `wait()` |
+| "Ask Codex to review this diff" | `spawn(kind="worker", cli="codex", name="codex-review", task=…, cwd=…)`, then `receive_events()` |
+| "Have Claude and Codex both try this" | two `spawn`s (`cli="claude"`, `cli="codex"`), one `receive_events()` |
 | "Tell the reviewer to also check tests" | `message(to="codex-review", text=…)` or `resume(name=…, task=…)` |
 | "What is it doing?" | `status(name=…)`, then `collect` if it went quiet |
 
@@ -95,6 +95,8 @@ AGENT_RUNTIME_LIVE_PROFILE=<name> python3 -B -m unittest discover -s tests -p te
 ## Scripting with `agent-runtime call`
 
 `agent-runtime call <tool> [--lead ID] [--json '{...}']` runs one MCP tool from a script in an hc terminal, printing its JSON result on stdout (a plain-text result is wrapped as `{"result": "..."}`; a tool error prints the MCP error result `{"content":[...],"isError":true}` and exits 1; exit 2 on usage, outside hc, a live-generation conflict, or an agent ancestor).
+
+Use `agent-runtime call receive_events` to receive reports, messages and attention events. Existing scripts can still use `agent-runtime call wait`; this alias is CLI-only.
 
 A script passing `--lead` leads its own team even when its hc terminal has a parent; the terminal address and `--lead` ID identify that team. Without `--lead`, a parented terminal resolves as a worker. One hc terminal has one live lead generation: `call` with another `--lead` exits 2, starting nothing, while the terminal's latest team has unfinished assignments or unacknowledged reports, so run a script driver in its own hc terminal.
 

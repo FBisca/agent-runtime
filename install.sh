@@ -585,7 +585,9 @@ print_codex_wiring() {
   state=$(config_state "$codex_config" mcp_servers.agent-runtime "$bin_dir/agent-runtime-mcp")
   case $state in
     wired)
-      printf '\n~/.codex/config.toml already names this install: it is left as it is.\nThe full block for this release is below; check it against yours, a line may be missing:\n\n'
+      printf '\n~/.codex/config.toml already names this install: it is left as it is.\n'
+      printf '%s\n' 'If you configured tools.wait, move its settings into tools.receive_events and remove tools.wait.'
+      printf 'The full block for this release is below; check it against yours, a line may be missing:\n\n'
       ;;
     elsewhere)
       printf '\n~/.codex/config.toml has an agent-runtime entry that points elsewhere: it is left as it is.\nThe block for this install is below; change your entry to match it (its command is "%s"):\n\n' "$mcp"
@@ -620,7 +622,7 @@ tool_timeout_sec = 600
 AGENT_RUNTIME_DISPATCH = "1"
 EOT
 
-  for tool in spawn message resume stop report wait status list collect task; do
+  for tool in spawn message resume stop report receive_events status list collect task; do
     printf '\n[mcp_servers.agent-runtime.tools.%s]\noutput_token_limit = 524288\n' "$tool"
     case $tool in
       spawn|message|resume|stop|report|task) printf 'approval_mode = "approve"\n' ;;
@@ -711,7 +713,7 @@ print_pi_wiring() {
       "env": { "AGENT_RUNTIME_DISPATCH": "1" },
       "exposure": "deferred",
       "toolExposure": { "report": "direct" },
-      "description": "Start, wait for and stop worker agents (Claude, Codex, Pi): spawn, wait, status, stop, report"
+      "description": "Start, wait for and stop worker agents (Claude, Codex, Pi): spawn, receive_events, status, stop, report"
     }
   }
 }

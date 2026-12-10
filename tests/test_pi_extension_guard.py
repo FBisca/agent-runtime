@@ -19,7 +19,7 @@ pytestmark = pytest.mark.integration
 
 ROOT = Path(__file__).resolve().parents[1]
 HANDLERS = ROOT / "extensions" / "agent-runtime" / "handlers.mjs"
-REASON = "agent-runtime: 2 unfinished, 1 undelivered — call wait before ending the turn"
+REASON = "agent-runtime: 2 unfinished, 1 undelivered — call receive_events before ending the turn"
 
 
 def call(name, payload):

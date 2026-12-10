@@ -43,7 +43,7 @@ approval_mode = "approve"
 output_token_limit = 524288
 approval_mode = "approve"
 
-[mcp_servers.agent-runtime.tools.wait]
+[mcp_servers.agent-runtime.tools.receive_events]
 output_token_limit = 524288
 
 [mcp_servers.agent-runtime.tools.status]

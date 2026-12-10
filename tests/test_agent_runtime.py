@@ -217,6 +217,15 @@ class CallTests(unittest.TestCase):  # noqa: PLR0904
             [(m["assignment_id"], m["kind"], m["text"]) for m in result["messages"]],
             [(assignment, "complete", "done")],
         )
+        code, out, err = self.call(
+            "receive_events",
+            "--lead",
+            "L1",
+            "--json",
+            json.dumps({"timeout": 0, "receipt": result["receipt"]}),
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out)["reason"], "empty")
 
     @pytest.mark.spec("Call generation conflict")
     def test_S7_other_generation_with_unfinished_work_is_refused_and_the_live_one_keeps_working(

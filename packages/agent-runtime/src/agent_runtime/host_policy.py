@@ -28,7 +28,7 @@ RESTRICTED_HOSTS = ("pi",)  # hosts the server authorizes itself
 MUTATING_TOOLS = ("spawn", "message", "resume", "stop", "report")
 # What a Pi worker may use: its own report, the team's reads and the peer messages. Pi ships no
 # PreToolUse hook, so the server is the authority and a worker's set stays small on purpose.
-WORKER_TOOLS = ("report", "message", "wait", "status", "collect", "list")
+WORKER_TOOLS = ("report", "message", "receive_events", "status", "collect", "list")
 # `task` only reads when it lists.
 READ_ONLY_TASK = "list"
 # The tool argument that names the worker a call acts on.

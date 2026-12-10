@@ -1,10 +1,10 @@
 """A resume the runtime saw produce nothing: the drive reads the runtime's verdict, not its own screen reading.
 
-`wait` answers a resumed attempt that produced no progress, no report and no turn advance with
+`receive_events` answers a resumed attempt that produced no progress, no report and no turn advance with
 `attention: "not_started"` and the way out in `next`, once its 60-second grace is past. The idle tick asks the
 same question from screen freshness and answers it two ticks (20 minutes) later, so a worker whose pty write was
 accepted and whose turn never moved was logged `waiting: agent` and then never escalated. The drive acts on the
-verdict `wait` delivers, on the tick it arrives, and never logs such a worker as waiting on nothing.
+verdict `receive_events` delivers, on the tick it arrives, and never logs such a worker as waiting on nothing.
 """
 
 import itertools

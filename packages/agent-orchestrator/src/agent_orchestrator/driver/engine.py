@@ -78,7 +78,7 @@ class Driver(
         Driver's own, and only what this module owns lives here."""
         raise AttributeError(name)
 
-    # the runtime's text for its last failed `wait`, until one succeeds
+    # the runtime's text for its last failed `receive_events`, until one succeeds
     wait_failure: str | None = None
     args: Any
     plan_path: Any
@@ -137,7 +137,7 @@ class Driver(
         self.stranded = (
             set()
         )  # tasks the last reconciliation could not settle: the run must not finish over them
-        self.unfinished = set()  # the assignment ids the runtime's last `wait` listed as unfinished
+        self.unfinished = set()  # assignment ids `receive_events` last listed as unfinished
         self.reconciled = False
         self.touched = (
             set()
@@ -346,11 +346,13 @@ class Driver(
 
     def _loop_settle(self, dispatched, acted):
         """Wait on the runtime, take what it reported, and answer whether the run has gone idle."""
-        wait = {"timeout": self.args.wait_seconds}
+        arguments = {"timeout": self.args.wait_seconds}
         if self.receipt:
-            wait["receipt"] = self.receipt
+            arguments["receipt"] = self.receipt
         try:
-            result = runtime_call(self.lead, "wait", wait, timeout=self.args.wait_seconds + 60)
+            result = runtime_call(
+                self.lead, "receive_events", arguments, timeout=self.args.wait_seconds + 60
+            )
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
             return self._wait_failed(dispatched, acted, error)
         self.wait_failure = None
@@ -381,9 +383,9 @@ class Driver(
         return idle
 
     def _wait_failed(self, dispatched, acted, error):
-        """The runtime refused or failed `wait`: the round is no news, and the next tick waits again with the same
-        receipt. A failure that lasts is the idle watchdog's to ask about, naming the last one. Never idle: a run
-        that cannot hear the runtime has not finished."""
+        """The runtime refused or failed `receive_events`: the round is no news, and the next tick waits again with
+        the same receipt. A failure that lasts is the idle watchdog's to ask about, naming the last one. Never idle:
+        a run that cannot hear the runtime has not finished."""
         self.wait_failure = " ".join(str(error).split())[:500]
         self.log("wait-failed", error=self.wait_failure)
         narrate.say("warn", None, "the runtime's wait failed: %s; waiting again" % cell(error, 200))
@@ -395,10 +397,10 @@ class Driver(
         return False
 
     def idle_reason(self, task, unit, minutes, working, owed):
-        """The idle request, and the runtime's last failed `wait` when that is why nothing was heard."""
+        """The idle request, and the runtime's last failed `receive_events` when that is why nothing was heard."""
         text = super().idle_reason(task, unit, minutes, working, owed)
         if self.wait_failure:
-            text += " (the runtime's last `wait` failed: %s)" % self.wait_failure
+            text += " (the runtime's last `receive_events` failed: %s)" % self.wait_failure
         return text
 
     def adopt_amendment(self, held, plan):

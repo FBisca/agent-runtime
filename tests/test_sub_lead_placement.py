@@ -91,7 +91,7 @@ class ALeadDespiteItsParentTests(PlacementCase):
     def test_a_sub_lead_parented_to_its_starter_acts_for_its_own_team(self):
         sub = InProcessSession(self.sub_env())
         sub.handshake()
-        result, text = self.call(sub, "wait", {"timeout": 0})
+        result, text = self.call(sub, "receive_events", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         store = Store(self.full_env())
         self.assertIsNotNone(self.team_of("t5"))
@@ -151,7 +151,7 @@ class CallBeforeTheStartEdgeTests(PlacementCase):
 
         def first_call_wins(name, env, ctx):
             # hc has started the sub-Lead and the starter has not recorded the edge yet.
-            early.append(self.call(sub, "wait", {"timeout": 0}))
+            early.append(self.call(sub, "receive_events", {"timeout": 0}))
             return read_address(name, env, ctx)
 
         with mock.patch.object(hc_tools, "terminal_address", first_call_wins):

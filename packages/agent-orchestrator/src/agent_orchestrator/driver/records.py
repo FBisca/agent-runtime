@@ -179,7 +179,7 @@ def terminal_gone(error, name):
 
 
 def assignment_of(result):
-    """The assignment id a `spawn` or `resume` answered with: how `wait` names this agent from then on."""
+    """The assignment id a `spawn` or `resume` answered with: how `receive_events` names this agent from then on."""
     found = result.get("assignment_id")
     if not isinstance(found, str) or not found:
         raise ValueError(

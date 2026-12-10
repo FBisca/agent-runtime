@@ -48,7 +48,7 @@ class EventBatchTests(EventRig):
         store.stopped(self.assignments[0]["team_id"], "later")  # the late worker is gone
         following = self.batch(
             self.rpc,
-            self.rpc.tool("wait", {"timeout": 0, "receipt": batch["receipt"]}),
+            self.rpc.tool("receive_events", {"timeout": 0, "receipt": batch["receipt"]}),
         )
         self.assertEqual(following["messages"], [first])
         self.assertEqual(following["reason"], "messages")
@@ -81,7 +81,7 @@ class EventBatchTests(EventRig):
         case is test_S1_wait_all_returns_the_first_undelivered_report)."""
         self.prepare()
         messages = [self.publish(i) for i in (0, 1)]
-        request_id = self.rpc.tool("wait", {"timeout": 5})
+        request_id = self.rpc.tool("receive_events", {"timeout": 5})
         batch = self.batch(self.rpc, request_id)
         self.assertEqual(batch["reason"], "completed")
         self.assertEqual(batch["messages"], messages)
@@ -161,13 +161,13 @@ class EventBatchTests(EventRig):
         old = self.publish(0)
         # The wait page delivers the report, so the server lets the lead reuse the name; the report stays
         # unacknowledged (D26) and is still carried by the next wait.
-        self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
+        self.batch(self.rpc, self.rpc.tool("receive_events", {"timeout": 0}))
         replacement = self.rpc.tool(
             "spawn", {"kind": "worker", "name": "w1", "task": "again", "cwd": "/tmp"}
         )
         self.assignments[0] = self.rpc.get(replacement)["result"]["structuredContent"]
         first, second = self.publish(0), self.publish(1, "decision")
-        batch = self.batch(self.rpc, self.rpc.tool("wait", {}))
+        batch = self.batch(self.rpc, self.rpc.tool("receive_events", {}))
         self.assertEqual(batch["messages"], [old, first, second])
         self.assertEqual(batch["reason"], "attention")
 
@@ -177,7 +177,7 @@ class EventBatchTests(EventRig):
         self.prepare()
         asked = self.publish(0, "decision")
         started = time.monotonic()
-        batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": EARLY_DEADLINE}))
+        batch = self.batch(self.rpc, self.rpc.tool("receive_events", {"timeout": EARLY_DEADLINE}))
         self.assertLess(
             time.monotonic() - started, EARLY_BOUND
         )  # the undelivered report returns at once
@@ -185,7 +185,7 @@ class EventBatchTests(EventRig):
         self.assertEqual(batch["messages"], [asked])
         started = time.monotonic()
         deadline = self.batch(
-            self.rpc, self.rpc.tool("wait", {"timeout": 0.2, "receipt": batch["receipt"]})
+            self.rpc, self.rpc.tool("receive_events", {"timeout": 0.2, "receipt": batch["receipt"]})
         )
         self.assertGreaterEqual(
             time.monotonic() - started, 0.18
@@ -194,7 +194,7 @@ class EventBatchTests(EventRig):
         self.assertEqual(deadline["reason"], "timeout")
         self.assertEqual(deadline["messages"], [])
         queued = self.publish(1, "decision")
-        self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
+        self.batch(self.rpc, self.rpc.tool("receive_events", {"timeout": 0}))
         request_id = self.begin()
         store = Store(self.env)
         with store.transaction() as db:
@@ -208,7 +208,7 @@ class EventBatchTests(EventRig):
         with store.transaction() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM receipts").fetchone()[0], receipts)
         self.assertEqual(list(directory.glob("*.sock")), [])
-        replay = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
+        replay = self.batch(self.rpc, self.rpc.tool("receive_events", {"timeout": 0}))
         self.assertEqual(replay["messages"], [queued])
         self.assertEqual(self.runs("kill") + self.runs("rm"), [])
 
@@ -332,7 +332,7 @@ os._exit(0)
         self.pending(worker_rpc, request_id)
         store = Store(self.env)
         store.publish("events", "t3", "t1", child["assignment_id"], "child done", "complete")
-        completed_id = worker_rpc.tool("wait", {"timeout": 0})
+        completed_id = worker_rpc.tool("receive_events", {"timeout": 0})
         self.assertEqual(self.batch(worker_rpc, completed_id)["reason"], "completed")
         self.pending(worker_rpc, completed_id)
         self.assertEqual(worker_rpc.counts.get(request_id, 0), 0)
