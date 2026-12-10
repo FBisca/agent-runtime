@@ -120,7 +120,7 @@ class PiSpawnTests(ToolCase):
         self.assertEqual(server["exposure"], "deferred")
         self.assertEqual(server["toolExposure"], {"report": "direct"})
         # The one line Pi lists for a deferred server: it says what the tools are for.
-        for tool in ("spawn", "wait", "stop"):
+        for tool in ("spawn", "receive_events", "stop"):
             self.assertIn(tool, server["description"])
         self.assertTrue(server["args"][0].endswith("server/mcp_server.py"))
         self.assertTrue(Path(server["args"][0]).is_absolute())
@@ -244,7 +244,7 @@ class PiWorkerPolicyTests(unittest.TestCase):
         """pi-worker/S3: the team-scoped reads and the peer message stay open."""
         env = self.env()
         self.write(env, {"hosts": {"pi": RULES}})
-        for tool in ("message", "wait", "status", "collect", "list"):
+        for tool in ("message", "receive_events", "status", "collect", "list"):
             with self.subTest(tool=tool):
                 self.authorize(env, "worker", tool, {"to": "w1", "name": "w1", "target": "all"})
 
@@ -371,7 +371,7 @@ class PiWorkerTests(ToolCase):
             {"text": "STATUS: COMPLETE", "kind": "complete", "assignment_id": assignment},
         )
         self.assertFalse(reported["isError"], text)
-        waited, text = self.call(session, "wait", {"timeout": 5})
+        waited, text = self.call(session, "receive_events", {"timeout": 5})
         self.assertFalse(waited["isError"], text)
         batch = waited["structuredContent"]
         self.assertEqual([m["kind"] for m in batch["messages"]], ["complete"])

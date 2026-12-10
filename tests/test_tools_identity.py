@@ -107,7 +107,7 @@ class TerminalOwnerTests(ToolCase):
     def lead(self):
         """The lead's session: it owns the terminal, and its team holds work."""
         session = self.session()
-        result, text = self.call(session, "wait", {"timeout": 0})
+        result, text = self.call(session, "receive_events", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         team = self.teams()[0]
         self.store().register(team["id"], "w1")
@@ -118,7 +118,7 @@ class TerminalOwnerTests(ToolCase):
         """a session that inherits the terminal never owns it."""
         lead, team = self.lead()
         other = self.session()
-        result, text = self.call(other, "wait", {"timeout": 0})
+        result, text = self.call(other, "receive_events", {"timeout": 0})
         self.assertTrue(result["isError"], text)
         self.assertIn("t0", text, "the refusal does not name the terminal")
         self.assertIn(team["generation"], text, "the refusal does not name the owning generation")
@@ -134,7 +134,7 @@ class TerminalOwnerTests(ToolCase):
         """the lead reaches its own workers after the other session called."""
         lead, team = self.lead()
         other = self.session()
-        self.call(other, "wait", {"timeout": 0})
+        self.call(other, "receive_events", {"timeout": 0})
         result, text = self.call(lead, "message", {"to": "w1", "text": "still mine"})
         self.assertFalse(result["isError"], text)
         self.assertNotIn("stale team generation", text, "the lead was fenced")

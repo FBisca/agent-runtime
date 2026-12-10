@@ -59,7 +59,7 @@ class WaitUsageTests(EventRig):
         """S9: a returned row whose worker has a measurement carries `usage`; another row has no key."""
         self.prepare()
         self.transcript(self.assignments[0]["assignment_id"])
-        batch = self.batch(self.rpc, self.rpc.tool("wait", {"timeout": 0}))
+        batch = self.batch(self.rpc, self.rpc.tool("receive_events", {"timeout": 0}))
         rows = {a["name"]: a for a in batch["assignments"]}
         self.assertEqual(
             rows["w1"]["usage"],
@@ -81,7 +81,7 @@ class WaitDescriptionTests(ToolCase):
         all descriptions stay within 400 words."""
         session = self.start()
         tools = session.send("tools/list")["result"]["tools"]
-        description = next(t for t in tools if t["name"] == "wait")["description"]
+        description = next(t for t in tools if t["name"] == "receive_events")["description"]
         self.assertIn("Returns every undelivered event", description)
         self.assertIn("with none, blocks until the next events or its deadline", description)
         words = 0

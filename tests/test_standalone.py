@@ -19,7 +19,7 @@ TOOLS = [
     "spawn",
     "message",
     "resume",
-    "wait",
+    "receive_events",
     "status",
     "list",
     "collect",

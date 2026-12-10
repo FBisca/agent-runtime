@@ -200,7 +200,7 @@ class ResumeAttentionTests(EventRig):
         self.age_mcp_resume(assignment, 61)
         after = self.batch(
             self.rpc,
-            self.rpc.tool("wait", {"timeout": 0, "receipt": batch["receipt"]}),
+            self.rpc.tool("receive_events", {"timeout": 0, "receipt": batch["receipt"]}),
         )
         self.assertEqual(after["reason"], "timeout")
         self.assertTrue(all("attention" not in a for a in after["assignments"]))

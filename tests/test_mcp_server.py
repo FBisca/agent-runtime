@@ -29,7 +29,7 @@ TOOLS = [
     "spawn",
     "message",
     "resume",
-    "wait",
+    "receive_events",
     "status",
     "list",
     "collect",
@@ -254,6 +254,8 @@ class ToolListTests(ServerCase):
         self.assertIn("tools", init["result"]["capabilities"])
         tools = session.send("tools/list")["result"]["tools"]
         self.assertEqual([t["name"] for t in tools], TOOLS)
+        legacy = session.send("tools/call", {"name": "wait", "arguments": {}})
+        self.assertEqual(legacy["error"]["code"], -32602)
         for tool in tools:
             self.assertEqual(tool["inputSchema"]["type"], "object")
         words = 0
@@ -268,7 +270,7 @@ class ToolListTests(ServerCase):
         self.assertIn(
             "kind=lead", spawn["description"]
         )  # the lead kind is explained inside the budget
-        for name in ("wait", "resume"):
+        for name in ("receive_events", "resume"):
             with self.subTest(tool=name):
                 description = tools[TOOLS.index(name)]["description"]
                 self.assertIn("wakes an idle Lead with one line when an event lands", description)
@@ -276,20 +278,20 @@ class ToolListTests(ServerCase):
                 self.assertIn("your choice", description)
 
     @pytest.mark.spec("Tool schemas and descriptions")
-    def test_wait_publishes_no_target_and_refuses_a_call_that_names_one(self):
+    def test_receive_events_publishes_no_target_and_refuses_a_call_that_names_one(self):
         session = self.start()
         session.handshake()
         tools = session.send("tools/list")["result"]["tools"]
-        schema = tools[TOOLS.index("wait")]["inputSchema"]
+        schema = tools[TOOLS.index("receive_events")]["inputSchema"]
         self.assertNotIn("target", schema["properties"])
         self.assertEqual(schema["required"], [])
         for target in ("all", "any", "inbox", "w1"):
             with self.subTest(target=target):
                 result = session.send(
-                    "tools/call", {"name": "wait", "arguments": {"target": target}}
+                    "tools/call", {"name": "receive_events", "arguments": {"target": target}}
                 )["result"]
                 self.assertTrue(result["isError"])
-                self.assertIn("wait takes no target", result["content"][0]["text"])
+                self.assertIn("receive_events takes no target", result["content"][0]["text"])
 
     @pytest.mark.spec("Tool schemas and descriptions")
     def test_spawn_schema_publishes_the_worker_lookup_and_lead_kinds(self):
@@ -591,12 +593,14 @@ class CallLimitTests(unittest.TestCase):
     @pytest.mark.spec("Call caps")
     def test_S11_the_wait_and_total_caps_refuse_at_once_and_retryably(self):
         for number in range(56):
-            self.server.call("w%d" % number, "wait")
+            self.server.call("w%d" % number, "receive_events")
         self.server.wait_started(56)
-        self.server.call("w-extra", "wait")
+        self.server.call("w-extra", "receive_events")
         refusal = self.server.reply_for("w-extra", timeout=2)
         self.assertTrue(refusal["result"]["isError"])
-        self.assertIn("retry", refusal["result"]["content"][0]["text"])
+        reason = refusal["result"]["content"][0]["text"]
+        self.assertIn("56 receive_events calls are in flight", reason)
+        self.assertIn("retry", reason)
         for number in range(8):
             self.server.call("s%d" % number, "task")
         self.server.wait_started(64)
@@ -617,7 +621,7 @@ class CallLimitTests(unittest.TestCase):
         deadline = time.time() + 5
         while time.time() < deadline and len(self.server.replies()) < 64 + 2:
             time.sleep(0.01)
-        self.server.call("again", "wait")
+        self.server.call("again", "receive_events")
         self.assertFalse(self.server.reply_for("again")["result"]["isError"])
 
 

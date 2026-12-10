@@ -190,7 +190,12 @@ class StatusTests(unittest.TestCase):
 
     @pytest.mark.spec("Status and list views")
     def test_next_rows_lead_with_contract_verbs(self):
-        expect = {"done": "collect", "idle": "message", "working": "wait", "exited": "collect"}
+        expect = {
+            "done": "collect",
+            "idle": "message",
+            "working": "receive_events",
+            "exited": "collect",
+        }
         for state, verb in expect.items():
             status, term = ("done", "finished") if state == "exited" else (state, "live")
             with self.subTest(state=state):

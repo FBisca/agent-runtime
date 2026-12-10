@@ -152,7 +152,7 @@ def process(argv, timeout=None):  # noqa: PLR0912, PLR0915
         )
         remember_assignment(home, args["name"], assignment["assignment_id"])
         return Completed(argv, 0, json.dumps(assignment))
-    if tool == "wait":
+    if tool == "receive_events":
         queue_path = os.path.join(home, "waits.json")
         queue = read_json(queue_path)
         step = queue.pop(0) if queue else {}
@@ -255,7 +255,7 @@ def process(argv, timeout=None):  # noqa: PLR0912, PLR0915
 
 
 def keep_progress(home, answered):
-    """As the runtime does: a progress report a step names is no message of `wait`; `status` holds it."""
+    """As the runtime does: a progress report a step names is no message of `receive_events`; `status` holds it."""
     messages = answered.get("messages") or []
     if not any(message["kind"] == "progress" for message in messages):
         return

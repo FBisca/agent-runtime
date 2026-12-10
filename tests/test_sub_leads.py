@@ -59,7 +59,7 @@ class SubLeadCase(InProcessToolCase):
         (self.dir / "replies").write_text(json.dumps(replies))
 
     def wait(self, timeout=0):
-        result, text = self.call(self.starter, "wait", {"timeout": timeout})
+        result, text = self.call(self.starter, "receive_events", {"timeout": timeout})
         self.assertFalse(result["isError"], text)
         return result["structuredContent"]
 
@@ -90,7 +90,7 @@ class SubLeadStartTests(SubLeadCase):
         self.assertEqual(lib.resolve(sub_env, hc_runner=lambda _: SUB)["role"], "lead")
         sub = InProcessSession(sub_env)
         sub.handshake()
-        result, text = self.call(sub, "wait", {"timeout": 0})
+        result, text = self.call(sub, "receive_events", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         store = Store(self.full_env())
         self.assertEqual(store.starter(self.team_of("t5")), self.team_of("t0"))
@@ -108,7 +108,7 @@ class SubLeadStartTests(SubLeadCase):
         _, before = hook_lib.lead_check(self.full_env(), who=who)
         self.assertIsNotNone(before)
         self.assertIsNone(rhythm.stop_refusal(before))
-        result, text = self.call(self.starter, "wait", {"timeout": 0})
+        result, text = self.call(self.starter, "receive_events", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         batch = result["structuredContent"]
         self.assertEqual(batch["unfinished"], [])

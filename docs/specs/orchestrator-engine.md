@@ -636,7 +636,7 @@ The driver SHALL rebuild the archive branch from the current base before it asks
 A drive SHALL settle an open task whose agent the runtime no longer holds.
 
 #### Scenario: an orphan
-- WHEN a drive starts and an open, unparked ledger task's assignment is not in `wait`'s `unfinished`, and `status` for its agent answers `exited`, or `unknown` with hc's `not_found`
+- WHEN a drive starts and an open, unparked ledger task's assignment is not in `receive_events`'s `unfinished`, and `status` for its agent answers `exited`, or `unknown` with hc's `not_found`
 - THEN an `orphaned` event names the task and the status answer
 
 #### Scenario: an implementer whose report has not landed
@@ -667,7 +667,7 @@ A drive SHALL settle an open task whose agent the runtime no longer holds.
 The loop SHALL NOT log `finish` while an open task is unsettled.
 
 #### Scenario: a task the loop cannot settle
-- WHEN the loop would finish while an open, unparked task's assignment is not in `wait`'s `unfinished` and the loop cannot settle it, including a task held by a live terminal this drive did not bind
+- WHEN the loop would finish while an open, unparked task's assignment is not in `receive_events`'s `unfinished` and the loop cannot settle it, including a task held by a live terminal this drive did not bind
 - THEN a `stranded` wake names the task and the runtime's answer, and the run exits non-zero instead of logging `finish`
 
 #### Scenario: a finished turn with its report
@@ -704,7 +704,7 @@ The Lead SHALL be asked about a quiet agent only when its process is gone or it 
 - THEN the Lead is asked once; any change restarts the quiet time, and a shorter quiet time asks nobody
 
 #### Scenario: a working agent
-- WHEN `wait` reports a unit's agent with `runtime_state: working`
+- WHEN `receive_events` reports a unit's agent with `runtime_state: working`
 - THEN the idle watchdog does not count it until it has been `working` for `--working-minutes`, when the request says how long; the window is in memory and starts empty at each drive start
 
 #### Scenario: a skipped unit
@@ -715,11 +715,11 @@ The Lead SHALL be asked about a quiet agent only when its process is gone or it 
 The drive SHALL act on the runtime's `not_started` attention verdict on the wait that delivers it, replacing a reviewer once and asking the Lead otherwise.
 
 #### Scenario: a worker, or a reviewer already replaced
-- WHEN `wait` reports `not_started` for a worker's assignment, or for a reviewer already replaced in the same review round
+- WHEN `receive_events` reports `not_started` for a worker's assignment, or for a reviewer already replaced in the same review round
 - THEN the Lead is asked naming the agent, the attempt, the runtime's own `next` sentence and the driver's way out (look at its terminal and, if it has finished, stop it and put a fresh agent on the round), and the unit is never logged `waiting` on that agent
 
 #### Scenario: a reviewer's first not-started
-- WHEN `wait` reports `not_started` for a reviewer not yet replaced in this review round
+- WHEN `receive_events` reports `not_started` for a reviewer not yet replaced in this review round
 - THEN the reviewer is stopped, a fresh reviewer gets the first-review brief, and no request is written
 
 #### Scenario: an attempt that advances
@@ -793,14 +793,14 @@ A driver that fails or is stopped by a signal SHALL log the crash, wake the Lead
 - THEN it returns `crashed -> <log line>` when the driver logged a crash, and `driver gone without a crash log` when a driver started for the run and died without one; a wake the Lead has not seen is printed first, and a run whose driver has not started or holds the run lock is still awaited
 
 ### Requirement: A failed wait does not stop the driver
-A failed runtime `wait` SHALL be logged and the loop SHALL go on, leaving a failure that persists to the idle watchdog.
+A failed runtime `receive_events` SHALL be logged and the loop SHALL go on, leaving a failure that persists to the idle watchdog.
 
 #### Scenario: one failed wait
-- WHEN the runtime refuses or fails a `wait` call
+- WHEN the runtime refuses or fails a `receive_events` call
 - THEN the driver logs `wait-failed` with the runtime's text and waits again on its next tick, with no crash
 
 #### Scenario: wait keeps failing
-- WHEN every `wait` call fails for `--idle-minutes`
+- WHEN every `receive_events` call fails for `--idle-minutes`
 - THEN the idle watchdog asks the Lead once, naming the last wait failure
 
 ### Requirement: A fresh spawn never lands on a live pane
@@ -1231,12 +1231,12 @@ A refused report SHALL name every problem it holds in one refusal, and the contr
 ### Requirement: A worker waiting on a prompt is named as such
 A worker whose terminal waits on a prompt SHALL reach the Lead as a terminal waiting on a prompt, not as a worker that reported blocked, in a request that lasts no longer than the prompt.
 
-#### Scenario: `wait` reports a worker's assignment blocked by its terminal and the worker handed in no report
-- WHEN `wait` reports a worker's assignment blocked by its terminal and the worker handed in no report
+#### Scenario: `receive_events` reports a worker's assignment blocked by its terminal and the worker handed in no report
+- WHEN `receive_events` reports a worker's assignment blocked by its terminal and the worker handed in no report
 - THEN the request says its terminal waits on a prompt (a permission dialog or a login) and to read it with `hc read`, settle it, then answer or retry
 
 #### Scenario: the prompt is gone
-- WHEN the request is still open and `wait` reports the assignment `working` with a runtime state of working, idle or done
+- WHEN the request is still open and `receive_events` reports the assignment `working` with a runtime state of working, idle or done
 - THEN the request is expired, the unit goes back to the step it was on, and one `expired` wake says the prompt is gone and to send no keys
 
 #### Scenario: the waiting worker completes

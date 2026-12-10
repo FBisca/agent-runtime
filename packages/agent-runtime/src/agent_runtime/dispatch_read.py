@@ -1,4 +1,4 @@
-"""The read path `wait` uses: the snapshot a wait starts from, the unfinished count it reports, and the
+"""The read path `receive_events` uses: the starting snapshot, the unfinished count it reports and the
 team-state digest that decides whether anything changed since the last wait.
 
 The queries are literals, so the reader sees the whole rule; the digest is pure and accepts a
@@ -10,7 +10,7 @@ import os
 import time
 from typing import Any
 
-# What `wait` watches (D26): the current turn of every active worker that is unfinished, plus every
+# What `receive_events` watches (D26): the current turn of every active unfinished worker, plus every
 # assignment whose result is not acknowledged yet.
 SNAPSHOT_SQL = (
     "SELECT a.id AS assignment_id,d.turn,d.mode,w.name,w.address,t.lead FROM assignments a "

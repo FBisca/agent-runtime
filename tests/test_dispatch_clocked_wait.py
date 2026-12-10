@@ -76,7 +76,7 @@ class ClockedWaitTests(FakeHc):
 
     def wait(self, timeout):
         started = self.now
-        result, text = self.call_tool("wait", {"timeout": timeout})
+        result, text = self.call_tool("receive_events", {"timeout": timeout})
         self.assertFalse(result["isError"], text)
         return result["structuredContent"], self.now - started
 

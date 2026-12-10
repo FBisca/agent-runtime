@@ -6,9 +6,9 @@
  * turns a block into one more provider request; it watches the lead's driver `wakes.jsonl` and pushes
  * a wake into an idle session instead of the lead sleeping for it; it sends the wake line the Lead's
  * watcher leaves for this terminal; and it refuses a shell command that sleeps a minute or longer,
- * naming `wait` as the way to wait. Every decision is the runtime's: the hook decides the stop, the
- * driver and the watcher write the wakes, and the server refuses a mutating verb while the lead has
- * undelivered reports. A Pi session without this extension keeps its own scheduling.
+ * naming `receive_events` as the way to wait. The hook decides the stop, the driver and the watcher
+ * write the wakes, and the server refuses a mutating verb while the lead has undelivered reports.
+ * A Pi session without this extension keeps its own scheduling.
  */
 
 import { spawnSync } from "node:child_process";

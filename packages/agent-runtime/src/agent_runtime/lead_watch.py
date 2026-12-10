@@ -3,11 +3,11 @@
 It keeps the heartbeat the Stop hook reads, and gives an idle Lead one line when events land that no
 wait has returned: typed into the terminal of a Claude or Codex Lead, and left on disk for a pi Lead,
 whose agent-runtime extension sends it as a custom message. The line is a signal only: how many events,
-and the agent and kind of each; `wait` returns the events themselves.
+and the agent and kind of each; `receive_events` returns the events themselves.
 
 Each event is named by one line at most: the store records what a line names before it is sent, so a
 restarted or second server of the same Lead leaves it alone. A server killed with its line still on the
-way keeps that record: its events are not announced again, and the next `wait` returns them.
+way keeps that record: its events are not announced again, and the next `receive_events` returns them.
 """
 
 import fcntl
@@ -47,7 +47,7 @@ def wake_line(events):
     heads = ["%s %s" % event for event in events[:NAMED]]
     if len(events) > NAMED:
         heads.append("+%d more" % (len(events) - NAMED))
-    return "agent-runtime: %d event%s: %s; call wait" % (
+    return "agent-runtime: %d event%s: %s; call receive_events" % (
         len(events),
         "" if len(events) == 1 else "s",
         " · ".join(heads),

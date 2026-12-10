@@ -46,7 +46,7 @@ class WatchCase(ToolCase):
         }
 
     def first_call(self, session):
-        result, text = self.call(session, "wait", {"timeout": 0})
+        result, text = self.call(session, "receive_events", {"timeout": 0})
         self.assertFalse(result["isError"], text)
 
     def lead_team(self):
@@ -144,7 +144,9 @@ class LeadWatcherTests(WatchCase):
         deadline = time.monotonic() + TYPED_DEADLINE
         while not self.typed() and time.monotonic() < deadline:
             threading.Event().wait(0.05)
-        self.assertEqual(self.typed(), [("t0", "agent-runtime: 1 event: w1 complete; call wait")])
+        self.assertEqual(
+            self.typed(), [("t0", "agent-runtime: 1 event: w1 complete; call receive_events")]
+        )
 
 
 class TickCase(WatchCase):
@@ -180,7 +182,7 @@ class TickCase(WatchCase):
         return self.typed()[before:]
 
     def line(self, text):
-        return [("t0", "agent-runtime: %s; call wait" % text)]
+        return [("t0", "agent-runtime: %s; call receive_events" % text)]
 
     def stalled_since(self, assignment, at_ms):
         with sqlite3.connect(dispatch.Store(self.full).path) as db:
@@ -321,7 +323,7 @@ class WakeDedupTests(TickCase):
         self.show(*rows, lead="working")
         self.report(w1, "t1", "complete")
         self.assertEqual(self.wake(), [])
-        result, text = self.call(self.lead, "wait", {"timeout": 0})
+        result, text = self.call(self.lead, "receive_events", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         returned = result["structuredContent"]
         self.assertEqual([m["kind"] for m in returned["messages"]], ["complete"])

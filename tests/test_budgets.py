@@ -103,14 +103,14 @@ class BudgetTests(ToolCase):
         listed = self.ask("task", action="list")["structuredContent"]
         self.assertEqual([t["task_id"] for t in listed["tasks"]], created)
         self.assertEqual({t["status"] for t in listed["tasks"]}, {"pending"})
-        waited = self.ask("wait", timeout=0)["structuredContent"]
+        waited = self.ask("receive_events", timeout=0)["structuredContent"]
         self.assertEqual([m["message_id"] for m in waited["messages"]], [sent])
 
     @pytest.mark.spec("Bounded results")
     def test_maximum_legal_report_fits_the_complete_wait_envelope(self):
         self.prepare()
         self.seed_report(0, "decision", "é" * 10900)  # 65400 JSON bytes after escaping
-        result = self.ask("wait", timeout=0)
+        result = self.ask("receive_events", timeout=0)
         payload = result["structuredContent"]
         self.assertEqual(len(payload["messages"]), 1)
         self.assertEqual(len(payload["messages"][0]["text"]), 10900)

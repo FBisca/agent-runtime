@@ -64,7 +64,7 @@ class ActivationWiringTest(unittest.TestCase):
         self.assertLessEqual(count_words(listing), 400)
         text = " ".join(d for _, d, _ in mcp_server.TOOLS).lower()
         for phrase in (
-            "wait blocks",
+            "receive_events blocks",
             "receipt",
             "progress|complete|blocked|decision",
             "diagnostic",
@@ -114,10 +114,10 @@ class ActivationWiringTest(unittest.TestCase):
     def test_descriptions_state_lookup_and_dispatch_rules(self):
         desc = {n: d for n, d, _ in mcp_server.TOOLS}
         self.assertIn("lookup is rejected", desc["spawn"])
-        self.assertIn("blocks until", desc["wait"])
+        self.assertIn("blocks until", desc["receive_events"])
         self.assertIn("required", desc["report"])
-        wait = next(s for n, _, s in mcp_server.TOOLS if n == "wait")
-        self.assertIn("dispatch allows 0", wait["properties"]["timeout"]["description"])
+        receiver = next(s for n, _, s in mcp_server.TOOLS if n == "receive_events")
+        self.assertIn("dispatch allows 0", receiver["properties"]["timeout"]["description"])
 
     @pytest.mark.spec("Diagnostic fallback")
     def test_spec_intro_says_diagnostics_authorize_store_first_then_fall_back(self):

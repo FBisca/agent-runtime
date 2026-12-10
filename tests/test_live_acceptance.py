@@ -269,7 +269,7 @@ class LiveProfileTests(unittest.TestCase):
                 deadline, seen, receipt = time.time() + 150, [], None
                 while time.time() < deadline and not seen:
                     batch = lead.tool(
-                        "wait",
+                        "receive_events",
                         timeout=30,
                         **({"receipt": receipt} if receipt else {}),
                     )
@@ -336,7 +336,9 @@ class LiveAcceptance(unittest.TestCase):
                 False,
             )  # acknowledge stale reports so they cannot pollute assertions
             for iteration in range(1, 21):
-                batch = lead.tool("wait", timeout=0, **({"receipt": pending} if pending else {}))
+                batch = lead.tool(
+                    "receive_events", timeout=0, **({"receipt": pending} if pending else {})
+                )
                 pending = batch.get("receipt")
                 if not batch.get("messages") and not batch.get("more"):
                     drained = True
@@ -391,7 +393,7 @@ class LiveAcceptance(unittest.TestCase):
                     args = {"timeout": 590}
                     if receipt:
                         args["receipt"] = receipt
-                    batch = lead.tool("wait", **args)
+                    batch = lead.tool("receive_events", **args)
                     receipt = batch.get("receipt") or receipt
                     last = [
                         m["message_id"] for m in batch.get("messages", [])
@@ -412,7 +414,7 @@ class LiveAcceptance(unittest.TestCase):
             lead.close()  # restart in the same CLI generation; replay must return the unacknowledged messages
             lead = None
             lead = Lead(log)
-            replay = lead.tool("wait", timeout=0)
+            replay = lead.tool("receive_events", timeout=0)
             replay_ids = [m["message_id"] for m in replay.get("messages", [])]
             log("replay", last_ids=last_ids, replay_ids=replay_ids)
             self.assertEqual(replay_ids[: len(last_ids)], last_ids)
@@ -474,7 +476,7 @@ class LiveAcceptance(unittest.TestCase):
                         log("stop_error", name=name, error=repr(error))
                 for _ in range(10):  # drain: each pass acknowledges the previous batch
                     try:
-                        batch = lead.tool("wait", timeout=0, receipt=receipt)
+                        batch = lead.tool("receive_events", timeout=0, receipt=receipt)
                     except Exception as error:
                         log("drain_error", error=repr(error))
                         break
@@ -522,7 +524,9 @@ class LiveAcceptance(unittest.TestCase):
             lead.tool("stop", name=name)  # raises on isError
             batch = None
             for _ in range(3):
-                batch = lead.tool("wait", timeout=5, **({"receipt": receipt} if receipt else {}))
+                batch = lead.tool(
+                    "receive_events", timeout=5, **({"receipt": receipt} if receipt else {})
+                )
                 receipt = batch.get("receipt") or receipt
                 log(
                     "wait_after_stop",
@@ -545,7 +549,7 @@ class LiveAcceptance(unittest.TestCase):
                         log("stop_error", name=name, error=repr(error))
                 for _ in range(10):  # drain: each pass acknowledges the previous batch
                     batch = lead.tool(
-                        "wait", timeout=0, **({"receipt": receipt} if receipt else {})
+                        "receive_events", timeout=0, **({"receipt": receipt} if receipt else {})
                     )
                     receipt = batch.get("receipt")
                     if not batch.get("messages") and not batch.get("more"):
@@ -588,7 +592,9 @@ class CodexHooksTrustTests(unittest.TestCase):
             )
             deadline, seen, receipt = time.time() + 150, [], None
             while time.time() < deadline and not seen:
-                batch = lead.tool("wait", timeout=30, **({"receipt": receipt} if receipt else {}))
+                batch = lead.tool(
+                    "receive_events", timeout=30, **({"receipt": receipt} if receipt else {})
+                )
                 receipt = batch.get("receipt")
                 seen = [m for m in batch.get("messages", []) if "hooks-ok" in m.get("text", "")]
             self.assertTrue(

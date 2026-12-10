@@ -1,9 +1,9 @@
 # Agent runtime
 Paths: .claude-plugin/, packages/agent-runtime/src/agent_runtime/, packages/agent-runtime/tests/, server/, hooks/, bin/, install.sh
 
-The agent runtime gives skills one set of delegation verbs (spawn, message, resume, report, wait, task, collect, stop, status, list) that per-runtime adapters (hc, herdmates, native) implement. `agent-runtime resolve` picks the runtime deterministically. The plugin serves the verbs as MCP tools in Claude and Codex; a SubagentStart hook tells native subagents which reads they may call, and a PreToolUse guard restricts subagents and blocks raw hc commands in Bash. How Claude Code, Codex and Pi are identified and what each may mutate is specified in [harness-adapters.md](harness-adapters.md).
+The agent runtime gives skills one set of delegation verbs (spawn, message, resume, report, receive_events, task, collect, stop, status, list) that per-runtime adapters (hc, herdmates, native) implement. `agent-runtime resolve` picks the runtime deterministically. The plugin serves the verbs as MCP tools in Claude and Codex; a SubagentStart hook tells native subagents which reads they may call, and a PreToolUse guard restricts subagents and blocks raw hc commands in Bash. How Claude Code, Codex and Pi are identified and what each may mutate is specified in [harness-adapters.md](harness-adapters.md).
 
-Under structured dispatch (`AGENT_RUNTIME_DISPATCH=1`, set in both Claude and Codex configs), reports, peer messages and tasks live in a private versioned SQLite store, not in hc text. `report` publishes idempotent, server-attributed events, and `wait` returns reports and assignment states together as tool results, with receipts acknowledging delivery. `status` and `collect` are a diagnostic fallback that never substitutes for an accepted report: diagnostics authorize against the dispatch store first and fall back to hc-only state with `delivery_error`, and authorization failures return no hc data.
+Under structured dispatch (`AGENT_RUNTIME_DISPATCH=1`, set in both Claude and Codex configs), reports, peer messages and tasks live in a private versioned SQLite store, not in hc text. `report` publishes idempotent, server-attributed events, and `receive_events` returns reports and assignment states together as tool results, with receipts acknowledging delivery. `status` and `collect` are a diagnostic fallback that never substitutes for an accepted report: diagnostics authorize against the dispatch store first and fall back to hc-only state with `delivery_error`, and authorization failures return no hc data.
 
 ## Requirements
 
@@ -41,7 +41,7 @@ Under structured dispatch (`AGENT_RUNTIME_DISPATCH=1`, set in both Claude and Co
 The PreToolUse hook SHALL deny a native Claude or Codex subagent every runtime tool that mutates or addresses an assignment, before the server runs, and SHALL let a lead through.
 
 #### Scenario: a subagent calls a mutating or assignment-bound tool
-- WHEN a native subagent calls `wait`, a mutating tool, a task mutation, a receipt acknowledgment or any runtime tool carrying `assignment_id`, or passes a string `tool_input` that is not a JSON object
+- WHEN a native subagent calls `receive_events`, a mutating tool, a task mutation, a receipt acknowledgment or any runtime tool carrying `assignment_id`, or passes a string `tool_input` that is not a JSON object
 - THEN the hook denies it; `task list` and receipt-free status, list and collect without `assignment_id` stay allowed, and a lead passes the hook
 
 #### Scenario: the start notice
@@ -96,36 +96,36 @@ A result SHALL stay within the configured byte budget, deferring what does not f
 - THEN it returns bounded data with `more` and a continuation receipt, deferred messages stay retrievable, and acknowledgments cover only delivered messages
 
 ### Requirement: Wait
-`wait` SHALL take no target, return at once with every undelivered event, stay pending while there is none until one lands or its deadline passes, and return `empty` when nothing can arrive.
+`receive_events` SHALL take no target, return at once with every undelivered event, stay pending while there is none until one lands or its deadline passes, and return `empty` when nothing can arrive.
 
 #### Scenario: undelivered events
-- WHEN a Lead calls `wait` with reports, attention states or messages undelivered
+- WHEN a Lead calls `receive_events` with reports, attention states or messages undelivered
 - THEN it returns at once with all of them and one receipt
 
 #### Scenario: nothing undelivered yet
-- WHEN a Lead with unfinished assignments or live sub-Leads calls `wait` and nothing is undelivered
+- WHEN a Lead with unfinished assignments or live sub-Leads calls `receive_events` and nothing is undelivered
 - THEN it stays pending until the next event, which it returns, or until its deadline, when it returns a timeout
 
 #### Scenario: nothing can arrive
-- WHEN a Lead with no unfinished assignment, no live sub-Lead and nothing undelivered calls `wait`
+- WHEN a Lead with no unfinished assignment, no live sub-Lead and nothing undelivered calls `receive_events`
 - THEN it returns `empty` at once
 
 ### Requirement: Attention once per episode
-`wait` SHALL return a level-triggered attention state (blocked, unreported, error, a turn ended without a report) once per episode.
+`receive_events` SHALL return a level-triggered attention state (blocked, unreported, error, a turn ended without a report) once per episode.
 
 #### Scenario: still in the state
-- WHEN an assignment is still blocked when the Lead calls `wait` again
+- WHEN an assignment is still blocked when the Lead calls `receive_events` again
 - THEN the result carries no attention for it, lists its state as blocked, and the wait stays pending for other events
 
 #### Scenario: a new episode
 - WHEN the assignment leaves the state and enters it again
-- THEN the next `wait` returns attention for it
+- THEN the next `receive_events` returns attention for it
 
 ### Requirement: Progress on request
 A progress report SHALL never end a wait or wake a Lead, and SHALL be readable through `status`.
 
 #### Scenario: progress lands
-- WHEN a worker publishes progress while its Lead's `wait` is pending
+- WHEN a worker publishes progress while its Lead's `receive_events` is pending
 - THEN the wait stays pending and no line is typed into the Lead
 
 #### Scenario: progress read on request
@@ -154,37 +154,37 @@ A waiting MCP call SHALL leave ping, publication and cancellation responsive and
 - THEN ping, publication and cancellation stay responsive, stdout carries only valid protocol JSON and the call produces one final result
 
 ### Requirement: Wait attention and failure
-`wait` SHALL return explicit attention or failure, with every unfinished assignment, instead of a timeout whenever a selected worker needs the lead.
+`receive_events` SHALL return explicit attention or failure, with every unfinished assignment, instead of a timeout whenever a selected worker needs the lead.
 
 #### Scenario: a worker needs the lead
 - WHEN a selected assignment blocks, requests a decision, is interrupted, reports hc status `error`, ends its turn without an accepted complete, blocked or decision report, or its worker exits
 - THEN the wait returns attention or failure naming all unfinished assignments; hc idle or done alone never proves success, and queued progress does not bypass a bounded hc observation of an exited or interrupted worker
 
 #### Scenario: an observed failure
-- WHEN `wait` observes a selected worker exited, interrupted or replaced before completion
-- THEN the result carries one persisted failure message, and once its receipt is acknowledged later `wait` snapshots exclude the assignment
+- WHEN `receive_events` observes a selected worker exited, interrupted or replaced before completion
+- THEN the result carries one persisted failure message, and once its receipt is acknowledged later `receive_events` snapshots exclude the assignment
 
 ### Requirement: Unreported workers
-`wait` and `status` SHALL flag a worker that never reported a status after a grace period, without answering for it.
+`receive_events` and `status` SHALL flag a worker that never reported a status after a grace period, without answering for it.
 
 #### Scenario: past the grace period
 - WHEN a live worker has never reported a status (`reported:false`, `status_ms:null`, `turn:0`) and was created more than 30 s ago
-- THEN `wait` returns attention with `runtime_state: unreported` and a next step naming collect, asking the user, user-approved hc keys or stop, and `status(name)` shows the same state and rows; it never answers the dialog or claims a confirmed trust block
+- THEN `receive_events` returns attention with `runtime_state: unreported` and a next step naming collect, asking the user, user-approved hc keys or stop, and `status(name)` shows the same state and rows; it never answers the dialog or claims a confirmed trust block
 
 #### Scenario: not unreported
 - WHEN the worker is younger than 30 s, or has reported a status once and later shows null, or its terminal exited, was interrupted or replaced
 - THEN it is not flagged; a younger worker counts as working and a lost terminal returns its one failed message
 
 #### Scenario: probing cost
-- WHEN `wait` polls a team whose members all have a non-null hc status
+- WHEN `receive_events` polls a team whose members all have a non-null hc status
 - THEN it runs no `hc get`; only live members whose `hc ls` status is null are read with `hc get`
 
 ### Requirement: Stalled workers
-`wait` SHALL report a working assignment that makes no progress once per episode, never stopping or completing it.
+`receive_events` SHALL report a working assignment that makes no progress once per episode, never stopping or completing it.
 
 #### Scenario: a stall
 - WHEN a working assignment has had no `publish` progress and no hc turn change for 15 minutes
-- THEN `wait` returns `attention: stalled` with a next step, once per episode, marked in the transaction that records the receipt and counted in the batch attention; progress then renews it for a later idle period
+- THEN `receive_events` returns `attention: stalled` with a next step, once per episode, marked in the transaction that records the receipt and counted in the batch attention; progress then renews it for a later idle period
 
 #### Scenario: clocks and precedence
 - WHEN an assignment is first observed, it starts its idle clock at that observation; when it has exited or failed, `failed` wins over `stalled`
@@ -208,7 +208,7 @@ A late report SHALL NOT complete a current assignment or reach another team gene
 Teammates SHALL exchange messages through the recipients' tool results with the true sender identity.
 
 #### Scenario: a waiting recipient
-- WHEN a message lands for a recipient with a pending `wait`
+- WHEN a message lands for a recipient with a pending `receive_events`
 - THEN it arrives in that wait's result with the true sender identity
 
 #### Scenario: an idle worker
@@ -260,10 +260,10 @@ A task SHALL return to `pending` with no owner when its worker is lost.
 
 #### Scenario: history and waiters
 - WHEN a worker is stopped or removed
-- THEN its committed reports and task history stay readable, an active incomplete assignment is surfaced as unfinished or failed, and later `wait` snapshots exclude stopped or acknowledged assignments (returning `empty` when none remains)
+- THEN its committed reports and task history stay readable, an active incomplete assignment is surfaced as unfinished or failed, and later `receive_events` snapshots exclude stopped or acknowledged assignments (returning `empty` when none remains)
 
 #### Scenario: a missing or reused terminal
-- WHEN the worker's hc terminal no longer exists, `stop` succeeds and the next `wait` excludes it; when its name now belongs to another lead's terminal, only the caller's record is marked stopped and the other terminal is neither killed nor removed
+- WHEN the worker's hc terminal no longer exists, `stop` succeeds and the next `receive_events` excludes it; when its name now belongs to another lead's terminal, only the caller's record is marked stopped and the other terminal is neither killed nor removed
 
 ### Requirement: Diagnostic fallback
 `status`, `collect` and `list` SHALL authorize against the dispatch store first and fall back to hc-only state with `delivery_error`, never replacing an accepted report.
@@ -285,22 +285,26 @@ The structured path SHALL apply when dispatch is enabled and the legacy path SHA
 
 #### Scenario: with and without activation
 - WHEN `AGENT_RUNTIME_DISPATCH` is absent
-- THEN spawn, report, wait and resume keep their legacy behaviour; when enabled, the structured path applies
+- THEN spawn, report, receive_events and resume keep their legacy behaviour; when enabled, the structured path applies
 
 ### Requirement: Tool schemas and descriptions
 The ten runtime tools SHALL publish schemas and instructions that support the dispatch flow within 400 words of descriptions.
 
 #### Scenario: tools/list
 - WHEN a client lists tools
-- THEN all ten tools including `task` are listed, total descriptions stay within 400 words, `wait` and `resume` describe both ways to receive events, the runtime waking an idle Lead with one line when an event lands and `wait` blocking until the next events or its deadline, and leave the choice to the Lead, and `spawn` publishes optional string `model` and `instructions_file`, an `agent` property whose description says the agent needs the `report` tool and that `none` means no role, and `effort` as an enum of `low`, `medium`, `high`, `xhigh`, `max`
+- THEN all ten tools including `task` are listed, total descriptions stay within 400 words, `receive_events` and `resume` describe both ways to receive events, the runtime waking an idle Lead with one line when an event lands and `receive_events` blocking until the next events or its deadline, and leave the choice to the Lead, and `spawn` publishes optional string `model` and `instructions_file`, an `agent` property whose description says the agent needs the `report` tool and that `none` means no role, and `effort` as an enum of `low`, `medium`, `high`, `xhigh`, `max`
+
+#### Scenario: a script uses the former tool name
+- WHEN a script invokes `agent-runtime call wait`
+- THEN it calls `receive_events` with the same arguments; MCP exposes only `receive_events`
 
 #### Scenario: spawn kinds
 - WHEN a client lists tools
 - THEN `spawn` publishes `kind` as an enum of `worker`, `lookup` and `lead`
 
 #### Scenario: no wait target
-- WHEN a client lists tools or calls `wait` with a `target`
-- THEN `wait` publishes no `target`, and a call naming one is refused with a reason saying `wait` takes no target
+- WHEN a client lists tools or calls `receive_events` with a `target`
+- THEN `receive_events` publishes no `target`, and a call naming one is refused with a reason saying `receive_events` takes no target
 
 ### Requirement: Sub-Lead start
 `spawn` with `kind=lead` SHALL start a Lead in the given directory as a child of the caller's terminal and record the calling Lead as its starter.
@@ -310,7 +314,7 @@ The ten runtime tools SHALL publish schemas and instructions that support the di
 - THEN the terminal starts with the caller's terminal as its hc parent, resolves as `role=lead`, and its first runtime call registers a team whose starter is the caller's team
 
 #### Scenario: the starter waits
-- WHEN the starter calls `wait` or ends its turn while a sub-Lead it started is working
+- WHEN the starter calls `receive_events` or ends its turn while a sub-Lead it started is working
 - THEN the sub-Lead is not listed as unfinished work and does not hold the starter's Stop guard
 
 ### Requirement: Sub-Lead stop
@@ -328,19 +332,19 @@ A sub-Lead and the Lead that started it SHALL exchange messages the way a worker
 - THEN the message arrives in the recipient's tool result with the true sender identity
 
 ### Requirement: Sub-Lead events at the starter
-A starter's `wait` SHALL carry its sub-Leads' messages and their terminals turning blocked, error or exited, without counting a sub-Lead as unfinished work.
+A starter's `receive_events` SHALL carry its sub-Leads' messages and their terminals turning blocked, error or exited, without counting a sub-Lead as unfinished work.
 
 #### Scenario: a sub-Lead blocks
 - WHEN a sub-Lead's terminal turns blocked
-- THEN the starter's `wait` returns attention naming the sub-Lead with `role` lead and state blocked, and its unfinished list does not hold it
+- THEN the starter's `receive_events` returns attention naming the sub-Lead with `role` lead and state blocked, and its unfinished list does not hold it
 
 #### Scenario: a sub-Lead ends
 - WHEN a sub-Lead's terminal turns error or exits
-- THEN the starter's `wait` returns attention naming the sub-Lead and that state
+- THEN the starter's `receive_events` returns attention naming the sub-Lead and that state
 
 #### Scenario: a sub-Lead messages up
 - WHEN a sub-Lead messages `to=lead`
-- THEN the message arrives in the starter's `wait` result with the true sender identity
+- THEN the message arrives in the starter's `receive_events` result with the true sender identity
 
 ### Requirement: Lead watcher
 The runtime MCP server SHALL run one watcher for each Lead it serves, from that Lead's first runtime call until the server exits.
@@ -358,7 +362,7 @@ A Claude or Codex Lead SHALL get one typed line when an event it must act on lan
 
 #### Scenario: an idle Lead
 - WHEN a report other than progress, an attention state, a message or a sub-Lead state change lands for a Lead whose terminal is idle
-- THEN one line is typed into its terminal holding the event count, one headline per event naming the agent and the kind, and `call wait`
+- THEN one line is typed into its terminal holding the event count, one headline per event naming the agent and the kind, and `call receive_events`
 
 #### Scenario: more than five events
 - WHEN a wake covers more than five events
@@ -376,7 +380,7 @@ The runtime SHALL announce each event to a Lead at most once.
 - THEN no line repeats those events; a line is typed only for events that landed since
 
 #### Scenario: already delivered
-- WHEN a `wait` returns an event before the Lead's terminal turns idle
+- WHEN `receive_events` returns an event before the Lead's terminal turns idle
 - THEN the event is never announced
 
 #### Scenario: two watchers
@@ -448,7 +452,7 @@ The store SHALL index membership and wait queries without changing its schema ve
 
 #### Scenario: initialization and plans
 - WHEN the store initializes
-- THEN the indexes exist, `user_version` is unchanged and old-shape writes still succeed; `wait` snapshot and membership queries use the indexes and do not scan message bodies
+- THEN the indexes exist, `user_version` is unchanged and old-shape writes still succeed; `receive_events` snapshot and membership queries use the indexes and do not scan message bodies
 
 ### Requirement: Live scope binding
 A worker SHALL bind to its lead across hc scopes with its assignment id.
@@ -462,7 +466,7 @@ A lead with unfinished assignments SHALL be told on every spawn, resume and mess
 
 #### Scenario: unfinished work
 - WHEN a lead (including a worker leading its own children) with N > 0 unfinished assignments gets a `spawn`, `resume` or `message` result
-- THEN it carries `unfinished` N, counting the assignment that call created, and a `next` saying the runtime wakes it when they report, or `wait` blocks until they do
+- THEN it carries `unfinished` N, counting the assignment that call created, and a `next` saying the runtime wakes it when they report, or `receive_events` blocks until they do
 
 #### Scenario: nothing unfinished
 - WHEN the caller has no unfinished assignments as lead, or is a worker messaging its lead or a peer
@@ -553,7 +557,7 @@ A `pi` worker SHALL run trust-prompt free with the role and the runtime's MCP se
 
 #### Scenario: MCP registration
 - WHEN a `pi` worker is spawned
-- THEN Pi's user-level `mcp.json` (`$PI_CODING_AGENT_DIR/mcp.json`, else `~/.pi/agent/mcp.json`) carries the `agent-runtime` server with this runtime's absolute server path, `AGENT_RUNTIME_DISPATCH=1`, `exposure: deferred`, `toolExposure: {report: direct}` and a `description` naming `spawn`, `wait` and `stop` (the block the installer prints carries the same), every other server in the file survives, and an unreadable or unwritable configuration is an error naming it before `hc run`
+- THEN Pi's user-level `mcp.json` (`$PI_CODING_AGENT_DIR/mcp.json`, else `~/.pi/agent/mcp.json`) carries the `agent-runtime` server with this runtime's absolute server path, `AGENT_RUNTIME_DISPATCH=1`, `exposure: deferred`, `toolExposure: {report: direct}` and a `description` naming `spawn`, `receive_events` and `stop` (the block the installer prints carries the same), every other server in the file survives, and an unreadable or unwritable configuration is an error naming it before `hc run`
 
 ### Requirement: Call command
 `agent-runtime call <tool> --lead L --json '<args>'` SHALL run a dispatch tool from an hc terminal and print its JSON result.
@@ -564,7 +568,7 @@ A `pi` worker SHALL run trust-prompt free with the role and the runtime's MCP se
 
 #### Scenario: shared lead
 - WHEN two separate `call` processes in the same hc terminal pass the same `--lead`
-- THEN `wait` in the second sees and receives reports for assignments spawned by the first
+- THEN `receive_events` in the second sees and receives reports for assignments spawned by the first
 
 ### Requirement: Call guard
 The PreToolUse hook SHALL deny a subagent `agent-runtime call` and ask before a non-subagent mutating one.
@@ -578,7 +582,7 @@ The PreToolUse hook SHALL deny a subagent `agent-runtime call` and ask before a 
 
 #### Scenario: a second generation
 - WHEN `call` runs with a `--lead` different from the generation of the terminal's latest team and that team has unfinished assignments
-- THEN it exits 2 naming the live generation, starts nothing, and the other generation's `wait` still receives its reports
+- THEN it exits 2 naming the live generation, starts nothing, and the other generation's `receive_events` still receives its reports
 
 ### Requirement: Operation keys
 `spawn` and `resume` SHALL accept an `operation_id` that makes a retry return the first assignment instead of repeating it.
@@ -655,10 +659,10 @@ The lead-liveness hooks SHALL apply the same ownership rule as the server.
 - THEN a dead and empty row does not hide the lead's own team and a live or occupied one still owns the terminal
 
 ### Requirement: Lead wait record
-The store SHALL record each lead's last final `wait` and a fingerprint to detect unseen work.
+The store SHALL record each lead's last final `receive_events` and a fingerprint to detect unseen work.
 
 #### Scenario: recording and comparing
-- WHEN a lead's `wait` returns a final batch
+- WHEN a lead's `receive_events` returns a final batch
 - THEN the team's last-wait row holds its reason, attention count and current fingerprint, committed with the receipt (narrower and cancelled waits leave it unchanged); a later lead-addressed message, assignment state change or turn changes the computed fingerprint, while outbound and worker peer messages do not
 
 ### Requirement: Lead reminder context
@@ -666,7 +670,7 @@ The context hook SHALL remind a lead of unseen work in one action-aware line and
 
 #### Scenario: work for the lead
 - WHEN Claude SessionStart fires with `source` compact or clear, Codex SessionStart (compact or clear) fires, or UserPromptSubmit fires on either, for a lead with undelivered messages or unseen working assignments
-- THEN `additionalContext` is `agent-runtime: N unfinished, M undelivered — call wait`; when the last delivered wait reported attention and the fingerprint is unchanged it is `agent-runtime: N workers need you — check status`
+- THEN `additionalContext` is `agent-runtime: N unfinished, M undelivered — call receive_events`; when the last delivered wait reported attention and the fingerprint is unchanged it is `agent-runtime: N workers need you — check status`
 
 #### Scenario: nothing to say
 - WHEN the caller leads no team with needs, its team's generation differs from the hook's, or SessionStart `source` is startup, resume or fork
@@ -677,7 +681,7 @@ The Stop hook SHALL block a lead's turn from ending while it has unseen work it 
 
 #### Scenario: unseen work
 - WHEN a Claude or Codex lead (or a worker leading its own children) ends its turn with undelivered messages, or with unseen working assignments and no running watcher
-- THEN Stop blocks with `agent-runtime: N unfinished, M undelivered — call wait before ending the turn`
+- THEN Stop blocks with `agent-runtime: N unfinished, M undelivered — call receive_events before ending the turn`
 
 #### Scenario: nothing to wait for
 - WHEN only blocked, decision or failed assignments remain, the last wait's reason is not timeout and the fingerprint is unchanged, or the only working assignments left carry a reported unchanged stall
@@ -706,10 +710,10 @@ The Stop guard SHALL block at most three times before it allows with a note.
 - THEN the budget is not reset; UserPromptSubmit resets it to 3
 
 ### Requirement: Backgrounded wait exemption
-A lead with a running backgrounded `wait` SHALL be allowed to stop without spending budget, and a worker SHALL never be exempt.
+A lead with a running backgrounded `receive_events` SHALL be allowed to stop without spending budget, and a worker SHALL never be exempt.
 
 #### Scenario: a background MCP wait
-- WHEN a lead's `background_tasks` holds a running `MCP task` for server agent-runtime and tool `wait`
+- WHEN a lead's `background_tasks` holds a running `MCP task` for server agent-runtime and tool `receive_events`
 - THEN Stop allows without spending budget; a worker is never exempt because a parked wait does not deliver its own assignment, and an unknown task shape only loses the exemption
 
 ### Requirement: Hooks never write the store
@@ -777,7 +781,7 @@ The server SHALL NOT retain the threads of completed calls.
 The server SHALL refuse calls beyond fixed caps at once with a retryable reason instead of queuing them.
 
 #### Scenario: over the cap
-- WHEN 56 `wait` calls are in flight and another `wait` arrives, or 64 calls of any kind are in flight and another arrives
+- WHEN 56 `receive_events` calls are in flight and another `receive_events` arrives, or 64 calls of any kind are in flight and another arrives
 - THEN the extra call is refused at once with a retryable reason; the 8 slots above 56 stay available to non-wait tools, and `ping` and cancellation are outside the cap
 
 ### Requirement: Claude worker usage
@@ -835,10 +839,10 @@ Measuring usage again SHALL read only what was appended and match a fresh parse.
 - THEN it reads only the appended bytes from the offsets kept in `<worker>.usage.json` (0600) and returns what a fresh parse returns; a log that shrank or was replaced is re-read from the start, and the sidecar holds offsets and numbers only, never prompt, tool or file text
 
 ### Requirement: Wait usage rows
-`wait` SHALL attach each bound worker's usage to its assignment rows without ever failing the wait.
+`receive_events` SHALL attach each bound worker's usage to its assignment rows without ever failing the wait.
 
 #### Scenario: rows
-- WHEN the lead calls `wait` and the batch names assignments of bound workers
+- WHEN the lead calls `receive_events` and the batch names assignments of bound workers
 - THEN each row carries `usage` for that assignment, a row whose worker has no measurement carries none, the store's byte budget reserves a worst-case usage dict per budgeted row, a failure while measuring never fails the wait, and tool descriptions and parameters are unchanged
 
 ### Requirement: Hook-only exceptions
@@ -853,4 +857,4 @@ A live lead SHALL drive both CLIs end to end.
 
 #### Scenario: opt-in live run
 - WHEN a live lead (`AGENT_RUNTIME_LIVE=1`) starts both CLIs, exchanges peer messages, observes completion and a blocker, resumes one assignment and recovers after an MCP restart, and a worker's terminal is killed outside the runtime
-- THEN reports remain attributed, replay works, no hc report text appears, one wait covers each uninterrupted work period, `stop` succeeds and the next `wait` is `empty`
+- THEN reports remain attributed, replay works, no hc report text appears, one wait covers each uninterrupted work period, `stop` succeeds and the next `receive_events` is `empty`

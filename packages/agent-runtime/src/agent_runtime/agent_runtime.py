@@ -446,7 +446,7 @@ def hc_next(_name, state):
             row("read what it produced", "read the result", "collect"),
         ]
     if state == "working":
-        return [row("still running", "block until it reports", "wait")]
+        return [row("still running", "block until it reports", "receive_events")]
     if state == "blocked":
         return [
             row(
@@ -688,7 +688,11 @@ def status(runtime, name, env, session=None):
             state = herdr if herdr in ("idle", "working", "blocked", "done") else "unknown"
             rows = {
                 "working": [
-                    row("still running", "end your turn; its message arrives as input", "wait")
+                    row(
+                        "still running",
+                        "end your turn; its message arrives as input",
+                        "receive_events",
+                    )
                 ],
                 "idle": [
                     row("turn ended", "send the next instruction", "message"),
@@ -794,7 +798,7 @@ def hc_tools_module():
 
 def live_lead_conflict(hc_tools, env):
     """The generation of this terminal's owner when it differs from ours and that team is live, else None.
-    Live means `wait` still has something for it: unfinished assignments or results not yet acknowledged,
+    Live means `receive_events` still has something for it: unfinished assignments or results not yet acknowledged,
     or any unacknowledged message to its lead. One hc terminal has one live lead generation. The owner is
     the newest team row that is neither dead nor empty, the same rule the server reads. The check reads in
     one transaction; the team row is inserted later by the tool itself, so a concurrent call under the live
@@ -888,18 +892,19 @@ def lead_advice(generation):
 
 def cmd_call(args):
     hc_tools = hc_tools_module()
+    tool = "receive_events" if args.tool == "wait" else args.tool  # existing CLI callers use wait
     try:
         arguments = json.loads(args.json)
     except ValueError:
         arguments = None
     if (
-        args.tool not in hc_tools.HANDLERS
+        tool not in hc_tools.HANDLERS
         or not isinstance(arguments, dict)
         or (args.lead is not None and not LEAD_ID.fullmatch(args.lead))
     ):
         print(
             "usage: agent-runtime call <tool> [--lead ID] [--json '{...}'] (tools: %s)"
-            % " ".join(sorted(hc_tools.HANDLERS)),
+            % " ".join(sorted((*hc_tools.HANDLERS, "wait"))),
             file=sys.stderr,
         )
         return 2
@@ -930,7 +935,7 @@ def cmd_call(args):
                 file=sys.stderr,
             )
             return 2
-        out = hc_tools.call(args.tool, arguments, env, hc_tools.Context())
+        out = hc_tools.call(tool, arguments, env, hc_tools.Context())
     except (
         Exception
     ) as error:  # the MCP server reports any failure as an error result; so does the CLI
@@ -993,7 +998,7 @@ def build_parser():
         help="run one dispatch tool in an hc terminal and print its JSON result",
         allow_abbrev=False,
     )
-    p.add_argument("tool", help="an MCP tool name (the usage error lists them)")
+    p.add_argument("tool", help="a dispatch tool name (wait is an alias for receive_events)")
     p.add_argument(
         "--lead",
         help="lead identity (A-Z a-z 0-9 . _ : -, up to 128); processes in the same hc terminal passing "

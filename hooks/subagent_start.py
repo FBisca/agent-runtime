@@ -5,9 +5,9 @@ import json
 import sys
 
 CONTEXT = (
-    "Subagents never use the agent-runtime spawn/message/resume/stop/report tools, wait, any call with "
-    "assignment_id or receipt, or raw hc; only task list and status/list/collect without assignment_id "
-    "are allowed. Report through your return value."
+    "Subagents never use the agent-runtime spawn/message/resume/stop/report tools, receive_events, "
+    "any call with assignment_id or receipt, or raw hc. Only task list and status/list/collect "
+    "without assignment_id are allowed. Report through your return value."
 )
 
 

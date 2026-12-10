@@ -28,7 +28,8 @@ TOOL_EXPOSURE = {"report": "direct"}
 # Pi lists a deferred server in its system prompt with one line, this one; without it the line is the
 # bare name, and nothing tells the model that a request to start a worker is answered here.
 DESCRIPTION = (
-    "Start, wait for and stop worker agents (Claude, Codex, Pi): spawn, wait, status, stop, report"
+    "Start, wait for and stop worker agents (Claude, Codex, Pi): "
+    "spawn, receive_events, status, stop, report"
 )
 
 

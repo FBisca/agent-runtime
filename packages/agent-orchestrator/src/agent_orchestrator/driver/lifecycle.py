@@ -453,7 +453,7 @@ class Lifecycle:
         )
 
     def bound_here(self, name):
-        """True when this drive spawned or attached the agent: the runtime has had no `wait` round to list it yet."""
+        """True when this drive spawned or attached the agent and `receive_events` has had no round to list it."""
         return name in self.touched
 
     def strand(self, task_id, name, error):
@@ -474,10 +474,10 @@ class Lifecycle:
         narrate.say("fail", None, "stranded, nothing will settle it: %s" % error, task=task_id)
 
     def reconcile(self, finishing=False):
-        """Settle every open task whose assignment `wait` does not list. Returns how many it acted on; a task it
-        cannot settle is left in `self.stranded`. At startup a live terminal is left alone (its message may still
-        come); when the run would finish, a terminal still at work that the runtime does not list, and that a
-        dead drive left behind, is a unit nobody waits on."""
+        """Settle every open task whose assignment `receive_events` does not list. Returns how many it acted on;
+        a task it cannot settle is left in `self.stranded`. At startup a live terminal is left alone (its message
+        may still come); when the run would finish, a terminal still at work that the runtime does not list, and
+        that a dead drive left behind, is a unit nobody waits on."""
         self.stranded = set()
         acted = 0
         for task_id, role, name, assignment_id in self.in_flight():

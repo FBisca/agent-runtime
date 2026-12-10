@@ -71,7 +71,7 @@ TOOLS = [
         "resume",
         "Give a finished, idle or interrupted worker another assignment; returns promptly. A new spawn is not resumption. "
         "Pass task_id to keep the task. Its report, your choice: the runtime wakes an idle Lead with one line when an "
-        "event lands, or wait blocks until the next events or its deadline.",
+        "event lands, or receive_events blocks until the next events or its deadline.",
         schema(
             {
                 "name": text("worker name"),
@@ -83,7 +83,7 @@ TOOLS = [
         ),
     ),
     (
-        "wait",
+        "receive_events",
         "Returns every undelivered event (reports, attention, messages) with a receipt; with none, blocks until "
         "the next events or its deadline; empty: nothing can arrive. Or keep working, your choice: the runtime "
         "wakes an idle Lead with one line when an event lands.",
@@ -271,12 +271,12 @@ def start_call(message, env, reply, calls, session, live):
     """
     request_id = message["id"]
     params = message.get("params")
-    is_wait = isinstance(params, dict) and params.get("name") == "wait"
+    is_wait = isinstance(params, dict) and params.get("name") == "receive_events"
     with live["lock"]:
         if len(live["threads"]) >= MAX_CALLS:
             refusal = "%d calls are in flight" % MAX_CALLS
         elif is_wait and live["waits"] >= MAX_WAITS:
-            refusal = "%d waits are in flight" % MAX_WAITS
+            refusal = "%d receive_events calls are in flight" % MAX_WAITS
         else:
             refusal = None
             live["waits"] += is_wait

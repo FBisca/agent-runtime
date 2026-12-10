@@ -190,6 +190,7 @@ class RunTests(RunFixture, unittest.TestCase):
             {"T1": "IN PROGRESS", "T3": "IN PROGRESS", "T4": "needs you: sign-off"},
         )
 
+    @pytest.mark.spec("Wait")
     def test_S14_restart_reuses_the_lead_and_spawns_nothing_bound(self):
         """code-driven-orchestrator/S14"""
         self.run_driver()
@@ -207,8 +208,8 @@ class RunTests(RunFixture, unittest.TestCase):
         self.assertEqual(len(self.calls("spawn")), first_calls)
         later = self.calls()[self.calls_reset :]
         self.assertTrue(later and all(c["lead"] == "orchestrate:stored" for c in later))
-        self.assertIn("wait", [c["tool"] for c in later])
-        # `wait` takes no target: the runtime refuses a call that names one.
+        self.assertIn("receive_events", [c["tool"] for c in later])
+        # `receive_events` takes no target: the runtime refuses a call that names one.
         self.assertEqual([c["args"] for c in later if "target" in c["args"]], [])
 
     def test_S14_restart_with_status_reset_to_todo_does_not_respawn_a_bound_ticket(self):
@@ -397,9 +398,13 @@ class RecoveryTests(GateFixture, unittest.TestCase):  # noqa: PLR0904
         self.run_driver()
         calls = self.calls()
         respawn = [i for i, c in enumerate(calls) if c["tool"] == "spawn"][-1]
-        after = [c["tool"] for c in calls[respawn + 1 :] if c["tool"] in ("wait", "status")]
+        after = [
+            c["tool"] for c in calls[respawn + 1 :] if c["tool"] in ("receive_events", "status")
+        ]
         self.assertTrue(after, "the run ended without asking the runtime about the new attempt")
-        self.assertEqual(after[0], "wait", "the new attempt was judged by status before any wait")
+        self.assertEqual(
+            after[0], "receive_events", "the new attempt was judged by status before any wait"
+        )
 
     @pytest.mark.spec("Orphaned tasks are recovered")
     def test_S3_a_second_loss_is_dispatched_again_as_the_next_attempt(self):
@@ -594,16 +599,16 @@ class RecoveryTests(GateFixture, unittest.TestCase):  # noqa: PLR0904
 
 
 class WaitFailureTests(GateFixture, unittest.TestCase):
-    """The runtime's `wait` refusing or failing is news about the runtime, not a reason for the driver to stop."""
+    """The driver retries when the runtime refuses or fails `receive_events`."""
 
     REFUSAL = "the runtime lost its socket"
 
     def failing_waits(self, count):
-        """The runtime fails its first `count` `wait` calls, and answers the scripted ones after that."""
+        """The runtime fails its first `count` `receive_events` calls, and answers the scripted ones after that."""
         answer, left = self.runtime_process, [count]
 
         def process(argv, timeout=None):
-            if argv[2:3] == ["wait"] and left[0] > 0:
+            if argv[2:3] == ["receive_events"] and left[0] > 0:
                 left[0] -= 1
                 return fake_runtime.Completed(argv, 1, "", self.REFUSAL)
             return answer(argv, timeout=timeout)

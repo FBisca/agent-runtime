@@ -65,7 +65,7 @@ class AwaitFixture(GateFixture):
 
     def crashing_step(self):
         """A wait during which the ledger is overwritten with something unreadable, so an exception escapes the loop
-        (a failed `wait` itself is retried, not a crash)."""
+        (a failed `receive_events` itself is retried, not a crash)."""
         return wait_result(write=[[str(self.run_dir.parent / "demo.json"), "{"]])
 
     def run_lock_path(self):

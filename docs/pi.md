@@ -50,7 +50,7 @@ for it - and reaches only the workers of its own team. Register the server in Pi
       "env": { "AGENT_RUNTIME_DISPATCH": "1" },
       "exposure": "deferred",
       "toolExposure": { "report": "direct" },
-      "description": "Start, wait for and stop worker agents (Claude, Codex, Pi): spawn, wait, status, stop, report"
+      "description": "Start, wait for and stop worker agents (Claude, Codex, Pi): spawn, receive_events, status, stop, report"
     }
   }
 }
@@ -92,7 +92,7 @@ lead has undelivered reports.
   terminal's ID. The extension sends it as an `agent-runtime-wake` message that starts a turn, or follows up a turn
   begun since, and removes the file first, so it is sent once.
 - **A long sleep is refused.** A `bash` call that sleeps 60 seconds or more is refused, the reason naming
-  `wait`, because a sleep parks a turn only a wake can end; a sleep under a minute, and every other tool, is
+  `receive_events`, because a sleep parks a turn only a wake can end; a sleep under a minute, and every other tool, is
   left alone. This is defence in depth: the server is the authority.
 
 Register the extension in Pi's own settings (`~/.pi/agent/settings.json`). The installer prints this entry and
@@ -144,7 +144,7 @@ Provider scrubbing is family-aware: a `pi` spawn keeps `MINIMAX_API_KEY` and the
 Claude or Codex worker never holds a MiniMax or Pi credential.
 
 A Pi worker is a host the server authorizes itself (Pi ships no PreToolUse hook). Inside its own team
-it may `report`, `message`, `wait`, `status`, `collect`, `list` and read a task list; it may not
+it may `report`, `message`, `receive_events`, `status`, `collect`, `list` and read a task list; it may not
 `spawn`, `stop` or `resume`, and it reaches no worker outside its team. The authorised-directory
 guarantee is unchanged: a Pi spawn outside the operator's `paths` is refused before anything starts.
 

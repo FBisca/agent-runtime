@@ -63,7 +63,7 @@ class WaitCollectStopReportTests(InProcessToolCase):
             {"terminals": [{"address": "t1", "parent": "t0"}, {"address": "t8", "parent": "tX"}]}
         )
         session = self.start({"ls": {"out": listing}})
-        result, text = self.call(session, "wait", {"timeout": 20})
+        result, text = self.call(session, "receive_events", {"timeout": 20})
         self.assertFalse(result["isError"], text)
         (argv,) = self.runs("wait")
         self.assertEqual(argv, ["wait", "--children", "any", "--timeout", "20", "--json"])
@@ -72,7 +72,7 @@ class WaitCollectStopReportTests(InProcessToolCase):
 
     def test_S5_wait_asks_hc_for_the_first_news_of_any_child(self):
         session = self.start({"ls": {"out": json.dumps({"terminals": []})}})
-        self.call(session, "wait", {})
+        self.call(session, "receive_events", {})
         self.assertEqual(
             self.runs("wait"), [["wait", "--children", "any", "--timeout", "170", "--json"]]
         )
@@ -82,12 +82,12 @@ class WaitCollectStopReportTests(InProcessToolCase):
         session = self.start(
             {"wait": {"out": json.dumps(news)}, "ls": {"out": json.dumps({"terminals": []})}}
         )
-        _, text = self.call(session, "wait", {})
+        _, text = self.call(session, "receive_events", {})
         self.assertEqual(json.loads(text)["wait"]["news"], news)
 
     def test_S5_wait_timeout_is_capped(self):
         session = self.start({"ls": {"out": json.dumps({"terminals": []})}})
-        self.call(session, "wait", {"timeout": 9999})
+        self.call(session, "receive_events", {"timeout": 9999})
         self.assertEqual(self.runs("wait")[0][4], "590")
 
     def test_S5_long_wait_does_not_block_ping_and_cancel_ends_it(self):
@@ -103,7 +103,7 @@ class WaitCollectStopReportTests(InProcessToolCase):
                 "jsonrpc": "2.0",
                 "id": 50,
                 "method": "tools/call",
-                "params": {"name": "wait", "arguments": {}},
+                "params": {"name": "receive_events", "arguments": {}},
             }
         )
         write({"jsonrpc": "2.0", "id": 51, "method": "ping"})
@@ -119,7 +119,7 @@ class WaitCollectStopReportTests(InProcessToolCase):
     def test_unregistered_wait_returns_empty_without_hc_wait(self):
         """supersedes  transport."""
         session = self.start(env={"AGENT_RUNTIME_DISPATCH": "1"})
-        result, text = self.call(session, "wait", {"timeout": 0})
+        result, text = self.call(session, "receive_events", {"timeout": 0})
         self.assertFalse(result["isError"], text)
         self.assertEqual(json.loads(text)["reason"], "empty")
         self.assertEqual(self.runs("wait"), [])
@@ -128,7 +128,7 @@ class WaitCollectStopReportTests(InProcessToolCase):
     def test_wait_rejects_invalid_timeout(self):
         session = self.start(env={"AGENT_RUNTIME_DISPATCH": "1"})
         for timeout in (-1, True, "3"):
-            result, _ = self.call(session, "wait", {"timeout": timeout})
+            result, _ = self.call(session, "receive_events", {"timeout": timeout})
             self.assertTrue(result["isError"])
 
     def returned_batch(self, usage_of):
@@ -310,7 +310,7 @@ class RuntimeGapTests(InProcessToolCase):
         for name, args in (
             ("spawn", {"kind": "worker", "name": "w", "task": "t", "cwd": "/"}),
             ("message", {"to": "w", "text": "t"}),
-            ("wait", {}),
+            ("receive_events", {}),
             ("stop", {"name": "w"}),
             ("collect", {"name": "w"}),
         ):

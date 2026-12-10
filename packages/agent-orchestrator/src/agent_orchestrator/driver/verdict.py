@@ -1,7 +1,7 @@
 """The runtime's verdict on an assignment, and the words the Lead reads for it.
 
-`wait` answers an assignment with `attention` and `next` once it has decided the attempt needs a person: a resume
-whose worker produced nothing (`not_started`), or a turn with no progress for 15 minutes (`stalled`). The idle tick
+`receive_events` returns `attention` and `next` once the runtime decides the attempt needs a person: a resume whose
+worker produced nothing (`not_started`), or a turn with no progress for 15 minutes (`stalled`). The idle tick
 asks the same question from screen freshness and answers it two ticks (20 minutes) later, so the drive reads the
 verdict here instead of asking a slower question of its own. Only `not_started` is acted on: One idle watchdog keeps a running
 turn waiting `--working-minutes` however quiet the runtime finds it, so `stalled` is not the tick's to defer to;

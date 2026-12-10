@@ -77,7 +77,7 @@ The runtime SHALL run a worker a Pi lead spawns through the existing dispatch st
 
 #### Scenario: a Claude or Codex worker reports to the Pi lead
 - WHEN a Pi lead spawns a Claude or Codex worker and the worker reports
-- THEN `wait` returns exactly one result, whose recipient is the Pi lead's terminal
+- THEN `receive_events` returns exactly one result, whose recipient is the Pi lead's terminal
 
 ### Requirement: Pi lead delivery is exactly once
 The runtime SHALL deliver a worker's report and start a worker once, across replays, duplicates, reconnects and cancelled waits.
@@ -96,10 +96,10 @@ The runtime SHALL deliver a worker's report and start a worker once, across repl
 
 #### Scenario: one report while another worker still works
 - WHEN one worker reports while another still works
-- THEN `wait` returns that report and names the unfinished assignment
+- THEN `receive_events` returns that report and names the unfinished assignment
 
 ### Requirement: Pi worker tool set
-The runtime SHALL accept a Pi worker's `report`, `message`, `wait`, `status`, `collect`, `list` and read-only `task list` inside its own team, and SHALL refuse it `spawn`, `stop` and `resume` and anything outside its team.
+The runtime SHALL accept a Pi worker's `report`, `message`, `receive_events`, `status`, `collect`, `list` and read-only `task list` inside its own team, and SHALL refuse it `spawn`, `stop` and `resume` and anything outside its team.
 
 #### Scenario: a worker inside its team
 - WHEN a Pi worker reports or reads its own team
@@ -157,7 +157,7 @@ The runtime SHALL refuse a lead's `spawn`, `message`, `resume` and `stop` while 
 
 #### Scenario: undelivered reports
 - WHEN a lead with undelivered reports calls a mutating verb
-- THEN the runtime refuses, naming the count and `wait` as the way out, and no worker starts; after `wait` delivers, the verbs are allowed again
+- THEN the runtime refuses, naming the count and `receive_events` as the way out, and no worker starts; after `receive_events` delivers, the verbs are allowed again
 
 ### Requirement: Pi wake push
 The Pi extension SHALL push each wake the driver appends that the lead has not seen, with its text, once.
@@ -167,11 +167,11 @@ The Pi extension SHALL push each wake the driver appends that the lead has not s
 - THEN the extension pushes it with its text, in the order booked; a wake already seen (even after a restart), an empty or crash-cut line, another run's wake, and any wake in a worker session push nothing
 
 ### Requirement: Pi long sleep refused
-The runtime SHALL refuse a Pi shell command that sleeps 60 seconds or longer, naming `wait`.
+The runtime SHALL refuse a Pi shell command that sleeps 60 seconds or longer, naming `receive_events`.
 
 #### Scenario: a sleep
 - WHEN a Pi session runs a shell command that sleeps 60 seconds or longer, in any shape of the command
-- THEN the call is refused with a reason naming `wait`; a shorter sleep, no sleep, or another tool is untouched
+- THEN the call is refused with a reason naming `receive_events`; a shorter sleep, no sleep, or another tool is untouched
 
 ### Requirement: Harness rhythm capabilities
 The runtime SHALL report a resolved harness's rhythm capabilities from one table in which every harness it can resolve has a row.

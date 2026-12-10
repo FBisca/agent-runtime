@@ -34,7 +34,7 @@ Works with any coding agent that speaks MCP; tested with Claude Code, Codex and 
 
 1. The **lead** (your coding agent) calls `spawn`. Each **worker** starts in its own terminal pane, run by [Herdr](https://herdr.dev/core/)'s `hc`.
 2. The worker does the job and calls `report`.
-3. The lead's `wait` returns the report as a tool result, so it never polls a pane.
+3. The lead calls `receive_events` to get the report. If the report is ready, the call returns immediately; the lead never polls a pane.
 
 More in [Architecture](docs/architecture.md).
 
@@ -68,8 +68,8 @@ Then ask in plain words, from inside an `hc` terminal:
 
 | You say | Lead calls |
 |---|---|
-| "Ask Codex to review this diff" | `spawn(cli="codex", task=…)`, then `wait()` |
-| "Have Claude and Codex both try this" | two `spawn`s, one `wait()` |
+| "Ask Codex to review this diff" | `spawn(cli="codex", task=…)`, then `receive_events()` |
+| "Have Claude and Codex both try this" | two `spawn`s, one `receive_events()` |
 | "Tell the reviewer to also check tests" | `message(to="codex-review", text=…)` |
 | "What is it doing?" | `status(name=…)` |
 
@@ -77,10 +77,12 @@ Full setup in [Install](docs/install.md), roles, profiles and scripting in [Usag
 
 ## Tools
 
+Upgrading from `wait`? Use `receive_events` with the same arguments. Rename tool-specific settings such as `[mcp_servers.agent-runtime.tools.wait]` in Codex. Existing `agent-runtime call wait` scripts still work.
+
 | Tool | What it does |
 |---|---|
 | `spawn` | Start a worker on a task, in its own pane |
-| `wait` | Block until workers report, need attention or time out |
+| `receive_events` | Return pending reports, messages and attention events; wait for new events only when none are ready and more can arrive |
 | `message` | Send text to a teammate or the lead |
 | `resume` | Give an idle or finished worker another assignment |
 | `report` | (worker) Send progress or the result to the lead |
