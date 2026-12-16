@@ -666,25 +666,37 @@ The store SHALL record each lead's last final `receive_events` and a fingerprint
 - THEN the team's last-wait row holds its reason, attention count and current fingerprint, committed with the receipt (narrower and cancelled waits leave it unchanged); a later lead-addressed message, assignment state change or turn changes the computed fingerprint, while outbound and worker peer messages do not
 
 ### Requirement: Lead reminder context
-The context hook SHALL remind a lead of unseen work in one action-aware line and print nothing otherwise.
+The context hook SHALL remind a lead of unseen work or completed worker cleanup in one action-aware line and print nothing otherwise.
 
 #### Scenario: work for the lead
 - WHEN Claude SessionStart fires with `source` compact or clear, Codex SessionStart (compact or clear) fires, or UserPromptSubmit fires on either, for a lead with undelivered messages or unseen working assignments
 - THEN `additionalContext` is `agent-runtime: N unfinished, M undelivered — call receive_events`; when the last delivered wait reported attention and the fingerprint is unchanged it is `agent-runtime: N workers need you — check status`
+
+#### Scenario: completed workers after delivery
+- WHEN a prompt or compact/clear reminder runs with no undelivered reports and active workers whose current assignment is complete
+- THEN it names those workers and directs the lead to `stop` each one or `resume` it for follow-up, using the Stop guard's cleanup instruction
 
 #### Scenario: nothing to say
 - WHEN the caller leads no team with needs, its team's generation differs from the hook's, or SessionStart `source` is startup, resume or fork
 - THEN the hook prints nothing
 
 ### Requirement: Stop guard
-The Stop hook SHALL block a lead's turn from ending while it has unseen work it will not be woken for.
+The Stop hook SHALL block a lead's turn from ending while it has unseen work it will not be woken for or active workers whose current assignment is complete.
 
 #### Scenario: unseen work
 - WHEN a Claude or Codex lead (or a worker leading its own children) ends its turn with undelivered messages, or with unseen working assignments and no running watcher
 - THEN Stop blocks with `agent-runtime: N unfinished, M undelivered — call receive_events before ending the turn`
 
+#### Scenario: completed workers need cleanup
+- WHEN a lead has active workers whose current assignment is complete, even after all results are acknowledged and `unfinished` is empty
+- THEN Stop names those workers and directs the lead to `stop` each one or `resume` it for follow-up; undelivered reports retain the `receive_events` instruction first, and a live watcher does not exempt cleanup
+
+#### Scenario: stopped, resumed or foreign workers
+- WHEN a completed worker is stopped, a resumed worker has a newer pending or current assignment, or a worker belongs to another team
+- THEN it is not counted as a completed worker awaiting cleanup; a failed resume restores the cleanup obligation, and hooks only read state and never kill workers or acknowledge their results
+
 #### Scenario: nothing to wait for
-- WHEN only blocked, decision or failed assignments remain, the last wait's reason is not timeout and the fingerprint is unchanged, or the only working assignments left carry a reported unchanged stall
+- WHEN no completed workers await cleanup and only blocked, decision or failed assignments remain, the last wait's reason is not timeout and the fingerprint is unchanged, or the only working assignments left carry a reported unchanged stall
 - THEN Stop allows, and a worker's progress makes the stall count as unseen again
 
 #### Scenario: a worker with its own assignment
@@ -692,10 +704,10 @@ The Stop hook SHALL block a lead's turn from ending while it has unseen work it 
 - THEN Stop blocks with a reason naming `report complete` and `report blocked`; with no such assignment, or only teams of dead or superseded generations, it allows
 
 ### Requirement: Stop with a live watcher
-A Lead whose watcher is running SHALL end its turn while work runs and nothing is undelivered.
+A Lead whose watcher is running SHALL end its turn while work runs, no reports await delivery and no completed workers await cleanup.
 
 #### Scenario: work runs under a watcher
-- WHEN a Claude, Codex or pi Lead with a running watcher ends its turn with working assignments or live sub-Leads and nothing undelivered
+- WHEN a Claude, Codex or pi Lead with a running watcher ends its turn with working assignments or live sub-Leads, nothing undelivered and no completed workers awaiting cleanup
 - THEN Stop allows without spending budget
 
 ### Requirement: Stop guard budget
@@ -710,11 +722,15 @@ The Stop guard SHALL block at most three times before it allows with a note.
 - THEN the budget is not reset; UserPromptSubmit resets it to 3
 
 ### Requirement: Backgrounded wait exemption
-A lead with a running backgrounded `receive_events` SHALL be allowed to stop without spending budget, and a worker SHALL never be exempt.
+A lead with a running backgrounded `receive_events` and no completed workers awaiting cleanup SHALL be allowed to stop without spending budget, and a worker SHALL never be exempt.
 
 #### Scenario: a background MCP wait
-- WHEN a lead's `background_tasks` holds a running `MCP task` for server agent-runtime and tool `receive_events`
+- WHEN a lead's `background_tasks` holds a running `MCP task` for server agent-runtime and tool `receive_events`, and no completed workers await cleanup
 - THEN Stop allows without spending budget; a worker is never exempt because a parked wait does not deliver its own assignment, and an unknown task shape only loses the exemption
+
+#### Scenario: a parked wait cannot clean up workers
+- WHEN a lead parks a background wait while completed workers remain active
+- THEN the normal bounded Stop guard still blocks and names the workers to stop or resume
 
 ### Requirement: Hooks never write the store
 A hook SHALL only read the dispatch store, wherever it lives.

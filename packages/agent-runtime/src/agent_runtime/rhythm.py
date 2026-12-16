@@ -71,18 +71,50 @@ BUDGET_SPENT = (
 )
 
 
+def completed_workers(db, team):
+    """Completed current assignments whose reusable workers still need the lead to stop them."""
+    return [
+        row[0]
+        for row in db.execute(
+            "SELECT w.name FROM workers w JOIN assignments a ON a.worker=w.id "
+            "WHERE w.team=? AND w.active=1 AND a.current=1 AND a.state='complete' "
+            # A delivered resume can remain pending until its first report binds it.
+            "AND (SELECT newer.state FROM assignments newer WHERE newer.worker=w.id "
+            "ORDER BY newer.rowid DESC LIMIT 1)!='pending' ORDER BY w.name",
+            (team,),
+        )
+    ]
+
+
+def cleanup_refusal(needs):
+    """Receiving a result closes the assignment, not its worker's terminal."""
+    names = needs.get("completed_workers", []) if needs else []
+    if names:
+        return (
+            "agent-runtime: completed workers still active: %s — call stop for each before ending "
+            "the turn, or resume for follow-up work" % ", ".join(names)
+        )
+    return None
+
+
 def stop_refusal(needs):
     """The lead's stop verdict: the reason its turn must stay open, or None when it may end.
 
     Undelivered messages always block; a working assignment blocks until the lead has seen a wait
     result (a timeout never counts as seen), unless a watcher is running, which wakes the lead on its
-    next event. Blocked, decision, failed and already-reported stalls never block. `needs` is
-    `hook_lib.needs` (or None when the caller leads no team).
+    next event. Completed workers still require cleanup after delivery; a watcher cannot stop them.
+    Blocked, decision, failed and already-reported stalls never block. `needs` is `hook_lib.needs`
+    (or None when the caller leads no team).
     """
     if not needs:
         return None
     unwatched = needs["working"] > 0 and not needs["seen"] and not needs["watched"]
-    if needs["undelivered"] > 0 or unwatched:
+    if needs["undelivered"] > 0:
+        return REASON % (needs["unfinished"], needs["undelivered"])
+    cleanup = cleanup_refusal(needs)
+    if cleanup:
+        return cleanup
+    if unwatched:
         return REASON % (needs["unfinished"], needs["undelivered"])
     return None
 

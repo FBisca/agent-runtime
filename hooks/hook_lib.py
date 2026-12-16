@@ -159,7 +159,7 @@ def unfinished(db, team):
 
 
 def needs(db, team, lead):
-    """dict(undelivered, working, unfinished, seen, attention, watched) for one team."""
+    """The team's delivery, work and cleanup obligations from one read snapshot."""
     last = dispatch.last_wait_state(db, team)
     seen = bool(last and last[0] != "timeout" and last[2] == last[3])
     attention = last[1] if (last is not None and seen) else 0
@@ -167,6 +167,7 @@ def needs(db, team, lead):
         "undelivered": undelivered(db, team, lead),
         "working": working(db, team),
         "unfinished": unfinished(db, team),
+        "completed_workers": rhythm.completed_workers(db, team),
         "seen": seen,
         "attention": attention,
         "watched": dispatch.watcher_running(db, team),
