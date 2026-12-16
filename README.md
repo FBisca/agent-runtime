@@ -35,6 +35,7 @@ Works with any coding agent that speaks MCP; tested with Claude Code, Codex and 
 1. The **lead** (your coding agent) calls `spawn`. Each **worker** starts in its own terminal pane, run by [Herdr](https://herdr.dev/core/)'s `hc`.
 2. The worker does the job and calls `report`.
 3. The lead calls `receive_events` to get the report. If the report is ready, the call returns immediately; the lead never polls a pane.
+4. After reviewing the result, the lead calls `stop` to terminate the worker, or `resume` for follow-up work. A complete report ends the assignment, not the reusable worker process; the bounded Stop guard reminds a lead to clean up completed workers before ending its turn.
 
 More in [Architecture](docs/architecture.md).
 

@@ -124,7 +124,7 @@ The runtime SHALL launch a `pi` family worker interactively with the task last, 
 The Claude and Codex Stop hooks and the Pi stop dialect SHALL refuse the same lead state with the same reason, the Pi answer being the neutral `{"block", "reason"}`.
 
 #### Scenario: one state, one reason
-- WHEN a lead has undelivered messages or unseen working assignments
+- WHEN a lead has undelivered messages, unseen working assignments or completed workers awaiting cleanup
 - THEN each harness's stop guard blocks with the same reason
 
 #### Scenario: the Pi dialect

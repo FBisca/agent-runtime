@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Claude, Codex and Pi Stop hook: refuse to end a lead's turn while it has undelivered messages, or
-unseen working assignments no watcher will wake it for, and a worker's turn while its own assignment
-is unreported, at most three times per user work period.
+"""Claude, Codex and Pi Stop hook: refuse to end a lead's turn while it has undelivered messages,
+unseen working assignments no watcher will wake it for, or completed workers to clean up, and a worker's
+turn while its own assignment is unreported, at most three times per user work period.
 
 The runtime decides (`agent_runtime.rhythm`); this entry only formats the answer for the host's
 dialect: `{"decision": "block"}` for Claude and Codex, or — when the host asks for it with
@@ -59,10 +59,11 @@ def main(argv=None):
         if who:
             hook_lib.reset_budget(os.environ, who)  # nothing to block on: a new period
         return emit(dialect, False, answered=bool(explicit))
-    if lead and caps.can_park_wait and hook_lib.running_wait_task(payload):
-        return emit(
-            dialect, False, answered=bool(explicit)
-        )  # only a lead's wait delivers; a worker's way out is its report, not a parked wait
+    if lead and not rhythm.cleanup_refusal(found):
+        if caps.can_park_wait and hook_lib.running_wait_task(payload):
+            return emit(
+                dialect, False, answered=bool(explicit)
+            )  # a parked wait delivers results, but cannot terminate completed workers
     allowed, first_time = hook_lib.spend_budget(os.environ, who)
     if allowed:
         return emit(dialect, True, reason)

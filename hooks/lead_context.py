@@ -54,6 +54,9 @@ def reminder(payload, hook_lib, who):
     found = hook_lib.lead_check(who=who)[1] if who else None
     if not found:
         return None
+    cleanup = hook_lib.rhythm.cleanup_refusal(found)
+    if cleanup and found["undelivered"] == 0:
+        return cleanup
     if found["undelivered"] > 0 or (found["working"] > 0 and not found["seen"]):
         return "agent-runtime: %d unfinished, %d undelivered — call receive_events" % (
             found["unfinished"],

@@ -99,6 +99,63 @@ class StopGuardCase(HookStoreCase):
 
 
 class StopGuardTests(StopGuardCase):
+    @pytest.mark.spec("Stop guard")
+    @pytest.mark.spec("Stop guards agree across harnesses")
+    @pytest.mark.spec("Lead reminder context")
+    def test_completed_workers_require_cleanup_after_their_results_are_acknowledged(self):
+        ident = self.store.register(self.team_id, "w1")
+        self.store.bind(ident["assignment_id"], "t9", "scope")
+        self.store.publish("scope", "t9", "t0", ident["assignment_id"], "done", "complete")
+        self.assertEqual(self.stop()[0], {"decision": "block", "reason": self.REASON % (0, 1)})
+        batch = self.store.read(self.team_id, "t0")
+        self.store.read(self.team_id, "t0", ack=(self.team_id, "t0", batch["receipt"]))
+        self.assertEqual(self.store.unfinished_ids(self.team_id), [])
+        reason = (
+            "agent-runtime: completed workers still active: w1 — call stop for each before ending "
+            "the turn, or resume for follow-up work"
+        )
+        for payload in (
+            self.PROMPT,
+            {"hook_event_name": "SessionStart", "source": "compact"},
+            {"hook_event_name": "SessionStart", "source": "clear"},
+        ):
+            out, err, code = self.cli.run(CONTEXT, payload)
+            self.assertEqual(code, 0, err)
+            self.assertEqual(
+                out,
+                {
+                    "hookSpecificOutput": {
+                        "hookEventName": payload["hook_event_name"],
+                        "additionalContext": reason,
+                    }
+                },
+            )
+        for args, answer in (
+            ((), {"decision": "block", "reason": reason}),
+            (("--cli", "codex"), {"decision": "block", "reason": reason}),
+            (("--cli", "pi", "--dialect", "json"), {"block": True, "reason": reason}),
+        ):
+            with self.subTest(args=args):
+                self.prompt()
+                self.assertEqual(self.stop(args=args)[0], answer)
+
+        follow_up = self.store.register(self.team_id, "w1")
+        self.record_wait()
+        self.assertIsNone(self.stop()[0])  # delivered resume may await its first report to bind
+        self.store.fail(follow_up["assignment_id"])
+        self.assertEqual(self.stop()[0], {"decision": "block", "reason": reason})
+        follow_up = self.store.register(self.team_id, "w1")
+        self.store.bind(follow_up["assignment_id"], "t9", "scope")
+        self.record_wait()
+        self.assertIsNone(self.stop()[0])  # the previous complete turn no longer requires cleanup
+        self.store.publish("scope", "t9", "t0", follow_up["assignment_id"], "done", "complete")
+        batch = self.store.read(self.team_id, "t0")
+        self.store.read(self.team_id, "t0", ack=(self.team_id, "t0", batch["receipt"]))
+        self.store.stopped(self.team_id, "w1")
+        other = self.store.team("scope", "other", self.cli.generation)
+        self.worker(self.store, other, name="foreign", state="complete")
+        self.assertIsNone(self.stop()[0])
+
     @pytest.mark.spec("Hooks read terminal ownership")
     def test_S7_the_lead_liveness_hooks_read_the_same_ownership_rule(self):
         """The context reminder and the Stop guard read the same rule as the server: a newer row that is
@@ -331,11 +388,9 @@ class StopGuardTests(StopGuardCase):
 
     @pytest.mark.spec("Stop guard budget")
     def test_prompt_resets_even_when_the_context_hook_has_nothing_to_say(self):
-        ident = self.unseen()
+        self.unseen()
         self.stop()
-        self.sql(
-            self.store, "UPDATE assignments SET state='complete' WHERE id=?", ident["assignment_id"]
-        )
+        self.store.stopped(self.team_id, "w1")
         self.assertEqual(self.budget(), 2)
         self.assertIsNone(self.prompt())
         self.assertEqual(self.budget(), 3)
@@ -586,7 +641,7 @@ class StopGuardTests(StopGuardCase):
     def test_S2_the_pi_dialect_prints_a_neutral_answer_and_the_claude_shape_is_unchanged(self):
         """`agent-runtime-hook stop --cli pi --dialect json` answers `{block, reason}`."""
         shim = ["/bin/sh", str(SHIM)]
-        ident = self.unseen()
+        self.unseen()
         reason = self.REASON % (1, 0)
         out, err, code = self.cli.run(
             shim, self.STOP, args=("stop", "--cli", "pi", "--dialect", "json")
@@ -598,9 +653,7 @@ class StopGuardTests(StopGuardCase):
         self.prompt()
         out, err, code = self.cli.run(shim, self.STOP, args=("stop", "--cli", "codex"))
         self.assertEqual((code, out), (0, {"decision": "block", "reason": reason}), err)
-        self.sql(
-            self.store, "UPDATE assignments SET state='complete' WHERE id=?", ident["assignment_id"]
-        )
+        self.store.stopped(self.team_id, "w1")
         # an allowed Stop is answered only when the host asked for the neutral dialect; the implicit
         # row keeps block-or-silence, so a Claude or Codex host is never handed a new object here
         out, err, code = self.cli.run(shim, self.STOP, args=("stop", "--cli", "pi"))
@@ -639,6 +692,21 @@ class StopGuardTests(StopGuardCase):
 
 class WatchedStopTests(StopGuardCase):
     """What a running watcher lets a lead's Stop leave behind, and what it does not."""
+
+    @pytest.mark.spec("Backgrounded wait exemption")
+    @pytest.mark.spec("Stop guard")
+    def test_a_parked_wait_does_not_exempt_completed_worker_cleanup(self):
+        self.worker(self.store, self.team_id, state="complete")
+        self.store.beat_watcher(self.team_id, os.getpid())
+        out, _ = self.stop(dict(self.STOP, background_tasks=[self.MCP_WAIT]))
+        self.assertEqual(
+            out,
+            {
+                "decision": "block",
+                "reason": "agent-runtime: completed workers still active: w1 — call stop for each "
+                "before ending the turn, or resume for follow-up work",
+            },
+        )
 
     @pytest.mark.spec("Stop with a live watcher")
     def test_a_running_watcher_lets_every_harness_end_the_turn_without_spending_budget(self):
