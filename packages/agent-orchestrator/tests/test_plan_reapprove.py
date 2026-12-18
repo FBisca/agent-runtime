@@ -140,8 +140,8 @@ class ReapproveFixture(RunFixture, unittest.TestCase):
         data["tickets"][1]["delivers"] = "second, changed"
         self.write(data)
 
-    def complete(self, *tickets):
-        """The ledger marks `tickets` COMPLETE, as a driver does when their pull requests merge."""
+    def ledger(self, change):
+        """Apply `change(data)` to the ledger the driver keeps for the demo plan, creating it when there is none."""
         keyed = self.state_dir / load_script().repo_key(self.repo)
         keyed.mkdir(parents=True, exist_ok=True)
         ledger = keyed / "demo.json"
@@ -150,8 +150,24 @@ class ReapproveFixture(RunFixture, unittest.TestCase):
             if ledger.is_file()
             else {"version": 1, "kind": "agent-orchestrator/ledger", "tasks": {}}
         )
-        data["ticket_status"] = {t: "COMPLETE" for t in tickets}
+        change(data)
         ledger.write_text(json.dumps(data))
+
+    def complete(self, *tickets):
+        """The ledger marks `tickets` COMPLETE, as a driver does when their pull requests merge."""
+
+        def mark(data):
+            data["ticket_status"] = {t: "COMPLETE" for t in tickets}
+
+        self.ledger(mark)
+
+    def attempt(self, unit, status):
+        """The ledger holds one attempt at `unit` in `status`, as a driver books a dispatched worker's attempt."""
+
+        def book(data):
+            data["tasks"]["task-" + unit] = {"packet": {"unit": unit}, "status": status}
+
+        self.ledger(book)
 
     def hold(self, name, holder):
         common = self.git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
@@ -344,6 +360,44 @@ class LostSpanTests(ReapproveFixture):
         self.assertEqual(code, 2, message)
         self.assertIn("plan approve", message)
         self.assertEqual(self.plan.read_bytes(), before)
+
+
+class OpenAttemptDropTests(ReapproveFixture):
+    """A re-approval that drops a ticket with an unfinished attempt in the ledger is refused before anything is
+    written: the worker still holds the contract the ticket names."""
+
+    def drop_t2(self):
+        data = self.read()
+        data["tickets"] = data["tickets"][:1]
+        scenarios(data)[:] = scenarios(data)[:1]
+        self.write(data)
+
+    @pytest.mark.spec("A re-approval cannot drop a ticket with an open attempt")
+    def test_a_reapproval_that_drops_a_ticket_with_an_open_attempt_is_refused_naming_it(self):
+        self.approve()
+        self.drop_t2()
+        before = self.plan.read_bytes()
+        snapshots = sorted(os.listdir(self.state_dir / "approvals"))
+        for status in ("RESERVED", "ACTIVE", "BLOCKED"):
+            with self.subTest(status):
+                self.attempt("t2", status)
+                code, message = self.reapprove()
+                self.assertEqual(code, 2, message)
+                self.assertIn("T2", message)
+                self.assertIn("open attempt", message)
+                self.assertIn("restore", message)
+                self.assertIn("release", message)
+                self.assertEqual(self.plan.read_bytes(), before)
+                self.assertEqual(sorted(os.listdir(self.state_dir / "approvals")), snapshots)
+
+    @pytest.mark.spec("A re-approval cannot drop a ticket with an open attempt")
+    def test_a_dropped_ticket_whose_attempt_was_released_is_re_approved(self):
+        self.approve()
+        self.attempt("t2", "RELEASED")
+        self.drop_t2()
+        code, message = self.reapprove("drop T2")
+        self.assertEqual(code, 0, message)
+        self.assertEqual([t["id"] for t in self.read()["tickets"]], ["T1"])
 
 
 if __name__ == "__main__":
