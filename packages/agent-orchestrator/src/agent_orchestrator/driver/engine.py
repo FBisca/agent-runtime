@@ -62,7 +62,11 @@ def _adoption_path(task):
         if task.get("runtime_id"):
             return "resume", None
         return None, "it holds no runtime id, so there is no worker to resume"
-    if gate in HANDED_IN or gate in ("requested", "decided"):
+    if gate in ("requested", "decided"):
+        # asked before any hand-in is the ordinary question: the round has no report to book, and it still briefs
+        # the new contract and closes the question
+        return "amend", None
+    if gate in HANDED_IN:
         if task.get("report"):
             return "amend", None
         return None, "it has handed in no report an amended fix round could start from"

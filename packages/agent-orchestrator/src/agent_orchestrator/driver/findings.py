@@ -152,10 +152,15 @@ class Findings:
                 self.book_report(data, task_id, report)
                 rebuild, asked = self._archive_failure(data, task_id, source, remaining)
             else:
-                self.book_report(data, task_id, report, review_rounds=1)
+                if (
+                    report is not None
+                ):  # an attempt that asked before it handed in has nothing to book
+                    self.book_report(data, task_id, report, review_rounds=1)
                 self._gate_findings(unit, task_id, source, items)
                 asked = self._gate_refusal(data, task_id, unit, source, fix)
                 if asked is None:
+                    # this round replaces any the attempt was handing over: its id and files are not reused
+                    data["tasks"][task_id].pop("fix_task", None)
                     data["tasks"][task_id].update(gate="fix-pending", fix=fix, updated_at=now())
         self._settle_failure(task_id, unit, owed, fix, rebuild, asked)
 
@@ -215,7 +220,7 @@ class Findings:
             packet=packet_md.name,
             resumed=False,
         )
-        self.fail_gate(task_id, task["report"], "amended", items)
+        self.fail_gate(task_id, task.get("report"), "amended", items)
         if waiting:
             self.close_pending_ask(task_id)
 
@@ -243,9 +248,18 @@ class Findings:
             % (event.get("kind") or "request", event.get("reason") or "no reason recorded")
         )
 
+    def release_main_red(self, task_id):
+        """The run-wide 'main is red' request this attempt raised no longer stands once the Lead's answer or a
+        superseding round settles it: the waiting tickets look again, as after the Lead's decision."""
+        with self.book() as data:
+            if (data.get("main_red") or {}).get("task") == task_id:
+                del data["main_red"]
+                self.main_failed = None
+
     def close_pending_ask(self, task_id):
         """The round took the place of the attempt's request: it is closed, and the ticket is no longer waiting."""
         task = self.task(task_id)
+        self.release_main_red(task_id)
         if not task.get("request"):
             return
         self.close_request(

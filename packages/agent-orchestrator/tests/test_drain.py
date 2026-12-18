@@ -3,6 +3,7 @@ snapshot, a re-approval (`plan approve --reason` under the live driver) is adopt
 worker whose contract changed is resumed on its next packet."""
 
 import json
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -614,6 +615,98 @@ class ReapproveTests(DrainFixture, unittest.TestCase):
                 self.assertEqual(self.task("t1r2")["gate"], "superseded")
                 self.assertEqual(self.request()["status"], "resolved")
                 self.assertEqual([r for r in self.calls("resume") if "t3" in r["args"]["name"]], [])
+
+    def skip_if_open(self):
+        """A wait step in which the Lead skips the unit if it still asks; a decide with nothing open is a no-op."""
+        argv = " ".join(shlex.quote(a) for a in self.decide_argv("t1", "skip"))
+        return wait_result(run=[["sh", "-c", argv + " 2>/dev/null || true"]])
+
+    def set_ledger(self, **fields):
+        """A wait-step command that sets run-wide ledger fields, as a request the run raised for every ticket would."""
+        code = (
+            "import json, sys\n"
+            "data = json.load(open(sys.argv[1]))\n"
+            "data.update(json.loads(sys.argv[2]))\n"
+            "json.dump(data, open(sys.argv[1], 'w'))\n"
+        )
+        return [sys.executable, "-c", code, str(self.state_dir / "demo.json"), json.dumps(fields)]
+
+    @pytest.mark.spec("A re-approval reaches running workers")
+    def test_a_ticket_asking_before_any_hand_in_gets_an_amended_fix_round(self):
+        """The ordinary question: a worker asks the Lead, hands in nothing yet, and the Lead re-approves."""
+        self.set_plan(("T1",))
+        self.approved = self.plan.read_text(encoding="utf-8")
+        self.waits(
+            [
+                report_wait("demo-t1", "blocked", "cannot reach the database"),
+                self.edit_step(self.widened_t1(), "demo-t1"),
+                self.reapprove_step("demo-t1"),
+                self.worker_done("t1r1", tests=True),
+                self.skip_if_open(),  # ends a run whose request was never answered
+                self.timeout("demo-t1"),
+            ]
+        )
+        self.run_driver()
+        self.assertEqual(
+            [e["task"] for e in self.run_events("repacket")],
+            ["t1"],
+            "the attempt that asked was not handed the new contract",
+        )
+        self.assertEqual(self.run_events("repacket-skipped"), [])
+        findings = json.loads((self.run_dir / "t1r1" / "findings.json").read_text(encoding="utf-8"))
+        self.assertEqual(findings["source"], "amended")
+        self.assertIn("task.v2.md", json.dumps(findings["items"]))
+        self.assertIn("tests/test_a.py", self.task("t1r1")["packet"]["owns"])
+        self.assertEqual(self.request()["status"], "resolved")
+        resumes = [r for r in self.calls("resume") if r["args"]["name"] == "demo-t1"]
+        self.assertEqual(len(resumes), 1)
+        self.assertIn("t1r1", resumes[0]["args"]["task"])
+
+    @pytest.mark.spec("A re-approval reaches running workers")
+    def test_an_amended_round_replaces_a_fix_round_whose_hand_over_failed(self):
+        refuse = str(self.home / "refuse_resume.json")
+        refused = json.dumps({"demo-t1": "the pane is blocked on a login"})
+        self.waits(
+            [
+                self.worker_done(),
+                self.worker_done("t1r1"),
+                self.worker_done("t1r2"),  # the third failed gate asks the Lead
+                self.decide_step(
+                    "t1", "retry", "again", write=[[refuse, refused]]
+                ),  # refused: a handover request
+                self.edit_step(self.reworded(), "demo-t3"),
+                wait_result(
+                    self.working("demo-t3"), run=[self.reapprove_argv()], write=[[refuse, "{}"]]
+                ),
+                self.worker_done("t1r4", tests=True),
+                self.timeout("demo-t3"),
+            ]
+        )
+        self.run_driver()
+        again = json.loads((self.run_dir / "t1" / "request.2.json").read_text(encoding="utf-8"))
+        self.assertEqual(again["event"], "handover")
+        path = self.run_dir / "t1r4" / "findings.json"
+        self.assertTrue(path.is_file(), "the amended round reused the failed round's findings")
+        findings = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(findings["source"], "amended")
+        self.assertIn("S1 then: b -> b, and more", json.dumps(findings["items"]))
+
+    @pytest.mark.spec("A re-approval reaches running workers")
+    def test_an_amended_round_releases_the_main_red_request_its_attempt_held(self):
+        main_red = self.set_ledger(main_red={"task": "t1r2", "checks": ["lint"]})
+        self.waits(
+            [
+                self.worker_done(),
+                self.worker_done("t1r1"),
+                self.worker_done("t1r2"),
+                self.edit_step(self.reworded(), "demo-t3"),
+                self.reapprove_step("demo-t3", before=[main_red]),
+                self.timeout("demo-t3"),
+            ]
+        )
+        self.run_driver()
+        self.assertEqual(len(self.run_events("repacket")), 1)
+        self.assertNotIn("main_red", self.ledger(), "the superseded attempt still holds main red")
 
     @pytest.mark.spec("A re-approval reaches an attempt between hand-overs")
     def test_an_attempt_between_hand_overs_gets_the_new_packet_and_no_worker_is_resumed(self):
