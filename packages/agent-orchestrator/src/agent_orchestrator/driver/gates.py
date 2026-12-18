@@ -333,7 +333,12 @@ class Gates:
 
     def _ci_ready(self, task_id, task, url, view):
         """A green pull request the last review passed: readied once, the Lead woken with the live head,
-        the ticket's status written, and the unit left waiting for the merge."""
+        the ticket's status written, and the unit left waiting for the merge. An attempt whose contract differs from
+        the approved plan's ticket is none of that: it takes an amended fix round naming the differences (a ready
+        pull request goes back to draft), whatever kept the adoption from reaching it."""
+        drift = self.contract_drift(task)
+        if drift:
+            return self.amend_superseded(task_id, task, drift)
         if not task.get("pr_ready"):
             code, out, err = self.gh(["pr", "ready", url])
             if code != 0:

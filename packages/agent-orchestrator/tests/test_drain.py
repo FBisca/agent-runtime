@@ -13,6 +13,7 @@ import pytest
 import yaml
 from fixtures import DRIVER, ROWS, assignment, load_script, report_wait, resume_id, wait_result
 from test_gates import GateFixture
+from test_pr import PR
 
 pytestmark = pytest.mark.integration
 
@@ -820,6 +821,81 @@ class ReapproveTests(ReapproveHelpers, unittest.TestCase):
         current = yaml.safe_load(self.plan.read_text(encoding="utf-8"))
         current["tickets"] = data["tickets"]
         return yaml.safe_dump(current, sort_keys=False)
+
+
+class StaleContractGuard(ReapproveHelpers, unittest.TestCase):
+    """The last gate before awaiting-merge compares the attempt's contract with the approved plan's ticket."""
+
+    def differ(self, keys, value):
+        """A wait-step command that leaves the attempt holding a contract that differs from the plan's ticket, with
+        its pull request already readied (the ledger's flag; `born_ready` is gh's): the contract's `keys` set to
+        `value`."""
+        code = (
+            "import json, sys\n"
+            "path, task, keys, value = sys.argv[1], sys.argv[2], *map(json.loads, sys.argv[3:])\n"
+            "data = json.load(open(path))\n"
+            "held = data['tasks'][task]['packet']['contract']\n"
+            "for key in keys[:-1]:\n"
+            "    held = held[key]\n"
+            "held[keys[-1]] = value\n"
+            "data['tasks'][task]['pr_ready'] = True\n"
+            "json.dump(data, open(path, 'w'))\n"
+        )
+        return [
+            sys.executable,
+            "-c",
+            code,
+            str(self.state_dir / "demo.json"),
+            "t1",
+            json.dumps(keys),
+            json.dumps(value),
+        ]
+
+    def rereview(self):
+        """The same reviewer, resumed to re-review the fix round: its file is the next review.json."""
+        name = "demo-t1-review"
+        step = report_wait(name, "complete", id=resume_id(name, 1))
+        step["write"] = [[str(self.run_dir / "t1" / "review.2.json"), self.review()]]
+        return step
+
+    @pytest.mark.spec("An attempt does not advance on a superseded contract")
+    def test_an_attempt_whose_contract_differs_from_the_plan_takes_an_amended_round_not_awaiting_merge(
+        self,
+    ):
+        for label, keys, value, named in (
+            ("paths", ["paths"], ["src/old/"], "paths: src/old/ -> src/a/"),
+            ("shall", ["scenarios", "S1", "shall"], "The demo SHALL not.", "S1 shall: The demo"),
+        ):
+            with self.subTest(label):
+                self.setUp()
+                self.set_plan(("T1",))
+                self.born_ready()
+                self.prs(["OPEN", "MERGED"])
+                self.waits(
+                    [
+                        self.worker_done(tests=True),
+                        dict(self.reviewer_done(), run=[self.differ(keys, value)]),
+                        self.worker_done("t1r1", tests=True),
+                        self.rereview(),
+                    ]
+                )
+                self.run_driver()
+                amended = [r["task"] for r in self.run_events("round") if r["source"] == "amended"]
+                self.assertEqual(amended, ["t1"])
+                items = json.dumps(
+                    json.loads((self.run_dir / "t1r1" / "findings.json").read_text())["items"]
+                )
+                self.assertIn(named, items)
+                self.assertIn("task.v2.md", items)
+                # the readied pull request went back to draft, and only the round that follows is awaiting-merge
+                self.assertEqual(
+                    self.gh_calls("pr", "ready", PR, "--undo"), [["pr", "ready", PR, "--undo"]]
+                )
+                self.assertEqual(
+                    [w["key"][:3] for w in self.wakes() if w["kind"] == "pr-ready"], ["t1:"]
+                )
+                self.assertEqual(self.task("t1")["gate"], "superseded")
+                self.assertEqual(self.task("t1r1")["status"], "COMPLETE")
 
 
 class RecoveredSpan(DrainFixture, unittest.TestCase):

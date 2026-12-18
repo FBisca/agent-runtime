@@ -405,3 +405,10 @@ The driver SHALL record an event for every changed ticket with an open attempt t
 #### Scenario: the adopted re-approval changes a ticket whose open attempt the adoption cannot reach (a parked attempt with no runtime id, a handed-in attempt with no report, or a gate no adoption path handles)
 - WHEN the adopted re-approval changes a ticket whose open attempt the adoption cannot reach (a parked attempt with no runtime id, a handed-in attempt with no report, or a gate no adoption path handles)
 - THEN the events log holds a repacket-skipped event naming the unit, the task, the gate and the reason, and no event for a ticket the re-approval left unchanged
+
+### Requirement: An attempt does not advance on a superseded contract
+The driver SHALL NOT mark an attempt ready for merge while its contract differs from the approved plan's ticket, and SHALL route it into an amended fix round instead.
+
+#### Scenario: an attempt whose packet differs from the approved plan's ticket (its paths, satisfies, delivers, a satisfied scenario's text or that requirement's shall) passes CI and would advance to awaiting-merge
+- WHEN an attempt whose packet differs from the approved plan's ticket (its paths, satisfies, delivers, a satisfied scenario's text or that requirement's shall) passes CI and would advance to awaiting-merge
+- THEN no pr-ready wake is sent and the unit does not enter awaiting-merge; it gets an amended fix round naming the differences, and a ready PR goes back to draft
