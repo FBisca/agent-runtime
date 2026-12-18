@@ -140,7 +140,7 @@ class ReapproveFixture(RunFixture, unittest.TestCase):
         data["tickets"][1]["delivers"] = "second, changed"
         self.write(data)
 
-    def ledger(self, change):
+    def update_ledger(self, change):
         """Apply `change(data)` to the ledger the driver keeps for the demo plan, creating it when there is none."""
         keyed = self.state_dir / load_script().repo_key(self.repo)
         keyed.mkdir(parents=True, exist_ok=True)
@@ -159,7 +159,7 @@ class ReapproveFixture(RunFixture, unittest.TestCase):
         def mark(data):
             data["ticket_status"] = {t: "COMPLETE" for t in tickets}
 
-        self.ledger(mark)
+        self.update_ledger(mark)
 
     def attempt(self, unit, status):
         """The ledger holds one attempt at `unit` in `status`, as a driver books a dispatched worker's attempt."""
@@ -167,7 +167,7 @@ class ReapproveFixture(RunFixture, unittest.TestCase):
         def book(data):
             data["tasks"]["task-" + unit] = {"packet": {"unit": unit}, "status": status}
 
-        self.ledger(book)
+        self.update_ledger(book)
 
     def hold(self, name, holder):
         common = self.git(self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
