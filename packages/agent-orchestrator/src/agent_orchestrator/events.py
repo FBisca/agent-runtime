@@ -34,7 +34,9 @@ back to its approved bytes),
 `reroute` (the Lead's `reroute` changed one class or step route: `class` or `step`, `old`, `new`, `reason`,
 `revision`), `reroute-adopted` (the live driver took the rerouted record up: `revision`, `changes`) and
 `repacket` (an open attempt whose ticket the re-approval changed was given its next packet: `unit`, `task`, `packet`
-`task.v<n>.md`, `resumed`, `digest`)."""
+`task.v<n>.md`, `resumed`, `digest`) and
+`repacket-skipped` (a ticket the re-approval changed has an open attempt the adoption could not reach: `unit`, `task`,
+`gate`, `reason`)."""
 
 import json
 import os

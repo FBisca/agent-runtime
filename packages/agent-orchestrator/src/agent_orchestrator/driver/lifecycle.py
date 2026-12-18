@@ -377,6 +377,26 @@ class Lifecycle:
         )
         return resumed
 
+    def refresh_packet(self, task_id, task, row, plan, changes):
+        """Write the next packet of an attempt that is between hand-overs and book its new paths: no worker is
+        told, because the round that follows reads the unit's newest packet and the ledger's packet."""
+        packet_md = self.write_packet(task_id, task, row, plan, changes)
+        self.log(
+            "repacket",
+            unit=task["packet"]["unit"],
+            task=task_id,
+            packet=packet_md.name,
+            resumed=False,
+            digest=self.approved_digest(),
+        )
+        narrate.say(
+            "info",
+            "build",
+            "%s: new packet %s for the round that follows"
+            % (task["packet"]["worker"], packet_md.name),
+            task=task_id,
+        )
+
     def _amended_note(self, changes):
         """What a re-packeted attempt is told changed: the fields the re-approval moved, old value to new."""
         return render(

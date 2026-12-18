@@ -575,12 +575,9 @@ class Gates:
         held = task.get("held") or []
         asked = task.get("request") or {}
         self.release_intents(asked.get("intent"), "the Lead decided %s" % action)
-        with self.book() as data:
-            if (data.get("main_red") or {}).get("task") == task_id:
-                del data[
-                    "main_red"
-                ]  # the Lead has answered for main: the waiting tickets look again
-                self.driver.main_failed = None
+        self.release_main_red(
+            task_id
+        )  # the Lead has answered for main: the waiting tickets look again
         if action in ("mark blocked", "skip"):
             return self._decide_paused(task_id, action, reason, held, unit)
         if unit == ARCHIVE:

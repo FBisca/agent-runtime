@@ -391,3 +391,17 @@ The state dir SHALL hold only plans that are not yet archived: a driver start an
 #### Scenario: a live archived plan is skipped
 - WHEN an archived ledger's lock is held, or the newest `start` in its run dir names a live process
 - THEN the sweep leaves it for the next one
+
+### Requirement: A re-approval reaches an attempt between hand-overs
+When the drive adopts a re-approval that changes a ticket whose attempt is between hand-overs (fix-pending or redo-pending), the driver SHALL write that attempt's next packet and refresh the ledger packet, so the next hand-over briefs the new contract.
+
+#### Scenario: the adopted re-approval changes the paths, satisfies or delivers of a ticket whose attempt is in fix-pending or redo-pending
+- WHEN the adopted re-approval changes the paths, satisfies or delivers of a ticket whose attempt is in fix-pending or redo-pending
+- THEN the driver writes the attempt's next packet task.v<n>.md and the ledger packet holds the new paths, and no worker is resumed; the successor's hand-over names the new paths
+
+### Requirement: A change the adoption cannot reach is logged
+The driver SHALL record an event for every changed ticket with an open attempt that the adoption does not hand the new contract to.
+
+#### Scenario: the adopted re-approval changes a ticket whose open attempt the adoption cannot reach (a parked attempt with no runtime id, a handed-in attempt with no report, or a gate no adoption path handles)
+- WHEN the adopted re-approval changes a ticket whose open attempt the adoption cannot reach (a parked attempt with no runtime id, a handed-in attempt with no report, or a gate no adoption path handles)
+- THEN the events log holds a repacket-skipped event naming the unit, the task, the gate and the reason, and no event for a ticket the re-approval left unchanged
