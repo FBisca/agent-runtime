@@ -290,7 +290,65 @@ class DrainTests(DrainFixture, unittest.TestCase):
         self.assertIn("S2", json.dumps(findings["items"]))
 
 
-class ReapproveTests(DrainFixture, unittest.TestCase):
+class ReapproveHelpers(DrainFixture):
+    """What the re-approval tests share: edits, ledger states a crash would leave, and wait steps."""
+
+    def reworded(self):
+        return self.edit(
+            lambda data: data["requirements"]["added"][0]["scenarios"][0].update(then="b, and more")
+        )
+
+    def widened_t1(self):
+        return self.edit(
+            lambda data: data["tickets"][0].update(paths=["src/a/", "tests/test_a.py"])
+        )
+
+    def set_task(self, task_id, drop=(), **fields):
+        """A wait-step command that leaves the ledger's task in a state a crash or a race would: `fields` set, `drop`
+        removed. The driver reads the ledger afresh, so the next round finds it so."""
+        code = (
+            "import json, sys\n"
+            "path, task, fields, drop = sys.argv[1], sys.argv[2], *map(json.loads, sys.argv[3:])\n"
+            "data = json.load(open(path))\n"
+            "data['tasks'][task].update(fields)\n"
+            "[data['tasks'][task].pop(key, None) for key in drop]\n"
+            "json.dump(data, open(path, 'w'))\n"
+        )
+        return [
+            sys.executable,
+            "-c",
+            code,
+            str(self.state_dir / "demo.json"),
+            task_id,
+            json.dumps(fields),
+            json.dumps(list(drop)),
+        ]
+
+    def edit_step(self, text, *others):
+        """The Lead's hand edit lands while `others` work: the drive drains."""
+        return wait_result(self.working(*others), write=self.writes(text))
+
+    def reapprove_step(self, *others, before=()):
+        """The Lead re-approves (after `before`, other commands of the same wait)."""
+        return wait_result(self.working(*others), run=[*before, self.reapprove_argv()])
+
+    def skip_if_open(self):
+        """A wait step in which the Lead skips the unit if it still asks; a decide with nothing open is a no-op."""
+        argv = " ".join(shlex.quote(a) for a in self.decide_argv("t1", "skip"))
+        return wait_result(run=[["sh", "-c", argv + " 2>/dev/null || true"]])
+
+    def set_ledger(self, **fields):
+        """A wait-step command that sets run-wide ledger fields, as a request the run raised for every ticket would."""
+        code = (
+            "import json, sys\n"
+            "data = json.load(open(sys.argv[1]))\n"
+            "data.update(json.loads(sys.argv[2]))\n"
+            "json.dump(data, open(sys.argv[1], 'w'))\n"
+        )
+        return [sys.executable, "-c", code, str(self.state_dir / "demo.json"), json.dumps(fields)]
+
+
+class ReapproveTests(ReapproveHelpers, unittest.TestCase):
     """The Lead edits the plan under a live drive (a running ticket's paths and a new ticket) and re-approves it."""
 
     def drive_through_a_reapproval(self, text=None):
@@ -510,45 +568,6 @@ class ReapproveTests(DrainFixture, unittest.TestCase):
         self.assertIn(str(packet), round_brief)
         self.assertNotIn(str(self.run_dir / "t1" / "task.md"), round_brief)
 
-    def reworded(self):
-        return self.edit(
-            lambda data: data["requirements"]["added"][0]["scenarios"][0].update(then="b, and more")
-        )
-
-    def widened_t1(self):
-        return self.edit(
-            lambda data: data["tickets"][0].update(paths=["src/a/", "tests/test_a.py"])
-        )
-
-    def set_task(self, task_id, drop=(), **fields):
-        """A wait-step command that leaves the ledger's task in a state a crash or a race would: `fields` set, `drop`
-        removed. The driver reads the ledger afresh, so the next round finds it so."""
-        code = (
-            "import json, sys\n"
-            "path, task, fields, drop = sys.argv[1], sys.argv[2], *map(json.loads, sys.argv[3:])\n"
-            "data = json.load(open(path))\n"
-            "data['tasks'][task].update(fields)\n"
-            "[data['tasks'][task].pop(key, None) for key in drop]\n"
-            "json.dump(data, open(path, 'w'))\n"
-        )
-        return [
-            sys.executable,
-            "-c",
-            code,
-            str(self.state_dir / "demo.json"),
-            task_id,
-            json.dumps(fields),
-            json.dumps(list(drop)),
-        ]
-
-    def edit_step(self, text, *others):
-        """The Lead's hand edit lands while `others` work: the drive drains."""
-        return wait_result(self.working(*others), write=self.writes(text))
-
-    def reapprove_step(self, *others, before=()):
-        """The Lead re-approves (after `before`, other commands of the same wait)."""
-        return wait_result(self.working(*others), run=[*before, self.reapprove_argv()])
-
     @pytest.mark.spec("A re-approval reaches running workers")
     def test_a_parked_ticket_whose_contract_changed_resumes_its_worker_on_the_next_packet(self):
         self.set_plan(("T1",))
@@ -616,21 +635,6 @@ class ReapproveTests(DrainFixture, unittest.TestCase):
                 self.assertEqual(self.request()["status"], "resolved")
                 self.assertEqual([r for r in self.calls("resume") if "t3" in r["args"]["name"]], [])
 
-    def skip_if_open(self):
-        """A wait step in which the Lead skips the unit if it still asks; a decide with nothing open is a no-op."""
-        argv = " ".join(shlex.quote(a) for a in self.decide_argv("t1", "skip"))
-        return wait_result(run=[["sh", "-c", argv + " 2>/dev/null || true"]])
-
-    def set_ledger(self, **fields):
-        """A wait-step command that sets run-wide ledger fields, as a request the run raised for every ticket would."""
-        code = (
-            "import json, sys\n"
-            "data = json.load(open(sys.argv[1]))\n"
-            "data.update(json.loads(sys.argv[2]))\n"
-            "json.dump(data, open(sys.argv[1], 'w'))\n"
-        )
-        return [sys.executable, "-c", code, str(self.state_dir / "demo.json"), json.dumps(fields)]
-
     @pytest.mark.spec("A re-approval reaches running workers")
     def test_a_ticket_asking_before_any_hand_in_gets_an_amended_fix_round(self):
         """The ordinary question: a worker asks the Lead, hands in nothing yet, and the Lead re-approves."""
@@ -690,6 +694,33 @@ class ReapproveTests(DrainFixture, unittest.TestCase):
         findings = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(findings["source"], "amended")
         self.assertIn("S1 then: b -> b, and more", json.dumps(findings["items"]))
+
+    @pytest.mark.spec("A re-approval reaches running workers")
+    def test_an_amended_round_whose_hand_over_is_refused_asks_the_lead_again(self):
+        """The pane still shows a login dialog: the request the round closed is replaced by one that says why."""
+        refuse = str(self.home / "refuse_resume.json")
+        refused = json.dumps({"demo-t1": "the pane is blocked on a login"})
+        self.waits(
+            [
+                self.worker_done(),
+                self.worker_done("t1r1"),
+                self.worker_done("t1r2"),  # the third failed gate asks the Lead
+                wait_result(
+                    self.working("demo-t3"),
+                    write=[*self.writes(self.reworded()), [refuse, refused]],
+                ),
+                self.reapprove_step("demo-t3"),
+                self.skip_if_open(),
+            ]
+        )
+        self.run_driver()
+        path = self.run_dir / "t1" / "request.2.json"
+        self.assertTrue(path.is_file(), "the refused hand-over left the Lead with no open request")
+        again = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(again["event"], "handover")
+        for needle in ("login", "demo-t1"):
+            self.assertIn(needle, again["reason"])
+        self.assertEqual(len(self.wake_lines("decision")), 2)
 
     @pytest.mark.spec("A re-approval reaches running workers")
     def test_an_amended_round_releases_the_main_red_request_its_attempt_held(self):

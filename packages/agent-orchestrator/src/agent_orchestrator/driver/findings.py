@@ -222,7 +222,7 @@ class Findings:
         )
         self.fail_gate(task_id, task.get("report"), "amended", items)
         if waiting:
-            self.close_pending_ask(task_id)
+            self.close_pending_ask(task_id, task.get("request"))
 
     def pending_ask(self, task):
         """What the Lead was asked, or had answered, that the amended round supersedes: the line the round's items
@@ -256,12 +256,16 @@ class Findings:
                 del data["main_red"]
                 self.main_failed = None
 
-    def close_pending_ask(self, task_id):
-        """The round took the place of the attempt's request: it is closed, and the ticket is no longer waiting."""
+    def close_pending_ask(self, task_id, asked):
+        """The round took the place of the attempt's request `asked`: it is closed, and the ticket is no longer
+        waiting. The round now owes the Lead's request: a hand-over the pane refuses (a login dialog still up) asks
+        the Lead again, as a refused decision does. A request the failed round raised itself is left open."""
         task = self.task(task_id)
         self.release_main_red(task_id)
-        if not task.get("request"):
+        if not asked or (task.get("request") or {}).get("path") != asked.get("path"):
             return
+        if task.get("gate") == "fix-pending":
+            self.mark(task_id, decision=dict(task.get("decision") or {}, applying="amended round"))
         self.close_request(
             task_id, "the plan was re-approved: an amended fix round supersedes this request"
         )
