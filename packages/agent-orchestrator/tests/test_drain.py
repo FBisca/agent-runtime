@@ -3,6 +3,7 @@ snapshot, a re-approval (`plan approve --reason` under the live driver) is adopt
 worker whose contract changed is resumed on its next packet."""
 
 import json
+import sys
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -507,6 +508,187 @@ class ReapproveTests(DrainFixture, unittest.TestCase):
         round_brief = (self.run_dir / "t1r2" / "task.md").read_text(encoding="utf-8")
         self.assertIn(str(packet), round_brief)
         self.assertNotIn(str(self.run_dir / "t1" / "task.md"), round_brief)
+
+    def reworded(self):
+        return self.edit(
+            lambda data: data["requirements"]["added"][0]["scenarios"][0].update(then="b, and more")
+        )
+
+    def widened_t1(self):
+        return self.edit(
+            lambda data: data["tickets"][0].update(paths=["src/a/", "tests/test_a.py"])
+        )
+
+    def set_task(self, task_id, drop=(), **fields):
+        """A wait-step command that leaves the ledger's task in a state a crash or a race would: `fields` set, `drop`
+        removed. The driver reads the ledger afresh, so the next round finds it so."""
+        code = (
+            "import json, sys\n"
+            "path, task, fields, drop = sys.argv[1], sys.argv[2], *map(json.loads, sys.argv[3:])\n"
+            "data = json.load(open(path))\n"
+            "data['tasks'][task].update(fields)\n"
+            "[data['tasks'][task].pop(key, None) for key in drop]\n"
+            "json.dump(data, open(path, 'w'))\n"
+        )
+        return [
+            sys.executable,
+            "-c",
+            code,
+            str(self.state_dir / "demo.json"),
+            task_id,
+            json.dumps(fields),
+            json.dumps(list(drop)),
+        ]
+
+    def edit_step(self, text, *others):
+        """The Lead's hand edit lands while `others` work: the drive drains."""
+        return wait_result(self.working(*others), write=self.writes(text))
+
+    def reapprove_step(self, *others, before=()):
+        """The Lead re-approves (after `before`, other commands of the same wait)."""
+        return wait_result(self.working(*others), run=[*before, self.reapprove_argv()])
+
+    @pytest.mark.spec("A re-approval reaches running workers")
+    def test_a_parked_ticket_whose_contract_changed_resumes_its_worker_on_the_next_packet(self):
+        self.set_plan(("T1",))
+        self.approved = self.plan.read_text(encoding="utf-8")
+        # parked with its pane still live (the Lead's own `mark blocked` stops the pane: nobody is left to resume)
+        parked = self.set_task("t1", gate="blocked")
+        self.waits(
+            [
+                self.edit_step(self.widened_t1(), "demo-t1"),
+                self.reapprove_step("demo-t1", before=[parked]),
+                self.timeout("demo-t1"),
+            ]
+        )
+        self.run_driver()
+        self.assertEqual(self.task("t1")["gate"], "blocked")
+        packet = self.run_dir / "t1" / "task.v2.md"
+        self.assertTrue(packet.is_file(), "the parked attempt was given no next packet")
+        self.assertIn("tests/test_a.py", packet.read_text(encoding="utf-8"))
+        resumes = [r for r in self.calls("resume") if r["args"]["name"] == "demo-t1"]
+        self.assertEqual(len(resumes), 1)
+        self.assertIn("task.v2.md", resumes[0]["args"]["task"])
+        self.assertIn("contract changed", resumes[0]["args"]["task"].lower())
+        self.assertIn("tests/test_a.py", self.task("t1")["packet"]["owns"])
+
+    @pytest.mark.spec("A re-approval reaches running workers")
+    def test_a_ticket_waiting_on_the_lead_gets_an_amended_fix_round_that_closes_its_request(self):
+        for gate in ("requested", "decided"):
+            with self.subTest(gate=gate):
+                self.setUp()
+                # the Lead's retry is on disk; a driver that died after the ledger took it leaves `decided`
+                lead = [self.decide_argv("t1", "retry", "try the other way")]
+                if gate == "decided":
+                    decision = {"path": str(self.run_dir / "t1" / "decision.json")}
+                    lead.append(self.set_task("t1r2", gate="decided", decision=decision))
+                self.waits(
+                    [
+                        self.worker_done(),
+                        self.worker_done("t1r1"),
+                        self.worker_done("t1r2"),  # the third failed gate asks the Lead
+                        self.edit_step(self.reworded(), "demo-t3"),
+                        self.reapprove_step("demo-t3", before=lead if gate == "decided" else ()),
+                        self.worker_done("t1r4", tests=True),
+                        self.timeout("demo-t3"),
+                    ]
+                )
+                self.run_driver()
+                self.assertEqual(
+                    [e["task"] for e in self.run_events("repacket")],
+                    ["t1r2"],
+                    "the attempt waiting on the Lead was not handed the new contract",
+                )
+                findings = json.loads(
+                    (self.run_dir / "t1r4" / "findings.json").read_text(encoding="utf-8")
+                )
+                self.assertEqual(findings["source"], "amended")
+                named = json.dumps(findings["items"])
+                self.assertIn("S1 then: b -> b, and more", named)
+                self.assertIn("task.v2.md", named)
+                if gate == "decided":
+                    self.assertIn("retry", named, "the Lead's decision is named, not lost")
+                resumes = [r for r in self.calls("resume") if r["args"]["name"] == "demo-t1"]
+                self.assertEqual(len(resumes), 3)
+                self.assertIn("t1r4", resumes[-1]["args"]["task"])
+                self.assertEqual(self.task("t1r2")["gate"], "superseded")
+                self.assertEqual(self.request()["status"], "resolved")
+                self.assertEqual([r for r in self.calls("resume") if "t3" in r["args"]["name"]], [])
+
+    @pytest.mark.spec("A re-approval reaches an attempt between hand-overs")
+    def test_an_attempt_between_hand_overs_gets_the_new_packet_and_no_worker_is_resumed(self):
+        gone = self.widened_t1()
+        fix_pending = [
+            self.edit_step(gone, "demo-t1"),
+            self.worker_done(),  # verify fails; the drain holds the fix round back
+            self.reapprove_step("demo-t1"),
+            self.worker_done("t1r1", tests=True),
+            self.timeout("demo-t1"),
+        ]
+        redo_pending = [
+            self.edit_step(gone, "demo-t1"),
+            report_wait("demo-t1", "blocked", "cannot reach the database"),
+            self.decide_step("t1", "retry", "try again"),
+            self.reapprove_step("demo-t1"),
+            self.timeout("demo-t1"),
+        ]
+        for gate, steps, successor in (
+            ("fix-pending", fix_pending, "t1r1"),
+            ("redo-pending", redo_pending, "t1d1"),
+        ):
+            with self.subTest(gate=gate):
+                self.setUp()
+                self.set_plan(("T1",))
+                self.approved = self.plan.read_text(encoding="utf-8")
+                self.waits(steps)
+                self.run_driver()
+                packet = self.run_dir / "t1" / "task.v2.md"
+                self.assertTrue(packet.is_file(), "no next packet was written")
+                self.assertIn("tests/test_a.py", packet.read_text(encoding="utf-8"))
+                self.assertIn("tests/test_a.py", self.task("t1")["packet"]["owns"])
+                self.assertEqual([e["resumed"] for e in self.run_events("repacket")], [False])
+                self.assertNotIn(
+                    "contract changed",
+                    " ".join(r["args"]["task"] for r in self.calls("resume")).lower(),
+                    "the adoption resumed a worker that is between hand-overs",
+                )
+                # the successor's hand-over briefs the new contract and its checkout may edit the new paths
+                self.assertIn("tests/test_a.py", self.task(successor)["packet"]["owns"])
+                brief = (self.run_dir / successor / "task.md").read_text(encoding="utf-8")
+                self.assertIn(str(packet), brief)
+                self.assertNotIn(str(self.run_dir / "t1" / "task.md"), brief)
+
+    @pytest.mark.spec("A change the adoption cannot reach is logged")
+    def test_a_changed_ticket_the_adoption_cannot_reach_is_logged_and_an_unchanged_one_is_not(self):
+        for label, fields, drop, gate, reason in (
+            ("no runtime id", dict(gate="blocked", runtime_id=""), (), "blocked", "runtime id"),
+            (
+                "no report",
+                dict(gate="reported", handed_in=json.loads(self.report("t1", head="x"))),
+                ("report",),
+                "reported",
+                "report",
+            ),
+            ("no path", dict(gate="cleanup"), (), "cleanup", "adoption path"),
+        ):
+            with self.subTest(label):
+                self.setUp()
+                self.waits(
+                    [
+                        self.edit_step(self.reworded(), "demo-t1", "demo-t3"),
+                        self.reapprove_step(
+                            "demo-t1", "demo-t3", before=[self.set_task("t1", drop, **fields)]
+                        ),
+                        self.timeout("demo-t3"),
+                    ]
+                )
+                self.run_driver()
+                skipped = self.run_events("repacket-skipped")
+                # one event, for the changed ticket: T3 was left unchanged and says nothing
+                self.assertEqual(
+                    [(e["unit"], e["task"], e["gate"]) for e in skipped], [("t1", "t1", gate)]
+                )
+                self.assertIn(reason, skipped[0]["reason"])
 
     def reapproved(self, data):
         """The re-approved plan's file with `data`'s tickets and its new approval block kept: the Lead's second hand

@@ -13,10 +13,10 @@ lines and no class twenty-five public methods.
 import shlex
 from typing import Any
 
-from .. import events, narrate, verify
+from .. import contracts, events, narrate, verify
 from ..invariants import next_path
 from ..timeutil import iso as now
-from .answers import ARCHIVE_REBUILDS
+from .answers import ARCHIVE_REBUILDS, readable_request
 from .book import ARCHIVE, unit_summary
 from .report import cell, item_text, short
 from .review import attempt_trail
@@ -180,11 +180,21 @@ class Findings:
         return False, (source, reason, asked) if asked is not None else None
 
     def amend_handed_in(self, task_id, task, row, plan, lines):
-        """A re-approval changed the contract of an attempt that has handed in: its next packet is written and the
-        attempt takes an `amended` fix round, the path a verify or review finding takes, so the pull request goes back
-        to draft and verify and a re-review judge the new head against the adopted plan."""
+        """A re-approval changed the contract of an attempt that has handed in or waits on an answer: its next packet
+        is written and the attempt takes an `amended` fix round, the path a verify or review finding takes, so the
+        pull request goes back to draft and verify and a re-review judge the new head against the adopted plan. A
+        request of the attempt that is still open is closed by the round, and the round names it, so the Lead's
+        pending question or decision is not lost."""
         packet_md = self.write_packet(task_id, task, row, plan, lines)
         log = str(packet_md)
+        notes = [
+            "your contract changed, %s; read your next packet %s"
+            % (line.removeprefix("- "), packet_md)
+            for line in lines
+        ]
+        waiting = task.get("gate") in ("requested", "decided")
+        if waiting:
+            notes.append(self.pending_ask(task))
         items = [
             {
                 "id": "AM%d" % n,
@@ -193,11 +203,10 @@ class Findings:
                 "check": "contract",
                 "command": "read %s" % packet_md,
                 "exit": 0,
-                "excerpt": "your contract changed, %s; read your next packet %s"
-                % (line.removeprefix("- "), packet_md),
+                "excerpt": note,
                 "log_path": log,
             }
-            for n, line in enumerate(lines, 1)
+            for n, note in enumerate(notes, 1)
         ]
         self.log(
             "repacket",
@@ -207,6 +216,44 @@ class Findings:
             resumed=False,
         )
         self.fail_gate(task_id, task["report"], "amended", items)
+        if waiting:
+            self.close_pending_ask(task_id)
+
+    def pending_ask(self, task):
+        """What the Lead was asked, or had answered, that the amended round supersedes: the line the round's items
+        carry, so the attempt can ask again if the question still stands."""
+        asked = task.get("request") or {}
+        event = task.get("event") or {}
+        decision = (task.get("decision") or {}).get("path")
+        document = readable_request(asked["path"]) if asked.get("path") else None
+        if document and document.get("status") == "resolved":
+            decision = document.get("decision") or decision
+        if decision:
+            try:
+                answered = contracts.load(decision, contracts.validate_decision)
+                what = "the Lead decided %s (%s)" % (answered["action"], answered["reason"])
+            except (contracts.ContractError, OSError, ValueError):
+                what = "the Lead decided, in %s" % decision
+            return (
+                "the Lead's earlier answer to %s is not applied, %s: if it still stands for the new contract, "
+                "say so in your report" % (event.get("reason") or "your request", what)
+            )
+        return (
+            "your open request (%s: %s) is closed by this round: ask again in your report if it still stands"
+            % (event.get("kind") or "request", event.get("reason") or "no reason recorded")
+        )
+
+    def close_pending_ask(self, task_id):
+        """The round took the place of the attempt's request: it is closed, and the ticket is no longer waiting."""
+        task = self.task(task_id)
+        if not task.get("request"):
+            return
+        self.close_request(
+            task_id, "the plan was re-approved: an amended fix round supersedes this request"
+        )
+        unit = task["packet"]["unit"]
+        self.write_status(unit.upper(), "IN PROGRESS")
+        self.log("request-resolved", unit=unit, task=task_id, by="driver")
 
     def _gate_findings(self, unit, task_id, source, items):
         """One `finding` event per item of the failed round."""

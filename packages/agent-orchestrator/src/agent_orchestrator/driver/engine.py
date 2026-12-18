@@ -22,7 +22,7 @@ from typing import Any
 from .. import approval_recovery, events, narrate
 from .. import ledger as ledgers
 from .. import plan as yaml_plan
-from ..invariants import HANDED_IN, PARKED
+from ..invariants import HANDED_IN, PARKED, SETTLED
 from ..plan import PlanError
 from ..timeutil import iso as now
 from .acceptance import Acceptance
@@ -51,6 +51,24 @@ def _engine():
     import time would answer the real process and ignore it.
     """
     return sys.modules[__name__.rpartition(".")[0]]
+
+
+def _adoption_path(task):
+    """(path, reason): how a re-approval reaches an open attempt, from the gate it is held at. `resume` is the
+    attempt's next packet and its worker told, `amend` an `amended` fix round, `refresh` the packet alone for an
+    attempt between hand-overs. A path of None says why the adoption cannot reach it."""
+    gate = task.get("gate")
+    if not gate or gate in PARKED:
+        if task.get("runtime_id"):
+            return "resume", None
+        return None, "it holds no runtime id, so there is no worker to resume"
+    if gate in HANDED_IN or gate in ("requested", "decided"):
+        if task.get("report"):
+            return "amend", None
+        return None, "it has handed in no report an amended fix round could start from"
+    if gate in ("fix-pending", "redo-pending"):
+        return "refresh", None
+    return None, "no adoption path handles the gate %s" % gate
 
 
 class Driver(
@@ -428,9 +446,11 @@ class Driver(
         self.resume_changed(held, plan)
 
     def resume_changed(self, held, plan):
-        """Each ticket whose contract the re-approval changed (see `contract_changes`) is told. A working or parked
-        attempt gets its next packet and its worker is resumed on it; a handed-in attempt gets an `amended` fix round
-        naming the changes and the packet. Any other attempt, and any unchanged ticket, is left alone."""
+        """Each ticket whose contract the re-approval changed (see `contract_changes`) is told, by the path its open
+        attempt's gate has (`_adoption_path`): a working or parked attempt gets its next packet and its worker is
+        resumed on it; an attempt that has handed in or waits on an answer gets an `amended` fix round naming the
+        changes and the packet; one between hand-overs gets the packet and its successor reads it. A changed ticket
+        whose attempt has no path is logged as `repacket-skipped`. An unchanged ticket is left alone."""
         if self.model is None:
             return
         changed = self.contract_changes(held)
@@ -443,19 +463,32 @@ class Driver(
                 for task_id, task in data["tasks"].items()
                 if task["packet"].get("unit") in changed
                 and task["status"] not in ("COMPLETE", "RELEASED")
-                and (
-                    (not task.get("gate") or task.get("gate") in PARKED)
-                    and task.get("runtime_id")
-                    or task.get("gate") in HANDED_IN
-                    and task.get("report")
-                )
+                and task.get("gate") not in SETTLED
             ]
         for task_id, task in open_:
             unit = task["packet"]["unit"]
             lines = changed[unit][2]
+            path, reason = _adoption_path(task)
+            if path is None:
+                self.log(
+                    "repacket-skipped",
+                    unit=unit,
+                    task=task_id,
+                    gate=task.get("gate"),
+                    reason=reason,
+                )
+                narrate.say(
+                    "warn",
+                    None,
+                    "%s: its new contract was not handed over (%s); look at it" % (task_id, reason),
+                    task=task_id,
+                )
+                continue
             try:
-                if task.get("gate") in HANDED_IN:
+                if path == "amend":
                     self.amend_handed_in(task_id, task, rows[unit], plan, lines)
+                elif path == "refresh":
+                    self.refresh_packet(task_id, task, rows[unit], plan, lines)
                 else:
                     self.next_packet(task_id, task, rows[unit], plan, lines)
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
