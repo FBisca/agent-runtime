@@ -93,9 +93,9 @@ When the drive adopts a re-approval that changes a ticket with an open attempt (
 - WHEN the adopted re-approval changes only the `when`, `then` or `name` of a scenario a working ticket satisfies, or the `shall` of that scenario's requirement
 - THEN the worker gets its next packet as for any changed ticket, and the packet's change note names that scenario with its old and new text
 
-#### Scenario: a handed-in ticket changes
-- WHEN the adopted re-approval changes a ticket whose attempt has handed in (reported, in review, reviewed, ready for CI or awaiting merge)
-- THEN the attempt gets an `amended` fix round whose items name the changes and its next packet, taking the path a verify or review finding takes (a ready PR back to draft, then verify and a re-review against the adopted plan)
+#### Scenario: a handed-in or waiting ticket changes
+- WHEN the adopted re-approval changes a ticket whose attempt has handed in (reported, in review, reviewed, ready for CI or awaiting merge) or is waiting on an answer (requested or decided)
+- THEN the attempt gets an `amended` fix round whose items name the changes and its next packet, taking the path a verify or review finding takes (a ready PR back to draft, then verify and a re-review against the adopted plan); an open request or decision of the attempt is closed by that round
 
 ### Requirement: A re-approval cannot drop a ticket with an open attempt
 The `plan approve` command SHALL refuse a re-approval that drops a ticket the ledger holds an open attempt for, naming the ticket and the way out, and write nothing.
