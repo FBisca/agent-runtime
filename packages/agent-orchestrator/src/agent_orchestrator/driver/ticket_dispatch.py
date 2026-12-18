@@ -93,6 +93,7 @@ class Dispatch:
             "checkout": str(checkout),
             "backend": backend,
             **self.contract_fields(ticket, scenarios),
+            **self.contract_stamp("t" + number),
             "depends_on": [],
             "unit": "t" + number,
             "size": size,
@@ -263,6 +264,12 @@ class Dispatch:
         if created:
             subprocess.run([*git, "branch", "-D", branch], capture_output=True)
         raise ValueError("worktree setup (%s) %s" % (setup, failure[:500]))
+
+    def contract_stamp(self, unit):
+        """The contract a ticket's worker is dispatched with, as the packet records it: what the awaiting-merge gate
+        holds the attempt to."""
+        contract = self.contract_of(unit)
+        return {"contract": contract} if contract else {}
 
     def contract_fields(self, ticket, scenarios):
         """The packet fields a ticket's contract fixes: what it delivers, the paths it owns, the scenarios it

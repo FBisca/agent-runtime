@@ -86,34 +86,59 @@ def _scenario_texts(model):
     }
 
 
+def _ticket_contract(model, ticket, sids=None):
+    """A ticket's own contract as data: its `paths`, `satisfies` and `delivers`, and the text of each scenario it
+    satisfies (`sids`, when given) with the `shall` of that scenario's requirement. What an attempt is held to; the
+    plan digest is not, so an edit elsewhere in the plan changes nothing here."""
+    texts = _scenario_texts(model)
+    return {
+        "paths": list(ticket.paths),
+        "satisfies": list(ticket.satisfies),
+        "delivers": ticket.delivers,
+        "scenarios": {
+            sid: {
+                **{field: getattr(texts[sid][0], field) for field in _SCENARIO_FIELDS},
+                "shall": texts[sid][1].shall,
+            }
+            for sid in (ticket.satisfies if sids is None else sids)
+            if sid in texts
+        },
+    }
+
+
+def _contract_differences(was, now_):
+    """The lines naming how contract `now_` differs from `was`, each `- <field>: <old> -> <new>` and for a scenario
+    `- S<n> <field>: <old> -> <new>`; empty when they agree. A scenario only one of them holds is not compared:
+    the `satisfies` line says it came or went."""
+    lines = [
+        "- %s: %s -> %s" % (field, show(was[field]), show(now_[field]))
+        for field in _CONTRACT_FIELDS
+        if was[field] != now_[field]
+    ]
+    for sid, after in now_["scenarios"].items():
+        before = was["scenarios"].get(sid)
+        if before is not None:
+            lines += [
+                "- %s %s: %s -> %s" % (sid, field, show(before[field] or ""), show(text or ""))
+                for field, text in after.items()
+                if before[field] != text
+            ]
+    return lines
+
+
 def _contract_changes(held, model):
     """{ticket id (lower): (old ticket, new ticket, change lines)} for each ticket whose contract the re-approval
-    moved: its own `paths`, `satisfies` or `delivers`, or the text of a scenario it satisfies (a scenario's `name`,
-    `when` or `then`, or its requirement's `shall`). A line reads `<field>: <old> -> <new>`, and for a scenario
-    `S<n> <field>: <old> -> <new>`."""
-    before, scenarios_before = {t.id.lower(): t for t in held.tickets}, _scenario_texts(held)
-    scenarios_after = _scenario_texts(model)
+    moved (see `_ticket_contract` and `_contract_differences`)."""
+    before = {t.id.lower(): t for t in held.tickets}
     changed = {}
     for ticket in model.tickets:
         old = before.get(ticket.id.lower())
         if old is None:
             continue
-        lines = [
-            "- %s: %s -> %s" % (field, show(getattr(old, field)), show(getattr(ticket, field)))
-            for field in _CONTRACT_FIELDS
-            if getattr(old, field) != getattr(ticket, field)
-        ]
-        for sid in ticket.satisfies:
-            if sid not in scenarios_before or sid not in scenarios_after:
-                continue  # a scenario the ticket just gained is in its `satisfies` line
-            (was, was_req), (now_, now_req) = scenarios_before[sid], scenarios_after[sid]
-            pairs = [(f, getattr(was, f), getattr(now_, f)) for f in _SCENARIO_FIELDS]
-            pairs.append(("shall", was_req.shall, now_req.shall))
-            lines += [
-                "- %s %s: %s -> %s" % (sid, field, show(old_text or ""), show(new_text or ""))
-                for field, old_text, new_text in pairs
-                if old_text != new_text
-            ]
+        # a scenario the ticket just gained is in its `satisfies` line: only the ones it satisfies now are compared
+        lines = _contract_differences(
+            _ticket_contract(held, old, ticket.satisfies), _ticket_contract(model, ticket)
+        )
         if lines:
             changed[ticket.id.lower()] = (old, ticket, lines)
     return changed
@@ -324,6 +349,30 @@ class Lifecycle:
         """The tickets the adopted plan changed against `held`: `_contract_changes` of the model the run now holds."""
         return _contract_changes(held, self.model)
 
+    def contract_of(self, unit):
+        """The approved plan's contract for ticket `unit` (see `_ticket_contract`), or None when the run holds no
+        such ticket."""
+        ticket = next(
+            (t for t in (self.model.tickets if self.model else []) if t.id.lower() == unit), None
+        )
+        return _ticket_contract(self.model, ticket) if ticket else None
+
+    def contract_drift(self, task):
+        """The lines naming how the attempt's contract differs from the approved plan's ticket; empty when it
+        holds. A packet with no contract on record (written before the driver kept one) has nothing to differ."""
+        held = task["packet"].get("contract")
+        now_ = self.contract_of(task["packet"]["unit"])
+        return _contract_differences(held, now_) if held and now_ else []
+
+    def book_contract(self, task_id):
+        """The attempt now holds the approved plan's contract for its ticket: booked once it has been handed over, so
+        a packet that was written but never delivered is not taken for a delivered one."""
+        with self.book() as data:
+            packet = data["tasks"][task_id]["packet"]
+            contract = self.contract_of(packet["unit"])
+            if contract:
+                packet["contract"] = contract
+
     def write_packet(self, task_id, task, row, plan, changes):
         """Write the ticket's next packet `task.v<n>.md` beside its `task.md` and set its ownership reservation to the new paths; the
         packet's path. Two workers never share a checkout, so the new paths cannot clash with another attempt's
@@ -360,6 +409,8 @@ class Lifecycle:
             "Your contract changed: the plan was re-approved. Read %s and follow it: it replaces your "
             "earlier task packet; keep the work already in this checkout." % packet_md,
         )
+        if resumed:
+            self.book_contract(task_id)
         self.log(
             "repacket",
             unit=unit,
@@ -381,6 +432,7 @@ class Lifecycle:
         """Write the next packet of an attempt that is between hand-overs and book its new paths: no worker is
         told, because the round that follows reads the unit's newest packet and the ledger's packet."""
         packet_md = self.write_packet(task_id, task, row, plan, changes)
+        self.book_contract(task_id)
         self.log(
             "repacket",
             unit=task["packet"]["unit"],

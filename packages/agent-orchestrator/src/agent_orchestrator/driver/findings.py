@@ -191,6 +191,7 @@ class Findings:
         request of the attempt that is still open is closed by the round, and the round names it, so the Lead's
         pending question or decision is not lost."""
         packet_md = self.write_packet(task_id, task, row, plan, lines)
+        self.book_contract(task_id)  # before the round: its packet is copied from the attempt's
         log = str(packet_md)
         notes = [
             "your contract changed, %s; read your next packet %s"
@@ -223,6 +224,20 @@ class Findings:
         self.fail_gate(task_id, task.get("report"), "amended", items)
         if waiting:
             self.close_pending_ask(task_id, task.get("request"))
+
+    def amend_superseded(self, task_id, task, lines):
+        """An attempt about to await its merge holds a contract that differs from the approved plan's ticket: it takes
+        the amended fix round a re-approval gives an attempt that handed in, built from the plan the run holds."""
+        unit = task["packet"]["unit"]
+        row = next(t for t in self.last_plan["tickets"] if t["#"].lower() == unit)
+        narrate.say(
+            "warn",
+            "ci",
+            "%s: its contract differs from the approved plan, so it does not await its merge"
+            % task_id,
+            task=task_id,
+        )
+        self.amend_handed_in(task_id, task, row, self.last_plan, lines)
 
     def pending_ask(self, task):
         """What the Lead was asked, or had answered, that the amended round supersedes: the line the round's items
