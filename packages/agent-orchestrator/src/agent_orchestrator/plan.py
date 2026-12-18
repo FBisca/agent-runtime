@@ -50,8 +50,10 @@ from .plan_approval import approved_text as approved_text
 from .plan_approval import canonical as canonical
 from .plan_approval import completed as completed
 from .plan_approval import digest as digest
+from .plan_approval import dropped_open_problems as dropped_open_problems
 from .plan_approval import frozen_problems as frozen_problems
 from .plan_approval import git_email as git_email
+from .plan_approval import open_attempt_tickets as open_attempt_tickets
 from .plan_approval import publish as publish
 from .plan_approval import replaced_text as replaced_text
 from .plan_checks import discard_problems as discard_problems
@@ -368,12 +370,22 @@ def reapprove_locked(path, repo, model, state_dir, reason):
             f"approval: the approval block of {path} does not match its snapshot {snap} — {way_out}"
         )
     data, _ = read_yaml(path)
-    problems = frozen_problems(old, data, completed(repo, model.slug, state_dir))
+    done = completed(repo, model.slug, state_dir)
+    problems = frozen_problems(old, data, done)
     if problems:
         raise PlanError(
             "approve: "
             + "; ".join(problems)
             + " — a finished ticket is frozen: restore it and add a new ticket for the change"
+        )
+    dropped = dropped_open_problems(
+        old, data, open_attempt_tickets(repo, model.slug, state_dir), done
+    )
+    if dropped:
+        raise PlanError(
+            "approve: "
+            + "; ".join(dropped)
+            + " — restore the ticket, or release its attempt first, then run plan approve again"
         )
     plan_bytes = canonical(data)
     base_sha = git(repo, "rev-parse", "--verify", previous.base + "^{commit}")
