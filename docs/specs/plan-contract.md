@@ -97,6 +97,13 @@ When the drive adopts a re-approval that changes a ticket with an open attempt (
 - WHEN the adopted re-approval changes a ticket whose attempt has handed in (reported, in review, reviewed, ready for CI or awaiting merge)
 - THEN the attempt gets an `amended` fix round whose items name the changes and its next packet, taking the path a verify or review finding takes (a ready PR back to draft, then verify and a re-review against the adopted plan)
 
+### Requirement: A re-approval cannot drop a ticket with an open attempt
+The `plan approve` command SHALL refuse a re-approval that drops a ticket the ledger holds an open attempt for, naming the ticket and the way out, and write nothing.
+
+#### Scenario: a re-approval drops a ticket with an open attempt
+- WHEN a re-approval drops a ticket that is not COMPLETE and has an open attempt in the ledger
+- THEN it is refused naming the ticket and saying to restore it or release its attempt first, and nothing is written
+
 ### Requirement: Agent tickets hold a test path
 `plan check` and `plan approve` SHALL refuse a plan in which an agent-owned ticket satisfies a scenario and none of its `paths` is a directory or a test file.
 

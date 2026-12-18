@@ -123,6 +123,33 @@ def completed(repo, slug, state_dir):
     }
 
 
+# The attempt statuses a driver books once an attempt is over: neither still has a worker to brief.
+FINISHED_ATTEMPTS = ("COMPLETE", "RELEASED")
+
+
+def open_attempt_tickets(repo, slug, state_dir):
+    """The ticket IDs the ledger holds an unfinished attempt for. An attempt's unit names its ticket: `t2` is T2."""
+    ledger = ledger_path(repo, slug, state_dir)
+    found = ledgers.snapshot(ledger) or {}
+    units = (
+        (task.get("packet") or {}).get("unit")
+        for task in (found.get("tasks") or {}).values()
+        if task.get("status") not in FINISHED_ATTEMPTS
+    )
+    return {unit.upper() for unit in units if isinstance(unit, str) and unit.strip()}
+
+
+def dropped_open_problems(old, new, open_tickets, done):
+    """What a re-approval may not do to a ticket that has an unfinished attempt: drop it. A ticket `done` marks
+    COMPLETE is frozen by `frozen_problems` and is not repeated here."""
+    kept = {t.get("id") for t in new.get("tickets", [])}
+    return [
+        f"{t} has an open attempt in the ledger and the edit drops it"
+        for t in sorted({t.get("id") for t in old.get("tickets", [])} - kept)
+        if t in open_tickets and t not in done
+    ]
+
+
 def frozen_problems(old, new, done):
     """What an edit may not do to the tickets in `done`: change or drop them, or change the `when` or `then` of a
     scenario they satisfy."""
