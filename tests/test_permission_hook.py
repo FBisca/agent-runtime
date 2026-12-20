@@ -107,6 +107,7 @@ class PermissionHookCase(HookStoreCase):
                     "kind": "agent-orchestrator/ledger",
                     "tasks": {"t1": self.task},
                     "lead": "orchestrate:" + SLUG,
+                    "remote": "origin",
                 }
             )
         )
@@ -280,6 +281,48 @@ class ResetAnswerTests(PermissionHookCase):
         self.assertIn("git reset --soft", decision["message"])
 
 
+@pytest.mark.spec("A force push is allowed only with a lease to the ticket's own branch")
+class PushAnswerTests(PermissionHookCase):
+    PUSH = "git push --force-with-lease %s " + BRANCH
+
+    def test_the_ledger_says_which_remote_is_the_runs(self):
+        self.assertEqual(self.ask(self.PUSH % "origin"), ALLOWED)
+        self.assertIsNone(self.ask(self.PUSH % "fork"))
+        ledger = json.loads(self.ledger.read_text())
+        del ledger["remote"]  # a run started before its ledger named one
+        self.ledger.write_text(json.dumps(ledger))
+        self.assertIsNone(self.ask(self.PUSH % "origin"))
+
+    def test_git_says_what_a_short_destination_would_become(self):
+        git(self.tree, "tag", "v1")
+        self.assertEqual(
+            self.ask("git push --force-with-lease origin HEAD:refs/heads/" + BRANCH), ALLOWED
+        )
+        self.assertIsNone(self.ask("git push --force-with-lease origin refs/tags/v1:" + BRANCH))
+        git(self.tree, "tag", BRANCH)
+        self.assertIsNone(self.ask(self.PUSH % "origin"))
+
+    def test_the_checkouts_configuration_can_send_the_branch_elsewhere(self):
+        git(self.tree, "config", "push.default", "upstream")
+        self.assertIsNone(self.ask(self.PUSH % "origin"))
+
+
+@pytest.mark.spec("The command that will run is the one judged")
+class RewrittenCommandTests(PermissionHookCase):
+    def test_the_verdict_is_about_the_prompts_command_not_the_one_the_worker_sent(self):
+        """Claude Code puts a rewritten command in the prompt; the transcript still holds what the worker sent."""
+        transcript = self.root / "transcript.jsonl"
+        for sent, rewritten, expected in (
+            ("rm ../outside", "rm notes.txt", ALLOWED),
+            ("rm notes.txt", "rm ../outside", None),
+        ):
+            call = {"type": "tool_use", "name": "Bash", "input": {"command": sent}}
+            transcript.write_text(json.dumps({"message": {"content": [call]}}) + "\n")
+            with self.subTest(rewritten):
+                answer = self.ask(rewritten, transcript_path=str(transcript))
+                self.assertEqual(answer, expected)
+
+
 @pytest.mark.spec("Every permission decision is logged")
 class LogTests(PermissionHookCase):
     def test_every_verdict_leaves_one_line_without_the_commands_arguments(self):
@@ -290,6 +333,9 @@ class LogTests(PermissionHookCase):
             "rm /s3cret",
             "make s3cret && rm s3cret",
             "TOKEN=s3cret rm notes.txt",
+            "bash -c 's3cret'",
+            "git push --force origin s3cret:refs/heads/" + BRANCH,
+            "rtk s3cret",
         ):
             self.ask(command)
         found = self.lines()
@@ -300,8 +346,11 @@ class LogTests(PermissionHookCase):
                 ("refuse", "reset-hard", ["git"]),
                 ("lead", "unknown", ["psql"]),
                 ("person", "delete-outside", ["rm"]),
-                ("person", "joined", ["make", "rm"]),
-                ("person", "unreadable", []),
+                ("refuse", "joined", ["make", "rm"]),
+                ("refuse", "unreadable", []),
+                ("refuse", "wrapper", ["bash"]),
+                ("refuse", "push-plain-force", ["git"]),
+                ("lead", "unknown", ["rtk"]),
             ],
         )
         for line in found:

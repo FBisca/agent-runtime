@@ -36,6 +36,7 @@ class Implementer(NamedTuple):
     name: str
     worktree: str
     branch: str
+    remote: str | None  # None when a driver that did not record it yet started the run
 
 
 def assignment(hook_lib):
@@ -113,7 +114,13 @@ def implementer(hook_lib):
         for task in ledger["tasks"].values():
             if builds(task, assignment_id):
                 packet, claim = task["packet"], task["checkout_at_claim"]
-                return Implementer(run_dir, packet["worker"], packet["checkout"], claim["branch"])
+                return Implementer(
+                    run_dir,
+                    packet["worker"],
+                    packet["checkout"],
+                    claim["branch"],
+                    ledger.get("remote"),
+                )
     return None
 
 
@@ -168,7 +175,9 @@ def main(argv=None):
     worker = implementer(hook_lib)
     if not worker:
         return
-    place = rules.Place(worker.worktree, worker.branch, payload.get("scratchpad_dir"), cwd)
+    place = rules.Place(
+        worker.worktree, worker.branch, payload.get("scratchpad_dir"), cwd, worker.remote
+    )
     verdict = rules.judge(command, place)
     record(worker, verdict)
     decision = answer(verdict, rules)

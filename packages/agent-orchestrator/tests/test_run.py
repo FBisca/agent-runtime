@@ -144,6 +144,14 @@ class RunTests(RunFixture, unittest.TestCase):
         self.assertTrue((worktree / "new.txt").exists())
         self.assertFalse((worktree / "local.txt").exists())
 
+    @pytest.mark.spec("A force push is allowed only with a lease to the ticket's own branch")
+    def test_the_ledger_names_the_remote_of_the_runs_base(self):
+        """The permission hook reads it there: a worker's own git configuration does not say which one the run uses."""
+        self.set_plan(("T1",))
+        self.git(self.repo, "remote", "rename", "origin", "fork")
+        self.run_driver("--base", "fork/main")
+        self.assertEqual(self.ledger().get("remote"), "fork")
+
     def test_S1_long_slug_gets_a_valid_worker_name_ending_in_the_ticket(self):
         """code-driven-orchestrator/S1"""
         slug = "parallel-wait-and-cli-profiles"
