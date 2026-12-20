@@ -18,6 +18,7 @@ from agent_runtime import permission_rules as rules  # noqa: E402
 pytestmark = pytest.mark.integration
 
 BRANCH = "feat/slug-t1"
+FULL = "HEAD:refs/heads/" + BRANCH
 REFS = {
     BRANCH: "refs/heads/" + BRANCH,
     "refs/heads/" + BRANCH: "refs/heads/" + BRANCH,
@@ -42,11 +43,11 @@ class RulesCase(unittest.TestCase):
         (self.tree / "away").symlink_to(self.outside)
         (self.scratch / "to-git").symlink_to(self.tree / ".git")
 
-    def judge(self, command, cwd=None, branch=BRANCH, top=None, config=None, **place):
+    def judge(self, command, cwd=None, branch=BRANCH, top=None, config=None, own=BRANCH, **place):
         where = rules.Place(
             **{
                 "worktree": str(self.tree),
-                "branch": BRANCH,
+                "branch": own,
                 "temporary": str(self.scratch),
                 "cwd": str(cwd or self.tree),
                 "remote": "origin",
@@ -238,7 +239,7 @@ class PushTests(RulesCase):
             [
                 "git push --force-with-lease origin " + BRANCH,
                 "git push origin %s --force-with-lease" % BRANCH,
-                "git push -u -q --force-with-lease --force-if-includes origin HEAD:" + BRANCH,
+                "git push -u -q --force-with-lease --force-if-includes origin " + FULL,
                 "git push --force-with-lease=%s origin HEAD:refs/heads/%s" % (BRANCH, BRANCH),
                 "git push --force-with-lease=%s:0a1b2c3 origin %s" % (BRANCH, BRANCH),
             ],
@@ -248,7 +249,12 @@ class PushTests(RulesCase):
         )
 
     def test_a_push_that_forces_without_a_lease_is_refused_with_the_lease_named(self):
-        for push in ("--force origin %s", "-f origin %s", "-uf origin HEAD:%s", "origin +%s"):
+        for push in (
+            "--force origin %s",
+            "-f origin %s",
+            "-uf origin HEAD:refs/heads/%s",
+            "origin +%s",
+        ):
             # git lets a plain force, in either spelling, override a lease that stands beside it
             for command in ("git push " + push, "git push --force-with-lease " + push):
                 command %= BRANCH
@@ -303,8 +309,47 @@ class PushTests(RulesCase):
         with mock.patch.dict(REFS, {BRANCH: ""}):  # a tag has the branch's name
             self.check(rules.PERSON, [lease + BRANCH])
 
+    def test_a_short_destination_is_refused_with_the_full_one_named(self):
+        """The remote may have only a tag of that name, and then git aims at the tag."""
+        for push in ("--force-with-lease origin HEAD:", "-f origin HEAD:", "origin +main:"):
+            command = "git push " + push + BRANCH
+            with self.subTest(command=command):
+                found = self.judge(command)
+                self.assertEqual(found.kind, rules.REFUSE)
+                way_out = found.reason.split("`")[1]
+                self.assertTrue(way_out.endswith(":refs/heads/" + BRANCH), way_out)
+                self.assertEqual(self.judge(way_out).kind, rules.ALLOW)
+
+    def test_a_way_out_keeps_every_safeguard_of_the_push(self):
+        config = {"push.followTags": ["true"]}
+        lease = "--force-with-lease=refs/heads/%s:" % BRANCH  # the branch must not exist yet
+        for push, expected in (
+            ("--dry-run %s origin" % lease, "--dry-run %s --no-follow-tags origin" % lease),
+            ("%s --force --atomic origin" % lease, "%s --atomic --no-follow-tags origin" % lease),
+            ("-nf origin", "--force-with-lease -n --no-follow-tags origin"),
+            ("-f -o ci.skip origin", "--force-with-lease -oci.skip --no-follow-tags origin"),
+            ("--force --no-force-with-lease origin", "--force-with-lease --no-follow-tags origin"),
+        ):
+            with self.subTest(push=push):
+                found = self.judge("git push %s %s" % (push, FULL), config=config)
+                self.assertEqual(found.kind, rules.REFUSE)
+                self.assertEqual(found.reason.split("`")[1], "git push %s %s" % (expected, FULL))
+
+    def test_a_branch_named_like_an_option_switches_nothing_off(self):
+        branch = "feat/recurse-submodules"
+        ref = "refs/heads/" + branch
+        with mock.patch.dict(REFS, {branch: ref}):
+            found = self.judge(
+                "git push --force-with-lease=%s origin %s" % (branch, branch),
+                branch=branch,
+                own=branch,
+                config={"push.recurseSubmodules": ["on-demand"]},
+            )
+        self.assertEqual(found.kind, rules.REFUSE)
+        self.assertIn("--no-recurse-submodules", found.reason)
+
     def test_configuration_that_adds_refs_is_refused_until_it_is_switched_off(self):
-        push = "git push --force-with-lease origin HEAD:" + BRANCH
+        push = "git push --force-with-lease origin " + FULL
         for config, off in (
             ({"push.followTags": ["true"]}, "--no-follow-tags"),
             ({"push.followTags": [""]}, "--no-follow-tags"),  # a key without a value is on
@@ -337,7 +382,7 @@ class PushTests(RulesCase):
             "--recurse-submodules=check",
             "-4",
         ):
-            push = "git push %s %%s origin HEAD:%s" % (option, BRANCH)
+            push = "git push %s %%s origin %s" % (option, FULL)
             self.check(rules.ALLOW, [push % "--force-with-lease"])
             self.check(rules.REFUSE, [push % "--force"])
         for option in (
@@ -347,7 +392,7 @@ class PushTests(RulesCase):
             "--no-force-with-lease",
         ):
             # the remote can act on these, or they cancel the lease: no allow, but a plain force has its way out
-            push = "git push %%s %s origin HEAD:%s" % (option, BRANCH)
+            push = "git push %%s %s origin %s" % (option, FULL)
             self.check(rules.PERSON, [push % "--force-with-lease"])
             self.check(rules.REFUSE, [push % "--force", push % "-f"])
 
@@ -362,7 +407,7 @@ class PushTests(RulesCase):
             with self.subTest(config=config):
                 push = "git push --force-with-lease origin "
                 self.check(rules.PERSON, [push + BRANCH], config=config)
-                self.check(rules.ALLOW, [push + "HEAD:" + BRANCH], config=config)
+                self.check(rules.ALLOW, [push + FULL], config=config)
         self.check(rules.ALLOW, [push + BRANCH], config={"push.default": ["upstream", "simple"]})
 
     def test_a_push_that_forces_nothing_is_the_leads_to_judge(self):
@@ -415,6 +460,13 @@ class JoinedTests(RulesCase):
             "git commit -F ../outside/secret",
             "git commit -qF../outside/secret",
             "git commit --file=%s/secret" % self.outside,
+            "git commit -F ':(optional)../outside/secret'",  # git drops this prefix from a file's name
+            "git commit -qF':(optional)../outside/secret'",
+            "git commit --file=':(optional)%s/secret'" % self.outside,
+            "git commit --templ=../outside/secret",
+            "git commit -t../outside/secret",
+            "git commit -Sm --file=../outside/secret",  # `m` is the key's name, so no message follows
+            "git diff --no-index -U ../outside/secret notes.txt",  # `-U` takes only an attached value
             "git commit -F secret",  # a link: reading follows it
             "git commit -F away/secret",
             "git commit -t ../outside/secret",
@@ -441,6 +493,12 @@ class JoinedTests(RulesCase):
                 "git commit -am '/etc/hosts and ../outside are gone'",
                 "git commit --message '/etc/hosts' -m'../outside'",
                 "git commit --message=/etc/hosts",
+                "git commit -Fdocs/message.txt",
+                "git commit -qtsrc/template.txt",
+                "git commit --file=':(optional)docs/message.txt'",
+                "git commit -m x --author '/a b <a@example.com>'",
+                "git log -G/etc/hosts -S /etc/hosts --grep=/etc/hosts",
+                "git log -Osrc/order -- src/a.py",
                 "git log --oneline origin/main..HEAD -- src",
                 "git show HEAD~1:src/a.py",
                 "echo /etc/hosts",

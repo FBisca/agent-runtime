@@ -332,38 +332,43 @@ PLAIN_FORCE = (
     "beside it. Run `%s`, without `--force`, `-f` or a `+`."
 )
 MORE_REFS = "Git's configuration makes this push write more than the ticket's branch. Run `%s`."
+SHORT_NAME = "Git can take the short name after the colon for a tag on the remote. Run `%s`, which spells the branch out."
+RECURSION_SET = {"--no-recurse-submodules", "--recurse-submodules=no", "--recurse-submodules=check"}
+OWN, SHORT, ELSEWHERE = "own", "short", "elsewhere"
 
 
-def is_own_branch(refspec, place, git):
-    """Whether a refspec writes the ticket's branch and nothing else."""
-    source, colon, destination = refspec.removeprefix("+").partition(":")
+def destination(refspec, place, git):
+    """What a refspec writes: the ticket's branch alone (`OWN`), that name for git to complete (`SHORT`), or anything
+    else."""
+    source, colon, target = refspec.removeprefix("+").partition(":")
     if not source or not place.branch:
-        return False
+        return ELSEWHERE
     own = "refs/heads/" + place.branch
-    if colon and destination == own:
-        return True
-    if source.startswith("-") or (destination if colon else source) not in (place.branch, own):
-        return False
-    # Git completes a short name itself: a destination the remote does not have yet goes beside its source, so a tag
-    # makes a tag, and a name alone stands for whatever ref carries it here.
+    if colon and target == own:
+        return OWN
+    if source.startswith("-") or (target if colon else source) not in (place.branch, own):
+        return ELSEWHERE
     ref = git.full_name(place.cwd, source)
     if colon:
-        return ref.startswith("refs/heads/")
-    # Without a destination git's configuration may name another one: the branch's upstream, which is the run's base.
+        # The remote's refs decide first, so the name can be a tag's. Without one it goes beside its source.
+        return SHORT if ref.startswith("refs/heads/") else ELSEWHERE
+    # A name alone stands for the ref that carries it here, and git sends that ref's full name. Its configuration may
+    # name another destination: the branch's upstream, which is the run's base.
     moved = git.config(place.cwd, "push.default")[-1:] in (["upstream"], ["tracking"])
-    return ref == own and not moved and not git.config(place.cwd, "remote.%s.push" % place.remote)
+    moved = moved or bool(git.config(place.cwd, "remote.%s.push" % place.remote))
+    return OWN if ref == own and not moved else ELSEWHERE
 
 
 def push_words(args):
-    """(the options, the names) of a push. Git takes options after the names too."""
+    """(the options, the names) of a push. Git takes options after the names too. An option's value is attached to it."""
     flags, names, rest = [], [], list(args)
     while rest:
         word = rest.pop(0)
         if word == "--":
             return flags, names + rest
+        if rest and PUSH_VALUE.fullmatch(word):
+            word += ("=" if word.startswith("--") else "") + rest.pop(0)
         (flags if word.startswith("-") else names).append(word)
-        if PUSH_VALUE.fullmatch(word):
-            del rest[:1]
     return flags, names
 
 
@@ -379,11 +384,27 @@ def switches(flags, place, git):
         found.append("--no-follow-tags")
     recursion = git.config(place.cwd, "push.recurseSubmodules")
     recurses = is_on(recursion, ("false", "no", "off", "0", "check"))
-    if not any("recurse-submodules" in flag for flag in flags) and (
+    if not RECURSION_SET.intersection(flags) and (
         recurses or is_on(git.config(place.cwd, "submodule.recurse"))
     ):
         found.append("--no-recurse-submodules")
     return found
+
+
+def leased_push(flags, leased, off, remote, refspec, branch):
+    """The same push, forced only by a lease, with `off` added and its destination spelled out. Every other option
+    stays, a `--dry-run` or an expected value above all: the way out must not do more than the command it replaces."""
+    kept = [] if leased else [LEASE]
+    for flag in flags:
+        if not flag.startswith("--"):
+            letters, value, rest = flag[1:].partition("o")
+            cluster = letters.replace("f", "") + value + rest
+            kept += ["-" + cluster] if cluster else []
+        elif flag in leased or not flag.startswith(("--force-with", "--no-force-with")):
+            kept += [flag] if flag != "--force" else []
+    source, colon, _target = refspec.removeprefix("+").partition(":")
+    full = source + colon + ("refs/heads/" + branch if colon else "")
+    return shlex.join(["git", "push", *kept, *off, remote, full])
 
 
 def judge_push(options, args, place, git):
@@ -401,7 +422,8 @@ def judge_push(options, args, place, git):
         return PERSON, "push-elsewhere", ""
     if not in_worktree(git.checkout(place.cwd)[0], place):
         return PERSON, "push-elsewhere", ""
-    if not is_own_branch(refspecs[0], place, git):
+    aim = destination(refspecs[0], place, git)
+    if aim == ELSEWHERE:
         return PERSON, "push-elsewhere", ""
     leases = {"%s=%s" % (LEASE, n) for n in (place.branch, "refs/heads/" + place.branch)}
     leased = [f for f in flags if f == LEASE or f in leases or f.rpartition(":")[0] in leases]
@@ -409,11 +431,13 @@ def judge_push(options, args, place, git):
     if any(not (plain and PUSH_OTHER.fullmatch(flag)) for flag in others):
         return PERSON, "push-unproven", ""
     off = switches(flags, place, git)
-    way_out = " ".join(["git", "push", LEASE, *off, remote, refspecs[0].lstrip("+")])
+    way_out = leased_push(flags, leased, off, remote, refspecs[0], place.branch)
     if plain:
         return REFUSE, "push-plain-force", PLAIN_FORCE % way_out
     if off:
         return REFUSE, "push-more-refs", MORE_REFS % way_out
+    if aim == SHORT:
+        return REFUSE, "push-short-name", SHORT_NAME % way_out
     return ALLOW, "push-leased", ""  # what is left of the overwriting options is the lease
 
 
@@ -494,35 +518,64 @@ def is_harmless(name, args):
     return not options and command in HARMLESS_GIT and not writes
 
 
-# `git commit` takes the words of its message from these, and no file. A letter with a value of its own ends a cluster.
-MESSAGE = re.compile(r"-[aeinopqsvz]*m(.*)|--message(=.*)?", re.S)
+# Git's options that take a value, by command: the letters whose value names a file to read, the letters whose value
+# is text and may be the next word, and the ones whose text is always attached. A value ends a cluster of letters.
+VALUES = {
+    "commit": ("Ft", "mcCU", "Su"),
+    **dict.fromkeys(("diff", "log", "show"), ("O", "SGlLnI", "MCBXU")),
+}
+FILES = ("--file", "--template", "--pathspec-from-file")
+TEXTS = {
+    "--message",
+    "--grep",
+    "--author",
+    "--committer",
+    "--trailer",
+    "--date",
+}  # the next word is the value
+MAGIC = re.compile(r"(?::\([^)]*\))+")  # git drops `:(optional)` from the front of a file's name
 
 
-def path_words(args, messages):
-    """Every part of a command's words that could be a path, also one attached to an option."""
+def short_value(word, kinds):
+    """(the file a cluster of letters names or None, whether the next word is a text that belongs to it)."""
+    files, texts, attached = kinds
+    for at, letter in enumerate(word[1:], 2):
+        if letter in files:
+            return word[at:], False
+        if letter in texts + attached:
+            return None, letter in texts and at == len(word)
+    return None, False
+
+
+def path_words(args, kinds):
+    """Every word of a command that could be a path, and every file an option names."""
     found, rest = [], list(args)
     while rest:
         word = rest.pop(0)
         if word == "--":
-            return found + rest
-        message = MESSAGE.fullmatch(word) if messages else None
-        if message:
-            if not any(message.groups()):
-                del rest[:1]
-        elif word.startswith("--"):
-            found.append(word.partition("=")[2])
+            found += rest
+            break
+        text_next = word in TEXTS
+        if word.startswith("--"):
+            name, _, value = word.partition(
+                "="
+            )  # git takes the start of a long option for the whole
+            found += [value] if any(option.startswith(name) for option in FILES) else []
         elif word.startswith("-"):
-            found += [word[at:] for at in range(2, len(word))]
+            file, text_next = short_value(word, kinds)
+            found += [file] if file else []
         else:
             found.append(word)
-    return found
+        if text_next:
+            del rest[:1]
+    return [MAGIC.sub("", word, count=1) if MAGIC.match(word) else word for word in found]
 
 
 def reads_outside(name, args, place):
     """Whether a harmless command could read outside the ticket's folders: there, or through a path or link to there."""
     if name in ("pwd", "echo"):
         return False
-    words = path_words(args, messages=name == "git" and args[0] == "commit")
+    words = path_words(args, VALUES.get(args[0] if name == "git" else name, ("", "", "")))
     folders = own_folders(place)
     targets = {os.path.realpath(os.path.join(place.cwd, word)) for word in (".", *words)}
     return any(not set(folders) & set(ancestry(target)) for target in targets)
