@@ -14,6 +14,22 @@ from typing import NamedTuple
 
 # Who answers the prompt: the rules allow or refuse it, or leave it to the run's Lead, or to a person alone.
 ALLOW, REFUSE, LEAD, PERSON = "allow", "refuse", "lead", "person"
+# Why the rules left a command to someone, by rule, in words for whoever reads the request.
+LEFT = {
+    "unknown": "no rule covers this program",
+    "names-outside": "it names a path, or runs in a folder, outside the ticket's worktree and temporary folder",
+    "read-outside": "it reads outside the ticket's worktree and temporary folder",
+    "delete-outside": "it deletes outside the ticket's worktree and temporary folder",
+    "delete-own-folder": "it deletes the ticket's worktree or temporary folder itself",
+    "delete-git": "it deletes inside a `.git`",
+    "delete-unproven": "the rules cannot prove what this delete removes",
+    "push-elsewhere": "it overwrites or deletes something on a remote other than the ticket's own branch",
+    "push-unproven": "it is a force push with an option the rules do not know",
+    "reset-git-options": "it points git at another folder or changes git's configuration",
+    "reset-elsewhere": "it resets a checkout other than the ticket's worktree",
+    "reset-other-branch": "the ticket's own branch is not checked out",
+    "reset-unproven": "the rules cannot prove that this reset keeps every file",
+}
 
 
 class Place(NamedTuple):
@@ -591,6 +607,13 @@ def readings(word, letters):
     return found + [path.removeprefix(":(optional)") for path in found]
 
 
+def outside(paths, place):
+    """Whether a path, or the folder the command runs in, leads outside the ticket's folders."""
+    folders = set(own_folders(place))
+    targets = {os.path.realpath(os.path.join(place.cwd, path)) for path in (".", *paths)}
+    return any(not folders & set(ancestry(target)) for target in targets)
+
+
 def reads_outside(name, args, place):
     """Whether a harmless command could read outside the ticket's folders: there, or through a path or link to there."""
     if name in ("pwd", "echo"):
@@ -598,13 +621,38 @@ def reads_outside(name, args, place):
     command = args[0] if name == "git" else name
     words = without_texts(args) if command == "commit" else args
     paths = [path for word in words for path in readings(word, LETTERS.get(command, ("", "")))]
-    folders = own_folders(place)
-    targets = {os.path.realpath(os.path.join(place.cwd, path)) for path in (".", *paths)}
-    return any(not set(folders) & set(ancestry(target)) for target in targets)
+    return outside(paths, place)
+
+
+URL = re.compile(
+    r"[A-Za-z][A-Za-z0-9+.-]*://(?=[^/])\S*"
+)  # one with a host: `file:///etc` names a path
+BETWEEN_PATHS = re.compile(r"[\s'\"()<>|;&=:,\[\]{}]+")
+ATTACHED = re.compile(r"-[A-Za-z]+(?=/|\.\.|~)")
+
+
+def names_outside(args, place):
+    """Whether a command the rules do not know names a path outside the ticket's folders.
+
+    Nothing says which of its words are paths, so every part of a word that could be one counts: after an option, in a
+    list, inside a quoted text. A part that only looks like one costs a person's answer, never a wrong allow."""
+    found = []
+    for word in args:
+        attached = ATTACHED.match(word)
+        found += [word, word[attached.end() :] if attached else ""]
+        found += BETWEEN_PATHS.split(URL.sub(" ", word))
+    return any(path.startswith("~") for path in found) or outside(found, place)
 
 
 def judge_step(step, place, git):
     """(kind, rule, reason) for one step, whether it stands alone or in a line."""
+    kind, rule, reason = judge_program(step, place, git)
+    if kind == LEAD and names_outside(unfiltered(step)[1:], place):
+        return PERSON, "names-outside", ""
+    return kind, rule, reason
+
+
+def judge_program(step, place, git):
     name, *args = unfiltered(step)
     if is_harmless(name, args):
         outside = reads_outside(name, args, place)

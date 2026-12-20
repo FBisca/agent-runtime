@@ -293,6 +293,9 @@ class Lifecycle:
             self.lead = data.setdefault("lead", "orchestrate:" + self.slug)
             # The permission hook runs outside the driver and lets a worker force-push to no other remote.
             data["remote"] = self.args.base.partition("/")[0]
+            # Who may answer a permission prompt: `launch` names its own terminal, and a Lead that runs the driver
+            # itself is in this one.
+            data["lead_terminal"] = self.args.notify_terminal or os.environ.get("HC_TERMINAL_ID")
             if not pinned:  # a resumed run keeps the record it already has
                 data["routes"] = routes.record(
                     self.routes,

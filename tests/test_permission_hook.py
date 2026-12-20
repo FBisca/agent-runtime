@@ -12,18 +12,21 @@ import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "agent-runtime" / "src"))
 import pytest  # noqa: E402
+from agent_orchestrator.driver import permissions  # noqa: E402
 from agent_runtime import agent_runtime as lib  # noqa: E402
 from agent_runtime import dispatch_store  # noqa: E402
-from hook_harness import HOOKS, PLUGIN, SHIM, FakeCliProcess  # noqa: E402
+from hook_harness import HOOKS, PLUGIN, SHIM, FakeCliProcess, _load  # noqa: E402
 from hook_helpers import HookStoreCase  # noqa: E402
 
 pytestmark = pytest.mark.integration
 
 PERMISSION = HOOKS / "permission_request.py"
+HOOK: Any = _load(PERMISSION)
 SLUG, BRANCH = "some-plan", "feat/some-plan-t1"
 ALLOWED = {
     "hookSpecificOutput": {
@@ -59,6 +62,16 @@ class PermissionHookCase(HookStoreCase):
         self.keep_run_in(self.default_state)
         self.cli = self.session()
         self.terminal(self.cli)
+        # A prompt the hook holds waits on this clock, which only its own sleep moves: no test waits ten minutes.
+        self.now, self.while_held = 0.0, lambda: None
+        for name, double in (("clock", lambda: self.now), ("sleep", self.pass_time)):
+            patched = mock.patch.object(HOOK, name, double)
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def pass_time(self, seconds):
+        self.now += seconds
+        self.while_held()
 
     def keep_run_in(self, state, repository="repo-0123"):
         runs = state / repository
@@ -321,6 +334,100 @@ class RewrittenCommandTests(PermissionHookCase):
             with self.subTest(rewritten):
                 answer = self.ask(rewritten, transcript_path=str(transcript))
                 self.assertEqual(answer, expected)
+
+
+class HeldPromptCase(PermissionHookCase):
+    """A command the rules leave: the hook holds its prompt while the orchestrator's own code reads and answers it."""
+
+    LEFT = "psql -c 'drop table s3cret'"
+
+    def setUp(self):
+        super().setUp()
+        self.shown = []  # every prompt the Lead could read while the hook waited, once each
+
+    def answering(self, *answers):
+        """Give each answer, in order, to the prompt that is open when its turn comes."""
+        left = list(answers)
+
+        def look():
+            for prompt in permissions.open_prompts(self.run_dir):
+                if prompt not in self.shown:
+                    self.shown.append(prompt)
+                    if left:
+                        self.assertTrue(
+                            permissions.give_answer(self.run_dir, prompt["id"], *left.pop(0))
+                        )
+
+        self.while_held = look
+
+
+@pytest.mark.spec("A command the hook leaves goes to the drive's Lead first")
+class LeadAnswerTests(HeldPromptCase):
+    def test_the_lead_reads_the_command_the_hook_left(self):
+        self.answering()
+        self.ask(self.LEFT)
+        self.assertEqual(len(self.shown), 1)
+        (prompt,) = self.shown
+        self.assertEqual(prompt["command"], self.LEFT)
+        self.assertEqual(prompt["worker"], "some-plan-t1")
+        self.assertEqual(prompt["worktree"], str(self.tree))
+        self.assertEqual(prompt["assignment_id"], self.assignment)
+        self.assertIn("no rule", prompt["why"])
+        self.assertIs(prompt["person"], False)
+
+    def test_allow_once_runs_that_command_and_the_next_one_asks_again(self):
+        self.answering(("allow once", "a local database"))
+        self.assertEqual(self.ask(self.LEFT), ALLOWED)
+        self.assertIsNone(self.ask(self.LEFT))
+        self.assertEqual([prompt["command"] for prompt in self.shown], [self.LEFT] * 2)
+
+    def test_a_refusal_stops_the_command_and_carries_the_leads_reason(self):
+        self.answering(("refuse", "use the fixture database"))
+        answer = self.ask(self.LEFT)
+        self.assertIsNotNone(answer)
+        decision = answer["hookSpecificOutput"]["decision"]
+        self.assertEqual(decision["behavior"], "deny")
+        self.assertIn("use the fixture database", decision["message"])
+
+
+@pytest.mark.spec("A Lead's answer reaches only the prompt it was written for")
+class PromptLifeTests(HeldPromptCase):
+    def test_after_ten_minutes_the_hook_lets_go_and_a_late_answer_is_not_taken(self):
+        self.answering()
+        self.assertIsNone(self.ask(self.LEFT))
+        self.assertEqual(self.now, 600)
+        self.assertEqual(permissions.open_prompts(self.run_dir), [])
+        (prompt,) = self.shown
+        self.assertFalse(permissions.give_answer(self.run_dir, prompt["id"], "allow once", "late"))
+
+    def test_the_host_gives_the_hook_longer_than_it_waits(self):
+        (entry,) = json.loads((HOOKS / "hooks.json").read_text())["hooks"]["PermissionRequest"]
+        self.assertGreater(entry["hooks"][0]["timeout"], HOOK.WAIT_SECONDS)
+
+    def test_a_prompt_whose_hook_was_killed_is_not_open(self):
+        def killed():
+            raise SystemExit(143)
+
+        prompts = self.run_dir.joinpath(*permissions.PROMPTS)
+        kept = mock.patch.object(
+            os, "unlink", lambda *_a, **_k: None
+        )  # a killed process cleans nothing up
+        self.while_held = killed
+        with kept:
+            self.assertIsNone(self.ask(self.LEFT))
+        self.assertEqual(len(list(prompts.glob("*.json"))), 1)
+        self.assertEqual(permissions.open_prompts(self.run_dir), [])
+
+
+@pytest.mark.spec("Some commands only a person may allow")
+class PersonOnlyTests(HeldPromptCase):
+    def test_the_hook_takes_no_allow_for_a_command_only_a_person_may_allow(self):
+        for command in ("git push --force-with-lease origin main", "rm ../outside"):
+            with self.subTest(command):
+                self.shown = []
+                self.answering(("allow once", "go on"))
+                self.assertIsNone(self.ask(command))
+                self.assertEqual([prompt["person"] for prompt in self.shown], [True])
 
 
 @pytest.mark.spec("Every permission decision is logged")

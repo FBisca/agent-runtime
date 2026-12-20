@@ -349,16 +349,29 @@ def add_decide_command(commands):
     sub.add_argument("plan")
     sub.add_argument("unit")
     sub.add_argument(
-        "action", nargs="?", help="One of: " + ", ".join(contracts.ACTIONS) + " (or use --json)"
+        "action",
+        nargs="?",
+        help="One of: "
+        + ", ".join(contracts.ACTIONS)
+        + "; for a permission prompt: "
+        + ", ".join(contracts.PERMISSION_ACTIONS)
+        + " (or use --json)",
     )
     sub.add_argument("--reason", help="Why; required with an action")
+    sub.add_argument(
+        "--request",
+        type=int,
+        metavar="N",
+        help="The number of the request you read (request.N.json; request.json is 1), so the answer reaches no other; "
+        "required for a permission prompt that followed another one of the unit",
+    )
     sub.add_argument(
         "--answer", help="The text the worker is resumed with; required for the answer action"
     )
     sub.add_argument(
         "--json",
         metavar="FILE",
-        help='The whole decision as a JSON object {"action", "reason", "answer"?}, from FILE or - for stdin; '
+        help='The whole decision as a JSON object {"action", "reason", "answer"?, "request"?}, from FILE or - for stdin; '
         "a refusal is one JSON object {error, reason, way_out} on stderr",
     )
     sub.add_argument(

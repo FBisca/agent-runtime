@@ -310,9 +310,10 @@ def caller_identity(env, info):
     ancestor is the root process of a live hc terminal (the nearest one, when several are): that
     terminal's parent (from hc, not the environment) says worker or lead, and it wins over missing
     markers; a marker naming a terminal is never trusted, live or finished. A marker in the environment
-    is inherited and forgeable, so it gives a kind at most, never `verified`."""
+    is inherited and forgeable, so it gives a kind at most, never `verified`. A verified caller carries
+    its `terminal`, the address of that nearest one, so two Leads can be told apart."""
     ancestors = ancestor_pids()
-    nearest = None  # (hops from this process, kind): the closest live terminal root wins
+    nearest = None  # (hops from this process, kind, address): the closest live terminal root wins
     for address in live_terminal_addresses() if ancestors else []:
         try:
             reply = hc_get(address)
@@ -322,9 +323,9 @@ def caller_identity(env, info):
         if isinstance(pid, int) and not isinstance(pid, bool) and pid in ancestors:
             hops = ancestors.index(pid)
             if nearest is None or hops < nearest[0]:
-                nearest = (hops, hc_role(env, address, reply) or "unknown")
+                nearest = (hops, hc_role(env, address, reply) or "unknown", address)
     if nearest and nearest[1] != "unknown":
-        return {"kind": nearest[1], "verified": True}
+        return {"kind": nearest[1], "verified": True, "terminal": nearest[2]}
     if env.get("HC_TERMINAL_ID") and info.get("role") in ("lead", "worker"):
         return {"kind": info["role"], "verified": False}
     return {"kind": "unknown", "verified": False}

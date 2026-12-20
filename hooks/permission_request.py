@@ -2,14 +2,21 @@
 """Claude PermissionRequest hook: answer a shell prompt in the session of a run's current implementer.
 
 `agent_runtime.permission_rules` judges the command; this entry finds the run the session works for, writes the
-verdict to the run's log, and only then prints an allow or a refusal in the host's shape. In every other session,
-for a verdict that leaves the prompt to someone, and on any error it prints nothing, so the host's own prompt stays:
-this hook is never the only thing that holds a command back."""
+verdict to the run's log, and only then prints an allow or a refusal in the host's shape. A command the rules leave to
+someone is put in front of the run's Lead, and the prompt is held until the Lead answers or ten minutes pass. In every
+other session, without an answer, and on any error it prints nothing, so the host's own prompt stays: this hook is
+never the only thing that holds a command back.
+
+A held prompt is a file under `PROMPTS` that this process keeps locked: no lock, no open prompt, however the process
+ended. Its answer is a file of the same name under `ANSWERS`, which whoever comes first creates: the Lead, through the
+orchestrator's `driver/permissions.py`, or this hook when it lets go. So no answer is taken for a prompt that closed."""
 
 import fcntl
 import json
 import os
 import sys
+import time
+import uuid
 from datetime import datetime, timezone
 from typing import NamedTuple
 
@@ -18,6 +25,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 DRIVER = "orchestrate:"  # a driver leads its workers under this name and its plan's slug
 LOG = ("receipts", "permissions.jsonl")  # the receipts guard keeps workers from writing here
+PROMPTS, ANSWERS = ("receipts", "prompts"), ("receipts", "answers")
+WAIT_SECONDS = (
+    600  # hooks.json gives the hook a little longer, so it lets go before the host kills it
+)
+POLL_SECONDS = 0.25
+PROMPT_LIMIT = (
+    48 * 1024
+)  # the Lead's request holds the whole command, and a handoff file ends at 64 KiB
+clock, sleep = time.monotonic, time.sleep  # a test brings its own
 BUSY_MS = 2000  # a prompt is already waiting, so this hook can outwait a writer the others cannot
 
 # `proven` counts the sessions that showed the runtime they hold this terminal's work, and `mine` this session's proof.
@@ -33,6 +49,7 @@ WORKING = (
 
 class Implementer(NamedTuple):
     run_dir: str
+    assignment_id: str
     name: str
     worktree: str
     branch: str
@@ -116,6 +133,7 @@ def implementer(hook_lib):
                 packet, claim = task["packet"], task["checkout_at_claim"]
                 return Implementer(
                     run_dir,
+                    assignment_id,
                     packet["worker"],
                     packet["checkout"],
                     claim["branch"],
@@ -124,8 +142,9 @@ def implementer(hook_lib):
     return None
 
 
-def record(worker, verdict):
-    """One line in the run's log, or an error: a verdict nobody can read back is not given.
+def record(worker, verdict, prompt_id):
+    """One line in the run's log, or an error: a verdict nobody can read back is not given. A verdict that leaves the
+    command to someone names the prompt, as the Lead's answer to it will.
 
     A write that was cut short left a line without its end. Its verdict was never given either, so the next writer
     takes it out. The lock keeps the run's other workers from writing meanwhile."""
@@ -135,6 +154,7 @@ def record(worker, verdict):
         "verdict": verdict.kind,
         "rule": verdict.rule,
         "programs": list(verdict.programs),
+        **({"request": prompt_id} if prompt_id else {}),
     }
     data = (json.dumps(line) + "\n").encode()
     path = os.path.join(worker.run_dir, *LOG)
@@ -151,12 +171,70 @@ def record(worker, verdict):
         os.close(fd)
 
 
-def answer(verdict, rules):
-    """The host's decision for a verdict, or None when the prompt is left to someone."""
+def create(path, value, locked=False):
+    """Write a new file whole, or fail because its name is taken: a reader never sees half of one, and of two writers
+    one wins. Returns the open file, which holds the lock when `locked`."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    draft = "%s.%s.draft" % (path, uuid.uuid4().hex)
+    stream = os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w")
+    try:
+        if locked:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+        json.dump(value, stream)
+        stream.flush()
+        os.link(draft, path)
+    except BaseException:
+        stream.close()
+        raise
+    finally:
+        os.unlink(draft)
+    return stream
+
+
+def lead_answer(worker, prompt_id, command, why, person):
+    """What the Lead answered while this prompt was held: the answer file's object, or None when nobody did."""
+    prompt = {
+        "id": prompt_id,
+        "at": datetime.now(timezone.utc).isoformat(),
+        "assignment_id": worker.assignment_id,
+        "worker": worker.name,
+        "worktree": worker.worktree,
+        "command": command,
+        "why": why,
+        "person": person,
+    }
+    if len(json.dumps(prompt)) > PROMPT_LIMIT:
+        return None
+    shown = os.path.join(worker.run_dir, *PROMPTS, prompt_id + ".json")
+    answered = os.path.join(worker.run_dir, *ANSWERS, prompt_id + ".json")
+    held = create(shown, prompt, locked=True)
+    try:
+        until = clock() + WAIT_SECONDS
+        while clock() < until and not os.path.exists(answered):
+            sleep(POLL_SECONDS)
+        try:
+            create(answered, {"answer": "closed"}).close()
+        except FileExistsError:
+            with open(answered, encoding="utf-8") as stream:
+                return json.load(stream)
+        return None
+    finally:
+        os.unlink(shown)  # it holds the whole command
+        held.close()
+
+
+def decide(verdict, rules, ask):
+    """The host's decision for a verdict, or None when the prompt stays. `ask` holds the prompt for the Lead."""
     if verdict.kind == rules.ALLOW:
         return {"behavior": "allow"}
     if verdict.kind == rules.REFUSE:
         return {"behavior": "deny", "message": verdict.reason}
+    answer = ask() or {}
+    if answer.get("answer") == "allow once" and verdict.kind == rules.LEAD:
+        return {"behavior": "allow"}
+    if answer.get("answer") == "refuse":
+        message = "The run's Lead refused this command: %s" % answer["reason"]
+        return {"behavior": "deny", "message": message}
     return None
 
 
@@ -179,8 +257,16 @@ def main(argv=None):
         worker.worktree, worker.branch, payload.get("scratchpad_dir"), cwd, worker.remote
     )
     verdict = rules.judge(command, place)
-    record(worker, verdict)
-    decision = answer(verdict, rules)
+    left = verdict.kind in (rules.LEAD, rules.PERSON)
+    prompt_id = uuid.uuid4().hex if left else None
+    record(worker, verdict, prompt_id)
+    decision = decide(
+        verdict,
+        rules,
+        lambda: lead_answer(
+            worker, prompt_id, command, rules.LEFT[verdict.rule], verdict.kind == rules.PERSON
+        ),
+    )
     if decision:
         output = {"hookEventName": "PermissionRequest", "decision": decision}
         print(json.dumps({"hookSpecificOutput": output}))

@@ -619,7 +619,7 @@ The PreToolUse hook SHALL deny a subagent `agent-runtime call` and ask before a 
 
 #### Scenario: caller kind
 - WHEN `resolve --json` runs
-- THEN it carries `caller: {kind: lead|worker|unknown, verified: bool}`; worker environment markers alone never verify, observed worker ancestry wins over missing markers, a finished terminal never verifies anyone, the nearest live ancestor terminal decides, and a caller outside any hc terminal is `unknown` unverified (or its marker's kind, unverified)
+- THEN it carries `caller: {kind: lead|worker|unknown, verified: bool}`; worker environment markers alone never verify, observed worker ancestry wins over missing markers, a finished terminal never verifies anyone, the nearest live ancestor terminal decides, and a caller outside any hc terminal is `unknown` unverified (or its marker's kind, unverified); a verified caller also carries `terminal`, the address of that nearest terminal
 
 ### Requirement: Session generation
 A session SHALL keep one generation, computed the same way by the server and the hooks.

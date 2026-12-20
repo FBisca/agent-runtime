@@ -1241,14 +1241,14 @@ A refused report SHALL name every problem it holds in one refusal, and the contr
 - THEN its report example holds neither `review_rounds` nor `usage`, and `Report` still accepts it
 
 ### Requirement: A worker waiting on a prompt is named as such
-A worker whose terminal waits on a prompt SHALL reach the Lead as a terminal waiting on a prompt, not as a worker that reported blocked, in a request that lasts no longer than the prompt.
+A worker whose terminal waits on a prompt SHALL reach the Lead as a terminal waiting on a prompt, not as a worker that reported blocked, in one request that lasts no longer than the prompt.
 
 #### Scenario: `receive_events` reports a worker's assignment blocked by its terminal and the worker handed in no report
-- WHEN `receive_events` reports a worker's assignment blocked by its terminal and the worker handed in no report
+- WHEN `receive_events` reports a worker's assignment blocked by its terminal, the worker handed in no report, and no permission request of that worker is open
 - THEN the request says its terminal waits on a prompt (a permission dialog or a login) and to read it with `hc read`, settle it, then answer or retry
 
 #### Scenario: the prompt is gone
-- WHEN the request is still open and `receive_events` reports the assignment `working` with a runtime state of working, idle or done
+- WHEN the request is still open and its prompt closes, seen as the assignment `working` with a runtime state of working, idle or done, or as its permission request ending
 - THEN the request is expired, the unit goes back to the step it was on, and one `expired` wake says the prompt is gone and to send no keys
 
 #### Scenario: the waiting worker completes
@@ -1441,12 +1441,57 @@ The hook SHALL judge the command as it stands after every other hook has changed
 - WHEN a step carries the output filter `rtk` in front of a command the hook knows
 - THEN the step gets the verdict of the command behind the filter
 
+### Requirement: A command the hook leaves goes to the drive's Lead first
+The hook SHALL hold a prompt it neither allows nor refuses while the run's Lead allows that one command once or refuses it with a reason.
+
+#### Scenario: the Lead's request
+- WHEN the hook neither allows nor refuses an implementer's command and a Lead may allow it
+- THEN the Lead's request shows the exact command, the worker, its worktree and why the hook left it
+
+#### Scenario: allow once
+- WHEN the Lead answers `allow once`
+- THEN that command runs, and the same command prompts the Lead again the next time
+
+#### Scenario: a refusal
+- WHEN the Lead answers `refuse` with a reason
+- THEN the command does not run and the worker receives the reason
+
+### Requirement: A Lead's answer reaches only the prompt it was written for
+A permission answer SHALL count only from the run's own Lead or a person, and only for the open prompt its request describes.
+
+#### Scenario: a prompt that is gone
+- WHEN the Lead answers after that prompt has closed or another command has taken its place
+- THEN the answer is refused, saying the prompt is gone, and no command is allowed
+
+#### Scenario: someone else answers
+- WHEN a spawned worker or the Lead of another run answers the request
+- THEN the answer is refused, naming the run's Lead as the one who may answer
+
+#### Scenario: nobody answers
+- WHEN ten minutes pass without an answer
+- THEN the hook lets go and the harness's own prompt is left for the person
+
+### Requirement: Some commands only a person may allow
+The engine SHALL NOT let a Lead allow a force push the hook did not allow or a command that reaches outside the ticket's folders.
+
+#### Scenario: the request
+- WHEN the hook leaves a force push, or a command that names a path outside the ticket's worktree and temporary folder
+- THEN the Lead's request offers no `allow once` and says a person must answer in the worker's terminal
+
+#### Scenario: an allow all the same
+- WHEN a Lead still answers `allow once` to such a request
+- THEN the answer is refused and no command is allowed
+
 ### Requirement: Every permission decision is logged
 The run SHALL keep one log line for every verdict of the hook and every answer of a Lead.
 
 #### Scenario: a verdict
 - WHEN the hook gives a verdict
 - THEN the run's permission log gains a line with the time, the worker, the verdict, the rule and the programs the command runs, without the command's arguments
+
+#### Scenario: a Lead's answer
+- WHEN a Lead answers a permission request
+- THEN the run's permission log gains a line with the request, the answer and the Lead's reason
 
 #### Scenario: a log that cannot be written
 - WHEN the log cannot be written

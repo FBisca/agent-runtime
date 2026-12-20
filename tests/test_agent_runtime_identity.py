@@ -60,21 +60,23 @@ class CallerIdentityTests(unittest.TestCase):
     def test_S16_ancestry_in_a_child_terminal_is_a_verified_worker(self):
         self.assertEqual(
             self.caller({}, {"t1": {"pid": 40, "parent": "tX"}}),
-            {"kind": "worker", "verified": True},
+            {"kind": "worker", "verified": True, "terminal": "t1"},
             "observed worker ancestry wins over missing markers",
         )
 
     @pytest.mark.spec("Caller identity")
     def test_S16_ancestry_in_a_parentless_terminal_is_a_verified_lead(self):
         self.assertEqual(
-            self.caller({}, {"t1": {"pid": 40, "parent": None}}), {"kind": "lead", "verified": True}
+            self.caller({}, {"t1": {"pid": 40, "parent": None}}),
+            {"kind": "lead", "verified": True, "terminal": "t1"},
         )
 
     @pytest.mark.spec("Caller identity")
     def test_S16_own_terminal_id_is_verified_when_its_pid_is_an_ancestor(self):
         terminals = {"t1": {"pid": 30, "parent": "tX"}}
         self.assertEqual(
-            self.caller({"HC_TERMINAL_ID": "t1"}, terminals), {"kind": "worker", "verified": True}
+            self.caller({"HC_TERMINAL_ID": "t1"}, terminals),
+            {"kind": "worker", "verified": True, "terminal": "t1"},
         )
 
     @pytest.mark.spec("Caller identity")
@@ -101,10 +103,9 @@ class CallerIdentityTests(unittest.TestCase):
             "far": {"pid": 30, "parent": None},
             "near": {"pid": 40, "parent": "far"},
         }
-        self.assertEqual(self.caller({}, terminals), {"kind": "worker", "verified": True})
-        self.assertEqual(
-            self.caller({"HC_TERMINAL_ID": "far"}, terminals), {"kind": "worker", "verified": True}
-        )
+        near = {"kind": "worker", "verified": True, "terminal": "near"}
+        self.assertEqual(self.caller({}, terminals), near)
+        self.assertEqual(self.caller({"HC_TERMINAL_ID": "far"}, terminals), near)
 
     @pytest.mark.spec("Caller identity")
     def test_S16_no_marker_and_no_ancestry_is_unknown(self):

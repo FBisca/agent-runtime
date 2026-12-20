@@ -20,6 +20,7 @@ from .. import contracts, events, narrate
 from .. import ledger as ledgers
 from ..invariants import PARKED
 from ..report_rules import require
+from . import permissions
 from .notes import _read_notes
 from .records import is_agent, ready, unit_task_md
 from .report import cell
@@ -235,7 +236,8 @@ class Attention:  # noqa: PLR0904
             if verdict:  # so is a verdict
                 self.take_verdict(verdict, text)
         # after the messages (a complete releases its own request), before the states are read for new attention
-        self.expire_prompts(result.get("assignments") or [])
+        permissions.expire_prompts(self, result.get("assignments") or [])
+        permissions.attend_prompts(self, result.get("assignments") or [])
         self.check_ended(result.get("assignments") or [])
 
     def read_progress(self, assignments):
@@ -410,6 +412,11 @@ class Attention:  # noqa: PLR0904
         reason = "%s %s%s" % (name, ATTENTION[kind], ": " + text if text else "")
         asks = {}
         if kind == "prompt":
+            asked = self.task(task_id).get("request") or {}
+            if role == "held" and asked.get("permission"):
+                return None  # that request is this prompt's
+            if asked.get("left") and asked.get("prompt") == assignment_id:
+                reason += permissions.LEFT_STANDING
             kind = "blocked"  # the request and the hold know one blocked kind
             asks["prompt"] = assignment_id  # whose dialog the request is about: it expires with it
         return self.answer_attention(task_id, role, assignment_id, kind, reason, silent, **asks)

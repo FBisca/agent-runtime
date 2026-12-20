@@ -123,6 +123,14 @@ class DecideJson(WakeFixture, unittest.TestCase):
         self.assertFalse((self.run_dir / "t1" / "decision.json").exists())
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["status"], "open")
 
+    def test_an_answer_that_names_another_request_than_the_open_one_is_refused(self):
+        path = self.write_open_request()
+        result = self.decide_json(dict(BLOCK, request=2))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("request #2", json.loads(result.stderr)["reason"])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["status"], "open")
+        self.assertEqual(self.decide_json(dict(BLOCK, request=1)).returncode, 0)
+
     def test_control_a_flag_decision_still_resolves_the_request(self):
         self.write_open_request()
         result = self.decide_flags("skip", "not needed")

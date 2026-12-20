@@ -33,7 +33,7 @@
       {
         "matcher": "Bash",
         "hooks": [
-          {"type": "command", "command": "/bin/sh -c 'command -v python3 >/dev/null 2>&1 || exit 0; exec python3 \"$0\"' \"${CLAUDE_PLUGIN_ROOT}\"/hooks/permission_request.py", "timeout": 15}
+          {"type": "command", "command": "/bin/sh -c 'command -v python3 >/dev/null 2>&1 || exit 0; exec python3 \"$0\"' \"${CLAUDE_PLUGIN_ROOT}\"/hooks/permission_request.py", "timeout": 630}
         ]
       }
     ],

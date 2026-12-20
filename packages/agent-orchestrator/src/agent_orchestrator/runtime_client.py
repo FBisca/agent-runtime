@@ -134,15 +134,9 @@ def ask_the_lead(verb):
     )
 
 
-def approval_refusal(env=None, process=None, verb="approve"):
-    """A reason `plan approve` must refuse this caller, or None when it may go on.
-
-    The runtime CLI is always asked (`agent-runtime resolve --json`), because it can see worker ancestry that no
-    env marker shows. A worker is refused marker or not; only a caller it verifies as the Lead passes for sure. A
-    failed lookup or a caller it cannot place is refused only inside a host (a marker is present), so a plain
-    terminal or CI without the runtime still approves. A marker is forgeable, so it never grants anything: it only
-    makes an unverified answer a refusal."""
-    env = os.environ if env is None else env
+def ask_who_calls(env, process):
+    """(whether an agent host's marker is present, what `agent-runtime resolve --json` says of the caller); the answer
+    is the error instead when the lookup failed."""
     in_host = any(env.get(name) for name in HOST_MARKERS)
     run = process if process is not None else runtime_process
     home = env.get("AGENT_RUNTIME_HOME")
@@ -156,10 +150,24 @@ def approval_refusal(env=None, process=None, verb="approve"):
         if not isinstance(answer, dict):
             raise ValueError("not a JSON object")
     except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return in_host, error
+    return in_host, answer
+
+
+def approval_refusal(env=None, process=None, verb="approve"):
+    """A reason `plan approve` must refuse this caller, or None when it may go on.
+
+    The runtime CLI is always asked (`agent-runtime resolve --json`), because it can see worker ancestry that no
+    env marker shows. A worker is refused marker or not; only a caller it verifies as the Lead passes for sure. A
+    failed lookup or a caller it cannot place is refused only inside a host (a marker is present), so a plain
+    terminal or CI without the runtime still approves. A marker is forgeable, so it never grants anything: it only
+    makes an unverified answer a refusal."""
+    in_host, answer = ask_who_calls(os.environ if env is None else env, process)
+    if isinstance(answer, Exception):
         if not in_host:
             return None
         return "the runtime lookup of the caller failed (%s), so the caller is unverified — %s" % (
-            error,
+            answer,
             ask_the_lead(verb),
         )
     caller = answer.get("caller") if isinstance(answer.get("caller"), dict) else {}
@@ -174,3 +182,30 @@ def approval_refusal(env=None, process=None, verb="approve"):
         caller.get("kind", answer.get("role", "unknown")),
         ask_the_lead(verb),
     )
+
+
+def permission_refusal(lead, env=None, process=None):
+    """Why this caller may not answer a permission prompt of the run `lead` started, or None when it may.
+
+    The callers are told apart as `approval_refusal` does, and a verified Lead must also be this run's: its terminal is
+    the one the run's ledger names. A person is a caller with no agent host around it."""
+    in_host, answer = ask_who_calls(os.environ if env is None else env, process)
+    if isinstance(answer, Exception):
+        caller, unplaced = {}, "the runtime could not say who asks (%s)" % answer
+    else:
+        caller = answer.get("caller") if isinstance(answer.get("caller"), dict) else {}
+        caller = dict(caller, kind="worker") if answer.get("role") == "worker" else caller
+        unplaced = "the runtime cannot verify the caller"
+    if caller.get("kind") == "worker":
+        who = "the caller is a spawned worker"
+    elif caller.get("kind") == "lead" and caller.get("verified") is True:
+        terminal = caller.get("terminal")
+        if terminal and terminal == lead:
+            return None
+        who = "the caller is the Lead in hc terminal %s" % (terminal or "(not named)")
+    elif in_host:
+        who = unplaced
+    else:
+        return None
+    named = "the run's Lead (hc terminal %s)" % lead if lead else "the run's Lead"
+    return "%s, and only %s or a person may answer a permission prompt" % (who, named)

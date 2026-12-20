@@ -604,5 +604,66 @@ class FilteredTests(RulesCase):
         self.check(rules.LEAD, ["rtk", "rtk gain", "rtk -v git reset", "/tmp/rtk rm notes.txt"])
 
 
+@pytest.mark.spec("Some commands only a person may allow")
+class OutsideTests(RulesCase):
+    def test_a_command_that_names_a_path_outside_is_left_to_a_person(self):
+        self.check(
+            rules.PERSON,
+            [
+                "cp notes.txt ../outside/notes.txt",
+                "psql -f %s/dump.sql" % self.outside,
+                "psql -f%s/dump.sql" % self.outside,
+                "make --directory=%s" % self.outside,
+                "docker run -v src:/etc image",
+                "touch away/notes.txt",  # a link that leads outside
+                "python3 -c \"open('/etc/hosts')\"",
+                "curl -o notes.txt file:///etc/hosts",
+                "cat '~/notes.txt'",
+                "git -C ../outside clean -fd",
+                "rm --unknown=/etc notes.txt",
+                "rtk psql -f /etc/hosts",
+            ],
+        )
+        self.check(rules.PERSON, ["make"], cwd=self.outside)
+
+    def test_a_command_that_stays_inside_is_the_leads_to_judge(self):
+        self.check(
+            rules.LEAD,
+            [
+                "make -C src all",
+                "psql -f %s/src/dump.sql" % self.tree,
+                "cp notes.txt %s/run/" % self.scratch,
+                "psql postgres://me@localhost/app",
+                "curl https://example.com/a",
+                "/opt/bin/psql -c 'select 1'",  # where the program itself lives is no path it is given
+                "sed -i s/a/b/ src/notes.txt",
+                "git checkout origin/main -- src",
+            ],
+        )
+
+    def test_every_verdict_that_leaves_a_command_says_why(self):
+        """The Lead reads the reason; a rule with no words of its own would show a bare code."""
+        for command, how in (
+            ("rm ../outside", {}),
+            ("rm src/..", {}),
+            ("rm .git/x", {}),
+            ("rm", {}),
+            ("make", {}),
+            ("make -C ../outside", {}),
+            ("cat notes.txt", {}),
+            ("ls ..", {}),
+            ("git push --force-with-lease origin main", {}),
+            ("git push --force-with-lease --tags origin " + FULL, {}),
+            ("git -c a=b reset", {}),
+            ("git reset --keep", {}),
+            ("git reset", {"top": self.outside}),
+            ("git reset", {"branch": "main"}),
+        ):
+            with self.subTest(command=command, **how):
+                verdict = self.judge(command, **how)
+                self.assertIn(verdict.kind, (rules.LEAD, rules.PERSON))
+                self.assertIn(verdict.rule, rules.LEFT)
+
+
 if __name__ == "__main__":
     unittest.main()

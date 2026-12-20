@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 from .. import contracts, invariants, narrate, timeutil
+from . import permissions
 from .book import ARCHIVE, release
 from .records import last_verdict, merge_state, unit_task_md
 from .report import cell
@@ -149,6 +150,8 @@ class Gates:
             request = contracts.load(path, contracts.validate_request)
         if request["status"] != "resolved":
             return False
+        if task["request"].get("permission"):
+            return permissions.settle_prompt(self, task_id, request)
         self.mark(task_id, gate="decided", decision={"path": request["decision"]})
 
     def step_reported(self, task_id):
