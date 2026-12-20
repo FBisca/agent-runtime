@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,7 +26,7 @@ class CallerIdentityTests(unittest.TestCase):
 
     CHAIN = {50: (40, "bash"), 40: (30, "node worker"), 30: (1, "claude")}
 
-    def caller(self, env, terminals):
+    def caller(self, env, terminals, **broken):
         """terminals: address -> `hc get` reply; every one is listed live unless its state says else."""
 
         def get(address):
@@ -51,6 +51,7 @@ class CallerIdentityTests(unittest.TestCase):
             patch.object(app, "hc_get", get),
             patch.object(app, "run_command", run),
             patch.object(app, "resolve", side_effect=lambda e, c: real_resolve(e, c, get)),
+            patch.multiple(app, **broken) if broken else nullcontext(),
             redirect_stdout(buf),
         ):
             app.main(["resolve", "--json", "--cli", "claude"])
@@ -60,21 +61,23 @@ class CallerIdentityTests(unittest.TestCase):
     def test_S16_ancestry_in_a_child_terminal_is_a_verified_worker(self):
         self.assertEqual(
             self.caller({}, {"t1": {"pid": 40, "parent": "tX"}}),
-            {"kind": "worker", "verified": True},
+            {"kind": "worker", "verified": True, "terminal": "t1"},
             "observed worker ancestry wins over missing markers",
         )
 
     @pytest.mark.spec("Caller identity")
     def test_S16_ancestry_in_a_parentless_terminal_is_a_verified_lead(self):
         self.assertEqual(
-            self.caller({}, {"t1": {"pid": 40, "parent": None}}), {"kind": "lead", "verified": True}
+            self.caller({}, {"t1": {"pid": 40, "parent": None}}),
+            {"kind": "lead", "verified": True, "terminal": "t1"},
         )
 
     @pytest.mark.spec("Caller identity")
     def test_S16_own_terminal_id_is_verified_when_its_pid_is_an_ancestor(self):
         terminals = {"t1": {"pid": 30, "parent": "tX"}}
         self.assertEqual(
-            self.caller({"HC_TERMINAL_ID": "t1"}, terminals), {"kind": "worker", "verified": True}
+            self.caller({"HC_TERMINAL_ID": "t1"}, terminals),
+            {"kind": "worker", "verified": True, "terminal": "t1"},
         )
 
     @pytest.mark.spec("Caller identity")
@@ -101,14 +104,106 @@ class CallerIdentityTests(unittest.TestCase):
             "far": {"pid": 30, "parent": None},
             "near": {"pid": 40, "parent": "far"},
         }
-        self.assertEqual(self.caller({}, terminals), {"kind": "worker", "verified": True})
-        self.assertEqual(
-            self.caller({"HC_TERMINAL_ID": "far"}, terminals), {"kind": "worker", "verified": True}
-        )
+        near = {"kind": "worker", "verified": True, "terminal": "near"}
+        self.assertEqual(self.caller({}, terminals), near)
+        self.assertEqual(self.caller({"HC_TERMINAL_ID": "far"}, terminals), near)
 
     @pytest.mark.spec("Caller identity")
     def test_S16_no_marker_and_no_ancestry_is_unknown(self):
         self.assertEqual(self.caller({}, {}), {"kind": "unknown", "verified": False})
+
+    @pytest.mark.spec("Caller identity")
+    def test_a_caller_the_lookup_could_not_place_says_what_it_could_not_read(self):
+        """`unknown` alone reads as "outside any hc terminal", which a failed lookup never showed."""
+        elsewhere = {"t1": {"pid": 999, "parent": None}}
+
+        def broken(*_args):
+            raise RuntimeError("hc did not answer")
+
+        for what, target, value, terminals in (
+            ("the process table", "ps_entry", lambda pid: None, elsewhere),
+            ("the list of terminals", "run_command", broken, elsewhere),
+            ("one live terminal", "hc_get", broken, elsewhere),
+            ("the store", "hc_role", lambda *_args: None, {"t1": {"pid": 40, "parent": "tX"}}),
+            ("a listing of nothing it knows", "run_command", lambda _argv: "{}", elsewhere),
+            (
+                "a row without an address",
+                "run_command",
+                lambda _argv: '{"terminals": [{"state": "live"}]}',
+                elsewhere,
+            ),
+            ("a terminal without a pid", "hc_get", lambda _address: {"parent": None}, elsewhere),
+            ("a terminal without a parent", "hc_get", lambda _address: {"pid": 40}, elsewhere),
+        ):
+            with self.subTest(what):
+                caller = self.caller({}, terminals, **{target: value})
+                self.assertEqual((caller["kind"], caller["verified"]), ("unknown", False))
+                self.assertTrue(caller.get("unread"))
+
+    @pytest.mark.spec("Caller identity")
+    def test_a_listing_not_shaped_as_hc_shapes_it_is_unread(self):
+        """Taken for a listing without live terminals, it would place a worker outside all of them."""
+        good = {"address": "t1", "state": "finished"}
+
+        def unread(listing):
+            caller = self.caller({}, {}, run_command=lambda _argv: json.dumps(listing))
+            self.assertEqual((caller["kind"], caller["verified"]), ("unknown", False))
+            return "unread" in caller
+
+        for rows in ([], [good], [good, dict(good, address="t2")]):
+            with self.subTest(rows):
+                self.assertFalse(unread({"terminals": rows}))
+        for listing in ([], {}, *({"terminals": rows} for rows in ({}, "", None, 5))):
+            with self.subTest(listing):
+                self.assertTrue(unread(listing))
+        for row in (
+            "t1",
+            {"address": "t1"},
+            {"state": "finished"},
+            *(dict(good, state=state) for state in (None, "", 1, True)),
+            *(dict(good, address=address) for address in (None, "", 1)),
+        ):
+            with self.subTest(row):
+                self.assertTrue(unread({"terminals": [good, row]}))
+
+    @pytest.mark.spec("Caller identity")
+    def test_a_terminal_not_shaped_as_hc_shapes_it_is_unread(self):
+        """Taken for another process's terminal, it would hide that the caller runs in it."""
+
+        def caller(reply):
+            terminals = {"t1": {"state": "live"}}
+            return self.caller({}, terminals, hc_get=lambda _address: reply)
+
+        for kind, reply in (
+            ("lead", {"pid": 40, "parent": None}),
+            ("worker", {"pid": 40, "parent": "t0"}),
+        ):
+            with self.subTest(reply):
+                self.assertEqual(caller(reply), {"kind": kind, "verified": True, "terminal": "t1"})
+        for reply in (
+            [],
+            None,
+            {"parent": None},
+            {"pid": 40},
+            *({"pid": pid, "parent": None} for pid in (1, 0, -1, True, 40.0, "5", None)),
+            *({"pid": 40, "parent": parent} for parent in (7, 0, False, "", {})),
+        ):
+            with self.subTest(reply):
+                self.assertIn("t1", caller(reply).get("unread", ""))
+
+    @pytest.mark.spec("Caller identity")
+    def test_a_terminal_that_did_not_answer_is_named_beside_the_one_that_verifies(self):
+        """It may be the nearer one. Who only needs a Lead goes on; who must know which one can refuse."""
+        terminals = {"far": {"pid": 30, "parent": None}, "near": {"pid": 40, "parent": "far"}}
+
+        def get(address):
+            if address == "near":
+                raise RuntimeError("hc did not answer")
+            return terminals[address]
+
+        caller = self.caller({}, terminals, hc_get=get)
+        self.assertIn("near", caller.pop("unread"))
+        self.assertEqual(caller, {"kind": "lead", "verified": True, "terminal": "far"})
 
 
 class SharedGenerationTests(unittest.TestCase):

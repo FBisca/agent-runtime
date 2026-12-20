@@ -276,22 +276,53 @@ def hc_role(env, address, reply):
 
 
 def live_terminal_addresses():
-    """Addresses of the live terminals (`ls` rows carry no pid); [] when hc cannot be read. Only live
-    ones, so a finished terminal's recycled pid cannot verify anyone."""
+    """Addresses of the live terminals (`ls` rows carry no pid); None when hc cannot be read, or its answer is not
+    shaped as hc shapes one. Only live ones, so a finished terminal's recycled pid cannot verify anyone.
+
+    The shape is all that is checked: hc is trusted to tell the truth, so an answer of the right shape is believed."""
     try:
         listing = json.loads(run_command(["hc", "ls", "--all", "--json"]))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-        return []
+        return None
     rows = listing.get("terminals") if isinstance(listing, dict) else None
-    return [
-        r["address"]
-        for r in rows or []
-        if isinstance(r, dict) and r.get("state") == "live" and isinstance(r.get("address"), str)
-    ]
+    if not isinstance(rows, list) or not all(
+        isinstance(row, dict) and is_text(row.get("state")) and is_text(row.get("address"))
+        for row in rows
+    ):
+        return None
+    return [row["address"] for row in rows if row["state"] == "live"]
+
+
+def is_text(value):
+    return isinstance(value, str) and value != ""
+
+
+def names_process(pid):
+    """Whether a pid hc gave can be a terminal's root process: none is init or below it."""
+    return type(pid) is int and pid > 1
+
+
+def terminal_identity(address):
+    """`hc get`'s answer for a terminal, or None when hc gives none of its own shape: a root process, and a parent
+    that is null for a top-level terminal. An answer of that shape is believed, as in `live_terminal_addresses`."""
+    try:
+        reply = hc_get(address)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return None
+    if not isinstance(reply, dict) or not names_process(reply.get("pid")):
+        return None
+    # A missing parent is not a null one: that would make the terminal a Lead's.
+    parent = reply.get("parent", "")
+    return reply if parent is None or is_text(parent) else None
 
 
 def ancestor_pids():
     """The pids from this process's parent up to init; stops on an unreadable entry or a loop."""
+    return ancestry()[0]
+
+
+def ancestry():
+    """(the pids `ancestor_pids` gives, whether the walk reached init)."""
     deadline = time.monotonic() + ANCESTRY_BUDGET_SECONDS
     pid, seen = os.getppid(), []
     for _ in range(MAX_ANCESTOR_HOPS):
@@ -302,7 +333,7 @@ def ancestor_pids():
         if not entry:
             break
         pid = entry[0]
-    return seen
+    return seen, pid <= 1
 
 
 def caller_identity(env, info):
@@ -310,24 +341,33 @@ def caller_identity(env, info):
     ancestor is the root process of a live hc terminal (the nearest one, when several are): that
     terminal's parent (from hc, not the environment) says worker or lead, and it wins over missing
     markers; a marker naming a terminal is never trusted, live or finished. A marker in the environment
-    is inherited and forgeable, so it gives a kind at most, never `verified`."""
-    ancestors = ancestor_pids()
-    nearest = None  # (hops from this process, kind): the closest live terminal root wins
-    for address in live_terminal_addresses() if ancestors else []:
-        try:
-            reply = hc_get(address)
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-            continue
-        pid = reply.get("pid") if isinstance(reply, dict) else None
-        if isinstance(pid, int) and not isinstance(pid, bool) and pid in ancestors:
-            hops = ancestors.index(pid)
+    is inherited and forgeable, so it gives a kind at most, never `verified`. A verified caller carries
+    its `terminal`, the address of that nearest one, so two Leads can be told apart. Any caller carries `unread`
+    when part of the lookup did not answer: a terminal nearer than the one found, or the only one, may be missing."""
+    ancestors, whole = ancestry()
+    unread = None if whole else "the process table could not be read up to init"
+    addresses = live_terminal_addresses() if ancestors else []
+    if addresses is None:
+        unread = "hc did not list its terminals"
+    nearest = None  # (hops from this process, kind, address): the closest live terminal root wins
+    silent = []
+    for address in addresses or []:
+        reply = terminal_identity(address)
+        if reply is None:
+            silent.append(address)
+        elif reply["pid"] in ancestors:
+            hops = ancestors.index(reply["pid"])
             if nearest is None or hops < nearest[0]:
-                nearest = (hops, hc_role(env, address, reply) or "unknown")
-    if nearest and nearest[1] != "unknown":
-        return {"kind": nearest[1], "verified": True}
-    if env.get("HC_TERMINAL_ID") and info.get("role") in ("lead", "worker"):
-        return {"kind": info["role"], "verified": False}
-    return {"kind": "unknown", "verified": False}
+                nearest = (hops, hc_role(env, address, reply), address)
+    if silent:
+        unread = "hc did not say who runs in terminal %s" % silent[0]
+    elif nearest and not nearest[1]:
+        unread = "the dispatch store could not say who runs in terminal %s" % nearest[2]
+    marked = env.get("HC_TERMINAL_ID") and info.get("role") in ("lead", "worker")
+    caller = {"kind": info["role"] if marked else "unknown", "verified": False}
+    if nearest and nearest[1]:
+        caller = {"kind": nearest[1], "verified": True, "terminal": nearest[2]}
+    return dict(caller, unread=unread) if unread else caller
 
 
 def format_line(info):
@@ -876,7 +916,7 @@ def terminal_root_pid(terminal_id):
         pid = hc_get(terminal_id).get("pid")
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, AttributeError):
         return None
-    return pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1 else None
+    return pid if names_process(pid) else None
 
 
 def lead_advice(generation):

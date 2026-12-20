@@ -22,7 +22,8 @@ The verdict    reviewer: the text of its agent-runtime `report` call, no file: `
 `request.json`  driver -> Lead: why a unit needs a decision, the evidence paths and the action menu; `status` open|resolved.
                 Contract 3: each menu option is `{action, summary, inputs}`, `inputs` mapping an input name to
                 `{type, required}`, so an agent Lead reads what it may do and what each action takes. Contracts 1 and 2
-                list the action names as strings; they are still read.
+                list the action names as strings; they are still read. A request for a permission prompt carries
+                `permission {id, command, worker, worktree, why}` and its own two actions, `allow once` and `refuse`.
 `decision.json` Lead (through `agent-orchestrator decide`): one `action` from the menu, a `reason`, and for `answer` the
                 `answer`. It carries the contract version of the request it answers, so the driver that wrote the
                 request reads it; contracts 1 and 2 are still read.
@@ -40,6 +41,9 @@ from .report_rules import require_report
 VERSION = 2  # what the driver writes
 SUPPORTED = (2,)  # what it reads
 LIMIT = 65536
+# The driver writes a request, with the whole command of a permission prompt in it: longer than any command a system
+# takes, so none is left out. The bound only keeps a broken file from filling the memory.
+REQUEST_LIMIT = 16 * 1024 * 1024
 STATUSES = ("PARTIAL", "BLOCKED", "COMPLETE")
 REPORT_SUPPORTED = (1, 2, 3)  # a report may also be contract 3 (`covers`); no other file is
 SOURCES = ("converge", "verify", "review", "ci", "conflict", "amended")
@@ -51,6 +55,10 @@ ACTIONS = (
     "skip",
     "answer",
 )  # the menu of a request
+ALLOW_ONCE, REFUSE = "allow once", "refuse"
+PERMISSION_ACTIONS = (ALLOW_ONCE, REFUSE)  # the menu of a request for a permission prompt
+ANY_ACTION = ACTIONS + PERMISSION_ACTIONS
+PERMISSION_FIELDS = ("id", "command", "worker", "worktree", "why")
 LEAD_VERSION = 3  # what the driver writes for a request and a decision
 LEAD_SUPPORTED = (1, 2, 3)  # what it reads of them
 SUMMARIES = {
@@ -60,6 +68,8 @@ SUMMARIES = {
     "mark blocked": "Park the unit as blocked until a person sets its Status to TO-DO.",
     "skip": "Release the unit without building it.",
     "answer": "Answer what the worker asked; the same worker resumes with your answer.",
+    ALLOW_ONCE: "Run this one command; the same command asks again the next time.",
+    REFUSE: "Do not run the command; the worker reads your reason and goes on.",
 }  # what each action does, as the typed menu says it
 GATE_ITEM_FIELDS = (
     "kind",
@@ -79,7 +89,16 @@ Status = Literal[
 ReportStatus = Literal["BLOCKED", "COMPLETE"]  # a hand-in's: finished, or stuck with a reason
 Source = Literal["converge", "verify", "review", "ci", "conflict", "amended"]
 ReportContract = Literal[1, 2, 3]
-Action = Literal["retry", "retry one class up", "fresh worker", "mark blocked", "skip", "answer"]
+Action = Literal[
+    "retry",
+    "retry one class up",
+    "fresh worker",
+    "mark blocked",
+    "skip",
+    "answer",
+    "allow once",
+    "refuse",
+]
 
 
 class ContractError(ValueError):
@@ -406,8 +425,8 @@ def validate_decision(decision):
     found = []
     if decision.get("contract") not in LEAD_SUPPORTED:
         found.append("decision: contract must be one of %s" % ", ".join(map(str, LEAD_SUPPORTED)))
-    if decision.get("action") not in ACTIONS:
-        found.append("decision: action must be one of " + ", ".join(ACTIONS))
+    if decision.get("action") not in ANY_ACTION:
+        found.append("decision: action must be one of " + ", ".join(ANY_ACTION))
     if not text(decision.get("reason")):
         found.append("decision: reason is required")
     if not (
@@ -450,7 +469,7 @@ def valid_option(option):
     if not (
         isinstance(option, dict)
         and set(option) == {"action", "summary", "inputs"}
-        and option["action"] in ACTIONS
+        and option["action"] in ANY_ACTION
         and text(option["summary"])
         and isinstance(option["inputs"], dict)
     ):
@@ -486,14 +505,22 @@ def validate_request(request):
     need(
         isinstance(menu, list)
         and menu
-        and all(valid_option(o) if typed else o in ACTIONS for o in menu),
+        and all(valid_option(o) if typed else o in ANY_ACTION for o in menu),
         "request: menu must list %s from %s"
         % (
             "options {action, summary, inputs}, with a required reason input, of the actions"
             if typed
             else "actions",
-            ", ".join(ACTIONS),
+            ", ".join(ANY_ACTION),
         ),
+    )
+    permission = request.get("permission")
+    need(
+        permission is None
+        or (
+            isinstance(permission, dict) and all(text(permission.get(k)) for k in PERMISSION_FIELDS)
+        ),
+        "request: permission must name %s" % ", ".join(PERMISSION_FIELDS),
     )
     need(request.get("status") in ("open", "resolved"), "request: status must be open or resolved")
     need(
@@ -503,9 +530,11 @@ def validate_request(request):
     return request
 
 
-def make_request(unit, task, event, reason, evidence, created_at=None, menu=None, typed=True):  # noqa: PLR0913
+def make_request(  # noqa: PLR0913
+    unit, task, event, reason, evidence, created_at=None, menu=None, typed=True, permission=None
+):
     """A request for the Lead. `typed=False` writes contract 2, whose menu lists the action names: a request kind
-    whose readers still compare the string menu."""
+    whose readers still compare the string menu. `permission` is the prompt a permission request is about."""
     return validate_request(
         {
             "contract": LEAD_VERSION if typed else 2,
@@ -518,6 +547,7 @@ def make_request(unit, task, event, reason, evidence, created_at=None, menu=None
             "status": "open",
             "decision": None,
             "created_at": created_at or datetime.now(timezone.utc).isoformat(),
+            **({"permission": permission} if permission else {}),
         }
     )
 
@@ -542,12 +572,16 @@ def json_error(error):
 
 def load(path, validate):
     """Read one handoff file and validate it; every failure names the file."""
+    limit = REQUEST_LIMIT if validate is validate_request else LIMIT
     try:
         with open(path, encoding="utf-8") as stream:
-            raw = stream.read(LIMIT + 1)
+            raw = stream.read(limit + 1)
     except OSError as error:
         raise ContractError("%s: cannot read (%s)" % (path, error.strerror or error)) from None
-    need(len(raw) <= LIMIT, "%s: exceeds 64 KiB; keep the handoff compact" % path)
+    need(
+        len(raw) <= limit,
+        "%s: exceeds %d KiB; keep the handoff compact" % (path, limit // 1024),
+    )
     try:
         value = json.loads(raw)
     except ValueError as error:

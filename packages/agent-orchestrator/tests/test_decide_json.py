@@ -123,6 +123,13 @@ class DecideJson(WakeFixture, unittest.TestCase):
         self.assertFalse((self.run_dir / "t1" / "decision.json").exists())
         self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["status"], "open")
 
+    def test_an_answer_that_names_a_prompt_does_not_settle_another_kind_of_request(self):
+        path = self.write_open_request()
+        result = self.decide_json(dict(BLOCK, prompt="0" * 32))
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("the prompt is gone", json.loads(result.stderr)["reason"])
+        self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["status"], "open")
+
     def test_control_a_flag_decision_still_resolves_the_request(self):
         self.write_open_request()
         result = self.decide_flags("skip", "not needed")

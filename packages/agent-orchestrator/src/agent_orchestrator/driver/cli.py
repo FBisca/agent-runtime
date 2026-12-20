@@ -292,6 +292,12 @@ def _add_run_timing(sub):
         help="hc terminal told about each new wake (`launch` passes its own); unset: wakes.jsonl only",
     )
     sub.add_argument(
+        "--lead-terminal",
+        default=None,
+        help="hc terminal of the run's Lead, who may answer its permission prompts (`launch` passes its own); "
+        "unset: the terminal `run` starts in",
+    )
+    sub.add_argument(
         "--wait-seconds",
         type=int,
         default=60,
@@ -349,16 +355,28 @@ def add_decide_command(commands):
     sub.add_argument("plan")
     sub.add_argument("unit")
     sub.add_argument(
-        "action", nargs="?", help="One of: " + ", ".join(contracts.ACTIONS) + " (or use --json)"
+        "action",
+        nargs="?",
+        help="One of: "
+        + ", ".join(contracts.ACTIONS)
+        + "; for a permission prompt: "
+        + ", ".join(contracts.PERMISSION_ACTIONS)
+        + " (or use --json)",
     )
     sub.add_argument("--reason", help="Why; required with an action")
+    sub.add_argument(
+        "--prompt",
+        metavar="ID",
+        help="The permission prompt you read (`permission.id` in the request), so the answer reaches no other; "
+        "required to answer one",
+    )
     sub.add_argument(
         "--answer", help="The text the worker is resumed with; required for the answer action"
     )
     sub.add_argument(
         "--json",
         metavar="FILE",
-        help='The whole decision as a JSON object {"action", "reason", "answer"?}, from FILE or - for stdin; '
+        help='The whole decision as a JSON object {"action", "reason", "answer"?, "prompt"?}, from FILE or - for stdin; '
         "a refusal is one JSON object {error, reason, way_out} on stderr",
     )
     sub.add_argument(

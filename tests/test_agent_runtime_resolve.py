@@ -94,7 +94,12 @@ class ResolveTests(unittest.TestCase):
     @pytest.mark.spec("Runtime resolution")
     def test_json_output_has_same_fields(self):
         buf = io.StringIO()
-        with patch.dict(app.os.environ, {}, clear=True), redirect_stdout(buf):
+        with (
+            patch.dict(app.os.environ, {}, clear=True),
+            patch.object(app, "ancestry", return_value=([100], True)),
+            patch.object(app, "run_command", return_value='{"terminals": []}'),
+            redirect_stdout(buf),
+        ):
             self.assertEqual(app.main(["resolve", "--json", "--cli", "codex"]), 0)
         self.assertEqual(
             json.loads(buf.getvalue()),

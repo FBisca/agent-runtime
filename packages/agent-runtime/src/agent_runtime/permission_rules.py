@@ -10,10 +10,28 @@ import re
 import shlex
 import subprocess
 from collections.abc import Callable
+from itertools import chain
 from typing import NamedTuple
 
 # Who answers the prompt: the rules allow or refuse it, or leave it to the run's Lead, or to a person alone.
 ALLOW, REFUSE, LEAD, PERSON = "allow", "refuse", "lead", "person"
+# Why the rules left a command to someone, by rule, in words for whoever reads the request.
+LEFT = {
+    "unknown": "no rule covers this program",
+    "names-outside": "it names or could name a path, or runs in a folder, outside the ticket's worktree and temporary folder",
+    "read-outside": "it reads outside the ticket's worktree and temporary folder",
+    "delete-outside": "it deletes outside the ticket's worktree and temporary folder",
+    "delete-own-folder": "it deletes the ticket's worktree or temporary folder itself",
+    "delete-git": "it deletes inside a `.git`",
+    "delete-unproven": "the rules cannot prove what this delete removes",
+    "push-elsewhere": "it overwrites or deletes something on a remote other than the ticket's own branch",
+    "push-unproven": "it is a force push with an option the rules do not know",
+    "push-unread": "it looks like a force push, in a form the rules do not read",
+    "reset-git-options": "it points git at another folder or changes git's configuration",
+    "reset-elsewhere": "it resets a checkout other than the ticket's worktree",
+    "reset-other-branch": "the ticket's own branch is not checked out",
+    "reset-unproven": "the rules cannot prove that this reset keeps every file",
+}
 
 
 class Place(NamedTuple):
@@ -591,6 +609,13 @@ def readings(word, letters):
     return found + [path.removeprefix(":(optional)") for path in found]
 
 
+def outside(paths, place):
+    """Whether a path, or the folder the command runs in, leads outside the ticket's folders."""
+    folders = set(own_folders(place))
+    targets = (os.path.realpath(os.path.join(place.cwd, path)) for path in chain((".",), paths))
+    return any(not folders & set(ancestry(target)) for target in targets)
+
+
 def reads_outside(name, args, place):
     """Whether a harmless command could read outside the ticket's folders: there, or through a path or link to there."""
     if name in ("pwd", "echo"):
@@ -598,13 +623,99 @@ def reads_outside(name, args, place):
     command = args[0] if name == "git" else name
     words = without_texts(args) if command == "commit" else args
     paths = [path for word in words for path in readings(word, LETTERS.get(command, ("", "")))]
-    folders = own_folders(place)
-    targets = {os.path.realpath(os.path.join(place.cwd, path)) for path in (".", *paths)}
-    return any(not set(folders) & set(ancestry(target)) for target in targets)
+    return outside(paths, place)
+
+
+# An address on another host, as far as its path and query go. `file://` names a file here, whatever host it gives.
+URL = re.compile(
+    r"[a-z][a-z0-9+.-]{0,20}(?<!file)://(?![/.~])[\w.~%:@-]+(?:[/?#][\w.~%/?&=+#@-]*)?", re.I
+)
+# What is written as a way out: a `~`, an absolute path or a `..` part, after anything that is no part of a plain name.
+WAY_OUT = re.compile(r"(?:^|(?<=[^\w./-]))[~/]|(?:^|(?<=[^\w.-]))\.\.(?![\w.-])")
+# A short option with such a path for its value, wherever the option begins.
+ATTACHED = re.compile(r"(?<![\w./-])-[A-Za-z0-9]+(?=/|\.\.|~)")
+OPTION = re.compile(r"-([A-Za-z0-9]+)")
+LONGEST_OPTION = 64  # letters and digits; in a longer one nobody looks for where its value begins
+LONGEST_PATH = 4096  # no system opens a longer one, so what follows can lead nowhere
+
+
+def option_letters(word):
+    """How many letters and digits a short option begins with; 0 for any other word."""
+    option = OPTION.match(word)
+    return len(option[1]) if option else 0
+
+
+def values(word):
+    """What a program could take from a whole word as a path: the word, or an option's value, which can begin after
+    any letter of a short option."""
+    found = [word, word.partition("=")[2], word.rpartition("=")[2]]
+    found += [word[at:] for at in range(2, option_letters(word) + 2)]
+    return [value[:LONGEST_PATH] for value in found]
+
+
+def names_outside(args, place):
+    """Whether a command the rules do not know names a path outside the ticket's folders.
+
+    Nothing says which of its words are paths, so what is written as a way out counts wherever it begins in a word,
+    also inside a quoted text. A part that only looks like one costs a person's answer, never a wrong allow.
+
+    A link that leads outside does not look like one. It counts when a whole word or an option's value is the link or
+    goes through it, and not when a longer text names it, such as the code in `python3 -c "open('link')"`. That is the
+    limit: such a program can read outside without naming anything, so no search of its text would settle it.
+
+    A short option's value is looked for after each of its first 64 letters and digits. One with more is a person's,
+    so that no link is passed over in silence."""
+    inside = [f.rstrip("/") for f in (place.worktree, place.temporary) if f] + own_folders(place)
+    words = [URL.sub(" ", word) for word in args]
+    if any(option_letters(word) > LONGEST_OPTION for word in words):
+        return True
+    for word in words:
+        text = ATTACHED.sub(r"\g<0> ", word)
+        for found in WAY_OUT.finditer(text):
+            at = found.start()
+            ends = [at + len(folder) for folder in inside if folder and text.startswith(folder, at)]
+            if not any(text[end : end + 1] in ("", "/") for end in ends):
+                return True
+    return outside((value for word in words for value in values(word)), place)
+
+
+BETWEEN_WORDS = re.compile(r"[\s'\"(),\[\]{};|&<>`\\]+")
+# Each counts wherever it begins in a word, after anything that is no part of a plain name: `!git`, `OPTS=-f`.
+GIT = re.compile(r"(?<![\w.-])git")
+PUSH = re.compile(r"(?<![\w.-])(git-)?(push|send-pack)(?![\w.-])")
+SHORT_OVERWRITE = re.compile(r"(?<![\w./-])([+:]|-[A-Za-z0-9]*[fd])")
+LONG_OPTION = re.compile(r"(?<![\w./-])--[\w-]+")
+
+
+def forces_push(step):
+    """Whether a step could be a force push in a form `judge_git` does not read: git by another name or path, behind
+    another program, inside a quoted text or an alias. Nothing here says which word is an option's value, so any word
+    after the push that could force, delete, mirror or prune makes it a person's."""
+    words = BETWEEN_WORDS.split(" ".join(step))
+    last = [re.split(r"[/=]", word)[-1].lower() for word in words]
+    git = next((at for at, name in enumerate(last) if GIT.search(name)), len(words))
+    push = next((at for at in range(git, len(words)) if PUSH.search(last[at])), len(words))
+    return any(could_overwrite(word) for word in words[push + 1 :])
+
+
+def could_overwrite(word):
+    longs = LONG_OPTION.findall(word)
+    return bool(SHORT_OVERWRITE.search(word)) or any(
+        option.startswith(name) for name in longs for option in OVERWRITES
+    )
 
 
 def judge_step(step, place, git):
     """(kind, rule, reason) for one step, whether it stands alone or in a line."""
+    kind, rule, reason = judge_program(step, place, git)
+    if kind == LEAD and forces_push(step):
+        return PERSON, "push-unread", ""
+    if kind == LEAD and names_outside(unfiltered(step)[1:], place):
+        return PERSON, "names-outside", ""
+    return kind, rule, reason
+
+
+def judge_program(step, place, git):
     name, *args = unfiltered(step)
     if is_harmless(name, args):
         outside = reads_outside(name, args, place)
