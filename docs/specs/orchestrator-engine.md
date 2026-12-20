@@ -1354,3 +1354,59 @@ Sending a note SHALL belong to the Lead of the run.
 #### Scenario: the Lead has guidance mid-ticket
 - WHEN a Lead that follows the orchestrate skill has guidance for a ticket its worker is still building
 - THEN it runs `message` for that ticket instead of waiting for a review round
+
+### Requirement: An implementer's shell prompt is judged before a person is asked
+The permission hook SHALL judge a shell command's permission prompt only in the session of a run's current implementer, and SHALL leave every other prompt as it is.
+
+#### Scenario: another session's prompt
+- WHEN a shell command prompts in a session that is not a run's current implementer (a person's session, a reviewer, a worker a Lead spawned itself, a worker whose ticket moved on, or a native subagent)
+- THEN the hook answers nothing and the normal prompt stays
+
+#### Scenario: another tool's prompt
+- WHEN the prompt is for anything other than a shell command
+- THEN the hook answers nothing and the normal prompt stays
+
+#### Scenario: a hook that cannot decide
+- WHEN the hook fails, gets input it cannot read, or cannot read the run's state
+- THEN it answers nothing and the normal prompt stays
+
+### Requirement: A delete inside the ticket's own folders is allowed
+The hook SHALL allow `rm` only when every target is a plain path below the ticket's worktree or the session's own temporary folder.
+
+#### Scenario: targets inside
+- WHEN every target of an `rm` is a plain path below the ticket's worktree or the session's temporary folder
+- THEN the hook allows the command
+
+#### Scenario: a target outside
+- WHEN a target leads outside both folders, through an absolute path, a `..` or a symlinked folder
+- THEN the hook does not allow the command and marks it as one only a person may allow
+
+#### Scenario: the folders themselves and `.git`
+- WHEN a target is the worktree itself, the temporary folder itself, or lies in a `.git`
+- THEN the hook does not allow the command and marks it as one only a person may allow
+
+### Requirement: A reset that keeps every file is allowed on the ticket's branch
+The hook SHALL allow `git reset` only when it changes no file and the ticket's own branch is checked out in the ticket's worktree.
+
+#### Scenario: a soft or mixed reset
+- WHEN an implementer runs a soft or mixed `git reset` in the ticket's worktree with the ticket's branch checked out
+- THEN the hook allows the command
+
+#### Scenario: a hard reset
+- WHEN an implementer runs `git reset --hard`
+- THEN the hook refuses it with a reason that names `git reset --soft` and restoring single files by name
+
+#### Scenario: another branch, folder or configuration
+- WHEN another branch is checked out, or the command points git at another folder or changes git's configuration
+- THEN the hook does not allow the command
+
+### Requirement: Every permission decision is logged
+The run SHALL keep one log line for every verdict of the hook and every answer of a Lead.
+
+#### Scenario: a verdict
+- WHEN the hook gives a verdict
+- THEN the run's permission log gains a line with the time, the worker, the verdict, the rule and the programs the command runs, without the command's arguments
+
+#### Scenario: a log that cannot be written
+- WHEN the log cannot be written
+- THEN the hook allows nothing and the normal prompt stays
