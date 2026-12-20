@@ -117,6 +117,7 @@ class DeleteTests(RulesCase):
         (nested / "admin").mkdir(parents=True)
         (nested / ".git").symlink_to("admin")
         (self.tree / "door").symlink_to(nested / ".git")
+        (self.tree / "src" / ".git").symlink_to("../nested")
         self.check(
             rules.PERSON,
             [
@@ -124,13 +125,19 @@ class DeleteTests(RulesCase):
                 "rm -rf nested/.git/",
                 "rm door/config",
                 "rm nested/admin/config",
+                "rm src/.git/config",
             ],
         )
 
     def test_another_spelling_of_git_is_still_git(self):
         if not os.path.exists(self.tree / ".GIT"):
             self.skipTest("this filesystem tells .git and .GIT apart")
-        self.check(rules.PERSON, ["rm .GIT"])
+        (self.tree / "admin").mkdir()
+        (self.tree / "src" / ".git").symlink_to("../admin")
+        self.check(rules.PERSON, ["rm .GIT", "rm src/.GIT/config"])
+        nested = self.tree / "tmp" / "session"
+        nested.mkdir(parents=True)
+        self.check(rules.PERSON, ["rm -rf TMP"], temporary=str(nested))
 
     def test_a_delete_the_rules_cannot_read_whole_is_not_allowed(self):
         for command in (
