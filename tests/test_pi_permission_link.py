@@ -302,6 +302,8 @@ class WhatRunsTests(PiSessionCase):
                 {"settings": {"shellCommandPrefix": "cd .."}, "later": {"theme": "dark"}},
                 DEFER,
             ),
+            ("a shell the rules do not read", {"settings": {"shellPath": "/opt/bin/fish"}}, DEFER),
+            ("a shell they read", {"settings": {"shellPath": "/bin/zsh"}}, {"kind": "allow"}),
             ("a Pi that does not say", {"settings": None}, DEFER),
             ("a shell tool of another extension", {"shell": "npm:remote-shell"}, DEFER),
         ):

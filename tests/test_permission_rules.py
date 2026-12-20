@@ -793,6 +793,7 @@ class PrefixTests(unittest.TestCase):
             ("export CI=1 \\", False),
             ("alias rm=trash", False),
             ("rm CI=1", False),
+            (None, False),
             ("source setup.sh", False),
         ):
             with self.subTest(prefix):

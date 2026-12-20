@@ -256,6 +256,19 @@ export function permissionDecision(prompt, { env = process.env, signal } = {}) {
   });
 }
 
+const READ_SHELLS = new Set(["bash", "zsh", "sh"]); // the ones whose syntax the hook's rules read
+
+/**
+ * What Pi's Bash tool runs in the same shell before every command, or null when it is not known what runs: Pi does not
+ * say, or its `shellPath` names a shell that can read the command in another way.
+ */
+function shellPrefix(settings) {
+  if (!settings) return null;
+  const { shellPath, shellCommandPrefix } = settings;
+  if (shellPath && !READ_SHELLS.has(path.basename(String(shellPath)))) return null;
+  return shellCommandPrefix ?? "";
+}
+
 /** Whether Pi's own Bash tool runs the commands. Another extension's has a setup of its own, which Pi cannot tell. */
 function ownShell(pi) {
   const shell = pi.getAllTools?.().find((tool) => tool.name === "bash");
@@ -271,7 +284,7 @@ export function linkPermissions(pi, { env = process.env } = {}) {
   let ctx = null;
   let closing = null;
   let dispose = null;
-  let prefix = null; // what Pi's Bash tool runs in the same shell before every command; null when Pi does not say
+  let prefix = null;
   const calls = new Map(); // the input of each call under way, by its id
 
   // Pi tells of a call before any extension may change it, and then hands each extension the input it will run, which
@@ -291,9 +304,8 @@ export function linkPermissions(pi, { env = process.env } = {}) {
   pi.on("session_start", async (_event, context) => {
     ctx = context;
     closing = new AbortController();
-    // The tool took its prefix as the session began, so a setting changed later is not the one that runs.
-    const settings = pi.getSettings?.();
-    prefix = settings ? (settings.shellCommandPrefix ?? "") : null;
+    // The tool took its shell and prefix as the session began, so a setting changed later is not the one that runs.
+    prefix = shellPrefix(pi.getSettings?.());
   });
 
   // The permission system says it is ready again before the first turn, so a session that started after it is not

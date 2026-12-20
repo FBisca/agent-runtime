@@ -758,6 +758,8 @@ HARMLESS_SETTINGS = frozenset(
 def harmless_prefix(text):
     """Whether what a harness runs in the same shell before every command is proven to leave the command's meaning as
     the rules judge it. They judge the command alone, so after any other prefix no verdict of theirs holds."""
+    if not isinstance(text, str):
+        return False
     if not text:
         return True
     try:

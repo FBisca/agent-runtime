@@ -104,7 +104,9 @@ mutating verb while the lead has undelivered reports.
   another extension changes commands, load this one before the permission system, or the changed ones pass on. Pi's
   `shellCommandPrefix` runs before every command, so the link answers only when that is empty or a few `export`s
   proven to change nothing, such as `export GIT_EDITOR=true` (`HARMLESS_SETTINGS` in `permission_rules.py`). It does
-  not answer for another extension's `bash` tool.
+  not answer for another extension's `bash` tool, or when Pi's `shellPath` names a program other than `bash`, `zsh` or
+  `sh`. An extension that puts a setting in front of commands, such as `export NAME=value;`, makes the hook refuse
+  them as joined commands, and the worker cannot help it: set that variable in the environment Pi starts in instead.
 
 The link answers nothing until you name it in `~/.pi/agent/extensions/pi-permission-system/config.json`, after your
 own links. The installer prints this entry and never writes the file:
