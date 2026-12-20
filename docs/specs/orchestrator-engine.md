@@ -1493,6 +1493,10 @@ The engine SHALL NOT let a Lead allow a force push the hook did not allow or a c
 - WHEN a Lead still answers `allow once` to such a request
 - THEN the answer is refused and no command is allowed
 
+#### Scenario: production data
+- WHEN a Lead that follows the orchestrate skill reads a request whose command touches production data
+- THEN it hands the request to the user and does not answer `allow once`
+
 ### Requirement: Every permission decision is logged
 The run SHALL keep one log line for every verdict of the hook and every answer of a Lead.
 
