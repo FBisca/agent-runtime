@@ -1,7 +1,7 @@
 """The rules an implementer's shell command is judged by: what is provably safe, refused, or left to someone.
 
 The deletes run against real folders and symlinks, because where a path leads is the question; git's answer
-about the checkout and its configuration is injected, and `test_permission_hook.py` proves the real one.
+about the checkout, its refs and its configuration is injected, and `test_permission_hook.py` proves the real one.
 """
 
 import os
@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "agent-runtime" / "src"))
 import pytest  # noqa: E402
@@ -17,6 +18,13 @@ from agent_runtime import permission_rules as rules  # noqa: E402
 pytestmark = pytest.mark.integration
 
 BRANCH = "feat/slug-t1"
+REFS = {
+    BRANCH: "refs/heads/" + BRANCH,
+    "refs/heads/" + BRANCH: "refs/heads/" + BRANCH,
+    "main": "refs/heads/main",
+    "refs/tags/v1": "refs/tags/v1",
+    "v1": "refs/tags/v1",
+}
 
 
 class RulesCase(unittest.TestCase):
@@ -49,8 +57,11 @@ class RulesCase(unittest.TestCase):
         return rules.judge(
             command,
             where,
-            checkout=lambda _cwd: (str(top or self.tree), ref),
-            config=lambda _cwd, key: (config or {}).get(key, []),
+            rules.Git(
+                checkout=lambda _cwd: (str(top or self.tree), ref),
+                config=lambda _cwd, key: (config or {}).get(key, []),
+                full_name=lambda _cwd, name: {"HEAD": ref, **REFS}.get(name, ""),
+            ),
         )
 
     def check(self, kind, commands, **how):
@@ -282,6 +293,64 @@ class PushTests(RulesCase):
         self.check(rules.PERSON, [push], remote=None)
         self.check(rules.PERSON, [lease + "origin HEAD"], branch=None)
 
+    def test_a_short_destination_counts_only_when_git_would_make_it_a_branch(self):
+        """When the remote has no such ref yet, git puts a short destination beside the source: a tag makes a tag."""
+        lease = "git push --force-with-lease origin "
+        for source in ("refs/tags/v1", "v1", "0a1b2c3"):
+            self.check(rules.PERSON, [lease + "%s:%s" % (source, BRANCH)])
+            self.check(rules.ALLOW, [lease + "%s:refs/heads/%s" % (source, BRANCH)])
+        self.check(rules.PERSON, [lease + "HEAD:" + BRANCH], branch=None)  # a detached HEAD
+        with mock.patch.dict(REFS, {BRANCH: ""}):  # a tag has the branch's name
+            self.check(rules.PERSON, [lease + BRANCH])
+
+    def test_configuration_that_adds_refs_is_refused_until_it_is_switched_off(self):
+        push = "git push --force-with-lease origin HEAD:" + BRANCH
+        for config, off in (
+            ({"push.followTags": ["true"]}, "--no-follow-tags"),
+            ({"push.followTags": [""]}, "--no-follow-tags"),  # a key without a value is on
+            ({"push.recurseSubmodules": ["on-demand"]}, "--no-recurse-submodules"),
+            ({"push.recurseSubmodules": ["only"]}, "--no-recurse-submodules"),
+            ({"submodule.recurse": ["true"]}, "--no-recurse-submodules"),
+        ):
+            for command in (push, push.replace("--force-with-lease", "--force")):
+                with self.subTest(config=config, command=command):
+                    found = self.judge(command, config=config)
+                    self.assertEqual(found.kind, rules.REFUSE)
+                    way_out = found.reason.split("`")[1]
+                    self.assertIn(off, way_out)
+                    self.assertEqual(self.judge(way_out, config=config).kind, rules.ALLOW)
+        for config in (
+            {"push.followTags": ["true", "false"]},
+            {"push.recurseSubmodules": ["check"]},
+            {"submodule.recurse": ["no"]},
+        ):
+            self.check(rules.ALLOW, [push], config=config)
+
+    def test_an_option_that_moves_nothing_does_not_change_the_verdict(self):
+        for option in (
+            "--no-signed",
+            "--signed=if-asked",
+            "--no-verify",
+            "--no-atomic",
+            "--no-tags",
+            "--no-force",
+            "--recurse-submodules=check",
+            "-4",
+        ):
+            push = "git push %s %%s origin HEAD:%s" % (option, BRANCH)
+            self.check(rules.ALLOW, [push % "--force-with-lease"])
+            self.check(rules.REFUSE, [push % "--force"])
+        for option in (
+            "-o ci.skip",
+            "--push-option=ci.skip",
+            "--receive-pack x",
+            "--no-force-with-lease",
+        ):
+            # the remote can act on these, or they cancel the lease: no allow, but a plain force has its way out
+            push = "git push %%s %s origin HEAD:%s" % (option, BRANCH)
+            self.check(rules.PERSON, [push % "--force-with-lease"])
+            self.check(rules.REFUSE, [push % "--force", push % "-f"])
+
     def test_configuration_that_moves_a_bare_branch_name_elsewhere_is_seen(self):
         """`push.default=upstream` sends a ticket's branch, which tracks main, to main."""
         for config in (
@@ -339,6 +408,52 @@ class JoinedTests(RulesCase):
                 self.assertEqual(found.kind, rules.REFUSE)
                 self.assertIn("`%s`" % step, found.reason)
                 self.assertIn("each step as its own command", found.reason)
+
+    def test_a_harmless_command_that_reads_outside_both_folders_is_left_to_a_person(self):
+        (self.tree / "secret").symlink_to(self.outside / "secret")
+        commands = [
+            "git commit -F ../outside/secret",
+            "git commit -qF../outside/secret",
+            "git commit --file=%s/secret" % self.outside,
+            "git commit -F secret",  # a link: reading follows it
+            "git commit -F away/secret",
+            "git commit -t ../outside/secret",
+            "git add --pathspec-from-file ../outside/secret",
+            "git commit -m x -- -m ../outside/secret",
+            "git commit --message=x --template=../outside/secret",
+            "git log -m ../outside/secret",  # no message there
+            "git diff --no-index notes.txt ../outside/secret",
+            "git log -O../outside/secret",
+            "git show -- ../outside/secret",
+            "ls ../outside",
+            "ls -la /",
+            "ls away",
+        ]
+        self.check(rules.PERSON, commands)
+        self.check(rules.REFUSE, [command + " && pwd" for command in commands])
+        self.check(rules.PERSON, ["ls", "git status"], cwd=self.outside)
+
+    def test_text_that_looks_like_a_path_is_not_read_as_one(self):
+        self.check(
+            rules.ALLOW,
+            [
+                "git commit -F %s/run/message" % self.scratch,
+                "git commit -am '/etc/hosts and ../outside are gone'",
+                "git commit --message '/etc/hosts' -m'../outside'",
+                "git commit --message=/etc/hosts",
+                "git log --oneline origin/main..HEAD -- src",
+                "git show HEAD~1:src/a.py",
+                "echo /etc/hosts",
+            ],
+        )
+
+    def test_a_wrapper_is_named_wherever_it_stands_in_the_line(self):
+        for command in ("make check && bash -c 'rm a'", "git reset --hard; sudo rm a && make"):
+            with self.subTest(command=command):
+                found = self.judge(command)
+                self.assertEqual(found.kind, rules.REFUSE)
+                self.assertIn("bash" if "bash" in command else "sudo", found.reason)
+                self.assertIn("plain paths", found.reason)
 
     def test_a_refused_step_in_a_line_keeps_its_own_way_out(self):
         found = self.judge("git status && git reset --hard")

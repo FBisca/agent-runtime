@@ -293,6 +293,13 @@ class PushAnswerTests(PermissionHookCase):
         self.ledger.write_text(json.dumps(ledger))
         self.assertIsNone(self.ask(self.PUSH % "origin"))
 
+    def test_git_says_what_a_short_destination_would_become(self):
+        git(self.tree, "tag", "v1")
+        self.assertEqual(self.ask("git push --force-with-lease origin HEAD:" + BRANCH), ALLOWED)
+        self.assertIsNone(self.ask("git push --force-with-lease origin refs/tags/v1:" + BRANCH))
+        git(self.tree, "tag", BRANCH)
+        self.assertIsNone(self.ask(self.PUSH % "origin"))
+
     def test_the_checkouts_configuration_can_send_the_branch_elsewhere(self):
         git(self.tree, "config", "push.default", "upstream")
         self.assertIsNone(self.ask(self.PUSH % "origin"))
@@ -325,7 +332,7 @@ class LogTests(PermissionHookCase):
             "make s3cret && rm s3cret",
             "TOKEN=s3cret rm notes.txt",
             "bash -c 's3cret'",
-            "git push --force origin s3cret:" + BRANCH,
+            "git push --force origin s3cret:refs/heads/" + BRANCH,
             "rtk s3cret",
         ):
             self.ask(command)

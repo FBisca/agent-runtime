@@ -9,6 +9,7 @@ import os
 import re
 import shlex
 import subprocess
+from collections.abc import Callable
 from typing import NamedTuple
 
 # Who answers the prompt: the rules allow or refuse it, or leave it to the run's Lead, or to a person alone.
@@ -290,69 +291,136 @@ def configured(cwd, key):
     return done.stdout.splitlines()
 
 
+def full_name(cwd, name):
+    """The full ref a name stands for, or "" when it stands for none, for several, or for a bare commit."""
+    done = subprocess.run(
+        ["git", "-C", cwd, "rev-parse", "--verify", "--quiet", "--symbolic-full-name", name],
+        capture_output=True,
+        text=True,
+        timeout=5,
+    )
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+class Git(NamedTuple):
+    """What the rules ask git about the checkout it finds from a folder."""
+
+    checkout: Callable = checked_out
+    config: Callable = configured
+    full_name: Callable = full_name
+
+
 LEASE = "--force-with-lease"
-# Options that change neither what a push writes nor where.
-PUSH_OPTION = re.compile(
-    r"-[qvunf]+|--(?:force|force-if-includes|quiet|verbose|set-upstream|dry-run|porcelain|progress|no-progress"
-    r"|atomic|thin|no-thin|verify|no-verify)"
+# Options that change neither which refs a push writes nor whether it forces, and the ones that switch off what would.
+PUSH_SAME = re.compile(
+    r"-[46qvunf]+|--(?:no-)?(?:force|force-if-includes|quiet|verbose|set-upstream|dry-run|porcelain|progress|atomic"
+    r"|thin|verify|signed|ipv4|ipv6)|--signed=[a-z-]+|--no-(?:all|branches|mirror|delete|tags|prune|follow-tags"
+    r"|recurse-submodules)|--recurse-submodules=(?:no|check)"
 )
+# Options that name no other ref either, but the remote can act on them, or they concern the lease. They keep a
+# push from being allowed, not a plain force from its refusal.
+PUSH_OTHER = re.compile(
+    r"-[46qvunf]*o.*|--(?:no-)?(?:push-option|receive-pack|exec|repo|force-with-lease)(?:=.*)?",
+    re.S,
+)
+PUSH_VALUE = re.compile(
+    r"-[46qvunfd]*o|--(?:push-option|receive-pack|exec|repo)"
+)  # the next word is its value
 OVERWRITES = ("--force", LEASE, "--mirror", "--delete", "--prune")
 PLAIN_FORCE = (
     "A plain force overwrites the branch even when someone else has pushed to it since, and it cancels a lease "
-    "beside it. Run `git push %s %s %s`, without `--force`, `-f` or a `+`."
+    "beside it. Run `%s`, without `--force`, `-f` or a `+`."
 )
+MORE_REFS = "Git's configuration makes this push write more than the ticket's branch. Run `%s`."
 
 
-def is_own_branch(refspec, place, config):
+def is_own_branch(refspec, place, git):
     """Whether a refspec writes the ticket's branch and nothing else."""
     source, colon, destination = refspec.removeprefix("+").partition(":")
     if not source or not place.branch:
         return False
-    if colon:
-        return destination in (place.branch, "refs/heads/" + place.branch)
-    if source not in (place.branch, "refs/heads/" + place.branch):
+    own = "refs/heads/" + place.branch
+    if colon and destination == own:
+        return True
+    if source.startswith("-") or (destination if colon else source) not in (place.branch, own):
         return False
+    # Git completes a short name itself: a destination the remote does not have yet goes beside its source, so a tag
+    # makes a tag, and a name alone stands for whatever ref carries it here.
+    ref = git.full_name(place.cwd, source)
+    if colon:
+        return ref.startswith("refs/heads/")
     # Without a destination git's configuration may name another one: the branch's upstream, which is the run's base.
-    moved = config(place.cwd, "push.default")[-1:] in (["upstream"], ["tracking"])
-    return not moved and not config(place.cwd, "remote.%s.push" % place.remote)
+    moved = git.config(place.cwd, "push.default")[-1:] in (["upstream"], ["tracking"])
+    return ref == own and not moved and not git.config(place.cwd, "remote.%s.push" % place.remote)
 
 
-def judge_push(options, args, place, checkout, config):
-    """Git takes options after the names too. A deletion and a mirror overwrite the remote as a force does."""
-    end = args.index("--") if "--" in args else len(args)
-    flags = [word for word in args[:end] if word.startswith("-")]
-    words = [word for word in args[:end] if not word.startswith("-")] + args[end + 1 :]
-    remote, refspecs = words[0] if words else "", words[1:]
-    names = [flag.partition("=")[0] for flag in flags if flag.startswith("--")]
-    short = "".join(flag[1:] for flag in flags if not flag.startswith("--"))
-    deletes = "d" in short or any(refspec.startswith((":", "+:")) for refspec in refspecs)
-    plain = "f" in short or "--force" in names or any(r.startswith("+") for r in refspecs)
-    # git also takes the start of a long option for the whole
-    if not (
-        deletes or plain or any(o.startswith(n) for n in names if n != "--" for o in OVERWRITES)
+def push_words(args):
+    """(the options, the names) of a push. Git takes options after the names too."""
+    flags, names, rest = [], [], list(args)
+    while rest:
+        word = rest.pop(0)
+        if word == "--":
+            return flags, names + rest
+        (flags if word.startswith("-") else names).append(word)
+        if PUSH_VALUE.fullmatch(word):
+            del rest[:1]
+    return flags, names
+
+
+def is_on(values, off=("false", "no", "off", "0")):
+    """Whether the value that wins switches a key on, as a key without a value also does."""
+    return bool(values) and values[-1].lower() not in off
+
+
+def switches(flags, place, git):
+    """The options that keep git's configuration from adding other refs or repositories to this push."""
+    found = []
+    if "--no-follow-tags" not in flags and is_on(git.config(place.cwd, "push.followTags")):
+        found.append("--no-follow-tags")
+    recursion = git.config(place.cwd, "push.recurseSubmodules")
+    recurses = is_on(recursion, ("false", "no", "off", "0", "check"))
+    if not any("recurse-submodules" in flag for flag in flags) and (
+        recurses or is_on(git.config(place.cwd, "submodule.recurse"))
     ):
+        found.append("--no-recurse-submodules")
+    return found
+
+
+def judge_push(options, args, place, git):
+    """A deletion and a mirror overwrite the remote as a force does."""
+    flags, names = push_words(args)
+    remote, refspecs = names[0] if names else "", names[1:]
+    long = [flag.partition("=")[0] for flag in flags if flag.startswith("--")]
+    short = "".join(flag[1:].partition("o")[0] for flag in flags if not flag.startswith("--"))
+    deletes = "d" in short or any(refspec.startswith((":", "+:")) for refspec in refspecs)
+    plain = "f" in short or "--force" in long or any(r.startswith("+") for r in refspecs)
+    # git also takes the start of a long option for the whole
+    if not (deletes or plain or any(o.startswith(name) for name in long for o in OVERWRITES)):
         return LEAD, "unknown", ""
     if options or not remote or remote != place.remote or len(refspecs) != 1:
         return PERSON, "push-elsewhere", ""
-    if not in_worktree(checkout(place.cwd)[0], place):
+    if not in_worktree(git.checkout(place.cwd)[0], place):
         return PERSON, "push-elsewhere", ""
-    if not is_own_branch(refspecs[0], place, config):
+    if not is_own_branch(refspecs[0], place, git):
         return PERSON, "push-elsewhere", ""
-    leases = {LEASE} | {
-        "%s=%s" % (LEASE, name) for name in (place.branch, "refs/heads/" + place.branch)
-    }
-    leased = [f for f in flags if f in leases or f.rpartition(":")[0] in leases - {LEASE}]
-    if not all(flag in leased or PUSH_OPTION.fullmatch(flag) for flag in flags):
+    leases = {"%s=%s" % (LEASE, n) for n in (place.branch, "refs/heads/" + place.branch)}
+    leased = [f for f in flags if f == LEASE or f in leases or f.rpartition(":")[0] in leases]
+    others = [f for f in flags if f not in leased and not PUSH_SAME.fullmatch(f)]
+    if any(not (plain and PUSH_OTHER.fullmatch(flag)) for flag in others):
         return PERSON, "push-unproven", ""
+    off = switches(flags, place, git)
+    way_out = " ".join(["git", "push", LEASE, *off, remote, refspecs[0].lstrip("+")])
     if plain:
-        return REFUSE, "push-plain-force", PLAIN_FORCE % (LEASE, remote, refspecs[0].lstrip("+"))
+        return REFUSE, "push-plain-force", PLAIN_FORCE % way_out
+    if off:
+        return REFUSE, "push-more-refs", MORE_REFS % way_out
     return ALLOW, "push-leased", ""  # what is left of the overwriting options is the lease
 
 
-def judge_git(args, place, checkout, config):
+def judge_git(args, place, git):
     options, name, rest = subcommand(args)
     if name == "push":
-        return judge_push(options, rest, place, checkout, config)
+        return judge_push(options, rest, place, git)
     if name != "reset":
         return LEAD, "unknown", ""
     flags = [w for w in (rest[: rest.index("--")] if "--" in rest else rest) if w[:1] == "-"]
@@ -362,7 +430,7 @@ def judge_git(args, place, checkout, config):
         return PERSON, "reset-git-options", ""
     if not RESET_KEEPS.issuperset(flags):
         return LEAD, "reset-unproven", ""
-    top, ref = checkout(place.cwd)
+    top, ref = git.checkout(place.cwd)
     if not in_worktree(top, place):
         return PERSON, "reset-elsewhere", ""
     if not place.branch or ref != "refs/heads/" + place.branch:
@@ -426,23 +494,55 @@ def is_harmless(name, args):
     return not options and command in HARMLESS_GIT and not writes
 
 
-def judge_step(step, place, checkout, config):
+# `git commit` takes the words of its message from these, and no file. A letter with a value of its own ends a cluster.
+MESSAGE = re.compile(r"-[aeinopqsvz]*m(.*)|--message(=.*)?", re.S)
+
+
+def path_words(args, messages):
+    """Every part of a command's words that could be a path, also one attached to an option."""
+    found, rest = [], list(args)
+    while rest:
+        word = rest.pop(0)
+        if word == "--":
+            return found + rest
+        message = MESSAGE.fullmatch(word) if messages else None
+        if message:
+            if not any(message.groups()):
+                del rest[:1]
+        elif word.startswith("--"):
+            found.append(word.partition("=")[2])
+        elif word.startswith("-"):
+            found += [word[at:] for at in range(2, len(word))]
+        else:
+            found.append(word)
+    return found
+
+
+def reads_outside(name, args, place):
+    """Whether a harmless command could read outside the ticket's folders: there, or through a path or link to there."""
+    if name in ("pwd", "echo"):
+        return False
+    words = path_words(args, messages=name == "git" and args[0] == "commit")
+    folders = own_folders(place)
+    targets = {os.path.realpath(os.path.join(place.cwd, word)) for word in (".", *words)}
+    return any(not set(folders) & set(ancestry(target)) for target in targets)
+
+
+def judge_step(step, place, git):
     """(kind, rule, reason) for one step, whether it stands alone or in a line."""
-    hidden = wrapper(step)
-    if hidden:
-        return REFUSE, "wrapper", WRAPPED % hidden
     name, *args = unfiltered(step)
     if is_harmless(name, args):
-        return ALLOW, "harmless", ""
+        outside = reads_outside(name, args, place)
+        return (PERSON, "read-outside", "") if outside else (ALLOW, "harmless", "")
     if name == "rm":
         return judge_delete(args, place)
     if name == "git":
-        return judge_git(args, place, checkout, config)
+        return judge_git(args, place, git)
     return LEAD, "unknown", ""
 
 
-def judge(command, place, checkout=checked_out, config=configured):
-    """The verdict on one command. `checkout` and `config` answer for the checkout git finds from a folder.
+def judge(command, place, git=Git()):
+    """The verdict on one command.
 
     A line is judged as a whole before any of it runs, so it is allowed only when no step can change what a later
     one means: the harmless steps and the ones the rules allow make no link and move no branch or folder."""
@@ -451,8 +551,11 @@ def judge(command, place, checkout=checked_out, config=configured):
     except Unreadable as error:
         return Verdict(REFUSE, "unreadable", (), UNREADABLE % error)
     programs = tuple(os.path.basename(unfiltered(step)[0]) for step in found)
+    hidden = next(filter(None, map(wrapper, found)), None)
+    if hidden:  # wherever it stands: the line cannot be read whole
+        return Verdict(REFUSE, "wrapper", programs, WRAPPED % hidden)
     for step in found:
-        kind, rule, reason = judge_step(step, place, checkout, config)
+        kind, rule, reason = judge_step(step, place, git)
         if len(found) > 1 and kind != ALLOW:
             named = (JOINED % shlex.join(step) + " " + reason).rstrip()
             return Verdict(REFUSE, "joined", programs, named)
