@@ -793,6 +793,8 @@ class PrefixTests(unittest.TestCase):
             ("export CI=1 \\", False),
             ("alias rm=trash", False),
             ("rm CI=1", False),
+            ("export", False),  # it prints the whole environment
+            ("export CI=1\nexport", False),
             (None, False),
             ("source setup.sh", False),
         ):

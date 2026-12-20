@@ -258,6 +258,7 @@ class SameJudgementTests(PiSessionCase):
             "evidence the link does not know": bash_ask(
                 command, payload={"evidence": [{"label": "script", "text": "make", "detail": None}]}
             ),
+            "another command than the one that runs": bash_ask(command, request={"value": "ls"}),
             "nothing it can read": {"sent": command, "details": {}},
         }
         *answers, shell_rule = self.verdicts(*others.values(), bash_ask(command))
@@ -269,20 +270,18 @@ class SameJudgementTests(PiSessionCase):
 
 @pytest.mark.spec("The command that will run is the one judged")
 class WhatRunsTests(PiSessionCase):
-    def test_the_exact_command_is_judged_whenever_the_permission_system_asks(self):
+    def test_the_exact_command_is_judged_and_only_once_pi_has_handed_it_over(self):
         hidden = "rm notes.txt\u00a0"
         asks = {
-            "before this extension's turn": (bash_ask("rm notes.txt", late=True), "allow"),
-            "before its turn, about a hidden character": (bash_ask(hidden, late=True), "deny"),
+            "before this extension's turn, after a change the prompt does not show": (
+                bash_ask("rm notes.txt", rewritten=hidden, late=True),
+                "defer",
+            ),
             "after another extension changed it": (
                 bash_ask("ls", rewritten="rm notes.txt"),
                 "allow",
             ),
             "after a change that hides a character": (bash_ask("ls", rewritten=hidden), "deny"),
-            "before its turn, after a change nobody told it of": (
-                bash_ask("ls", rewritten="rm notes.txt", late=True),
-                "defer",
-            ),
         }
         answers = self.verdicts(*(asked for asked, _kind in asks.values()))
         for (what, (_asked, kind)), answer in zip(asks.items(), answers, strict=True):

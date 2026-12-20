@@ -287,9 +287,9 @@ export function linkPermissions(pi, { env = process.env } = {}) {
   let prefix = null;
   const calls = new Map(); // the input of each call under way, by its id
 
-  // Pi tells of a call before any extension may change it, and then hands each extension the input it will run, which
-  // another may still change in place. So this session knows a call whether its turn comes before the prompt or after.
-  pi.on("tool_execution_start", async (call) => void calls.set(call.toolCallId, call.args));
+  // This is the very input Pi will run, which another extension may still change in place. The arguments that
+  // `tool_execution_start` tells of are a copy from before any change, and a prompt does not show every change. So when
+  // the permission system asks before this extension's turn, what runs is not known and the prompt passes on.
   pi.on("tool_call", async (call) => void calls.set(call.toolCallId, call.input));
   pi.on("tool_execution_end", async (call) => void calls.delete(call.toolCallId));
 

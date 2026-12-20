@@ -766,4 +766,8 @@ def harmless_prefix(text):
         found = steps(text)
     except Unreadable:
         return False
-    return all(step[0] == "export" and HARMLESS_SETTINGS.issuperset(step[1:]) for step in found)
+    # An `export` that sets nothing prints the whole environment, secrets included.
+    return all(
+        step[0] == "export" and step[1:] and HARMLESS_SETTINGS.issuperset(step[1:])
+        for step in found
+    )
