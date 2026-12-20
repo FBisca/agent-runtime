@@ -141,7 +141,8 @@ class CallerIdentityTests(unittest.TestCase):
                 self.assertTrue(caller.get("unread"))
 
     @pytest.mark.spec("Caller identity")
-    def test_a_nearer_terminal_that_did_not_answer_leaves_the_caller_unverified(self):
+    def test_a_terminal_that_did_not_answer_is_named_beside_the_one_that_verifies(self):
+        """It may be the nearer one. Who only needs a Lead goes on; who must know which one can refuse."""
         terminals = {"far": {"pid": 30, "parent": None}, "near": {"pid": 40, "parent": "far"}}
 
         def get(address):
@@ -150,27 +151,8 @@ class CallerIdentityTests(unittest.TestCase):
             return terminals[address]
 
         caller = self.caller({}, terminals, hc_get=get)
-        self.assertFalse(caller["verified"])
-        self.assertIn("near", caller["unread"])
-
-    @pytest.mark.spec("Caller identity")
-    def test_a_terminal_that_ended_since_the_listing_leaves_nothing_unread(self):
-        terminals = {"lead": {"pid": 40, "parent": None}, "ended": {"pid": 999, "parent": "lead"}}
-        listings = [["lead", "ended"], ["lead"]]
-
-        def get(address):
-            if address == "ended":
-                raise RuntimeError("no such terminal")
-            return terminals[address]
-
-        def run(_argv):
-            rows = [{"address": a, "state": "live"} for a in listings.pop(0)]
-            return json.dumps({"terminals": rows})
-
-        self.assertEqual(
-            self.caller({}, terminals, hc_get=get, run_command=run),
-            {"kind": "lead", "verified": True, "terminal": "lead"},
-        )
+        self.assertIn("near", caller.pop("unread"))
+        self.assertEqual(caller, {"kind": "lead", "verified": True, "terminal": "far"})
 
 
 class SharedGenerationTests(unittest.TestCase):

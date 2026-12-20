@@ -151,8 +151,17 @@ class PermissionCase(GateFixture, unittest.TestCase):
         with self.assertRaises(Exception):  # noqa: B017 - whatever the fake's failed command raises
             self.run_driver()
 
-    def decide(self, action, reason="because", *more):
-        return self.cli(*self.decide_argv("t1", action, reason)[4:], *more)
+    def decide(self, action, reason="because", prompt=None):
+        """The Lead's `decide`, with the prompt it read: the one in the newest request, unless the test names one."""
+        read = prompt.id if prompt else self.nth_request(self.requests())["permission"]["id"]
+        return self.cli(*self.decide_argv("t1", action, reason)[4:], "--prompt", read)
+
+    def answer_argv(self, prompt, action):
+        return [*self.decide_argv("t1", action), "--prompt", prompt.id]
+
+    def answers(self, prompt, action, **more):
+        """A wait step during which the Lead answers the prompt."""
+        return wait_result(run=[self.answer_argv(prompt, action)], **more)
 
     def log_lines(self):
         path = self.run_dir / "receipts" / "permissions.jsonl"
@@ -181,7 +190,7 @@ class LeadRequestTests(PermissionCase):
     def test_the_command_stays_out_of_the_logs_and_the_ledger(self):
         """It can hold a secret, and those are read by more than the Lead."""
         prompt = self.prompt()
-        self.waits([self.blocked(), self.decide_step("t1", "allow once"), *self.finished()])
+        self.waits([self.blocked(), self.answers(prompt, "allow once"), *self.finished()])
         self.run_driver()
         self.assertIn("s3cret", (self.run_dir / "t1" / "request.json").read_text())
         for path in (
@@ -203,7 +212,7 @@ class LeadRequestTests(PermissionCase):
 
     def test_an_allow_reaches_the_hook_and_the_worker_goes_on_undisturbed(self):
         prompt = self.prompt()
-        self.waits([self.blocked(), self.decide_step("t1", "allow once"), *self.finished()])
+        self.waits([self.blocked(), self.answers(prompt, "allow once"), *self.finished()])
         self.run_driver()
         self.assertEqual((prompt.answer() or {}).get("answer"), "allow once")
         self.assertEqual(self.requests(), 1)
@@ -255,14 +264,9 @@ class AnswerBindingTests(PermissionCase):
     def test_an_answer_to_a_command_another_took_the_place_of_is_refused(self):
         first, second = self.prompt(command="make a"), self.prompt(command="make b")
         self.asked(first, second)
-        self.assert_refused(
-            self.decide("allow once"), "the prompt is gone", "--prompt " + second.id
-        )
-        self.assert_refused(
-            self.decide("allow once", "a", "--prompt", first.id), "the prompt is gone"
-        )
+        self.assert_refused(self.decide("allow once", prompt=first), "the prompt is gone")
         self.assertIsNone(second.answer())
-        self.assertEqual(self.decide("allow once", "b", "--prompt", second.id).returncode, 0)
+        self.assertEqual(self.decide("allow once", prompt=second).returncode, 0)
         self.assertEqual((second.answer() or {}).get("answer"), "allow once")
 
     def test_a_request_that_shows_another_command_than_its_prompt_is_refused(self):
@@ -285,11 +289,9 @@ class AnswerBindingTests(PermissionCase):
         self.run_until_dead()
         self.assertEqual(self.nth_request()["permission"]["command"], "make b")
         self.assertEqual(len(self.wake_lines("decision")), 2)
-        self.assert_refused(
-            self.decide("allow once", "a", "--prompt", first.id), "the prompt is gone"
-        )
+        self.assert_refused(self.decide("allow once", "a", prompt=first), "the prompt is gone")
         self.assertIsNone(second.answer())
-        self.assertEqual(self.decide("allow once", "b", "--prompt", second.id).returncode, 0)
+        self.assertEqual(self.decide("allow once", "b", prompt=second).returncode, 0)
 
     def test_a_request_rewritten_to_another_open_prompt_is_refused(self):
         """Two workers wait; one makes its unit's request show the other's prompt after the Lead read it."""
@@ -298,24 +300,16 @@ class AnswerBindingTests(PermissionCase):
         request = json.loads(path.read_text())
         shown = permissions.prompt_shown(self.run_dir, other.id, "decide")
         path.write_text(json.dumps(dict(request, permission=shown)))
-        self.assert_refused(
-            self.decide("allow once", "a", "--prompt", mine.id), "the prompt is gone"
-        )
+        self.assert_refused(self.decide("allow once", "a", prompt=mine), "the prompt is gone")
         self.assertIsNone(mine.answer())
         self.assertIsNone(other.answer())
 
-    def test_the_ledger_says_whether_an_unnamed_answer_could_mean_an_earlier_prompt(self):
-        """The earlier request lies where a worker can rewrite it into one that asks about something else."""
-        first, second = self.prompt(command="make a"), self.prompt(command="make b")
-        self.asked(first, second)
-        path = self.run_dir / "t1" / "request.json"
-        request = json.loads(path.read_text())
-        del request["permission"]
-        path.write_text(json.dumps(request))
-        self.assert_refused(
-            self.decide("allow once"), "the prompt is gone", "--prompt " + second.id
-        )
-        self.assertIsNone(second.answer())
+    def test_an_answer_that_names_no_prompt_is_refused(self):
+        prompt = self.prompt()
+        self.seeded(prompt)
+        result = self.cli(*self.decide_argv("t1", "allow once")[4:])
+        self.assert_refused(result, "does not name the prompt", "--prompt")
+        self.assertIsNone(prompt.answer())
 
     def test_only_the_runs_lead_or_a_person_answers(self):
         prompt = self.prompt()
@@ -353,8 +347,9 @@ def test_a_person_in_a_plain_terminal_answers_and_an_agent_nobody_can_place_does
         subprocess.TimeoutExpired("agent-runtime", 10),
         "{}",
         '{"caller": {"kind": "unknown", "verified": false, "unread": "hc did not answer"}}',
+        '{"caller": {"kind": "lead", "verified": true, "terminal": "%s", "unread": "t9"}}' % LEAD,
     ],
-    ids=["no answer", "no caller", "a lookup that could not see"],
+    ids=["no answer", "no caller", "a lookup that could not see", "a nearer one may be missing"],
 )
 def test_a_lookup_that_failed_makes_nobody_a_person(answer):
     """A worker can lack every marker of its host, so their absence is no evidence."""
@@ -415,9 +410,9 @@ class AnswerLogTests(PermissionCase):
 @WAITS
 class PromptRequestTests(PermissionCase):
     def test_one_prompt_makes_one_request_however_often_the_terminal_reads_blocked(self):
-        self.prompt()
-        decided = self.decide_step(
-            "t1", "refuse", assignments=[assignment("demo-t1", "blocked", "blocked")]
+        prompt = self.prompt()
+        decided = self.answers(
+            prompt, "refuse", assignments=[assignment("demo-t1", "blocked", "blocked")]
         )
         self.waits([self.blocked(), self.blocked(), decided, *self.finished()])
         self.run_driver()
@@ -431,7 +426,7 @@ class PromptRequestTests(PermissionCase):
         hidden = prompt.path.with_suffix(".hidden")
         os.rename(prompt.path, hidden)
         opens = self.blocked(run=[["mv", str(hidden), str(prompt.path)]])
-        self.waits([self.blocked(), opens, self.decide_step("t1", "allow once"), *self.finished()])
+        self.waits([self.blocked(), opens, self.answers(prompt, "allow once"), *self.finished()])
         self.run_driver()
         self.assertIn("hc read", self.nth_request(1)["reason"])
         self.assertEqual(self.nth_request(1)["status"], "resolved")
@@ -477,7 +472,7 @@ class PromptRequestTests(PermissionCase):
                 self.working(),
                 self.working(),
                 self.blocked(),
-                self.decide_step("t1", "allow once"),
+                self.answers(prompt, "allow once"),
                 *self.finished(),
             ]
         )
@@ -522,9 +517,9 @@ class PromptRequestTests(PermissionCase):
         self.assertEqual(self.task()["gate"], "done")
 
     def test_a_complete_that_arrives_with_the_leads_answer_is_read(self):
-        self.prompt()
+        prompt = self.prompt()
         done = self.worker_done(tests=True)
-        done["run"] = [*done.get("run", []), self.decide_argv("t1", "allow once")]
+        done["run"] = [*done.get("run", []), self.answer_argv(prompt, "allow once")]
         self.waits([self.blocked(), done, self.reviewer_done()])
         self.run_driver()
         self.assertEqual(self.task()["gate"], "done")

@@ -467,16 +467,7 @@ class Answers:
         if asks.get("prompt"):
             asked["prompt"] = asks["prompt"]
         if asks.get("permission"):
-            asked.update(
-                permission=asks["permission"],
-                seen=bool(asks.get("seen")),
-                # An answer that names no request could mean the earlier prompt.
-                another=any(
-                    other.get("prompted") and other["packet"]["unit"] == unit
-                    for other in data["tasks"].values()
-                ),
-            )
-            task["prompted"] = True
+            asked.update(permission=asks["permission"], seen=bool(asks.get("seen")))
         task.update(
             event={"at": now(), "kind": kind, "reason": reason},
             gate="requested",

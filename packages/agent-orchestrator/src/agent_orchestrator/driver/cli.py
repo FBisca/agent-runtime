@@ -368,7 +368,7 @@ def add_decide_command(commands):
         "--prompt",
         metavar="ID",
         help="The permission prompt you read (`permission.id` in the request), so the answer reaches no other; "
-        "required for a prompt that followed another one of the unit",
+        "required to answer one",
     )
     sub.add_argument(
         "--answer", help="The text the worker is resumed with; required for the answer action"

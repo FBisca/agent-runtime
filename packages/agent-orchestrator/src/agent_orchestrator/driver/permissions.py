@@ -110,7 +110,7 @@ def booked(data, unit, path):
 
 def answerable_prompt(run_dir, lead, asked, path, request, action, read):  # noqa: PLR0913
     """The open prompt this answer may settle, or a refusal. `asked` is the ledger's own record of the unit's open
-    request, `path` and `request` that request's file, and `read` the id of the prompt the Lead read, if named.
+    request, `path` and `request` that request's file, and `read` the id of the prompt the Lead read.
 
     Only that id says which prompt an answer is for: a request's number comes back when its file was removed. The
     prompt itself says what command it is and who may allow it; the request says what the Lead read."""
@@ -120,16 +120,15 @@ def answerable_prompt(run_dir, lead, asked, path, request, action, read):  # noq
     refusal = permission_refusal(lead)
     if refusal:
         raise Refused(refusal, "leave it to them; a worker waits, or hands in what it cannot do")
-    if read != waits and (read or asked.get("another")):
+    if not read:
         raise Refused(
-            GONE
-            + (
-                "%s has another prompt open now" % path.parent.name
-                if read
-                else "%s asked about more than one, and the last took the place of another"
-                % path.parent.name
-            ),
-            "read %s; if your answer is for that command, add --prompt %s" % (path, waits),
+            "the answer does not name the prompt it is for",
+            "read %s, and run the `decide` command it spells out, with --prompt" % path,
+        )
+    if read != waits:
+        raise Refused(
+            GONE + "%s has another prompt open now" % path.parent.name,
+            "read %s before you answer it" % path,
         )
     prompt = open_prompt(run_dir, waits)
     shown = request.get("permission") or {}

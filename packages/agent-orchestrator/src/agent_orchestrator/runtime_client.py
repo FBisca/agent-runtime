@@ -199,13 +199,13 @@ def permission_refusal(lead, env=None, process=None):
         caller = dict(caller, kind="worker") if answer.get("role") == "worker" else caller
     if caller.get("kind") == "worker":
         who = "the caller is a spawned worker"
+    elif unread:
+        who = "the runtime could not say who asks (%s): try again" % unread
     elif caller.get("kind") == "lead" and caller.get("verified") is True:
         terminal = caller.get("terminal")
         if terminal and terminal == lead:
             return None
         who = "the caller is the Lead in hc terminal %s" % (terminal or "(not named)")
-    elif unread:
-        who = "the runtime could not say who asks (%s): try again" % unread
     elif in_host:
         who = "the runtime cannot verify the caller"
     else:

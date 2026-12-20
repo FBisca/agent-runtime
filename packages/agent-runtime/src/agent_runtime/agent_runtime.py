@@ -322,8 +322,8 @@ def caller_identity(env, info):
     terminal's parent (from hc, not the environment) says worker or lead, and it wins over missing
     markers; a marker naming a terminal is never trusted, live or finished. A marker in the environment
     is inherited and forgeable, so it gives a kind at most, never `verified`. A verified caller carries
-    its `terminal`, the address of that nearest one, so two Leads can be told apart. A caller nothing
-    verified carries `unread` when part of the lookup failed: then it may sit in an hc terminal after all."""
+    its `terminal`, the address of that nearest one, so two Leads can be told apart. Any caller carries `unread`
+    when part of the lookup did not answer: a terminal nearer than the one found, or the only one, may be missing."""
     ancestors, whole = ancestry()
     unread = None if whole else "the process table could not be read up to init"
     addresses = live_terminal_addresses() if ancestors else []
@@ -339,17 +339,14 @@ def caller_identity(env, info):
             hops = ancestors.index(reply["pid"])
             if nearest is None or hops < nearest[0]:
                 nearest = (hops, hc_role(env, address, reply), address)
-    if silent:  # one that ended since the listing holds nobody
-        live = live_terminal_addresses()
-        silent = [address for address in silent if live is None or address in live]
-    if silent:  # it can be nearer than the nearest that answered
+    if silent:
         unread = "hc did not say who runs in terminal %s" % silent[0]
-    elif nearest and nearest[1]:
-        return {"kind": nearest[1], "verified": True, "terminal": nearest[2]}
-    elif nearest:
+    elif nearest and not nearest[1]:
         unread = "the dispatch store could not say who runs in terminal %s" % nearest[2]
     marked = env.get("HC_TERMINAL_ID") and info.get("role") in ("lead", "worker")
     caller = {"kind": info["role"] if marked else "unknown", "verified": False}
+    if nearest and nearest[1]:
+        caller = {"kind": nearest[1], "verified": True, "terminal": nearest[2]}
     return dict(caller, unread=unread) if unread else caller
 
 
