@@ -375,6 +375,12 @@ class LeadAnswerTests(HeldPromptCase):
         self.assertIn("no rule", prompt["why"])
         self.assertIs(prompt["person"], False)
 
+    def test_a_command_of_any_length_is_held(self):
+        command = "psql -c '%s'" % ("s" * 200_000)
+        self.answering(("allow once", "a long insert"))
+        self.assertEqual(self.ask(command), ALLOWED)
+        self.assertEqual([prompt["command"] for prompt in self.shown], [command])
+
     def test_allow_once_runs_that_command_and_the_next_one_asks_again(self):
         self.answering(("allow once", "a local database"))
         self.assertEqual(self.ask(self.LEFT), ALLOWED)

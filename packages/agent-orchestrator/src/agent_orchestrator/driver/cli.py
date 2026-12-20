@@ -292,6 +292,12 @@ def _add_run_timing(sub):
         help="hc terminal told about each new wake (`launch` passes its own); unset: wakes.jsonl only",
     )
     sub.add_argument(
+        "--lead-terminal",
+        default=None,
+        help="hc terminal of the run's Lead, who may answer its permission prompts (`launch` passes its own); "
+        "unset: the terminal `run` starts in",
+    )
+    sub.add_argument(
         "--wait-seconds",
         type=int,
         default=60,

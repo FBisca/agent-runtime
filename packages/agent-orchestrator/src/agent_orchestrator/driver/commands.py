@@ -393,7 +393,7 @@ def _launch_pane(name, repo, plan_path, run_args, env_path):
     parent = os.environ.get("HC_TERMINAL_ID")
     # The run's own HC_TERMINAL_ID is its pane: the Lead's terminal has to be handed over.
     if parent:
-        argv += ["--notify-terminal", parent]
+        argv += ["--notify-terminal", parent, "--lead-terminal", parent]
     result = subprocess.run(
         argv[:3] + ["--parent", parent] + argv[3:] if parent else argv,
         capture_output=True,

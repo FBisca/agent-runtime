@@ -187,15 +187,16 @@ def approval_refusal(env=None, process=None, verb="approve"):
 def permission_refusal(lead, env=None, process=None):
     """Why this caller may not answer a permission prompt of the run `lead` started, or None when it may.
 
-    The callers are told apart as `approval_refusal` does, and a verified Lead must also be this run's: its terminal is
-    the one the run's ledger names. A person is a caller with no agent host around it."""
+    A verified Lead must be this run's: its terminal is the one the run's ledger names. A person is a caller the
+    runtime placed outside every hc terminal, with no agent host's marker. A lookup that failed, whole or in part,
+    places nobody: a worker can lack every marker, so here, unlike in `approval_refusal`, it is a refusal."""
     in_host, answer = ask_who_calls(os.environ if env is None else env, process)
     if isinstance(answer, Exception):
-        caller, unplaced = {}, "the runtime could not say who asks (%s)" % answer
+        caller, unread = {}, answer
     else:
         caller = answer.get("caller") if isinstance(answer.get("caller"), dict) else {}
+        unread = caller.get("unread") if caller else "its answer names no caller"
         caller = dict(caller, kind="worker") if answer.get("role") == "worker" else caller
-        unplaced = "the runtime cannot verify the caller"
     if caller.get("kind") == "worker":
         who = "the caller is a spawned worker"
     elif caller.get("kind") == "lead" and caller.get("verified") is True:
@@ -203,8 +204,10 @@ def permission_refusal(lead, env=None, process=None):
         if terminal and terminal == lead:
             return None
         who = "the caller is the Lead in hc terminal %s" % (terminal or "(not named)")
+    elif unread:
+        who = "the runtime could not say who asks (%s): try again" % unread
     elif in_host:
-        who = unplaced
+        who = "the runtime cannot verify the caller"
     else:
         return None
     named = "the run's Lead (hc terminal %s)" % lead if lead else "the run's Lead"

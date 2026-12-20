@@ -96,6 +96,12 @@ class LaunchTests(RunFixture, unittest.TestCase):
         tail = argv[argv.index("--") + 5 :]
         self.assertEqual(tail[tail.index("--notify-terminal") + 1], "t175")
 
+    @pytest.mark.spec("A Lead's answer reaches only the prompt it was written for")
+    def test_the_run_is_told_whose_it_is(self):
+        self.launch(parent="t175")
+        argv = [c for c in self.hc_calls() if c[0] == "run"][0]
+        self.assertEqual(argv[argv.index("--lead-terminal") + 1], "t175")
+
     @pytest.mark.spec("Lead wakes")
     def test_S7_a_run_launched_outside_a_terminal_alerts_no_one(self):
         """orchestrator-lead-alerts/S7"""

@@ -302,6 +302,8 @@ __all__ = [
     "attend_prompts",
     "expire_prompts",
     "give_answer",
+    "booked",
+    "leads_answer",
     "open_prompt",
     "open_prompts",
     "prompt_shown",
@@ -473,8 +475,10 @@ from .permissions import answer_prompt as answer_prompt
 from .permissions import answerable_prompt as answerable_prompt
 from .permissions import at_a_prompt as at_a_prompt
 from .permissions import attend_prompts as attend_prompts
+from .permissions import booked as booked
 from .permissions import expire_prompts as expire_prompts
 from .permissions import give_answer as give_answer
+from .permissions import leads_answer as leads_answer
 from .permissions import open_prompt as open_prompt
 from .permissions import open_prompts as open_prompts
 from .permissions import prompt_shown as prompt_shown

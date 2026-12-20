@@ -9,7 +9,9 @@ import os
 import re
 import shlex
 import subprocess
+from collections import deque
 from collections.abc import Callable
+from itertools import chain, takewhile
 from typing import NamedTuple
 
 # Who answers the prompt: the rules allow or refuse it, or leave it to the run's Lead, or to a person alone.
@@ -25,6 +27,7 @@ LEFT = {
     "delete-unproven": "the rules cannot prove what this delete removes",
     "push-elsewhere": "it overwrites or deletes something on a remote other than the ticket's own branch",
     "push-unproven": "it is a force push with an option the rules do not know",
+    "push-unread": "it looks like a force push, in a form the rules do not read",
     "reset-git-options": "it points git at another folder or changes git's configuration",
     "reset-elsewhere": "it resets a checkout other than the ticket's worktree",
     "reset-other-branch": "the ticket's own branch is not checked out",
@@ -423,16 +426,24 @@ def leased_push(flags, leased, off, remote, refspec, branch):
     return shlex.join(["git", "push", *kept, *off, remote, full])
 
 
-def judge_push(options, args, place, git):
-    """A deletion and a mirror overwrite the remote as a force does."""
-    flags, names = push_words(args)
-    remote, refspecs = names[0] if names else "", names[1:]
+def overwriting(flags, names):
+    """(whether a push forces without a lease, whether it overwrites or deletes anything at all)."""
+    refspecs = names[1:]
     long = [flag.partition("=")[0] for flag in flags if flag.startswith("--")]
     short = "".join(flag[1:].partition("o")[0] for flag in flags if not flag.startswith("--"))
     deletes = "d" in short or any(refspec.startswith((":", "+:")) for refspec in refspecs)
     plain = "f" in short or "--force" in long or any(r.startswith("+") for r in refspecs)
     # git also takes the start of a long option for the whole
-    if not (deletes or plain or any(o.startswith(name) for name in long for o in OVERWRITES)):
+    spelled = any(o.startswith(name) for name in long for o in OVERWRITES)
+    return plain, deletes or plain or spelled
+
+
+def judge_push(options, args, place, git):
+    """A deletion and a mirror overwrite the remote as a force does."""
+    flags, names = push_words(args)
+    remote, refspecs = names[0] if names else "", names[1:]
+    plain, overwrites = overwriting(flags, names)
+    if not overwrites:
         return LEAD, "unknown", ""
     if options or not remote or remote != place.remote or len(refspecs) != 1:
         return PERSON, "push-elsewhere", ""
@@ -610,7 +621,7 @@ def readings(word, letters):
 def outside(paths, place):
     """Whether a path, or the folder the command runs in, leads outside the ticket's folders."""
     folders = set(own_folders(place))
-    targets = {os.path.realpath(os.path.join(place.cwd, path)) for path in (".", *paths)}
+    targets = (os.path.realpath(os.path.join(place.cwd, path)) for path in chain((".",), paths))
     return any(not folders & set(ancestry(target)) for target in targets)
 
 
@@ -624,11 +635,30 @@ def reads_outside(name, args, place):
     return outside(paths, place)
 
 
+# An address on another host, as far as its path and query go. `file://` names a file here, whatever host it gives.
 URL = re.compile(
-    r"[A-Za-z][A-Za-z0-9+.-]*://(?=[^/])\S*"
-)  # one with a host: `file:///etc` names a path
-BETWEEN_PATHS = re.compile(r"[\s'\"()<>|;&=:,\[\]{}]+")
-ATTACHED = re.compile(r"-[A-Za-z]+(?=/|\.\.|~)")
+    r"[a-z][a-z0-9+.-]{0,20}(?<!file)://(?![/.~])[\w.~%:@-]+(?:[/?#][\w.~%/?&=+#@-]*)?", re.I
+)
+NOT_IN_A_NAME = re.compile(r"[^\w./-]")  # a path can begin after any of these, and end before it
+ATTACHED = re.compile(r"-[A-Za-z0-9]+")  # a short option, and perhaps its value
+LONGEST_PATH = 4096
+
+
+def readable_as_paths(word):
+    """Every text in a word that a program could take for a path, the word itself first. From each place where one can
+    begin it runs to the next character no plain name holds, to the next that is no space either, and to the end."""
+    yield word
+    text = URL.sub(" ", word)
+    option = ATTACHED.match(text)
+    yield from (text[at:] for at in (range(2, option.end() + 1) if option else ()))
+    name_ends = phrase_ends = len(text)
+    for found in reversed([None, *NOT_IN_A_NAME.finditer(text)]):
+        start = found.end() if found else 0
+        for end in {name_ends, phrase_ends, min(len(text), start + LONGEST_PATH)}:
+            yield text[start : min(end, start + LONGEST_PATH)]
+        if found:
+            name_ends = found.start()
+            phrase_ends = phrase_ends if found[0] == " " else name_ends
 
 
 def names_outside(args, place):
@@ -636,17 +666,48 @@ def names_outside(args, place):
 
     Nothing says which of its words are paths, so every part of a word that could be one counts: after an option, in a
     list, inside a quoted text. A part that only looks like one costs a person's answer, never a wrong allow."""
-    found = []
-    for word in args:
-        attached = ATTACHED.match(word)
-        found += [word, word[attached.end() :] if attached else ""]
-        found += BETWEEN_PATHS.split(URL.sub(" ", word))
-    return any(path.startswith("~") for path in found) or outside(found, place)
+    there = {}
+
+    def is_there(path):
+        if path not in there:
+            there[path] = os.path.lexists(os.path.join(place.cwd, path))
+        return there[path]
+
+    def leading_somewhere():
+        """Those the filesystem or a `..` has a say in, as far as it has one: below a name that is not there, a path
+        without `..` stays where it is. Most of a long text is no path at all."""
+        for path in (path for word in args for path in readable_as_paths(word)):
+            if path.startswith("~"):
+                yield "/"  # somebody's home folder
+            elif ".." in path or path.startswith("/"):
+                yield path
+            else:
+                names = path.split("/")
+                known = takewhile(is_there, ("/".join(names[:n]) for n in range(1, len(names) + 1)))
+                yield from deque(known, maxlen=1)
+
+    return outside(leading_somewhere(), place)
+
+
+BETWEEN_WORDS = re.compile(r"[\s'\"(),\[\]{};|&<>`\\]+")
+
+
+def forces_push(step):
+    """Whether a step could be a force push in a form `judge_git` does not read: git by another name or path, behind
+    another program, inside a quoted text or an alias. What only looks like one costs a person's answer."""
+    words = [word for word in BETWEEN_WORDS.split(" ".join(step)) if word != "--"]
+    last = [re.split(r"[/=]", word)[-1].lower() for word in words]
+    git = next((at for at, name in enumerate(last) if name.startswith("git")), len(words))
+    pushes = ("push", "send-pack", "git-push", "git-send-pack")
+    push = next((at for at in range(git, len(words)) if last[at] in pushes), len(words))
+    return overwriting(*push_words(words[push + 1 :]))[1]
 
 
 def judge_step(step, place, git):
     """(kind, rule, reason) for one step, whether it stands alone or in a line."""
     kind, rule, reason = judge_program(step, place, git)
+    if kind == LEAD and forces_push(step):
+        return PERSON, "push-unread", ""
     if kind == LEAD and names_outside(unfiltered(step)[1:], place):
         return PERSON, "names-outside", ""
     return kind, rule, reason

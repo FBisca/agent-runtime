@@ -7,7 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,7 +26,7 @@ class CallerIdentityTests(unittest.TestCase):
 
     CHAIN = {50: (40, "bash"), 40: (30, "node worker"), 30: (1, "claude")}
 
-    def caller(self, env, terminals):
+    def caller(self, env, terminals, **broken):
         """terminals: address -> `hc get` reply; every one is listed live unless its state says else."""
 
         def get(address):
@@ -51,6 +51,7 @@ class CallerIdentityTests(unittest.TestCase):
             patch.object(app, "hc_get", get),
             patch.object(app, "run_command", run),
             patch.object(app, "resolve", side_effect=lambda e, c: real_resolve(e, c, get)),
+            patch.multiple(app, **broken) if broken else nullcontext(),
             redirect_stdout(buf),
         ):
             app.main(["resolve", "--json", "--cli", "claude"])
@@ -110,6 +111,25 @@ class CallerIdentityTests(unittest.TestCase):
     @pytest.mark.spec("Caller identity")
     def test_S16_no_marker_and_no_ancestry_is_unknown(self):
         self.assertEqual(self.caller({}, {}), {"kind": "unknown", "verified": False})
+
+    @pytest.mark.spec("Caller identity")
+    def test_a_caller_the_lookup_could_not_place_says_what_it_could_not_read(self):
+        """`unknown` alone reads as "outside any hc terminal", which a failed lookup never showed."""
+        elsewhere = {"t1": {"pid": 999, "parent": None}}
+
+        def broken(*_args):
+            raise RuntimeError("hc did not answer")
+
+        for what, target, value, terminals in (
+            ("the process table", "ps_entry", lambda pid: None, elsewhere),
+            ("the list of terminals", "run_command", broken, elsewhere),
+            ("one live terminal", "hc_get", broken, elsewhere),
+            ("the store", "hc_role", lambda *_args: None, {"t1": {"pid": 40, "parent": "tX"}}),
+        ):
+            with self.subTest(what):
+                caller = self.caller({}, terminals, **{target: value})
+                self.assertEqual((caller["kind"], caller["verified"]), ("unknown", False))
+                self.assertTrue(caller.get("unread"))
 
 
 class SharedGenerationTests(unittest.TestCase):

@@ -41,6 +41,9 @@ from .report_rules import require_report
 VERSION = 2  # what the driver writes
 SUPPORTED = (2,)  # what it reads
 LIMIT = 65536
+# The driver writes a request, with the whole command of a permission prompt in it: longer than any command a system
+# takes, so none is left out. The bound only keeps a broken file from filling the memory.
+REQUEST_LIMIT = 16 * 1024 * 1024
 STATUSES = ("PARTIAL", "BLOCKED", "COMPLETE")
 REPORT_SUPPORTED = (1, 2, 3)  # a report may also be contract 3 (`covers`); no other file is
 SOURCES = ("converge", "verify", "review", "ci", "conflict", "amended")
@@ -569,12 +572,16 @@ def json_error(error):
 
 def load(path, validate):
     """Read one handoff file and validate it; every failure names the file."""
+    limit = REQUEST_LIMIT if validate is validate_request else LIMIT
     try:
         with open(path, encoding="utf-8") as stream:
-            raw = stream.read(LIMIT + 1)
+            raw = stream.read(limit + 1)
     except OSError as error:
         raise ContractError("%s: cannot read (%s)" % (path, error.strerror or error)) from None
-    need(len(raw) <= LIMIT, "%s: exceeds 64 KiB; keep the handoff compact" % path)
+    need(
+        len(raw) <= limit,
+        "%s: exceeds %d KiB; keep the handoff compact" % (path, limit // 1024),
+    )
     try:
         value = json.loads(raw)
     except ValueError as error:

@@ -30,9 +30,6 @@ WAIT_SECONDS = (
     600  # hooks.json gives the hook a little longer, so it lets go before the host kills it
 )
 POLL_SECONDS = 0.25
-PROMPT_LIMIT = (
-    48 * 1024
-)  # the Lead's request holds the whole command, and a handoff file ends at 64 KiB
 clock, sleep = time.monotonic, time.sleep  # a test brings its own
 BUSY_MS = 2000  # a prompt is already waiting, so this hook can outwait a writer the others cannot
 
@@ -203,8 +200,6 @@ def lead_answer(worker, prompt_id, command, why, person):
         "why": why,
         "person": person,
     }
-    if len(json.dumps(prompt)) > PROMPT_LIMIT:
-        return None
     shown = os.path.join(worker.run_dir, *PROMPTS, prompt_id + ".json")
     answered = os.path.join(worker.run_dir, *ANSWERS, prompt_id + ".json")
     held = create(shown, prompt, locked=True)

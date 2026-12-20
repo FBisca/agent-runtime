@@ -86,29 +86,51 @@ def prompt_shown(run_dir, prompt_id, decide, number):
     )
 
 
-def answerable_prompt(run_dir, lead, requests, request, action, number):  # noqa: PLR0913
-    """The open prompt this answer may settle, or a refusal. `requests` are the unit's request files, `request` the
-    newest one, and `number` the one the Lead named.
+def leads_answer(run_dir, prompt_id):
+    """What the Lead answered this prompt, as the hook reads it, or None when the Lead did not."""
+    path = _prompt_path(run_dir, prompt_id)
+    if path is None:
+        return None
+    try:
+        given = json.loads(Path(run_dir).joinpath(*ANSWERS, path.name).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    return given if given["answer"] in contracts.PERMISSION_ACTIONS else None
 
-    The request lies where a worker could write, so the prompt itself says what command it is and who may allow it."""
+
+def booked(data, unit, path):
+    """What the ledger holds of the unit's open request at this path, or {}. The request's file lies where a worker
+    can write and the ledger does not, so the ledger says which prompt it is about."""
+    for task in data.get("tasks", {}).values():
+        asked = task.get("request") or {}
+        if task.get("gate") == "requested" and task["packet"]["unit"] == unit:
+            return asked if Path(asked["path"]).name == path.name else {}
+    return {}
+
+
+def answerable_prompt(run_dir, lead, asked, requests, request, action, number):  # noqa: PLR0913
+    """The open prompt this answer may settle, or a refusal. `asked` is the ledger's own record of the unit's newest
+    request, `request` that request's file, and `number` the one the Lead named.
+
+    The prompt itself says what command it is and who may allow it; the request says what the Lead read."""
     refusal = permission_refusal(lead)
     if refusal:
         raise Refused(refusal, "leave it to them; a worker waits, or hands in what it cannot do")
-    about, newest = request.get("permission"), requests[-1]
-    if not about:
+    if not asked.get("permission"):
         raise Refused(
-            GONE + "request #%d asks about something else" % len(requests), "read %s" % newest
+            GONE + "request #%d asks about something else" % len(requests), "read %s" % requests[-1]
         )
-    if number is None and any(_is_about_a_prompt(path) for path in requests[:-1]):
+    if number is None and asked.get("another"):
         raise Refused(
             GONE
             + "the unit asked about more than one, and request #%d took the place of the last"
             % len(requests),
             "read %s; if your answer is for that command, add --request %d"
-            % (newest, len(requests)),
+            % (requests[-1], len(requests)),
         )
-    prompt = open_prompt(run_dir, about["id"])
-    if prompt is None or prompt["command"] != about["command"]:
+    prompt = open_prompt(run_dir, asked["permission"])
+    read = request.get("permission") or {}
+    if prompt is None or (read.get("id"), read.get("command")) != (prompt["id"], prompt["command"]):
         raise Refused(
             GONE + "nothing waits on the command in request #%d any more" % len(requests),
             "the driver closes the request on its next round; answer nothing",
@@ -119,13 +141,6 @@ def answerable_prompt(run_dir, lead, requests, request, action, number):  # noqa
             "hand it to a person, or `refuse` it with a reason the worker can act on",
         )
     return prompt
-
-
-def _is_about_a_prompt(path):
-    try:
-        return bool(contracts.load(path, contracts.validate_request).get("permission"))
-    except contracts.ContractError:
-        return True  # it cannot be told, so the Lead says which one is meant
 
 
 def answer_prompt(run_dir, prompt, action, reason):

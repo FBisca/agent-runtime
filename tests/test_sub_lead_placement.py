@@ -109,7 +109,7 @@ class ALeadDespiteItsParentTests(PlacementCase):
         answer = json.loads(out.getvalue())
         self.assertEqual(answer["role"], "lead")
         self.assertNotIn("parent", answer)
-        self.assertEqual(answer["caller"], {"kind": "lead", "verified": True})
+        self.assertEqual(answer["caller"], {"kind": "lead", "verified": True, "terminal": "t5"})
 
     @pytest.mark.spec("Sub-Lead placement")
     def test_a_terminal_the_start_edge_does_not_name_resolves_as_a_worker(self):

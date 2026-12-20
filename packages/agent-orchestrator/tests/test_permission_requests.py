@@ -7,8 +7,10 @@ import fcntl
 import json
 import os
 import subprocess
+import sys
 import unittest
 import uuid
+from pathlib import Path
 from unittest import mock
 
 import pytest
@@ -113,11 +115,15 @@ class PermissionCase(GateFixture, unittest.TestCase):
         return [option["action"] for option in self.nth_request(nth)["menu"]]
 
     def seeded(self, prompt):
-        """The request the driver writes for this prompt, for a test of `decide` alone."""
-        (self.state_dir / "demo.json").write_text(
-            json.dumps({"version": 1, "tasks": {}, "lead_terminal": LEAD}), encoding="utf-8"
-        )
+        """The request the driver books and writes for this prompt, for a test of `decide` alone."""
         path = self.run_dir / "t1" / "request.json"
+        task = {
+            "packet": {"unit": "t1", "task_id": "t1"},
+            "gate": "requested",
+            "request": {"path": str(path), "kind": "permission", "permission": prompt.id},
+        }
+        ledger = {"version": 1, "tasks": {"t1": task}, "lead_terminal": LEAD}
+        (self.state_dir / "demo.json").write_text(json.dumps(ledger), encoding="utf-8")
         path.parent.mkdir(exist_ok=True)
         request = contracts.make_request(
             "t1",
@@ -188,6 +194,13 @@ class LeadRequestTests(PermissionCase):
             with self.subTest(path.name):
                 self.assertNotIn("s3cret", path.read_text())
 
+    def test_a_command_of_any_length_is_shown_whole(self):
+        command = "psql -c '%s'" % ("\n" * 200_000)  # JSON writes each of these as two characters
+        prompt = self.prompt(command=command)
+        self.asked(prompt)
+        self.assertEqual(self.nth_request()["permission"]["command"], command)
+        self.assertEqual(self.decide("allow once").returncode, 0)
+
     def test_an_allow_reaches_the_hook_and_the_worker_goes_on_undisturbed(self):
         prompt = self.prompt()
         self.waits([self.blocked(), self.decide_step("t1", "allow once"), *self.finished()])
@@ -256,6 +269,28 @@ class AnswerBindingTests(PermissionCase):
         self.assert_refused(self.decide("allow once"), "the prompt is gone")
         self.assertIsNone(prompt.answer())
 
+    def test_a_request_rewritten_to_another_open_prompt_is_refused(self):
+        """Two workers wait; one makes its unit's request show the other's prompt after the Lead read it."""
+        mine, other = self.prompt(command="make a"), self.prompt(command="make b")
+        path = self.seeded(mine)
+        request = json.loads(path.read_text())
+        shown = permissions.prompt_shown(self.run_dir, other.id, "decide", 1)
+        path.write_text(json.dumps(dict(request, permission=shown)))
+        self.assert_refused(self.decide("allow once", "a", "--request", "1"), "the prompt is gone")
+        self.assertIsNone(mine.answer())
+        self.assertIsNone(other.answer())
+
+    def test_the_ledger_says_whether_an_unnamed_answer_could_mean_an_earlier_prompt(self):
+        """The earlier request lies where a worker can rewrite it into one that asks about something else."""
+        first, second = self.prompt(command="make a"), self.prompt(command="make b")
+        self.asked(first, second)
+        path = self.run_dir / "t1" / "request.json"
+        request = json.loads(path.read_text())
+        del request["permission"]
+        path.write_text(json.dumps(request))
+        self.assert_refused(self.decide("allow once"), "the prompt is gone", "--request 2")
+        self.assertIsNone(second.answer())
+
     def test_only_the_runs_lead_or_a_person_answers(self):
         prompt = self.prompt()
         self.seeded(prompt)
@@ -283,6 +318,28 @@ def test_a_person_in_a_plain_terminal_answers_and_an_agent_nobody_can_place_does
     assert permission_refusal(LEAD, env={}, process=process) is None
     refusal = permission_refusal(LEAD, env={"CLAUDECODE": "1"}, process=process)
     assert refusal and LEAD in refusal
+
+
+@ONE_PROMPT
+@pytest.mark.parametrize(
+    "answer",
+    [
+        subprocess.TimeoutExpired("agent-runtime", 10),
+        "{}",
+        '{"caller": {"kind": "unknown", "verified": false, "unread": "hc did not answer"}}',
+    ],
+    ids=["no answer", "no caller", "a lookup that could not see"],
+)
+def test_a_lookup_that_failed_makes_nobody_a_person(answer):
+    """A worker can lack every marker of its host, so their absence is no evidence."""
+
+    def process(argv, timeout=None):
+        if isinstance(answer, Exception):
+            raise answer
+        return subprocess.CompletedProcess(argv, 0, answer, "")
+
+    refusal = permission_refusal(LEAD, env={}, process=process)
+    assert refusal and "could not say who asks" in refusal
 
 
 @PERSON_ONLY
@@ -402,6 +459,34 @@ class PromptRequestTests(PermissionCase):
         self.assertEqual(self.wake_lines("expired"), [])
         self.assertEqual((prompt.answer() or {}).get("answer"), "allow once")
 
+    def cut_short(self, prompt):
+        """A `decide` that died after the hook had its answer and before the request was resolved."""
+        script = (
+            "import sys; from agent_orchestrator.driver import permissions as p; "
+            "assert p.give_answer(sys.argv[1], sys.argv[2], 'allow once', 'a local database')"
+        )
+        return [sys.executable, "-c", script, str(self.run_dir), prompt.id]
+
+    def test_an_answer_whose_decide_died_is_recorded_as_the_leads(self):
+        prompt = self.prompt()
+        self.waits([self.blocked(), {"run": [self.cut_short(prompt)]}, *self.finished()])
+        self.run_driver()
+        self.assertEqual(self.wake_lines("expired"), [])
+        decision = json.loads(Path(self.nth_request()["decision"]).read_text())
+        self.assertEqual(
+            (decision["action"], decision["reason"]), ("allow once", "a local database")
+        )
+
+    def test_a_complete_after_a_decide_that_died_keeps_the_leads_answer(self):
+        prompt = self.prompt()
+        done = self.worker_done(tests=True)
+        done["run"] = [*done.get("run", []), self.cut_short(prompt)]
+        self.waits([self.blocked(), done, self.reviewer_done()])
+        self.run_driver()
+        decision = json.loads(Path(self.nth_request()["decision"]).read_text())
+        self.assertEqual(decision["action"], "allow once")
+        self.assertEqual(self.task()["gate"], "done")
+
     def test_the_workers_complete_resolves_its_permission_request(self):
         self.prompt()
         self.waits([self.blocked(), *self.finished()])
@@ -428,7 +513,11 @@ class RunsLeadTests(PermissionCase):
         self.assertEqual(self.ledger().get("lead_terminal"), LEAD)
         (self.home / "hc").write_text("#!/bin/sh\n", encoding="utf-8")
         (self.home / "hc").chmod(0o755)
-        self.run_driver(
-            "--notify-terminal", "t-launcher"
-        )  # `launch` runs the driver in a pane of its own
+        self.run_driver("--notify-terminal", "t-other")  # who hears of a wake decides nothing
+        self.assertEqual(self.ledger().get("lead_terminal"), LEAD)
+
+    def test_a_launched_run_is_its_launchers(self):
+        """`launch` runs the driver in a pane of its own, so it names the terminal it was run in."""
+        self.waits([*self.finished()])
+        self.run_driver("--lead-terminal", "t-launcher")
         self.assertEqual(self.ledger().get("lead_terminal"), "t-launcher")

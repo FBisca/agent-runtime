@@ -276,12 +276,12 @@ def hc_role(env, address, reply):
 
 
 def live_terminal_addresses():
-    """Addresses of the live terminals (`ls` rows carry no pid); [] when hc cannot be read. Only live
+    """Addresses of the live terminals (`ls` rows carry no pid); None when hc cannot be read. Only live
     ones, so a finished terminal's recycled pid cannot verify anyone."""
     try:
         listing = json.loads(run_command(["hc", "ls", "--all", "--json"]))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-        return []
+        return None
     rows = listing.get("terminals") if isinstance(listing, dict) else None
     return [
         r["address"]
@@ -292,6 +292,11 @@ def live_terminal_addresses():
 
 def ancestor_pids():
     """The pids from this process's parent up to init; stops on an unreadable entry or a loop."""
+    return ancestry()[0]
+
+
+def ancestry():
+    """(the pids `ancestor_pids` gives, whether the walk reached init)."""
     deadline = time.monotonic() + ANCESTRY_BUDGET_SECONDS
     pid, seen = os.getppid(), []
     for _ in range(MAX_ANCESTOR_HOPS):
@@ -302,7 +307,7 @@ def ancestor_pids():
         if not entry:
             break
         pid = entry[0]
-    return seen
+    return seen, pid <= 1
 
 
 def caller_identity(env, info):
@@ -311,13 +316,19 @@ def caller_identity(env, info):
     terminal's parent (from hc, not the environment) says worker or lead, and it wins over missing
     markers; a marker naming a terminal is never trusted, live or finished. A marker in the environment
     is inherited and forgeable, so it gives a kind at most, never `verified`. A verified caller carries
-    its `terminal`, the address of that nearest one, so two Leads can be told apart."""
-    ancestors = ancestor_pids()
+    its `terminal`, the address of that nearest one, so two Leads can be told apart. A caller nothing
+    verified carries `unread` when part of the lookup failed: then it may sit in an hc terminal after all."""
+    ancestors, whole = ancestry()
+    unread = None if whole else "the process table could not be read up to init"
+    addresses = live_terminal_addresses() if ancestors else []
+    if addresses is None:
+        unread = "hc did not list its terminals"
     nearest = None  # (hops from this process, kind, address): the closest live terminal root wins
-    for address in live_terminal_addresses() if ancestors else []:
+    for address in addresses or []:
         try:
             reply = hc_get(address)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            unread = "hc did not answer for terminal %s" % address
             continue
         pid = reply.get("pid") if isinstance(reply, dict) else None
         if isinstance(pid, int) and not isinstance(pid, bool) and pid in ancestors:
@@ -326,9 +337,11 @@ def caller_identity(env, info):
                 nearest = (hops, hc_role(env, address, reply) or "unknown", address)
     if nearest and nearest[1] != "unknown":
         return {"kind": nearest[1], "verified": True, "terminal": nearest[2]}
-    if env.get("HC_TERMINAL_ID") and info.get("role") in ("lead", "worker"):
-        return {"kind": info["role"], "verified": False}
-    return {"kind": "unknown", "verified": False}
+    if nearest:
+        unread = "the dispatch store could not say who runs in terminal %s" % nearest[2]
+    marked = env.get("HC_TERMINAL_ID") and info.get("role") in ("lead", "worker")
+    caller = {"kind": info["role"] if marked else "unknown", "verified": False}
+    return dict(caller, unread=unread) if unread else caller
 
 
 def format_line(info):

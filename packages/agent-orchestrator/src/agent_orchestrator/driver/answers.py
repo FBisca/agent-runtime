@@ -322,9 +322,13 @@ def decided(args, source):
         requests, request = _open_request(args, unit, unit_dir, action, number)
         version = _contract_version(request, named)
         prompt = None
-        if request.get("permission") or action in contracts.PERMISSION_ACTIONS:
-            lead = (ledgers.snapshot(ledger_path) or {}).get("lead_terminal")
-            prompt = permissions.answerable_prompt(run_dir, lead, requests, request, action, number)
+        data = ledgers.snapshot(ledger_path) or {}
+        asked = permissions.booked(data, unit, requests[-1])
+        if asked.get("permission") or action in contracts.PERMISSION_ACTIONS:
+            lead = data.get("lead_terminal")
+            prompt = permissions.answerable_prompt(
+                run_dir, lead, asked, requests, request, action, number
+            )
         menu = contracts.menu_actions(request)
         if action not in menu:
             raise Refused(
@@ -337,18 +341,23 @@ def decided(args, source):
         decision = _decision_document(action, reason, answer, version)
         if prompt:
             permissions.answer_prompt(run_dir, prompt, action, reason)
-        path = next_path(unit_dir, "decision", ".json")[0]
-        write_atomic(path, json.dumps(decision, indent=2) + "\n")
-        write_atomic(
-            requests[-1],
-            json.dumps(dict(request, status="resolved", decision=str(path)), indent=2) + "\n",
-        )
+        path = _resolve(requests[-1], request, decision)
     return {
         "unit": unit,
         "action": action,
         "decision": str(path),
         "request": str(requests[-1]),
     }
+
+
+def _resolve(path, request, decision):
+    """Write the decision, then the request it resolves, so nobody sees a resolved request without its decision.
+    Returns the decision's path. The caller holds the unit's lock."""
+    decision_path = next_path(path.parent, "decision", ".json")[0]
+    write_atomic(decision_path, json.dumps(decision, indent=2) + "\n")
+    resolved = dict(request, status="resolved", decision=str(decision_path))
+    write_atomic(path, json.dumps(resolved, indent=2) + "\n")
+    return decision_path
 
 
 def _applying(task, gate, drive):
@@ -461,7 +470,16 @@ class Answers:
         if asks.get("prompt"):
             asked["prompt"] = asks["prompt"]
         if asks.get("permission"):
-            asked.update(permission=asks["permission"], seen=bool(asks.get("seen")))
+            asked.update(
+                permission=asks["permission"],
+                seen=bool(asks.get("seen")),
+                # An answer that names no request could mean the earlier prompt.
+                another=any(
+                    other.get("prompted") and other["packet"]["unit"] == unit
+                    for other in data["tasks"].values()
+                ),
+            )
+            task["prompted"] = True
         task.update(
             event={"at": now(), "kind": kind, "reason": reason},
             gate="requested",
@@ -536,23 +554,19 @@ class Answers:
 
     def _close_request(self, request, reason):
         """`close_request`'s body, for a caller already holding the unit's lock: an open request is resolved with the
-        decision that says why, and one the Lead has answered is left exactly as it is."""
+        decision that says why, and one the Lead has answered is left exactly as it is. A `decide` that died after the
+        hook had its answer left the request open: the decision is then that answer, which took effect."""
         path = Path(request["path"])
         if not path.exists():
             return
         document = contracts.load(path, contracts.validate_request)
         if document["status"] != "open":
             return
-        decision_path = next_path(path.parent, "decision", ".json")[0]
-        decision = contracts.validate_decision(
-            {"contract": document["contract"], "action": "skip", "reason": reason}
-        )
-        write_atomic(decision_path, json.dumps(decision, indent=2) + "\n")
-        write_atomic(
-            path,
-            json.dumps(dict(document, status="resolved", decision=str(decision_path)), indent=2)
-            + "\n",
-        )
+        given = permissions.leads_answer(self.run_dir, request.get("permission"))
+        decision = {"contract": document["contract"], "action": "skip", "reason": reason}
+        if given:
+            decision.update(action=given["answer"], reason=given["reason"])
+        _resolve(path, document, contracts.validate_decision(decision))
 
     def close_prompt(self, task_id, reason, left=False):
         """Close one prompt request and hand the unit back to the step it interrupted. False when the Lead has already
@@ -562,6 +576,9 @@ class Answers:
         with _unit_lock(path.parent):
             document = readable_request(path)
             if document is None or document["status"] != "open":
+                return False
+            if permissions.leads_answer(self.run_dir, request.get("permission")):
+                self._close_request(request, reason)
                 return False
             if request.get("permission"):
                 permissions.give_answer(
