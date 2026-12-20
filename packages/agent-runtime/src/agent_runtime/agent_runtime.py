@@ -276,20 +276,25 @@ def hc_role(env, address, reply):
 
 
 def live_terminal_addresses():
-    """Addresses of the live terminals (`ls` rows carry no pid); None when hc cannot be read, or when a row does not
-    say where its terminal is or whether it has finished: only a finished one is ruled out, and it must be, since
-    another process can have its pid by now."""
+    """Addresses of the live terminals (`ls` rows carry no pid); None when hc cannot be read, or its answer is not
+    shaped as hc shapes one. Only live ones, so a finished terminal's recycled pid cannot verify anyone.
+
+    The shape is all that is checked: hc is trusted to tell the truth, so an answer of the right shape is believed."""
     try:
-        rows = json.loads(run_command(["hc", "ls", "--all", "--json"]))["terminals"]
-        stated = [(row["address"], row["state"]) for row in rows]
-    except (OSError, RuntimeError, ValueError, LookupError, TypeError, subprocess.SubprocessError):
+        listing = json.loads(run_command(["hc", "ls", "--all", "--json"]))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return None
+    rows = listing.get("terminals") if isinstance(listing, dict) else None
     if not isinstance(rows, list) or not all(
-        address and isinstance(address, str) and state in ("live", "finished")
-        for address, state in stated
+        isinstance(row, dict) and is_text(row.get("state")) and is_text(row.get("address"))
+        for row in rows
     ):
         return None
-    return [address for address, state in stated if state == "live"]
+    return [row["address"] for row in rows if row["state"] == "live"]
+
+
+def is_text(value):
+    return isinstance(value, str) and value != ""
 
 
 def names_process(pid):
@@ -298,13 +303,18 @@ def names_process(pid):
 
 
 def terminal_identity(address):
-    """`hc get`'s answer for a terminal, or None when hc gives none that names its root process and its parent."""
+    """`hc get`'s answer for a terminal, or None when hc gives none of its own shape: a root process, and a parent
+    that is null for a top-level terminal. An answer of that shape is believed, as in `live_terminal_addresses`."""
     try:
         reply = hc_get(address)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return None
-    named = isinstance(reply, dict) and names_process(reply.get("pid")) and "parent" in reply
-    return reply if named else None
+    if not isinstance(reply, dict) or not names_process(reply.get("pid")):
+        return None
+    parent = reply.get(
+        "parent", ""
+    )  # a missing one is not null: that would make the terminal a Lead's
+    return reply if parent is None or is_text(parent) else None
 
 
 def ancestor_pids():

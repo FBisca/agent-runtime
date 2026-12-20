@@ -141,45 +141,55 @@ class CallerIdentityTests(unittest.TestCase):
                 self.assertTrue(caller.get("unread"))
 
     @pytest.mark.spec("Caller identity")
-    def test_a_listing_that_does_not_say_which_terminals_are_live_is_no_evidence_of_none(self):
-        """Only a row that says `finished` rules its terminal out as the caller's."""
-        far = {"address": "far", "state": "live"}
-        for listing in (
-            {"terminals": {}},
-            {"terminals": ""},
-            {"terminals": None},
-            {"terminals": [{"state": None, "address": "near"}]},
-            {"terminals": [{"state": "", "address": "near"}]},
-            {"terminals": [{"state": "a state nobody knows", "address": "near"}]},
-            {"terminals": [{"address": "near"}]},
-            {"terminals": [{"state": "live", "address": ""}]},
-            {"terminals": [far, {"state": None, "address": "near"}]},
-            {
-                "terminals": [
-                    {"state": "live", "address": "near"},
-                    dict(far, address="near", state="finished"),
-                ]
-            },
-            [],
-        ):
+    def test_a_listing_not_shaped_as_hc_shapes_it_is_unread(self):
+        """Taken for a listing without live terminals, it would place a worker outside all of them."""
+        good = {"address": "t1", "state": "finished"}
+
+        def unread(listing):
+            caller = self.caller({}, {}, run_command=lambda _argv: json.dumps(listing))
+            self.assertEqual((caller["kind"], caller["verified"]), ("unknown", False))
+            return "unread" in caller
+
+        for rows in ([], [good], [good, dict(good, address="t2")]):
+            with self.subTest(rows):
+                self.assertFalse(unread({"terminals": rows}))
+        for listing in ([], {}, *({"terminals": rows} for rows in ({}, "", None, 5))):
             with self.subTest(listing):
-                caller = self.caller(
-                    {}, {}, run_command=lambda _argv, listing=listing: json.dumps(listing)
-                )
-                self.assertFalse(caller["verified"])
-                self.assertTrue(caller.get("unread"))
+                self.assertTrue(unread(listing))
+        for row in (
+            "t1",
+            {"address": "t1"},
+            {"state": "finished"},
+            *(dict(good, state=state) for state in (None, "", 1, True)),
+            *(dict(good, address=address) for address in (None, "", 1)),
+        ):
+            with self.subTest(row):
+                self.assertTrue(unread({"terminals": [good, row]}))
 
     @pytest.mark.spec("Caller identity")
-    def test_a_pid_that_no_terminal_can_have_does_not_say_who_runs_there(self):
-        """The walk up from the caller never meets such a pid, so the terminal would look like another's."""
-        far = {"pid": 30, "parent": None}
-        for pid in (1, 0, -40, True, 40.0, "40", None):
-            near = {"near": {"pid": pid, "parent": "far"}}
-            with self.subTest(pid):
-                self.assertIn("near", self.caller({}, near).get("unread", ""))
-                caller = self.caller({}, {"far": far, **near})
-                self.assertIn("near", caller.pop("unread", ""))
-                self.assertEqual(caller, {"kind": "lead", "verified": True, "terminal": "far"})
+    def test_a_terminal_not_shaped_as_hc_shapes_it_is_unread(self):
+        """Taken for another process's terminal, it would hide that the caller runs in it."""
+
+        def caller(reply):
+            terminals = {"t1": {"state": "live"}}
+            return self.caller({}, terminals, hc_get=lambda _address: reply)
+
+        for kind, reply in (
+            ("lead", {"pid": 40, "parent": None}),
+            ("worker", {"pid": 40, "parent": "t0"}),
+        ):
+            with self.subTest(reply):
+                self.assertEqual(caller(reply), {"kind": kind, "verified": True, "terminal": "t1"})
+        for reply in (
+            [],
+            None,
+            {"parent": None},
+            {"pid": 40},
+            *({"pid": pid, "parent": None} for pid in (1, 0, -1, True, 40.0, "5", None)),
+            *({"pid": 40, "parent": parent} for parent in (7, 0, False, "", {})),
+        ):
+            with self.subTest(reply):
+                self.assertIn("t1", caller(reply).get("unread", ""))
 
     @pytest.mark.spec("Caller identity")
     def test_a_terminal_that_did_not_answer_is_named_beside_the_one_that_verifies(self):
