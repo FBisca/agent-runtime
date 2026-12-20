@@ -400,6 +400,16 @@ def add_reroute_command(commands):
     )
 
 
+def add_message_command(commands):
+    """`message`: save a Lead's note for a ticket's live worker."""
+    sub = commands.add_parser("message", help="Send a note to a ticket's live worker")
+    sub.add_argument("plan")
+    sub.add_argument("ticket")
+    sub.add_argument("text")
+    sub.add_argument("--repo", help=_REPO_HELP)
+    sub.add_argument("--state-dir", default=yaml_plan.DEFAULT_STATE)
+
+
 def add_status_command(commands):
     """`status`: a plan's state and history, and each ticket's state, from its ledger."""
     sub = commands.add_parser(
@@ -493,6 +503,7 @@ BUILDERS = (
     add_await_command,
     add_decide_command,
     add_reroute_command,
+    add_message_command,
     add_status_command,
     add_complete_command,
     add_playbook_commands,

@@ -90,6 +90,7 @@ __all__ = [
     "add_inspect_command",
     "add_launch_command",
     "add_ledger_command",
+    "add_message_command",
     "add_metrics_command",
     "add_plan_commands",
     "add_plans_commands",
@@ -135,7 +136,9 @@ __all__ = [
     "contracts",
     "copy",
     "crash_line",
+    "current_task",
     "decide",
+    "deliver_notes",
     "decided",
     "decision_version",
     "describe",
@@ -161,6 +164,7 @@ __all__ = [
     "last_verdict",
     "require_command",
     "tail_lines",
+    "terminal_rows",
     "gh_process",
     "head_of",
     "invariants",
@@ -185,6 +189,7 @@ __all__ = [
     "merge_state",
     "merged_snapshot",
     "merged_snapshot_of",
+    "message",
     "metrics",
     "metrics_table",
     "named_collection",
@@ -370,6 +375,7 @@ from .cli import add_evidence_command as add_evidence_command
 from .cli import add_inspect_command as add_inspect_command
 from .cli import add_launch_command as add_launch_command
 from .cli import add_ledger_command as add_ledger_command
+from .cli import add_message_command as add_message_command
 from .cli import add_metrics_command as add_metrics_command
 from .cli import add_plan_commands as add_plan_commands
 from .cli import add_plans_commands as add_plans_commands
@@ -437,6 +443,10 @@ from .local_ci import LocalCi as LocalCi
 from .local_ci import command_of as command_of
 from .local_ci import require_command as require_command
 from .local_ci import tail_lines as tail_lines
+from .notes import current_task as current_task
+from .notes import deliver_notes as deliver_notes
+from .notes import message as message
+from .notes import terminal_rows as terminal_rows
 from .playbook import brief as brief
 from .playbook import brief_for as brief_for
 from .playbook import finish_lines as finish_lines

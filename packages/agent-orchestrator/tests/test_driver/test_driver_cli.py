@@ -40,6 +40,7 @@ COMMANDS = (
     "run",
     "await",
     "decide",
+    "message",
     "status",
     "complete",
     "launch",
