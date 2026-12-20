@@ -632,18 +632,28 @@ URL = re.compile(
 )
 # What is written as a way out: a `~`, an absolute path or a `..` part, after anything that is no part of a plain name.
 WAY_OUT = re.compile(r"(?:^|(?<=[^\w./-]))[~/]|(?:^|(?<=[^\w.-]))\.\.(?![\w.-])")
-ATTACHED = re.compile(
-    r"^-[A-Za-z0-9]+(?=/|\.\.|~)"
-)  # a short option with such a path for its value
-OPTION_LETTERS = re.compile(r"-[A-Za-z0-9]{1,8}")  # as many as are tried for where a value begins
+# A short option with such a path for its value, wherever the option begins.
+ATTACHED = re.compile(r"(?:^|(?<=[^\w./-]))-[A-Za-z0-9]+(?=/|\.\.|~)")
+OPTION_LETTERS = re.compile(r"-[A-Za-z0-9]+")
 LONGEST_PATH = 4096
+LONGEST_NAME = 255  # no filesystem here holds a longer one
 
 
-def values(word):
-    """What a program could take from a whole word as a path: the word, or an option's value. Never more than a few."""
+def values(word, cwd):
+    """What a program could take from a whole word as a path: the word, or an option's value.
+
+    A short option's value can begin after any of its letters. Only a value whose first name exists can lead through
+    a link, so one whose first name is too long to exist is not tried, and one that does not exist is dropped."""
     found = [word, word.partition("=")[2], word.rpartition("=")[2]]
     letters = OPTION_LETTERS.match(word)
-    found += [word[at:] for at in range(2, letters.end() + 1)] if letters else []
+    if letters:
+        slash = word.find("/", letters.end())
+        end = slash if slash >= 0 else len(word)
+        found += [
+            word[at : at + LONGEST_PATH]
+            for at in range(max(2, end - LONGEST_NAME), letters.end() + 1)
+            if os.path.lexists(os.path.join(cwd, word[at:end]))
+        ]
     return [value[:LONGEST_PATH] for value in found]
 
 
@@ -665,7 +675,7 @@ def names_outside(args, place):
             ends = [at + len(folder) for folder in inside if folder and text.startswith(folder, at)]
             if not any(text[end : end + 1] in ("", "/") for end in ends):
                 return True
-    return outside((value for word in words for value in values(word)), place)
+    return outside((value for word in words for value in values(word, place.cwd)), place)
 
 
 BETWEEN_WORDS = re.compile(r"[\s'\"(),\[\]{};|&<>`\\]+")

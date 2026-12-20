@@ -632,7 +632,8 @@ class OutsideTests(RulesCase):
     def test_a_path_can_begin_after_any_character_that_is_no_part_of_a_name(self):
         for mark in sorted(set(string.punctuation + " ") - set("_.-/")):
             quote = '"' if mark == "'" else "'"
-            for path in ("/etc/hosts", "../outside/secret", "~/secret"):
+            plain = ("/etc/hosts", "../outside/secret", "~/secret")
+            for path in (*plain, *("-f" + path for path in plain)):
                 word = quote + "x" + mark + path + quote
                 with self.subTest(word):
                     self.assertEqual(self.judge("tool " + word).kind, rules.PERSON)
@@ -646,6 +647,7 @@ class OutsideTests(RulesCase):
                 "python3 -c \"open('%s-other/secret')\""
                 % self.tree,  # beside the worktree, not in it
                 "curl file://localhost/etc/hosts",
+                "python3 -c \"run(['psql','-f/etc/secret.sql'])\"",
                 "python3 -c \"get('https://example.com/x');open('/etc/hosts')\"",
             ],
         )
@@ -665,7 +667,8 @@ class OutsideTests(RulesCase):
                 self.assertLess(time.process_time() - before, 5)
 
     def test_a_link_outside_counts_as_a_whole_word_or_an_options_value(self):
-        for name in ("far folder", "far+file"):
+        longest = "n" * 255
+        for name in ("far folder", "far+file", "far-dir", longest):
             (self.tree / name).symlink_to(self.outside)
         self.check(
             rules.PERSON,
@@ -675,12 +678,17 @@ class OutsideTests(RulesCase):
                 "make --directory='far folder/sub'",
                 "make -Caway",
                 "tar -xfaway/notes.tar",
+                "tool -abcdefghfaway",  # however many switches stand before it
+                "tool -abcdefghffar-dir/data",
+                "tool -%sfaway" % ("a" * 300),
+                "tool -f" + longest,
                 "docker run --mount type=bind,source=away image",
                 "psql -f %s/away/dump.sql" % self.tree,
             ],
         )
         # Inside a longer text it does not: the limit `names_outside` states.
         self.check(rules.LEAD, ["python3 -c \"open('far+file')\"", "python3 -c \"open('away')\""])
+        self.check(rules.LEAD, ["tool -abcdefghfsrc"])
 
     def test_a_long_option_takes_no_more_memory_than_it_is_long(self):
         word = "-D" + "a" * 20_000
@@ -714,6 +722,8 @@ class OutsideTests(RulesCase):
             [
                 "make -C src all",
                 "psql -f %s/src/dump.sql" % self.tree,
+                "python3 -c \"run(['psql','-f%s/src/dump.sql'])\"" % self.tree,
+                "python3 -c 'print(n-1/2)'",
                 "cp notes.txt %s/run/" % self.scratch,
                 "psql postgres://me@localhost/app",
                 "curl https://example.com/a",

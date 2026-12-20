@@ -269,13 +269,18 @@ class AnswerBindingTests(PermissionCase):
         self.assertEqual(self.decide("allow once", prompt=second).returncode, 0)
         self.assertEqual((second.answer() or {}).get("answer"), "allow once")
 
-    def test_a_request_that_shows_another_command_than_its_prompt_is_refused(self):
+    def test_a_request_that_shows_anything_else_than_its_prompt_is_refused(self):
         """The request lies where a worker can write; the hook's own file does not."""
-        prompt = self.prompt()
-        path = self.seeded(prompt)
-        path.write_text(path.read_text().replace("drop table", "select"))
-        self.assert_refused(self.decide("allow once"), "the prompt is gone")
-        self.assertIsNone(prompt.answer())
+        for field in ("worktree", "worker", "why", "command", "id"):
+            with self.subTest(field):
+                prompt = self.prompt()
+                path = self.seeded(prompt)
+                request = json.loads(path.read_text())
+                request["permission"][field] = "something else"
+                path.write_text(json.dumps(request))
+                result = self.decide("allow once", prompt=prompt)
+                self.assert_refused(result, "the prompt is gone", "another %s" % field)
+                self.assertIsNone(prompt.answer())
 
     def test_an_answer_for_a_prompt_whose_request_file_was_removed_reaches_no_other(self):
         """A worker can remove the file of an expired request, and the next one then takes its name."""

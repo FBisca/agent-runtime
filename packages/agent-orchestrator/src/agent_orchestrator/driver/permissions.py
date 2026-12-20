@@ -113,7 +113,8 @@ def answerable_prompt(run_dir, lead, asked, path, request, action, read):  # noq
     request, `path` and `request` that request's file, and `read` the id of the prompt the Lead read.
 
     Only that id says which prompt an answer is for: a request's number comes back when its file was removed. The
-    prompt itself says what command it is and who may allow it; the request says what the Lead read."""
+    prompt itself says what command it is and who may allow it. The request says what the Lead read, and a worker can
+    write it, so all it shows of the prompt must be what the hook wrote."""
     waits = asked.get("permission")
     if not waits:
         raise Refused(GONE + "the unit's open request asks about something else", "read %s" % path)
@@ -131,11 +132,18 @@ def answerable_prompt(run_dir, lead, asked, path, request, action, read):  # noq
             "read %s before you answer it" % path,
         )
     prompt = open_prompt(run_dir, waits)
-    shown = request.get("permission") or {}
-    if prompt is None or (shown.get("id"), shown.get("command")) != (waits, prompt["command"]):
+    if prompt is None:
         raise Refused(
             GONE + "nothing waits on the command in %s any more" % path,
             "the driver closes the request on its next round; answer nothing",
+        )
+    shown = request.get("permission") or {}
+    changed = [key for key in contracts.PERMISSION_FIELDS if shown.get(key) != prompt[key]]
+    if changed:
+        raise Refused(
+            GONE + "%s shows another %s than the one that waits" % (path, " and ".join(changed)),
+            "that file was changed after the driver wrote it; answer nothing here, and have a person answer in the "
+            "worker's terminal",
         )
     if action == contracts.ALLOW_ONCE and prompt["person"]:
         raise Refused(
