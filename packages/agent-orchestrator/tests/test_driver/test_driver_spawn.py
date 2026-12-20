@@ -107,6 +107,16 @@ class SpawnHomeTests(unittest.TestCase):
             )
         hand_over.assert_called_once_with(task, successor, "task.md", "text", False, None)
 
+    @pytest.mark.spec("A fresh spawn never lands on a live pane")
+    def test_a_run_kept_in_a_relative_state_folder_is_named_by_its_full_path(self):
+        """A worker and its permission hook run in another folder than the driver that names the run to them."""
+        from agent_orchestrator.driver import state
+
+        with mock.patch.object(state, "repo_key", return_value="repo-1"):
+            ledger, run_dir = state.state_layout("my state", None, REPO, "demo")
+        here = Path.cwd() / "my state" / "repo-1"
+        self.assertEqual((ledger, run_dir), (here / "demo.json", here / "demo"))
+
 
 if __name__ == "__main__":
     unittest.main()
