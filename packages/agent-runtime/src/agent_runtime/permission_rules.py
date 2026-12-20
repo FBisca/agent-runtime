@@ -7,6 +7,7 @@ the other way round: it looks for things to refuse and skips what it does not kn
 
 import os
 import re
+import shlex
 import subprocess
 from typing import NamedTuple
 
@@ -21,6 +22,7 @@ class Place(NamedTuple):
     branch: str | None
     temporary: str | None  # the session's own temporary folder, when its harness has one
     cwd: str
+    remote: str | None  # the name of the run's remote, when its ledger has one
 
 
 class Verdict(NamedTuple):
@@ -45,41 +47,92 @@ RESERVED = frozenset(
     "if then elif else fi for foreach while until repeat do done end case esac select function time coproc".split()
 )
 
+# What stands where no piece matches, as a refusal names it. The first that matches wins.
+UNREAD = (
+    (r"\$\(|`", "a command substitution"),
+    (r"[<>]\(", "a process substitution"),
+    (r"\$", "a variable"),
+    (r"<<", "a heredoc"),
+    (r"[<>]", "a redirect"),
+    (r"[*?]", "a glob"),
+    (r"[\[\]]", "a glob or a test in brackets"),
+    (r"[{}]", "a brace"),
+    (r"&", "a background `&`"),
+    (r"[()]", "a subshell"),
+    (r"\\", "a backslash"),
+    (r"['\"]", "a quote it cannot match up"),
+    (r"!", "a `!`"),
+    (r"#", "a comment"),
+)
+
+
+class Unreadable(Exception):
+    """Some of a command is not plain. The text names what, never quoting an argument."""
+
+
+def unread(command, at):
+    """What the reader met at a place where no piece matches. Inside a double quote it is what the quote holds."""
+    if command[at] == '"':
+        held = re.compile(r'[^"$`\\!]*([$`\\!])').match(command, at + 1)
+        at = held.start(1) if held else at
+    for pattern, what in UNREAD:
+        if re.compile(pattern).match(command, at):
+            return what
+    return "a character it does not know (%s)" % ascii(command[at])
+
 
 def steps(command):
-    """The words of each step of a command, or None when some of it is not plain."""
+    """The words of each step of a command. `Unreadable` when some of it is not plain."""
     found, step, word, joined, at = [], [], None, False, 0
     while at < len(command):
         piece = PIECE.match(command, at)
         if not piece:
-            return None
+            raise Unreadable(unread(command, at))
         at, kind, text = piece.end(), piece.lastgroup, piece[piece.lastindex or 0]
         if kind in ("single", "double", "plain"):
-            if kind == "plain" and (
-                not text.isprintable() or EXPANDS.search("." + text if word else text)
-            ):
-                return None
+            if kind == "plain":
+                check_plain(text, starts=not word)
             word = (word or "") + text
             continue
         if word is not None:
-            step.append(word)
+            step.append(program(word) if not step else word)
             word = None
         if kind == "separator":
             if step:
                 found.append(step)
             elif text != "\n":
-                return None  # an operator with nothing before it
+                raise Unreadable("an operator with no command before it")
             joined = text in ("&&", "||", "|") or (joined and not step)
             step = []
     if word is not None:
-        step.append(word)
+        step.append(program(word) if not step else word)
     if step:
         found.append(step)
     elif joined:
-        return None  # an operator with nothing after it
-    if any(not s[0] or "=" in s[0] or s[0] in RESERVED for s in found):
-        return None  # the first word is no program: it sets a variable or opens a loop
-    return found or None
+        raise Unreadable("an operator with no command after it")
+    if not found:
+        raise Unreadable("an empty command line")
+    return found
+
+
+def check_plain(text, starts):
+    """Refuse unquoted text that is not what it looks like. `starts` says whether nothing precedes it in its word."""
+    hidden = next((c for c in text if not c.isprintable()), None)
+    if hidden:
+        raise Unreadable("a character that does not show (%s)" % ascii(hidden))
+    if EXPANDS.search(text if starts else "." + text):
+        raise Unreadable("a home folder or path the shell fills in (`~` or `=`)")
+
+
+def program(word):
+    """A step's first word, which must be a program's name."""
+    if word in RESERVED:
+        raise Unreadable("a loop, a condition or another shell keyword (`%s`)" % word)
+    if "=" in word:
+        raise Unreadable("a variable set in front of a command")
+    if not word:
+        raise Unreadable("a command with an empty name")
+    return word
 
 
 def stat_of(path, follow=False):
@@ -221,8 +274,85 @@ def checked_out(cwd):
     return (lines[0], lines[1]) if done.returncode == 0 and len(lines) == 2 else (None, None)
 
 
-def judge_git(args, place, checkout):
+def in_worktree(top, place):
+    """Whether the checkout git found is the ticket's own."""
+    return bool(top) and os.path.realpath(top) == os.path.realpath(place.worktree)
+
+
+def configured(cwd, key):
+    """Every value git holds for a key as seen from `cwd`, the one that wins last. Git says 1 for a key nobody set;
+    any other failure is an error, never an empty answer."""
+    done = subprocess.run(
+        ["git", "-C", cwd, "config", "--get-all", key], capture_output=True, text=True, timeout=5
+    )
+    if done.returncode not in (0, 1):
+        raise OSError("git cannot read its configuration")
+    return done.stdout.splitlines()
+
+
+LEASE = "--force-with-lease"
+# Options that change neither what a push writes nor where.
+PUSH_OPTION = re.compile(
+    r"-[qvunf]+|--(?:force|force-if-includes|quiet|verbose|set-upstream|dry-run|porcelain|progress|no-progress"
+    r"|atomic|thin|no-thin|verify|no-verify)"
+)
+OVERWRITES = ("--force", LEASE, "--mirror", "--delete", "--prune")
+PLAIN_FORCE = (
+    "A plain force overwrites the branch even when someone else has pushed to it since, and it cancels a lease "
+    "beside it. Run `git push %s %s %s`, without `--force`, `-f` or a `+`."
+)
+
+
+def is_own_branch(refspec, place, config):
+    """Whether a refspec writes the ticket's branch and nothing else."""
+    source, colon, destination = refspec.removeprefix("+").partition(":")
+    if not source or not place.branch:
+        return False
+    if colon:
+        return destination in (place.branch, "refs/heads/" + place.branch)
+    if source not in (place.branch, "refs/heads/" + place.branch):
+        return False
+    # Without a destination git's configuration may name another one: the branch's upstream, which is the run's base.
+    moved = config(place.cwd, "push.default")[-1:] in (["upstream"], ["tracking"])
+    return not moved and not config(place.cwd, "remote.%s.push" % place.remote)
+
+
+def judge_push(options, args, place, checkout, config):
+    """Git takes options after the names too. A deletion and a mirror overwrite the remote as a force does."""
+    end = args.index("--") if "--" in args else len(args)
+    flags = [word for word in args[:end] if word.startswith("-")]
+    words = [word for word in args[:end] if not word.startswith("-")] + args[end + 1 :]
+    remote, refspecs = words[0] if words else "", words[1:]
+    names = [flag.partition("=")[0] for flag in flags if flag.startswith("--")]
+    short = "".join(flag[1:] for flag in flags if not flag.startswith("--"))
+    deletes = "d" in short or any(refspec.startswith((":", "+:")) for refspec in refspecs)
+    plain = "f" in short or "--force" in names or any(r.startswith("+") for r in refspecs)
+    # git also takes the start of a long option for the whole
+    if not (
+        deletes or plain or any(o.startswith(n) for n in names if n != "--" for o in OVERWRITES)
+    ):
+        return LEAD, "unknown", ""
+    if options or not remote or remote != place.remote or len(refspecs) != 1:
+        return PERSON, "push-elsewhere", ""
+    if not in_worktree(checkout(place.cwd)[0], place):
+        return PERSON, "push-elsewhere", ""
+    if not is_own_branch(refspecs[0], place, config):
+        return PERSON, "push-elsewhere", ""
+    leases = {LEASE} | {
+        "%s=%s" % (LEASE, name) for name in (place.branch, "refs/heads/" + place.branch)
+    }
+    leased = [f for f in flags if f in leases or f.rpartition(":")[0] in leases - {LEASE}]
+    if not all(flag in leased or PUSH_OPTION.fullmatch(flag) for flag in flags):
+        return PERSON, "push-unproven", ""
+    if plain:
+        return REFUSE, "push-plain-force", PLAIN_FORCE % (LEASE, remote, refspecs[0].lstrip("+"))
+    return ALLOW, "push-leased", ""  # what is left of the overwriting options is the lease
+
+
+def judge_git(args, place, checkout, config):
     options, name, rest = subcommand(args)
+    if name == "push":
+        return judge_push(options, rest, place, checkout, config)
     if name != "reset":
         return LEAD, "unknown", ""
     flags = [w for w in (rest[: rest.index("--")] if "--" in rest else rest) if w[:1] == "-"]
@@ -233,26 +363,97 @@ def judge_git(args, place, checkout):
     if not RESET_KEEPS.issuperset(flags):
         return LEAD, "reset-unproven", ""
     top, ref = checkout(place.cwd)
-    if not top or os.path.realpath(top) != os.path.realpath(place.worktree):
+    if not in_worktree(top, place):
         return PERSON, "reset-elsewhere", ""
     if not place.branch or ref != "refs/heads/" + place.branch:
         return LEAD, "reset-other-branch", ""
     return ALLOW, "reset-keeps-files", ""
 
 
-def judge(command, place, checkout=checked_out):
-    """The verdict on one command. `checkout` answers for the checkout git finds from a folder."""
-    found = steps(command)
-    if found is None:
-        return Verdict(PERSON, "unreadable")
-    programs = tuple(os.path.basename(step[0]) for step in found)
-    if len(found) > 1:
-        return Verdict(PERSON, "joined", programs)
-    program, *args = found[0]
-    if program == "rm":
-        kind, rule, reason = judge_delete(args, place)
-    elif program == "git":
-        kind, rule, reason = judge_git(args, place, checkout)
+SHELLS = frozenset("sh bash zsh dash ksh fish".split())
+# Programs whose arguments are another command.
+WRAPPERS = frozenset(
+    "env sudo doas command builtin exec eval nohup nice timeout gtimeout xargs parallel stdbuf setsid caffeinate "
+    "watch".split()
+)
+FILTER = "rtk"  # it shortens the output of the command behind it and runs that command as it stands
+FILTER_WRAPPERS = frozenset("bypass proxy run err test summary".split())
+PLAIN = (
+    "Run the inner command on its own, with plain paths: one command, written out, without variables, substitutions, "
+    "globs, redirects, heredocs, loops or wrappers."
+)
+UNREADABLE = (
+    "The permission rules could not read %s in this command, so they cannot judge it. " + PLAIN
+)
+WRAPPED = "`%s` hides another command, which the permission rules could not read. " + PLAIN
+JOINED = (
+    "This line joins several commands, and `%s` is not a step the permission rules allow in one. Run each step as its "
+    "own command."
+)
+
+
+def wrapper(step):
+    """The name of the wrapper this step hides another command in, or None."""
+    name, args = os.path.basename(step[0]), step[1:]
+    if name == FILTER and args:
+        return "%s %s" % (name, args[0]) if args[0] in FILTER_WRAPPERS else wrapper(args)
+    if name in SHELLS:
+        hides = any(re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", arg) for arg in args)
+    elif name == "find":
+        hides = any(arg in ("-exec", "-execdir", "-ok", "-okdir") for arg in args)
     else:
-        kind, rule, reason = LEAD, "unknown", ""
-    return Verdict(kind, rule, programs, reason)
+        hides = name in WRAPPERS and bool(args)
+    return name if hides else None
+
+
+HARMLESS = frozenset({"ls", "pwd", "echo"})
+HARMLESS_GIT = frozenset({"add", "commit", "status", "diff", "log", "show"})
+
+
+def unfiltered(step):
+    """The step without the output filter, when a command these rules know stands behind it."""
+    known = len(step) > 1 and step[0] == FILTER and step[1] in HARMLESS | {"rm", "git"}
+    return step[1:] if known else step
+
+
+def is_harmless(name, args):
+    """Whether a step is on the short list: it moves no branch and no folder, and deletes nothing."""
+    if name != "git":
+        return name in HARMLESS
+    options, command, rest = subcommand(args)
+    # `--output` makes git write a file anywhere, and git takes the start of an option for the whole.
+    writes = any(len(w) > 2 and "--output".startswith(w.partition("=")[0]) for w in rest)
+    return not options and command in HARMLESS_GIT and not writes
+
+
+def judge_step(step, place, checkout, config):
+    """(kind, rule, reason) for one step, whether it stands alone or in a line."""
+    hidden = wrapper(step)
+    if hidden:
+        return REFUSE, "wrapper", WRAPPED % hidden
+    name, *args = unfiltered(step)
+    if is_harmless(name, args):
+        return ALLOW, "harmless", ""
+    if name == "rm":
+        return judge_delete(args, place)
+    if name == "git":
+        return judge_git(args, place, checkout, config)
+    return LEAD, "unknown", ""
+
+
+def judge(command, place, checkout=checked_out, config=configured):
+    """The verdict on one command. `checkout` and `config` answer for the checkout git finds from a folder.
+
+    A line is judged as a whole before any of it runs, so it is allowed only when no step can change what a later
+    one means: the harmless steps and the ones the rules allow make no link and move no branch or folder."""
+    try:
+        found = steps(command)
+    except Unreadable as error:
+        return Verdict(REFUSE, "unreadable", (), UNREADABLE % error)
+    programs = tuple(os.path.basename(unfiltered(step)[0]) for step in found)
+    for step in found:
+        kind, rule, reason = judge_step(step, place, checkout, config)
+        if len(found) > 1 and kind != ALLOW:
+            named = (JOINED % shlex.join(step) + " " + reason).rstrip()
+            return Verdict(REFUSE, "joined", programs, named)
+    return Verdict(kind, rule if len(found) == 1 else "joined", programs, reason)

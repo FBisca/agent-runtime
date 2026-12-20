@@ -1400,6 +1400,47 @@ The hook SHALL allow `git reset` only when it changes no file and the ticket's o
 - WHEN another branch is checked out, or the command points git at another folder or changes git's configuration
 - THEN the hook does not allow the command
 
+### Requirement: A force push is allowed only with a lease to the ticket's own branch
+The hook SHALL allow a force push only when it uses `--force-with-lease` and its one destination is the ticket's own branch on the run's remote.
+
+#### Scenario: a lease to the ticket's branch
+- WHEN an implementer pushes with `--force-with-lease` and names the ticket's own branch as the only destination on the run's remote
+- THEN the hook allows the command
+
+#### Scenario: a plain force
+- WHEN a push to the ticket's own branch forces without a lease, through `--force`, `-f` or a `+` before the branch
+- THEN the hook refuses it with a reason that names `--force-with-lease`
+
+#### Scenario: any other destination
+- WHEN a force push names no destination, another branch, another remote, several branches or a deletion
+- THEN the hook does not allow the command and marks it as one only a person may allow
+
+### Requirement: A joined command is allowed only when every step is safe
+The hook SHALL allow a command of several steps only when it can read every step and each step is safe on its own, and SHALL refuse any command it cannot fully read.
+
+#### Scenario: every step is safe
+- WHEN every step of a joined command is one the hook allows alone or one on its short list of harmless steps
+- THEN the hook allows the whole command
+
+#### Scenario: a step that is not safe
+- WHEN the hook can read a joined command and one step is neither, such as a test run or a symlink made just before a delete
+- THEN the hook refuses it with a reason that names that step and asks for each step as its own command
+
+#### Scenario: a command the hook cannot read
+- WHEN a command holds a variable, a substitution, a glob, a redirect, a heredoc, a loop or a wrapper that hides another command
+- THEN the hook refuses it with a reason that names what it could not read and asks for the inner command on its own with plain paths
+
+### Requirement: The command that will run is the one judged
+The hook SHALL judge the command as it stands after every other hook has changed it.
+
+#### Scenario: a rewritten command
+- WHEN another hook rewrote the command before the prompt opened
+- THEN the verdict is about the rewritten command
+
+#### Scenario: the output filter
+- WHEN a step carries the output filter `rtk` in front of a command the hook knows
+- THEN the step gets the verdict of the command behind the filter
+
 ### Requirement: Every permission decision is logged
 The run SHALL keep one log line for every verdict of the hook and every answer of a Lead.
 
