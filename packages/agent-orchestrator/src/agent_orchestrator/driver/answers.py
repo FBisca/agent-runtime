@@ -432,6 +432,8 @@ class Answers:
             "kind": kind,
             "from_gate": asks.get("from_gate") or task.get("gate"),
         }
+        if asks.get("from_hand_in"):
+            asked["from_hand_in"] = True
         if asks.get("menu"):
             asked["menu"] = list(asks["menu"])
         if asks.get("intent"):
@@ -661,7 +663,10 @@ class Answers:
         self.log("report", unit=unit, task=task_id, report=report)
         if report["status"] == "BLOCKED":
             return self.request(
-                task_id, "blocked", "%s: %s" % (report["summary"], report["blocker"])
+                task_id,
+                "blocked",
+                "%s: %s" % (report["summary"], report["blocker"]),
+                from_hand_in=True,
             )
         self.mark(task_id, gate="reported", handed_in=report)
 
@@ -685,7 +690,7 @@ class Answers:
         task = self.task(task_id)
         packet = task["packet"]
         name = packet["worker"]
-        _, assignment_id = self.ensure_agent(
+        runtime_id, assignment_id = self.ensure_agent(
             name,
             "worker",
             self.unit_of(task_id),
@@ -700,9 +705,16 @@ class Answers:
             },
             attempt="%s-nudge%d" % (task_id, int(task.get("nudges") or 0)),
         )
+        with self.book() as data:
+            data["tasks"][task_id].update(
+                runtime_id=str(runtime_id),
+                assignment_id=assignment_id,
+                nudges=int(task.get("nudges") or 0) + 1,
+                gate=None,
+                updated_at=now(),
+            )
+            self.keep_address(data, task_id, name)
         self.nudged = True
-        self.mark(task_id, nudges=int(task.get("nudges") or 0) + 1)
-        self.mark(task_id, assignment_id=assignment_id, gate=None)
 
     def take_verdict(self, task_id, text):
         """The verdict one reviewer's `report` call carried, read the moment it arrives: accepted and booked on the

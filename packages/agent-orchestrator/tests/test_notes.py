@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 import pytest
-from fixtures import RunFixture, load_script
+from fixtures import RunFixture, assignment, load_script
 from test_launch import FAKE_HC
 
 pytestmark = pytest.mark.integration
@@ -107,6 +107,29 @@ class NoteTests(RunFixture, unittest.TestCase):
         self.assertEqual(self.ledger()["notes"]["t1"][0]["sent"]["assignment_id"], "a-demo-t1")
 
     @pytest.mark.spec("The Lead sends a note to a ticket's worker")
+    def test_a_replacement_after_an_empty_exit_accepts_a_note(self):
+        from agent_orchestrator.driver import runtime
+
+        driver = self.dispatched_driver()
+        self.states({"demo-t1": "exited"})
+        (self.home / "addresses.json").write_text(
+            json.dumps({"demo-t1": "replacement-terminal"}), encoding="utf-8"
+        )
+        with (
+            mock.patch.dict("os.environ", self.env()),
+            mock.patch.object(runtime, "runtime_process", self.runtime_process),
+        ):
+            driver.check_ended([assignment("demo-t1", state="failed", runtime_state="exited")])
+        self.terminal(address="replacement-terminal")
+        self.assertEqual(self.ledger()["agents"]["demo-t1"]["address"], "replacement-terminal")
+        result = self.message()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.ledger()["tasks"]["t1"]["address"], "replacement-terminal")
+        self.assertEqual(self.ledger()["tasks"]["t1"]["runtime_id"], "replacement-terminal")
+        self.round(self.loop_driver())
+        self.assertEqual(self.ledger()["notes"]["t1"][0]["sent"]["assignment_id"], "a-demo-t1-2")
+
+    @pytest.mark.spec("The Lead sends a note to a ticket's worker")
     def test_parallel_tickets_deliver_only_to_the_selected_worker(self):
         data = self.ledger()
         data["tasks"]["demo-t2"] = {
@@ -196,10 +219,19 @@ class NoteTests(RunFixture, unittest.TestCase):
 
     @pytest.mark.spec("A note that cannot reach its worker is refused")
     def test_an_open_permission_dialog_refuses_without_saving(self):
-        self.terminal(status="blocked")
-        refusal = self.refused("dialog is open")
-        self.assertIn("settle", refusal["way_out"])
-        self.assertIn("demo-t1", refusal["reason"])
+        for observed in (False, True):
+            with self.subTest(driver_observed=observed):
+                self.seed()
+                self.terminal(status="blocked")
+                if observed:
+                    self.loop_driver().check_ended(
+                        [assignment("demo-t1", state="blocked", runtime_state="blocked")]
+                    )
+                    request = self.ledger()["tasks"]["demo-t1"]["request"]
+                    self.assertEqual(request["prompt"], "a-demo-t1")
+                refusal = self.refused("dialog is open")
+                self.assertIn("settle", refusal["way_out"])
+                self.assertIn("demo-t1", refusal["reason"])
 
     @pytest.mark.spec("A note that cannot reach its worker is refused")
     def test_an_accepted_hand_in_refuses_and_names_its_step(self):

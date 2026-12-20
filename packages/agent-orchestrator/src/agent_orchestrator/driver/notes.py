@@ -73,10 +73,9 @@ def _save(args):
             if gate in ("requested", "decided")
             else gate
         )
-        # An accepted BLOCKED hand-in opens its request without passing through `reported`.
+        # A prompt and an accepted BLOCKED hand-in can both open a `blocked` request.
         if stage in (*HANDED_IN, "cleanup") or (
-            gate in ("requested", "decided")
-            and (task.get("request") or {}).get("kind") == "blocked"
+            gate in ("requested", "decided") and (task.get("request") or {}).get("from_hand_in")
         ):
             raise Refused(
                 "%s has handed in and is at %s" % (args.ticket, gate),

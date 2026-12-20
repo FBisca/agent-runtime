@@ -150,6 +150,8 @@ def process(argv, timeout=None):  # noqa: PLR0912, PLR0915
         assignment = answer(
             args["name"], "a-%s%s" % (args["name"], "" if nth == 1 else "-%d" % nth)
         )
+        addresses = read_json(os.path.join(home, "addresses.json"), {})
+        assignment["address"] = addresses.get(args["name"], assignment["address"])
         remember_assignment(home, args["name"], assignment["assignment_id"])
         return Completed(argv, 0, json.dumps(assignment))
     if tool == "receive_events":
