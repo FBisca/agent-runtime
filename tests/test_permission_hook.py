@@ -5,15 +5,18 @@ stand behind the hook, so the tests show that it finds the run it belongs to and
 """
 
 import json
+import os
 import shutil
 import subprocess
 import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "agent-runtime" / "src"))
 import pytest  # noqa: E402
+from agent_runtime import agent_runtime as lib  # noqa: E402
 from agent_runtime import dispatch_store  # noqa: E402
 from hook_harness import HOOKS, PLUGIN, SHIM, FakeCliProcess  # noqa: E402
 from hook_helpers import HookStoreCase  # noqa: E402
@@ -47,13 +50,37 @@ class PermissionHookCase(HookStoreCase):
         self.store = dispatch_store.Store(self.env)
         self.team_id = self.store.team("scope", "driver", "orchestrate:" + SLUG)
         self.assignment = self.bound("some-plan-t1", "t0")
-        runs = Path(self.env["HOME"]) / ".local/state/orchestrate/repo-0123"
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "hc").write_text('#!/bin/sh\ncat "%s/$2.json"\n' % self.root)
+        (bin_dir / "hc").chmod(0o755)
+        self.env["PATH"] = "%s:%s" % (bin_dir, self.env["PATH"])
+        self.keep_run_in(Path(self.env["HOME"]) / ".local/state/orchestrate")
+        self.cli = self.session()
+        self.terminal(self.cli)
+
+    def keep_run_in(self, state):
+        runs = state / "repo-0123"
         self.ledger, self.run_dir = runs / (SLUG + ".json"), runs / SLUG
         self.run_dir.mkdir(parents=True)
         self.log = self.run_dir / "receipts" / "permissions.jsonl"
         self.write_ledger()
-        self.cli = FakeCliProcess(self.env, self.root)
-        self.addCleanup(self.cli.close)
+
+    def session(self):
+        """One more CLI process that inherits this terminal's environment."""
+        folder = self.root / ("cli%d" % len(list(self.root.glob("cli*"))))
+        folder.mkdir()
+        cli = FakeCliProcess(self.env, folder)
+        self.addCleanup(cli.close)
+        return cli
+
+    def terminal(self, cli, address="t0"):
+        """hc's record of a terminal: the program it was started with, and the command that started it."""
+        task = "Read %s/t1/task.md and follow it.\n\nWhen done, report." % self.run_dir
+        launch = ["/bin/zsh", "-lc", "env -u X claude --model opus '%s'" % task]
+        (self.root / (address + ".json")).write_text(
+            json.dumps({"address": address, "pid": cli.proc.pid, "argv": launch})
+        )
 
     def bound(self, name, address, team=None):
         found = self.store.register(team or self.team_id, name)["assignment_id"]
@@ -92,14 +119,21 @@ class PermissionHookCase(HookStoreCase):
             **extra,
         }
 
-    def ask(self, command="rm notes.txt", raw=None, **extra):
-        out, err, code = self.cli.run(PERMISSION, self.payload(command, **extra), raw=raw)
+    def ask(self, command="rm notes.txt", raw=None, cli=None, **extra):
+        out, err, code = (cli or self.cli).run(PERMISSION, self.payload(command, **extra), raw=raw)
         self.assertEqual((err, code), ("", 0))
         return out
 
     def lines(self):
         text = self.log.read_text() if self.log.exists() else ""
-        return [json.loads(line) for line in text.splitlines()]
+        return [self.parsed(line) for line in text.splitlines()]
+
+    @staticmethod
+    def parsed(line):
+        try:
+            return json.loads(line)
+        except ValueError:
+            return {"rule": "not JSON"}
 
     def assert_silent(self, **how):
         self.assertIsNone(self.ask(**how))
@@ -133,8 +167,41 @@ class WhoseGetsJudgedTests(PermissionHookCase):
         with self.subTest("a worker a Lead spawned itself"):
             team = self.store.team("scope", "lead", self.other_live_generation())
             self.bound("helper", "t-helper", team)
+            self.terminal(self.cli, "t-helper")
             self.cli.env["HC_TERMINAL_ID"] = "t-helper"
             self.assert_silent()
+
+    def test_another_session_in_the_implementers_terminal_gets_no_answer(self):
+        """It inherits the terminal's environment; only hc and the store know whose the terminal is."""
+        other = self.session()
+        self.assert_silent(cli=other)
+        self.assertEqual(self.ask(), ALLOWED)
+        self.log.unlink()
+        with self.subTest("a new program in the terminal of a worker that has proved its session"):
+            self.store.pin(("scope", "t0", self.cli.generation, self.team_id))
+            self.terminal(other)
+            self.assert_silent(cli=other)
+        with self.subTest("hc cannot say"):
+            (self.root / "t0.json").unlink()
+            self.assert_silent()
+
+    def test_only_a_launcher_may_stand_between_the_terminal_and_the_session(self):
+        session, between, root = self.cli.proc.pid, 50, 40
+        record = {"pid": root, "argv": ["launcher"]}
+        (self.root / "t0.json").write_text(json.dumps(record))
+        for program, expected in (("/bin/sh launcher", ALLOWED), ("claude --model opus", None)):
+            table = {session: (between, "claude"), between: (root, program), root: (1, "zsh")}
+            with self.subTest(program), mock.patch.object(lib, "ps_entry", table.get):
+                self.assertEqual(self.ask(), expected)
+
+    def test_a_run_that_keeps_its_state_elsewhere_is_found(self):
+        self.ledger.unlink()
+        self.keep_run_in(self.root / "my state")
+        self.terminal(self.cli)
+        answer = self.ask("git reset --hard")
+        self.assertIsNotNone(answer)
+        self.assertEqual(answer["hookSpecificOutput"]["decision"]["behavior"], "deny")
+        self.assertEqual([line["rule"] for line in self.lines()], ["reset-hard"])
 
     def test_the_request_the_driver_opened_for_this_prompt_does_not_silence_the_hook(self):
         request = {"from_gate": None, "prompt": self.assignment}
@@ -224,6 +291,16 @@ class LogTests(PermissionHookCase):
         self.log.mkdir(parents=True)  # a folder in the log's place
         self.assertIsNone(self.ask("rm notes.txt"))
         self.assertIsNone(self.ask("git reset --hard"))
+
+    def test_a_line_cut_short_does_not_swallow_the_next_verdict(self):
+        write = os.write
+        with mock.patch.object(os, "write", lambda fd, data: write(fd, data[: len(data) // 2])):
+            self.assertIsNone(self.ask("rm lost.txt"))
+        self.assertEqual(self.ask("git reset --soft HEAD"), ALLOWED)
+        self.assertEqual(self.ask("rm notes.txt"), ALLOWED)
+        self.assertEqual(
+            [line["rule"] for line in self.lines()], ["reset-keeps-files", "delete-inside"]
+        )
 
 
 @pytest.mark.spec("An implementer's shell prompt is judged before a person is asked")

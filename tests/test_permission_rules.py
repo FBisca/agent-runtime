@@ -65,6 +65,7 @@ class DeleteTests(RulesCase):
                 "rm -r 'with space' \"and this\"",
                 "rm -rf %s/src %s/run" % (self.tree, self.scratch),
                 "rm src/../notes.txt",
+                "rm r\u00e9sum\u00e9.txt re\u0301sume\u0301.txt \u5c65\u6b74\u66f8.txt",
                 "rm away",  # the link itself: what it points at stays
             ],
         )
@@ -111,6 +112,21 @@ class DeleteTests(RulesCase):
         nested.mkdir(parents=True)
         self.check(rules.PERSON, ["rm -rf tmp"], temporary=str(nested))
 
+    def test_a_git_folder_reached_through_or_behind_a_link_is_still_git(self):
+        nested = self.tree / "nested"
+        (nested / "admin").mkdir(parents=True)
+        (nested / ".git").symlink_to("admin")
+        (self.tree / "door").symlink_to(nested / ".git")
+        self.check(
+            rules.PERSON,
+            [
+                "rm nested/.git/config",
+                "rm -rf nested/.git/",
+                "rm door/config",
+                "rm nested/admin/config",
+            ],
+        )
+
     def test_another_spelling_of_git_is_still_git(self):
         if not os.path.exists(self.tree / ".GIT"):
             self.skipTest("this filesystem tells .git and .GIT apart")
@@ -125,6 +141,7 @@ class DeleteTests(RulesCase):
             "rm {a,b}",
             "rm =ls",
             "rm a\\ b",
+            "rm a\u00a0b",
             "rm .git~x",  # zsh can read the tilde as a pattern that matches .git
             "rm --unknown notes.txt",
             "rm notes.txt --unknown",

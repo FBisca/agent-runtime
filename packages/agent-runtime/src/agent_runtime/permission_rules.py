@@ -33,11 +33,11 @@ class Verdict(NamedTuple):
 
 
 # One piece of a command as bash and zsh both read it: blanks, a separator, a quoted text with nothing to expand
-# in it, or plain characters. Anything else (a variable, a glob, a redirect, a lone `&`) matches no piece.
+# in it, or plain characters. Anything else (a variable, a glob, a redirect, a lone `&`) matches no piece. No shell
+# gives a character beyond ASCII a meaning, but one that cannot be printed (a no-break space) hides from a reader.
 PIECE = re.compile(
     r"""(?P<blank>[ \t]+)|(?P<separator>\n|&&|\|\||[;|])"""
-    r"""|'(?P<single>[^'\0]*)'|"(?P<double>[^"$`\\!\0]*)"|(?P<plain>[\w@%+=:,./~-]+)""",
-    re.ASCII,
+    r"""|'(?P<single>[^'\0]*)'|"(?P<double>[^"$`\\!\0]*)"|(?P<plain>(?:[A-Za-z0-9_@%+=:,./~-]|[^\x00-\x7f])+)"""
 )
 EXPANDS = re.compile(r"^[~=]|[=:]~")  # `~` is a home folder here, and zsh reads `=ls` as a path
 RESERVED = frozenset(
@@ -54,7 +54,9 @@ def steps(command):
             return None
         at, kind, text = piece.end(), piece.lastgroup, piece[piece.lastindex or 0]
         if kind in ("single", "double", "plain"):
-            if kind == "plain" and EXPANDS.search(text if word is None else "." + text):
+            if kind == "plain" and (
+                not text.isprintable() or EXPANDS.search(text if word is None else "." + text)
+            ):
                 return None
             word = (word or "") + text
             continue
@@ -79,14 +81,26 @@ def steps(command):
     return found or None
 
 
+def stat_of(path, follow=False):
+    """What the filesystem knows a path's thing by, or None when nothing is there."""
+    try:
+        found = os.stat(path, follow_symlinks=follow)
+    except OSError:
+        return None
+    return found.st_dev, found.st_ino
+
+
 def same(one, other):
     """Whether two paths name one thing, also when the filesystem has several spellings for a name."""
-    if one == other:
-        return True
-    try:
-        return os.path.samestat(os.lstat(one), os.lstat(other))
-    except OSError:
-        return False
+    return one == other or (stat_of(one) is not None and stat_of(one) == stat_of(other))
+
+
+def is_git(path):
+    """Whether a path is its folder's `.git`, or the folder a `.git` beside it links to."""
+    git = os.path.join(os.path.dirname(path), ".git")
+    return same(path, git) or (
+        stat_of(path) is not None and stat_of(path) == stat_of(git, follow=True)
+    )
 
 
 def ancestry(path):
@@ -98,31 +112,50 @@ def ancestry(path):
     return found
 
 
-def named(path):
-    """The absolute path of the thing `rm` would remove: every folder on the way is resolved, and a last name that
-    is a link stays the link. A trailing slash makes the system follow it."""
-    folder, name = os.path.split(path)
-    if name in ("", ".", ".."):
-        return os.path.realpath(path)
-    return os.path.join(os.path.realpath(folder), name)
+def walk(path):
+    """(the absolute path of the thing `rm` would remove, every path the system passes on the way to it).
+
+    Each folder on the way is resolved, and a last name that is a link stays the link; a trailing slash makes the
+    system follow it. The way counts as well as its end: a link can enter a `.git` that the end no longer shows."""
+    here, passed, names, links = "/", [], path.split("/")[::-1], 0
+    while names:
+        name = names.pop()
+        if name in ("", "."):
+            continue
+        if name == "..":
+            here = os.path.dirname(here)
+            continue
+        found = os.path.join(here, name)
+        passed.append(found)
+        if not names or not os.path.islink(found):
+            here = found
+            continue
+        links += 1
+        if links > 40:
+            raise OSError("too many links on the way to a target")
+        target = os.readlink(found)
+        here = "/" if target.startswith("/") else here
+        names += target.split("/")[::-1]
+    return here, passed
 
 
 def own_folders(place):
     """The ticket's folders. One that has become a link keeps the link's own path, so what it points at is not below
     it and stays outside."""
     folders = [f.rstrip("/") for f in (place.worktree, place.temporary) if f and os.path.isabs(f)]
-    return [named(f) for f in folders if f]
+    return [walk(f)[0] for f in folders if f]
 
 
 def off_limits(word, place):
     """Why only a person may allow deleting this target, or None."""
-    target, folders = named(os.path.join(place.cwd, word)), own_folders(place)
+    target, passed = walk(os.path.join(place.cwd, word))
+    folders = own_folders(place)
     if any(same(target, part) for folder in folders for part in ancestry(folder)):
         return "delete-own-folder"
     above = ancestry(target)
     if not any(folder in above for folder in folders):
         return "delete-outside"
-    if any(same(part, os.path.join(os.path.dirname(part), ".git")) for part in above):
+    if any(is_git(part) for part in (*above, *passed)):
         return "delete-git"
     return None
 
