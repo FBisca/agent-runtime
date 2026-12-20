@@ -20,6 +20,7 @@ from .. import contracts, events, narrate
 from .. import ledger as ledgers
 from ..invariants import PARKED
 from ..report_rules import require
+from .notes import _read_notes
 from .records import is_agent, ready, unit_task_md
 from .report import cell
 from .runtime import runtime_call
@@ -251,6 +252,7 @@ class Attention:  # noqa: PLR0904
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 self.log("progress-unread", assignment_id=assignment_id, error=str(error)[:500])
                 continue
+            _read_notes(self, assignment_id, answer)
             if logged is None:
                 logged = {
                     entry.get("message_id")

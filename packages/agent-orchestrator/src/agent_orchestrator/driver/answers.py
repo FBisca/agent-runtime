@@ -24,6 +24,7 @@ from ..invariants import next_path
 from ..timeutil import iso as now
 from .book import ARCHIVE, checkpoint
 from .handoff import read_hand_in, read_verdict
+from .notes import _book_returned_notes, _return_notes, _unread_notes
 from .records import unit_task_md
 from .report import cell
 from .state import JsonRefusal, Refused, numbered, write_atomic
@@ -660,15 +661,24 @@ class Answers:
         if error:
             self.log("report-refused", unit=unit, task=task_id, reason=error, payload=text)
             return self.refuse_report(task_id, error)
-        self.log("report", unit=unit, task=task_id, report=report)
-        if report["status"] == "BLOCKED":
-            return self.request(
-                task_id,
-                "blocked",
-                "%s: %s" % (report["summary"], report["blocker"]),
-                from_hand_in=True,
-            )
-        self.mark(task_id, gate="reported", handed_in=report)
+        requested = None
+        with self.book() as data:
+            notes = _unread_notes(data, unit)
+            if not notes:
+                self.log("report", unit=unit, task=task_id, report=report)
+                if report["status"] == "BLOCKED":
+                    reason = "%s: %s" % (report["summary"], report["blocker"])
+                    requested = self.book_request(
+                        data, task_id, "blocked", reason, from_hand_in=True
+                    )
+                else:
+                    data["tasks"][task_id].update(
+                        gate="reported", handed_in=report, updated_at=now()
+                    )
+        if notes:
+            return _return_notes(self, task_id, notes)
+        if requested is not None:
+            self.announce_request(task_id, "blocked", reason, requested)
 
     def refuse_report(self, task_id, error):
         """Tell the worker what its hand-in got wrong, in its own session; a third refusal is the Lead's."""
@@ -684,7 +694,7 @@ class Answers:
             "carries the whole report JSON as its text." % error,
         )
 
-    def nudge(self, task_id, text):
+    def nudge(self, task_id, text, *, note_ids=()):
         """Put `text` to the task's worker in its own session: the live pane is resumed, a gone one replaced. The
         new assignment is the one whose report the task then waits for."""
         task = self.task(task_id)
@@ -714,6 +724,7 @@ class Answers:
                 updated_at=now(),
             )
             self.keep_address(data, task_id, name)
+            _book_returned_notes(self, data, task_id, note_ids)
         self.nudged = True
 
     def take_verdict(self, task_id, text):
