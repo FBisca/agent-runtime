@@ -667,8 +667,7 @@ class OutsideTests(RulesCase):
                 self.assertLess(time.process_time() - before, 5)
 
     def test_a_link_outside_counts_as_a_whole_word_or_an_options_value(self):
-        longest = "n" * 255
-        for name in ("far folder", "far+file", "far-dir", longest):
+        for name in ("far folder", "far+file", "far-away"):
             (self.tree / name).symlink_to(self.outside)
         self.check(
             rules.PERSON,
@@ -678,23 +677,24 @@ class OutsideTests(RulesCase):
                 "make --directory='far folder/sub'",
                 "make -Caway",
                 "tar -xfaway/notes.tar",
-                "tool -abcdefghfaway",  # however many switches stand before it
-                "tool -abcdefghffar-dir/data",
-                "tool -%sfaway" % ("a" * 300),
-                "tool -f" + longest,
+                "tool -abcdefghfaway",
+                "tool -abcdefghffar-away/data",
+                "tool -%saway" % ("a" * 60),
+                "tool -"
+                + "a" * 65,  # where its value begins is not tried, so nothing says it is inside
                 "docker run --mount type=bind,source=away image",
                 "psql -f %s/away/dump.sql" % self.tree,
             ],
         )
         # Inside a longer text it does not: the limit `names_outside` states.
         self.check(rules.LEAD, ["python3 -c \"open('far+file')\"", "python3 -c \"open('away')\""])
-        self.check(rules.LEAD, ["tool -abcdefghfsrc"])
+        self.check(rules.LEAD, ["tool -abcdefghfsrc", "tool -" + "a" * 64])
 
     def test_a_long_option_takes_no_more_memory_than_it_is_long(self):
         word = "-D" + "a" * 20_000
         tracemalloc.start()
         self.addCleanup(tracemalloc.stop)
-        self.assertEqual(self.judge("tool " + word).kind, rules.LEAD)
+        self.assertEqual(self.judge("tool " + word).kind, rules.PERSON)
         self.assertLess(tracemalloc.get_traced_memory()[1], 100 * len(word) + 5_000_000)
 
     def test_a_force_push_in_another_form_is_left_to_a_person(self):
@@ -712,9 +712,22 @@ class OutsideTests(RulesCase):
                 "/usr/bin/git push -o 'ci -o' --force origin main",
                 "ssh host 'git push -o \"ci -o\" --force origin main'",
                 "git -c 'alias.p=push --force' p origin main",
+                # None of the three words has to begin where the shell's word does.
+                "vim -c '!git push --force origin main'",
+                "tool 'x:push' 'git:push' -f",
+                "make deploy PUSH='git push' OPTS=-f",
+                "make deploy PUSH='git push' OPTS=--force",
+                "make deploy PUSH='git push' REF=+main",
             ],
         )
-        self.check(rules.LEAD, ["/usr/bin/git push origin main", "/usr/bin/git fetch --force"])
+        self.check(
+            rules.LEAD,
+            [
+                "/usr/bin/git push origin main",
+                "/usr/bin/git push --follow-tags origin HEAD:main",
+                "/usr/bin/git fetch --force",
+            ],
+        )
 
     def test_a_command_that_stays_inside_is_the_leads_to_judge(self):
         self.check(

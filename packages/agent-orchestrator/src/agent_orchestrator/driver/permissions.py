@@ -78,11 +78,14 @@ def give_answer(run_dir, prompt_id, answer, reason):
 def prompt_shown(run_dir, prompt_id, decide):
     """What the Lead's request says of the prompt it is about, or None when the prompt closed before it was written."""
     prompt = prompt_id and open_prompt(run_dir, prompt_id)
-    if not prompt:
-        return None
+    return _shown(prompt, decide) if prompt else None
+
+
+def _shown(prompt, decide):
+    """The request's `permission`. `decide` is how the command that answers it begins, as the ledger holds it."""
     return dict(
         {key: prompt[key] for key in contracts.PERMISSION_FIELDS},
-        decide='%s "<action>" --reason "<why>" --prompt %s' % (decide, prompt_id),
+        decide='%s "<action>" --reason "<why>" --prompt %s' % (decide, prompt["id"]),
     )
 
 
@@ -113,8 +116,11 @@ def answerable_prompt(run_dir, lead, asked, path, request, action, read):  # noq
     request, `path` and `request` that request's file, and `read` the id of the prompt the Lead read.
 
     Only that id says which prompt an answer is for: a request's number comes back when its file was removed. The
-    prompt itself says what command it is and who may allow it. The request says what the Lead read, and a worker can
-    write it, so all it shows of the prompt must be what the hook wrote."""
+    prompt itself says who may allow it. The request says what the Lead read, so all it shows of the prompt must be
+    what the driver would write of it now.
+
+    This stops mistakes and mix-ups, not a worker set on deceiving: one that changes the file and puts it back, or
+    leaves its terminal and drops every marker, runs as the same user as the Lead and is not stopped."""
     waits = asked.get("permission")
     if not waits:
         raise Refused(GONE + "the unit's open request asks about something else", "read %s" % path)
@@ -137,8 +143,8 @@ def answerable_prompt(run_dir, lead, asked, path, request, action, read):  # noq
             GONE + "nothing waits on the command in %s any more" % path,
             "the driver closes the request on its next round; answer nothing",
         )
-    shown = request.get("permission") or {}
-    changed = [key for key in contracts.PERMISSION_FIELDS if shown.get(key) != prompt[key]]
+    shown, wrote = request.get("permission") or {}, _shown(prompt, asked.get("decide"))
+    changed = sorted(key for key in {*shown, *wrote} if shown.get(key) != wrote.get(key))
     if changed:
         raise Refused(
             GONE + "%s shows another %s than the one that waits" % (path, " and ".join(changed)),

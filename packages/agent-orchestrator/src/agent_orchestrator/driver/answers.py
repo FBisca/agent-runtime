@@ -467,7 +467,11 @@ class Answers:
         if asks.get("prompt"):
             asked["prompt"] = asks["prompt"]
         if asks.get("permission"):
-            asked.update(permission=asks["permission"], seen=bool(asks.get("seen")))
+            asked.update(
+                permission=asks["permission"],
+                seen=bool(asks.get("seen")),
+                decide="decide %s %s" % (getattr(self, "plan_path", "<plan>"), unit),
+            )
         task.update(
             event={"at": now(), "kind": kind, "reason": reason},
             gate="requested",
@@ -519,7 +523,7 @@ class Answers:
                 permission=permissions.prompt_shown(
                     self.run_dir,
                     task["request"].get("permission"),
-                    "decide %s %s" % (getattr(self, "plan_path", "<plan>"), unit),
+                    task["request"].get("decide"),
                 ),
             )
             write_atomic(path, json.dumps(row, indent=2) + "\n")

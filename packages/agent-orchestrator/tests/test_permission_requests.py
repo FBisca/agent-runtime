@@ -22,6 +22,7 @@ from test_gates import GateFixture
 
 LEAD = "t-lead"
 COMMAND = "psql -c 'drop table s3cret'"
+DECIDE = "decide plan.yaml t1"  # what the driver books as the start of the command it spells out
 ASKS_THE_LEAD = pytest.mark.spec("A command the hook leaves goes to the drive's Lead first")
 ONE_PROMPT = pytest.mark.spec("A Lead's answer reaches only the prompt it was written for")
 PERSON_ONLY = pytest.mark.spec("Some commands only a person may allow")
@@ -120,7 +121,12 @@ class PermissionCase(GateFixture, unittest.TestCase):
         task = {
             "packet": {"unit": "t1", "task_id": "t1"},
             "gate": "requested",
-            "request": {"path": str(path), "kind": "permission", "permission": prompt.id},
+            "request": {
+                "path": str(path),
+                "kind": "permission",
+                "permission": prompt.id,
+                "decide": DECIDE,
+            },
         }
         ledger = {"version": 1, "tasks": {"t1": task}, "lead_terminal": LEAD}
         (self.state_dir / "demo.json").write_text(json.dumps(ledger), encoding="utf-8")
@@ -132,7 +138,7 @@ class PermissionCase(GateFixture, unittest.TestCase):
             "demo-t1 waits on a permission prompt",
             [],
             menu=contracts.PERMISSION_ACTIONS,
-            permission=permissions.prompt_shown(self.run_dir, prompt.id, "decide"),
+            permission=permissions.prompt_shown(self.run_dir, prompt.id, DECIDE),
         )
         path.write_text(json.dumps(request), encoding="utf-8")
         return path
@@ -271,7 +277,7 @@ class AnswerBindingTests(PermissionCase):
 
     def test_a_request_that_shows_anything_else_than_its_prompt_is_refused(self):
         """The request lies where a worker can write; the hook's own file does not."""
-        for field in ("worktree", "worker", "why", "command", "id"):
+        for field in ("worktree", "worker", "why", "command", "id", "decide", "note"):
             with self.subTest(field):
                 prompt = self.prompt()
                 path = self.seeded(prompt)
@@ -303,7 +309,7 @@ class AnswerBindingTests(PermissionCase):
         mine, other = self.prompt(command="make a"), self.prompt(command="make b")
         path = self.seeded(mine)
         request = json.loads(path.read_text())
-        shown = permissions.prompt_shown(self.run_dir, other.id, "decide")
+        shown = permissions.prompt_shown(self.run_dir, other.id, DECIDE)
         path.write_text(json.dumps(dict(request, permission=shown)))
         self.assert_refused(self.decide("allow once", "a", prompt=mine), "the prompt is gone")
         self.assertIsNone(mine.answer())

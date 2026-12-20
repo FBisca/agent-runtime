@@ -18,7 +18,7 @@ ALLOW, REFUSE, LEAD, PERSON = "allow", "refuse", "lead", "person"
 # Why the rules left a command to someone, by rule, in words for whoever reads the request.
 LEFT = {
     "unknown": "no rule covers this program",
-    "names-outside": "it names a path, or runs in a folder, outside the ticket's worktree and temporary folder",
+    "names-outside": "it names or could name a path, or runs in a folder, outside the ticket's worktree and temporary folder",
     "read-outside": "it reads outside the ticket's worktree and temporary folder",
     "delete-outside": "it deletes outside the ticket's worktree and temporary folder",
     "delete-own-folder": "it deletes the ticket's worktree or temporary folder itself",
@@ -633,27 +633,23 @@ URL = re.compile(
 # What is written as a way out: a `~`, an absolute path or a `..` part, after anything that is no part of a plain name.
 WAY_OUT = re.compile(r"(?:^|(?<=[^\w./-]))[~/]|(?:^|(?<=[^\w.-]))\.\.(?![\w.-])")
 # A short option with such a path for its value, wherever the option begins.
-ATTACHED = re.compile(r"(?:^|(?<=[^\w./-]))-[A-Za-z0-9]+(?=/|\.\.|~)")
-OPTION_LETTERS = re.compile(r"-[A-Za-z0-9]+")
-LONGEST_PATH = 4096
-LONGEST_NAME = 255  # no filesystem here holds a longer one
+ATTACHED = re.compile(r"(?<![\w./-])-[A-Za-z0-9]+(?=/|\.\.|~)")
+OPTION = re.compile(r"-([A-Za-z0-9]+)")
+LONGEST_OPTION = 64  # letters and digits; in a longer one nobody looks for where its value begins
+LONGEST_PATH = 4096  # no system opens a longer one, so what follows can lead nowhere
 
 
-def values(word, cwd):
-    """What a program could take from a whole word as a path: the word, or an option's value.
+def option_letters(word):
+    """How many letters and digits a short option begins with; 0 for any other word."""
+    option = OPTION.match(word)
+    return len(option[1]) if option else 0
 
-    A short option's value can begin after any of its letters. Only a value whose first name exists can lead through
-    a link, so one whose first name is too long to exist is not tried, and one that does not exist is dropped."""
+
+def values(word):
+    """What a program could take from a whole word as a path: the word, or an option's value, which can begin after
+    any letter of a short option."""
     found = [word, word.partition("=")[2], word.rpartition("=")[2]]
-    letters = OPTION_LETTERS.match(word)
-    if letters:
-        slash = word.find("/", letters.end())
-        end = slash if slash >= 0 else len(word)
-        found += [
-            word[at : at + LONGEST_PATH]
-            for at in range(max(2, end - LONGEST_NAME), letters.end() + 1)
-            if os.path.lexists(os.path.join(cwd, word[at:end]))
-        ]
+    found += [word[at:] for at in range(2, option_letters(word) + 2)]
     return [value[:LONGEST_PATH] for value in found]
 
 
@@ -665,9 +661,14 @@ def names_outside(args, place):
 
     A link that leads outside does not look like one. It counts when a whole word or an option's value is the link or
     goes through it, and not when a longer text names it, such as the code in `python3 -c "open('link')"`. That is the
-    limit: such a program can read outside without naming anything, so no search of its text would settle it."""
+    limit: such a program can read outside without naming anything, so no search of its text would settle it.
+
+    A short option's value is looked for after each of its first 64 letters and digits. One with more is a person's,
+    so that no link is passed over in silence."""
     inside = [f.rstrip("/") for f in (place.worktree, place.temporary) if f] + own_folders(place)
     words = [URL.sub(" ", word) for word in args]
+    if any(option_letters(word) > LONGEST_OPTION for word in words):
+        return True
     for word in words:
         text = ATTACHED.sub(r"\g<0> ", word)
         for found in WAY_OUT.finditer(text):
@@ -675,10 +676,15 @@ def names_outside(args, place):
             ends = [at + len(folder) for folder in inside if folder and text.startswith(folder, at)]
             if not any(text[end : end + 1] in ("", "/") for end in ends):
                 return True
-    return outside((value for word in words for value in values(word, place.cwd)), place)
+    return outside((value for word in words for value in values(word)), place)
 
 
 BETWEEN_WORDS = re.compile(r"[\s'\"(),\[\]{};|&<>`\\]+")
+# Each counts wherever it begins in a word, after anything that is no part of a plain name: `!git`, `OPTS=-f`.
+GIT = re.compile(r"(?<![\w.-])git")
+PUSH = re.compile(r"(?<![\w.-])(git-)?(push|send-pack)(?![\w.-])")
+SHORT_OVERWRITE = re.compile(r"(?<![\w./-])([+:]|-[A-Za-z0-9]*[fd])")
+LONG_OPTION = re.compile(r"(?<![\w./-])--[\w-]+")
 
 
 def forces_push(step):
@@ -687,17 +693,16 @@ def forces_push(step):
     after the push that could force, delete, mirror or prune makes it a person's."""
     words = BETWEEN_WORDS.split(" ".join(step))
     last = [re.split(r"[/=]", word)[-1].lower() for word in words]
-    git = next((at for at, name in enumerate(last) if name.startswith("git")), len(words))
-    pushes = ("push", "send-pack", "git-push", "git-send-pack")
-    push = next((at for at in range(git, len(words)) if last[at] in pushes), len(words))
+    git = next((at for at, name in enumerate(last) if GIT.search(name)), len(words))
+    push = next((at for at in range(git, len(words)) if PUSH.search(last[at])), len(words))
     return any(could_overwrite(word) for word in words[push + 1 :])
 
 
 def could_overwrite(word):
-    name = word.partition("=")[0]
-    if name.startswith("--"):
-        return len(name) > 2 and any(option.startswith(name) for option in OVERWRITES)
-    return bool(re.match(r"[+:]|-[A-Za-z0-9]*[fd]", word))
+    longs = LONG_OPTION.findall(word)
+    return bool(SHORT_OVERWRITE.search(word)) or any(
+        option.startswith(name) for name in longs for option in OVERWRITES
+    )
 
 
 def judge_step(step, place, git):
