@@ -276,14 +276,25 @@ def hc_role(env, address, reply):
 
 
 def live_terminal_addresses():
-    """Addresses of the live terminals (`ls` rows carry no pid); None when hc cannot be read, or lists a row that does
-    not say whether it is live and where. Only live ones, so a finished terminal's recycled pid cannot verify anyone."""
+    """Addresses of the live terminals (`ls` rows carry no pid); None when hc cannot be read, or when a row does not
+    say where its terminal is or whether it has finished: only a finished one is ruled out, and it must be, since
+    another process can have its pid by now."""
     try:
         rows = json.loads(run_command(["hc", "ls", "--all", "--json"]))["terminals"]
-        live = [row["address"] for row in rows if row["state"] == "live"]
+        stated = [(row["address"], row["state"]) for row in rows]
     except (OSError, RuntimeError, ValueError, LookupError, TypeError, subprocess.SubprocessError):
         return None
-    return live if all(isinstance(address, str) for address in live) else None
+    if not isinstance(rows, list) or not all(
+        address and isinstance(address, str) and state in ("live", "finished")
+        for address, state in stated
+    ):
+        return None
+    return [address for address, state in stated if state == "live"]
+
+
+def names_process(pid):
+    """Whether a pid hc gave can be a terminal's root process: none is init or below it."""
+    return type(pid) is int and pid > 1
 
 
 def terminal_identity(address):
@@ -292,7 +303,7 @@ def terminal_identity(address):
         reply = hc_get(address)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return None
-    named = isinstance(reply, dict) and type(reply.get("pid")) is int and "parent" in reply
+    named = isinstance(reply, dict) and names_process(reply.get("pid")) and "parent" in reply
     return reply if named else None
 
 
@@ -896,7 +907,7 @@ def terminal_root_pid(terminal_id):
         pid = hc_get(terminal_id).get("pid")
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, AttributeError):
         return None
-    return pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 1 else None
+    return pid if names_process(pid) else None
 
 
 def lead_advice(generation):
