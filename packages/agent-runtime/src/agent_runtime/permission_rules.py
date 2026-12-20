@@ -39,7 +39,7 @@ PIECE = re.compile(
     r"""(?P<blank>[ \t]+)|(?P<separator>\n|&&|\|\||[;|])"""
     r"""|'(?P<single>[^'\0]*)'|"(?P<double>[^"$`\\!\0]*)"|(?P<plain>(?:[A-Za-z0-9_@%+=:,./~-]|[^\x00-\x7f])+)"""
 )
-EXPANDS = re.compile(r"^[~=]|[=:]~")  # `~` is a home folder here, and zsh reads `=ls` as a path
+EXPANDS = re.compile(r"^[~=]|[=:][~=]")  # `~` is a home folder here, and zsh reads `=ls` as a path
 RESERVED = frozenset(
     "if then elif else fi for foreach while until repeat do done end case esac select function time coproc".split()
 )
@@ -55,7 +55,7 @@ def steps(command):
         at, kind, text = piece.end(), piece.lastgroup, piece[piece.lastindex or 0]
         if kind in ("single", "double", "plain"):
             if kind == "plain" and (
-                not text.isprintable() or EXPANDS.search(text if word is None else "." + text)
+                not text.isprintable() or EXPANDS.search("." + text if word else text)
             ):
                 return None
             word = (word or "") + text

@@ -62,6 +62,7 @@ class DeleteTests(RulesCase):
                 "rm notes.txt",
                 "rm -rf src build/out",
                 "rm -f -- -odd",
+                "rm '=ls'",
                 "rm -r 'with space' \"and this\"",
                 "rm -rf %s/src %s/run" % (self.tree, self.scratch),
                 "rm src/../notes.txt",
@@ -147,6 +148,11 @@ class DeleteTests(RulesCase):
             'rm "$(pwd)/x"',
             "rm {a,b}",
             "rm =ls",
+            'rm ""=ls',  # zsh still expands it: an empty piece does not end the start of the word
+            "rm ''=ls",
+            "rm ''=ls..=ls",
+            "rm ''.git1==ls",
+            "rm b==+x",
             "rm a\\ b",
             "rm a\u00a0b",
             "rm .git~x",  # zsh can read the tilde as a pattern that matches .git
