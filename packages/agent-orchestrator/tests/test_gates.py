@@ -790,7 +790,6 @@ class ReReviewTests(GateFixture, unittest.TestCase):
                 self.worker_done(tests=True),
                 self.reviewer_done(self.block()),
                 self.worker_done("t1r1", commit=False),
-                wait_result(),  # CI is read on the next round
                 self.worker_done("t1r2"),
                 self.reviewer_again(),
             ]

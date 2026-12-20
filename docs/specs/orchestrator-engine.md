@@ -367,15 +367,23 @@ A reviewer whose turn ended or whose process exited without a verdict SHALL be a
 
 
 ### Requirement: Review and CI run together
-A reported commit SHALL be reviewed while its CI runs, and the worker SHALL hear both once.
+A reported commit SHALL be reviewed while its CI runs, and a verdict with merge blockers SHALL start the fix round without waiting for CI.
 
 #### Scenario: both are in
 - WHEN a report is accepted
-- THEN the reviewer starts at once, CI is polled meanwhile, the worker is told nothing, and when the verdict is in and CI has settled on the reported commit the worker gets one fix round carrying the review's merge blockers and the CI failures together, or the unit goes on to the pull request's readiness when no merge blocker exists and same-head CI is green
+- THEN the reviewer starts at once, CI is polled meanwhile, the worker is told nothing before the verdict, and when the verdict is in and CI has settled on the reported commit the worker gets one fix round carrying the review's merge blockers and the CI failures together, or the unit goes on to the pull request's readiness when no merge blocker exists and same-head CI is green
 
 #### Scenario: CI is not in yet
-- WHEN the verdict is in and CI is pending, absent or not yet on the reported commit
+- WHEN the verdict has no merge blocker and CI is pending, absent or not yet on the reported commit
 - THEN the unit waits at `reviewed`, no fix round is raised, and the idle watchdog is the deadline
+
+#### Scenario: merge blockers before CI
+- WHEN the verdict has merge blockers and CI is pending, absent or not yet on the reported commit
+- THEN the fix round starts at once with the review's findings, and the fixed commit gets its own CI
+
+#### Scenario: merge blockers and a local failure the base has not judged
+- WHEN the verdict has merge blockers, the unit's local run failed and the base branch has no verdict yet
+- THEN the fix round starts at once with the review's findings and the local failure, and no base run is started
 
 #### Scenario: no skip
 - WHEN any ticket reports
@@ -485,7 +493,7 @@ A run started with `--local-ci` SHALL judge a ticket's CI by running the reposit
 - THEN the driver reads `gh pr checks` and `gh run` as before and starts no local process
 
 ### Requirement: Local CI runs are bounded and replaced
-The driver SHALL run at most `--local-ci-jobs` local runs at once (default 1), queue the rest as `pending`, and kill a task's older head's run when a newer head is read.
+The driver SHALL run at most `--local-ci-jobs` local runs at once (default 1), queue the rest as `pending`, and kill a task's run when a newer head is read or its review blocks the head.
 
 #### Scenario: the cap
 - WHEN more heads need a run than `--local-ci-jobs` allows
@@ -494,6 +502,10 @@ The driver SHALL run at most `--local-ci-jobs` local runs at once (default 1), q
 #### Scenario: a newer head
 - WHEN a task's pull request head changes while the older head's run is going
 - THEN the older run's process group is killed, its worktree removed, and the newer head gets its own run
+
+#### Scenario: a blocked head
+- WHEN a verdict with merge blockers arrives while the local run on the reviewed head is going
+- THEN that run's process group is killed, its worktree removed, and the next queued head gets the slot
 
 ### Requirement: A local CI failure is evidence for the fix round
 A failed local run SHALL reach the worker as a CI finding carrying the local command and log.
@@ -506,7 +518,7 @@ A failed local run SHALL reach the worker as a CI finding carrying the local com
 A local failure SHALL be compared with the same local check run on the base branch, and GitHub's runs SHALL not be read to do so.
 
 #### Scenario: the base is asked
-- WHEN a ticket's local run fails and the base branch has no verdict yet
+- WHEN a ticket's local run fails, its review has no merge blocker and the base branch has no verdict yet
 - THEN the driver starts the same local run on the current commit of `--base`, `ci_failed` returns False while it runs, and the driver reads no `gh run list` or `gh run view`
 
 #### Scenario: the base fails too

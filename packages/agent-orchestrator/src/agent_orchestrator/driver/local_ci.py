@@ -229,6 +229,12 @@ class LocalCi:
         self._post(url, head, state)
         return state, self.rows(directory, state)
 
+    def stop(self, task_id):
+        """Kill the run on a head that is about to be replaced: its verdict would be about code nobody merges."""
+        head = self.heads.pop(task_id, None)
+        if head:
+            self._stop(self.run_dir(task_id, head))
+
     def rows(self, directory, state):
         """The one row a local run has, the equivalent of the rows `gh pr checks` prints."""
         log = directory / "ci.log"
