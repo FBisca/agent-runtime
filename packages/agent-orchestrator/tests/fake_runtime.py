@@ -150,6 +150,8 @@ def process(argv, timeout=None):  # noqa: PLR0912, PLR0915
         assignment = answer(
             args["name"], "a-%s%s" % (args["name"], "" if nth == 1 else "-%d" % nth)
         )
+        addresses = read_json(os.path.join(home, "addresses.json"), {})
+        assignment["address"] = addresses.get(args["name"], assignment["address"])
         remember_assignment(home, args["name"], assignment["assignment_id"])
         return Completed(argv, 0, json.dumps(assignment))
     if tool == "receive_events":
@@ -203,6 +205,19 @@ def process(argv, timeout=None):  # noqa: PLR0912, PLR0915
                     message["text"] = message["text"].replace("@HEAD", head)
         keep_progress(home, answered)
         return Completed(argv, 0, json.dumps(answered))
+    if tool == "message":
+        if read_json(os.path.join(home, "refuse_message.json"), False):
+            return Completed(argv, 1, "", "message temporarily refused")
+        inbox_path = os.path.join(home, "inbox.json")
+        inbox = read_json(inbox_path, [])
+        envelope = dict(args, lead=lead)
+        previous = next((m for m in inbox if m["message_id"] == args["message_id"]), None)
+        if previous is not None and previous != envelope:
+            return Completed(argv, 1, "", "message_id conflict")
+        if previous is None:
+            inbox.append(envelope)
+            write_json(inbox_path, inbox)
+        return Completed(argv, 0, json.dumps(envelope))
     if tool == "status":
         states = read_json(os.path.join(home, "states.json"))
         state = states.get(args["name"], "idle")

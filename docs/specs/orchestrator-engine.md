@@ -1256,3 +1256,74 @@ The contract SHALL tell a worker that its hand-in is the report JSON with status
 #### Scenario: the contract is written
 - WHEN the contract is written
 - THEN it says a progress report never ends the turn, and the hand-in is the report JSON with status COMPLETE or BLOCKED, never a PARTIAL status block
+
+### Requirement: The Lead sends a note to a ticket's worker
+`agent-orchestrator message <plan> <ticket> "<text>"` SHALL put the Lead's note in the inbox of the ticket's live worker through the run's driver.
+
+#### Scenario: a note is saved
+- WHEN the Lead runs `message` for a ticket whose live worker has not handed in
+- THEN the command saves the note in the run's ledger and answers with the ticket, the worker and the note's id
+
+#### Scenario: a note is delivered
+- WHEN the driver starts a round or returns from its wait and a saved note has not been sent
+- THEN it sends the note's text to the ticket's worker with the runtime's `message`, under the driver's own lead identity
+
+#### Scenario: a note is logged
+- WHEN a note is saved or sent
+- THEN `events.jsonl` gains an event for that step naming the ticket and the note's id
+
+### Requirement: A note that cannot reach its worker is refused
+The `message` command SHALL refuse a note its ticket's worker cannot act on, save nothing and name the reason and the way out.
+
+#### Scenario: no live worker
+- WHEN the Lead runs `message` for a ticket that has no live worker
+- THEN the command refuses, saying the ticket has no live worker
+
+#### Scenario: an open permission dialog
+- WHEN the Lead runs `message` while the worker's terminal shows a permission dialog
+- THEN the command refuses, saying a dialog is open in that terminal and must be settled first
+
+#### Scenario: the work is handed in
+- WHEN the Lead runs `message` for a ticket whose hand-in the driver has accepted
+- THEN the command refuses, naming the step the ticket is at
+
+### Requirement: A note leaves the ticket's state alone
+A note SHALL neither answer a request nor count as a failure of the ticket.
+
+#### Scenario: no count moves
+- WHEN a hand-in goes back with a note
+- THEN the ticket's fix round and refused hand-in counts are unchanged
+
+#### Scenario: the return is logged
+- WHEN a hand-in goes back with a note
+- THEN `events.jsonl` gains a `note-returned` event naming the ticket and the note's id
+
+#### Scenario: an open request
+- WHEN the Lead runs `message` for a ticket whose worker has not handed in and whose request is open
+- THEN the command's answer names the request that still needs `decide`
+
+### Requirement: A saved note survives an interruption
+A saved note SHALL stay owed to the ticket until a worker of that ticket has it.
+
+#### Scenario: no driver is running
+- WHEN the Lead runs `message` while the run has no driver and the ticket's worker is live
+- THEN the command saves the note and its answer says the next launch delivers it
+
+#### Scenario: a restart after the send
+- WHEN a driver stops after it sent a note and before it recorded the send, and a new driver starts
+- THEN the new driver sends the note under the same message id, so the worker's inbox holds it once
+
+#### Scenario: a new attempt
+- WHEN a new attempt of the ticket hands in while a note sent to an earlier attempt has no sign of being read
+- THEN the hand-in goes back with that note
+
+### Requirement: The Lead alone sends notes
+Sending a note SHALL belong to the Lead of the run.
+
+#### Scenario: a worker runs the command
+- WHEN a spawned worker runs `message`
+- THEN the command refuses, saying notes belong to the Lead
+
+#### Scenario: the Lead has guidance mid-ticket
+- WHEN a Lead that follows the orchestrate skill has guidance for a ticket its worker is still building
+- THEN it runs `message` for that ticket instead of waiting for a review round

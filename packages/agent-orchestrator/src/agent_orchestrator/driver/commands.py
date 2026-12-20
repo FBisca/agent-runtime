@@ -35,6 +35,7 @@ from .archive import report_crash
 from .book import checkpoint, claim, release, task_summary, unit_summary
 from .engine import Driver
 from .lifecycle import metrics
+from .notes import message, terminal_rows
 from .records import context_verdict, split_row
 from .report import render_status
 from .rerouting import reroute
@@ -66,19 +67,9 @@ CHECKS_WARNING = (
 
 def live_terminals():
     """Names of the live Herdr terminals. `hc ls --json` is {"terminals": [{"name"?, "state", …}], …}."""
-    result = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=30)
-    if result.returncode != 0:
-        raise ValueError(
-            "hc ls failed (exit %d): %s"
-            % (result.returncode, (result.stderr or result.stdout).strip())
-        )
-    try:
-        rows = json.loads(result.stdout or "{}").get("terminals", [])
-    except ValueError as error:
-        raise ValueError("hc ls printed no JSON: %s" % error) from None
     return {
         row["name"]
-        for row in rows
+        for row in terminal_rows()
         if isinstance(row, dict) and row.get("name") and row.get("state") == "live"
     }
 
@@ -107,6 +98,7 @@ def read_repo_config(args):
         "complete",
         "launch",
         "reroute",
+        "message",
         "playbook",
     ):
         return None
@@ -712,5 +704,11 @@ _READS = {
     "complete": complete_person_ticket,
     "playbook": _playbook_command,
 }
-_RUNS = {"run": drive, "await": await_wake, "decide": decide, "reroute": reroute}
+_RUNS = {
+    "run": drive,
+    "await": await_wake,
+    "decide": decide,
+    "reroute": reroute,
+    "message": message,
+}
 _INSPECTS = {"context": _context_command, "evidence": rebuild_evidence, "workbench": workbench.run}

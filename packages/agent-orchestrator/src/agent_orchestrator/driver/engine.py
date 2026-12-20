@@ -34,6 +34,7 @@ from .facts import report_facts
 from .findings import Findings
 from .gates import Gates
 from .lifecycle import Lifecycle
+from .notes import deliver_notes
 from .pull import Pull, PullSurface
 from .report import cell
 from .routing import Routes
@@ -343,7 +344,7 @@ class Driver(
         """One round: the plan read, its gates advanced and its tickets dispatched. (acted, dispatched)."""
         self.read_plan()  # Integrity precedes gates, which can also spawn workers.
         self.adopt_reroute()  # every agent this round spawns runs on the routes the ledger holds now
-        acted = self.advance()
+        acted = deliver_notes(self) + self.advance()
         # What the round measured for the Lead: one line per level a unit's time or an agent's context crossed.
         acted += report_facts(self)
         plan, valid = self.current_plan()
@@ -381,6 +382,7 @@ class Driver(
         self.receipt = result.get("receipt")
         self.read_plan()  # an edit made while the run waited is seen before anything acts on the answer
         self.adopt_reroute()  # and a reroute made while it waited, before the answer spawns anyone
+        acted += deliver_notes(self)
         if self.park_due():
             self.ask_parked()
         self.receive(result)

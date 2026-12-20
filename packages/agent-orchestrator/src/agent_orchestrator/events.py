@@ -32,7 +32,9 @@ draining|ended, `cause` edited|unloadable, `error`, `digest` of the approval the
 back to its approved bytes),
 `amended` (the run adopted a re-approval of its plan: `prev_digest`, `digest`, and the approval's `reason`),
 `reroute` (the Lead's `reroute` changed one class or step route: `class` or `step`, `old`, `new`, `reason`,
-`revision`), `reroute-adopted` (the live driver took the rerouted record up: `revision`, `changes`) and
+`revision`), `reroute-adopted` (the live driver took the rerouted record up: `revision`, `changes`),
+`note` (a Lead note saved: `unit`, `note_id`, `worker`), `note-sent` (the note delivered: `unit`, `note_id`,
+`worker`, `assignment_id`, `at`), `note-send-failed` (a send stays owed: `unit`, `note_id`, `error`) and
 `repacket` (an open attempt whose ticket the re-approval changed was given its next packet: `unit`, `task`, `packet`
 `task.v<n>.md`, `resumed`, `digest`) and
 `repacket-skipped` (a ticket the re-approval changed has an open attempt the adoption could not reach: `unit`, `task`,
