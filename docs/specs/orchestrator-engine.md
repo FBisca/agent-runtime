@@ -826,10 +826,6 @@ The driver SHALL spawn a fresh agent under a name only when the runtime says no 
 - WHEN the runtime's status for the name is not found or exited
 - THEN the fresh agent is spawned as before
 
-#### Scenario: a message for an agent that is gone
-- WHEN a message that names no file of the run (a refused hand-in, unread notes) starts a fresh agent because the old one's terminal is gone
-- THEN the fresh agent's task also names the unit's task, the brief of its current round and its findings in the run's folder, and the permission hook finds the run from it, whatever the state folder
-
 ### Requirement: Intents before sends
 The driver SHALL book an intent before it spawns or resumes an agent.
 

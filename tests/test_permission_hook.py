@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "agent-runtime" / "src"))
 import pytest  # noqa: E402
 from agent_runtime import agent_runtime as lib  # noqa: E402
-from agent_runtime import dispatch_store, profiles  # noqa: E402
+from agent_runtime import dispatch_store  # noqa: E402
 from hook_harness import HOOKS, PLUGIN, SHIM, FakeCliProcess  # noqa: E402
 from hook_helpers import HookStoreCase  # noqa: E402
 
@@ -55,12 +55,13 @@ class PermissionHookCase(HookStoreCase):
         (bin_dir / "hc").write_text('#!/bin/sh\ncat "%s/$2.json"\n' % self.root)
         (bin_dir / "hc").chmod(0o755)
         self.env["PATH"] = "%s:%s" % (bin_dir, self.env["PATH"])
-        self.keep_run_in(Path(self.env["HOME"]) / ".local/state/orchestrate")
+        self.default_state = Path(self.env["HOME"]) / ".local/state/orchestrate"
+        self.keep_run_in(self.default_state)
         self.cli = self.session()
         self.terminal(self.cli)
 
-    def keep_run_in(self, state):
-        runs = state / "repo-0123"
+    def keep_run_in(self, state, repository="repo-0123"):
+        runs = state / repository
         self.ledger, self.run_dir = runs / (SLUG + ".json"), runs / SLUG
         self.run_dir.mkdir(parents=True)
         self.log = self.run_dir / "receipts" / "permissions.jsonl"
@@ -74,10 +75,10 @@ class PermissionHookCase(HookStoreCase):
         self.addCleanup(cli.close)
         return cli
 
-    def terminal(self, cli, address="t0", shell="/bin/zsh"):
+    def terminal(self, cli, address="t0", task=None):
         """hc's record of a terminal: the program it was started with, and the command that started it."""
-        task = "Read %s/t1/task.md and follow it.\n\nWhen done, report." % self.run_dir
-        launch = profiles.login_shell({"SHELL": shell}, ["env", "-u", "X", "claude", task])
+        task = task or "Read %s/t1/task.md and follow it." % self.run_dir
+        launch = ["/bin/zsh", "-lc", "claude '%s'" % task]
         (self.root / (address + ".json")).write_text(
             json.dumps({"address": address, "pid": cli.proc.pid, "argv": launch})
         )
@@ -139,6 +140,12 @@ class PermissionHookCase(HookStoreCase):
         self.assertIsNone(self.ask(**how))
         self.assertFalse(self.log.exists())
 
+    def assert_hard_reset_refused(self):
+        answer = self.ask("git reset --hard")
+        self.assertIsNotNone(answer)
+        self.assertEqual(answer["hookSpecificOutput"]["decision"]["behavior"], "deny")
+        self.assertEqual([line["rule"] for line in self.lines()], ["reset-hard"])
+
 
 @pytest.mark.spec("An implementer's shell prompt is judged before a person is asked")
 class WhoseGetsJudgedTests(PermissionHookCase):
@@ -194,20 +201,30 @@ class WhoseGetsJudgedTests(PermissionHookCase):
             with self.subTest(program), mock.patch.object(lib, "ps_entry", table.get):
                 self.assertEqual(self.ask(), expected)
 
-    def test_a_run_that_keeps_its_state_elsewhere_is_found(self):
+    def test_a_replacement_started_with_any_text_is_found_by_its_assignment(self):
+        self.terminal(self.cli, task="Your hand-in was refused. Fix it and hand it in again.")
+        self.assert_hard_reset_refused()
+
+    def test_two_repositories_with_one_slug_are_told_apart_by_the_assignment(self):
+        mine, run_dir = self.assignment, self.run_dir
+        for repository in ("repo-0000", "repo-9999"):
+            self.assignment = "theirs"
+            self.keep_run_in(self.default_state, repository)
+        self.assignment = mine
+        self.terminal(self.cli, task="Read %s/t1/task.md and follow it." % self.run_dir)
+        others_log, self.log = self.log, run_dir / "receipts" / "permissions.jsonl"
+        self.assert_hard_reset_refused()
+        self.assertFalse(others_log.exists())
+
+    def test_a_run_outside_the_default_state_folder_gets_no_answer(self):
+        """Its state is out of the hook's reach, and the command that started the worker is no record of it."""
         self.ledger.unlink()
-        for state, shell in (
-            ("my state", "/bin/zsh"),
-            ('Lee\'s "own" runs', "/bin/zsh"),
-            ("bare", ""),
-        ):
-            with self.subTest(state, shell=shell):
-                self.keep_run_in(self.root / state)
-                self.terminal(self.cli, shell=shell)
-                answer = self.ask("git reset --hard")
-                self.assertIsNotNone(answer)
-                self.assertEqual(answer["hookSpecificOutput"]["decision"]["behavior"], "deny")
-                self.assertEqual([line["rule"] for line in self.lines()], ["reset-hard"])
+        self.keep_run_in(self.root / "state")
+        for launch in (None, "Your hand-in was refused. Fix it and hand it in again."):
+            with self.subTest(launch or "the command names the run's path"):
+                self.terminal(self.cli, task=launch)
+                self.assert_silent(command="git reset --hard")
+                self.assert_silent()
 
     def test_the_request_the_driver_opened_for_this_prompt_does_not_silence_the_hook(self):
         request = {"from_gate": None, "prompt": self.assignment}

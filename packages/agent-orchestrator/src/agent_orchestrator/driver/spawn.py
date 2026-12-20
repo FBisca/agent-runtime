@@ -4,8 +4,7 @@ A worker is named, never created twice: `ensure_agent` books an intent in the le
 is also the runtime's operation id, starts (or re-attaches to) the agent of that name, and binds what the
 runtime answered. An intent with no binding means the drive died in between, and the next round asks the
 runtime what became of the key instead of sending again. `hand_round` and `hand_over` close one attempt and
-put a worker on its successor; `swap_due` finds an agent that ran short of context, and `handoff` tells the
-fresh one in its place, or in place of one whose terminal is gone, what it has not read; and
+put a worker on its successor; `swap_due` and `handoff` replace an agent that ran short of context; and
 `stop_agent` ends the ones a merged or paused unit no longer needs.
 
 It lives beside `__init__.py` rather than in it because no module of the package may pass a thousand lines,
@@ -22,7 +21,7 @@ from .. import narrate, timeutil
 from ..runtime_client import OPERATION_ADOPTED, operation_state, refuses_operation_ids
 from .answers import Unreadable
 from .pointers import collection
-from .records import context_verdict, terminal_gone, unit_attempts, unit_task_md
+from .records import context_verdict, terminal_gone, unit_task_md
 from .report import cell
 from .runtime import runtime_call
 
@@ -327,10 +326,6 @@ class Spawning:
                     "attach",
                 )
             else:
-                # A message meant for an agent that is gone says nothing of the work, and a fresh one has read
-                # nothing. The permission hook also finds the run by the path in the command that starts a worker.
-                if " %s/" % self.run_dir not in spawn["task"]:
-                    spawn = dict(spawn, task=spawn["task"] + self.handoff(name, unit))
                 (result, assignment_id), how = (
                     self.send("spawn", name, role, unit, attempt, self.spawn_args(spawn, role)),
                     "spawn",
@@ -397,9 +392,8 @@ class Spawning:
         return True
 
     def handoff(self, name, unit):
-        """What a fresh agent that replaces `name` reads in place of the transcript: the unit's task, the brief of the
-        round it is in, its last report and findings, and the commit range (the whole change, and what is new since the
-        last review)."""
+        """What a fresh agent that replaces `name` reads in place of the transcript: the unit's task, its last report and
+        findings, and the commit range (the whole change, and what is new since the last review)."""
         reviewed, findings, report = self.unit_trail(unit)
         with self.book() as data:
             checkout = next(
@@ -410,18 +404,12 @@ class Spawning:
                 ),
                 "",
             )
-            rounds = [t["packet"]["task_id"] for t in unit_attempts(data, unit)[:1]]
-        briefs = [self.run_dir / task_id / "task.md" for task_id in rounds if task_id != unit]
         return "\n".join(
             [
                 "",
-                "You are a fresh agent replacing %s. You have no earlier transcript; read:" % name,
+                "You are a fresh agent replacing %s, which ran short of context. You have no earlier transcript; read:"
+                % name,
                 "- The unit's task: %s" % (unit_task_md(self.run_dir, unit)),
-                *(
-                    "- The brief of its current round: %s" % brief
-                    for brief in briefs
-                    if brief.exists()
-                ),
                 "- Its last report: %s" % (json.dumps(report) if report else "none yet"),
                 "- Its last findings: %s" % (findings or "none yet"),
                 "- Checkout contents: %s" % collection(checkout),

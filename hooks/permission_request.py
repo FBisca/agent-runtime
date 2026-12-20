@@ -9,8 +9,6 @@ this hook is never the only thing that holds a command back."""
 import fcntl
 import json
 import os
-import re
-import shlex
 import sys
 from datetime import datetime, timezone
 from typing import NamedTuple
@@ -41,7 +39,7 @@ class Implementer(NamedTuple):
 
 
 def assignment(hook_lib):
-    """(the assignment this session works on, the slug of the run that gave it, hc's record of the terminal), or None.
+    """(the assignment this session works on, the slug of the run that gave it), or None.
 
     Every process below a worker inherits its terminal's id, so the id does not say who asks. The session is the
     worker's own when it is the program hc started in that terminal, and when no other session there has proved the
@@ -56,12 +54,10 @@ def assignment(hook_lib):
         db.close()
     if not row or not row["generation"].startswith(DRIVER):
         return None
-    terminal = hook_lib.lib.hc_get(who[1])
-    if (row["proven"] and not row["mine"]) or not started_here(
-        hook_lib.lib, who[2], terminal["pid"]
-    ):
+    root = hook_lib.lib.hc_get(who[1])["pid"]
+    if (row["proven"] and not row["mine"]) or not started_here(hook_lib.lib, who[2], root):
         return None
-    return row["id"], row["generation"][len(DRIVER) :], terminal
+    return row["id"], row["generation"][len(DRIVER) :]
 
 
 def started_here(lib, generation, root):
@@ -77,22 +73,14 @@ def started_here(lib, generation, root):
     return True
 
 
-def run_dirs(slug, terminal):
-    """Every folder that may hold the run: in the default state folder, one per repository, and wherever the command
-    that started the terminal says. A run can keep its state anywhere, and its driver starts a worker by naming a file
-    below `<state>/<repository>/<slug>/`."""
+def run_dirs(slug):
+    """Every folder of the default state folder that may hold the run, one per repository.
+
+    A run kept under another `--state-dir` is out of reach: its worker's prompts get no answer and no log line."""
     from pre_tool_use import DEFAULT_ROOT
 
     root = os.path.expanduser(DEFAULT_ROOT)
-    if os.path.isdir(root):
-        yield from (os.path.join(root, name, slug) for name in sorted(os.listdir(root)))
-    words = terminal["argv"]
-    if words[1:2] == ["-lc"]:  # the runtime quoted the command for the login shell that runs it
-        words = shlex.split(words[2])
-    for word in words:
-        for end in re.finditer("/%s(?=/)" % re.escape(slug), word):
-            for start in re.finditer(r"(?<!\S)/", word[: end.start() + 1]):
-                yield word[start.start() : end.end()]
+    return [os.path.join(root, name, slug) for name in sorted(os.listdir(root))]
 
 
 def builds(task, assignment_id):
@@ -113,8 +101,8 @@ def implementer(hook_lib):
     found = assignment(hook_lib)
     if not found:
         return None
-    assignment_id, slug, terminal = found
-    for run_dir in run_dirs(slug, terminal):
+    assignment_id, slug = found
+    for run_dir in run_dirs(slug):
         try:
             with open(run_dir + ".json", encoding="utf-8") as stream:
                 ledger = json.load(stream)

@@ -1,22 +1,18 @@
 """The hand-in: a report that arrives as the text of the worker's `report` call is validated at once, refused back to
 the worker that sent it with the exact errors, and recorded as an event."""
 
-import importlib.util
 import json
-import shlex
-import sys
 import unittest
-from unittest import mock
 
 import pytest
 from agent_orchestrator.driver.handoff import read_hand_in
-from fixtures import REPO, report_wait, resume_id, spawn_id
-from test_reuse import ReuseFixture
+from fixtures import report_wait, resume_id
+from test_gates import GateFixture
 
 pytestmark = pytest.mark.integration
 
 
-class HandInTests(ReuseFixture, unittest.TestCase):
+class HandInTests(GateFixture, unittest.TestCase):
     def amended(self, **over):
         return json.dumps(dict(json.loads(self.report("t1")), **over))
 
@@ -51,40 +47,6 @@ class HandInTests(ReuseFixture, unittest.TestCase):
         self.assertIn("remaining", refused["payload"])
         self.assertEqual(self.task()["gate"], "done", "the corrected hand-in was gated as usual")
         self.assertEqual([e["report"]["task_id"] for e in self.run_events("report")], ["t1"])
-
-    def found_by_the_permission_hook(self, spawn):
-        """Whether the hook that judges a worker's prompts finds this run from the command that started the worker."""
-        source = REPO / "hooks" / "permission_request.py"
-        spec = importlib.util.spec_from_file_location("permission_request", source)
-        assert spec and spec.loader
-        hook = importlib.util.module_from_spec(spec)
-        with mock.patch.object(sys, "path", [str(source.parent), *sys.path]):
-            spec.loader.exec_module(hook)
-            launch = {"argv": ["/bin/zsh", "-lc", "claude %s" % shlex.quote(spawn["task"])]}
-            return str(self.run_dir) in hook.run_dirs("demo", launch)
-
-    @pytest.mark.spec("A fresh spawn never lands on a live pane")
-    def test_a_fresh_worker_that_gets_a_refusal_is_told_where_its_work_is(self):
-        """The refused worker's terminal is gone, so its replacement has read nothing yet."""
-        refused = self.fix_report()
-        refused["write"][0][1] = "not JSON"
-        refused["write"] += self.goes("demo-t1")
-        corrected = report_wait(
-            "demo-t1", "complete", text=self.report("t1r1"), id=spawn_id("demo-t1", 2)
-        )
-        blocked = self.reviewer_done(self.review(items=[self.blocking()]))
-        self.waits([self.worker_done(tests=True), blocked, refused, corrected, self.re_review()])
-        self.run_driver()
-        first, fresh = [c["args"] for c in self.calls("spawn") if c["args"]["name"] == "demo-t1"]
-        self.assertNotIn("fresh agent", first["task"])
-        self.assertIn("Your hand-in was refused", fresh["task"])
-        for brief in ("t1/task.md", "t1r1/task.md", "t1r1/findings.json"):
-            with self.subTest(brief):
-                self.assertIn(" %s/%s" % (self.run_dir, brief), fresh["task"])
-        for spawn in (first, fresh):
-            with self.subTest("the permission hook", task=spawn["task"][:20]):
-                self.assertTrue(self.found_by_the_permission_hook(spawn))
-        self.assertEqual(self.task("t1r1")["gate"], "done")
 
     @pytest.mark.spec("A refused hand-in goes back to its sender")
     def test_text_that_is_not_json_and_another_tasks_report_are_refused_the_same_way(self):

@@ -108,8 +108,8 @@ def legacy_imports(data):
 
 def state_layout(state_dir, plan_path, repo, slug):
     """(ledger path, run directory) of a plan. A YAML plan's are under `<state>/<repo-key>/`, so two repositories
-    that run the same slug have two ledgers. The paths are whole: agents in other folders are given them."""
-    keyed = Path(state_dir).expanduser().absolute() / repo_key(repo)
+    that run the same slug have two ledgers."""
+    keyed = Path(state_dir).expanduser() / repo_key(repo)
     return keyed / (slug + ".json"), keyed / slug
 
 
