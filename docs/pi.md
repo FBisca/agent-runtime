@@ -67,8 +67,8 @@ required, and the lead needs an `hc` terminal to start workers from.
 
 Pi has no Stop or PreToolUse hook, so the rhythm Claude Code and Codex get from theirs arrives in a Pi session
 through the extension in `extensions/agent-runtime/`. It translates, and decides nothing: the hook entry decides
-the stop, the driver and the runtime server write the wakes, and the server refuses a mutating verb while the
-lead has undelivered reports.
+the stop and the shell prompt, the driver and the runtime server write the wakes, and the server refuses a
+mutating verb while the lead has undelivered reports.
 
 - **A turn is kept open while the team works.** At every turn end the extension runs the same entry the other
   hooks run — `agent-runtime-hook stop --cli pi --dialect json` — and turns a block into one more provider request
@@ -94,6 +94,29 @@ lead has undelivered reports.
 - **A long sleep is refused.** A `bash` call that sleeps 60 seconds or more is refused, the reason naming
   `receive_events`, because a sleep parks a turn only a wake can end; a sleep under a minute, and every other tool, is
   left alone. This is defence in depth: the server is the authority.
+- **An implementer's shell prompt is judged as Claude Code's is.** With the Pi package
+  `@gotgenes/pi-permission-system`, the extension offers a link named `agent-runtime` to its permission chain. The link
+  hands the whole command to `agent-runtime-hook permission`, the hook Claude Code runs, so both get the same verdict
+  and reason. While the hook holds a prompt for the run's Lead, Pi goes on; a turn or session that ends closes the
+  prompt. A path outside the project, a subagent's prompt, a shell tool under another name, every session that is
+  not a run's current implementer, and any failure pass on to the next link and then to Pi's own prompt.
+- **What runs is what is judged.** The link judges the exact text of the call, not the prompt's copy of it. It
+  knows that text only when Pi loads this extension before the permission system; otherwise every prompt passes on. Pi
+  loads the extensions that `settings.json` names before those of packages, so registering it there is enough. Pi's
+  `shellCommandPrefix` runs before every command, so the link answers only when that is empty or a few `export`s
+  proven to change nothing, such as `export GIT_EDITOR=true` (`HARMLESS_SETTINGS` in `permission_rules.py`). It does
+  not answer for another extension's `bash` tool, or when Pi's `shellPath` names a program other than `bash`, `zsh` or
+  `sh`. An extension that puts a setting in front of commands, such as `export NAME=value;`, makes the hook refuse
+  them as joined commands, and the worker cannot help it: set that variable in the environment Pi starts in instead.
+
+The link answers nothing until you name it in `~/.pi/agent/extensions/pi-permission-system/config.json`, after your
+own links. The installer prints this entry and never writes the file:
+
+```json
+{
+  "authorizerChain": ["<your own links>", "agent-runtime"]
+}
+```
 
 Register the extension in Pi's own settings (`~/.pi/agent/settings.json`). The installer prints this entry and
 never writes the file:
@@ -200,6 +223,7 @@ A working setup looks like this:
 | The worker's tools | `~/.pi/agent/mcp.json` | the `agent-runtime` entry: `python3 <checkout>/server/mcp_server.py`, `AGENT_RUNTIME_DISPATCH=1`, `exposure: deferred` with `report` direct, a 600 s timeout. The runtime writes this entry itself before it starts a Pi worker, so the path always points at the running runtime; the other servers in that file are left alone |
 | The host policy | `~/.config/agent-runtime/hosts.json` | the `pi` host: `mutations` on, `backends` `["pi", "claude-minimax", "codex", "claude"]`, `paths` covering the checkouts under the developer's home |
 | The rhythm | `~/.pi/agent/settings.json` | an `extensions` entry naming this checkout's `extensions/agent-runtime`, which is what keeps a lead's turn open, pushes a wake and refuses a long sleep (the installer prints it; it never writes the file) |
+| The permission link | `~/.pi/agent/extensions/pi-permission-system/config.json` | `agent-runtime` last in `authorizerChain`, which lets the permission hook answer an implementer's shell prompts (the installer prints it; it never writes the file) |
 
 The `pi` backend in `backends` is what lets a Pi lead start a Pi worker; without it the spawn is
 refused with the policy's reason.

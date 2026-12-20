@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Claude PermissionRequest hook: answer a shell prompt in the session of a run's current implementer.
+"""Claude PermissionRequest hook: answer a shell prompt in the session of a run's current implementer. On Pi the
+extension's permission link (`extensions/agent-runtime/`) runs it with the same input and reads the same answer; it
+adds `shell_prefix`, what Pi runs in the same shell before every command.
 
 `agent_runtime.permission_rules` judges the command; this entry finds the run the session works for, writes the
 verdict to the run's log, and only then prints an allow or a refusal in the host's shape. A command the rules leave to
@@ -244,6 +246,8 @@ def main(argv=None):
         return  # another tool's prompt, or a native subagent's
     command, cwd = payload["tool_input"]["command"], payload["cwd"]
     if not isinstance(command, str) or not os.path.isabs(cwd):
+        return
+    if not rules.harmless_prefix(payload.get("shell_prefix", "")):
         return
     worker = implementer(hook_lib)
     if not worker:

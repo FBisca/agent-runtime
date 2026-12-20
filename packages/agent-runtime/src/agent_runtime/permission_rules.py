@@ -746,3 +746,28 @@ def judge(command, place, git=Git()):
             named = (JOINED % shlex.join(step) + " " + reason).rstrip()
             return Verdict(REFUSE, "joined", programs, named)
     return Verdict(kind, rule if len(found) == 1 else "joined", programs, reason)
+
+
+# Settings that keep git and other programs from asking, paging or opening an editor. None of them changes what a
+# command these rules allow would touch, as a `PATH`, a `GIT_DIR` or an editor of one's own could.
+HARMLESS_SETTINGS = frozenset(
+    "CI=1 CI=true GIT_EDITOR=true GIT_SEQUENCE_EDITOR=true GIT_PAGER=cat PAGER=cat GIT_TERMINAL_PROMPT=0".split()
+)
+
+
+def harmless_prefix(text):
+    """Whether what a harness runs in the same shell before every command is proven to leave the command's meaning as
+    the rules judge it. They judge the command alone, so after any other prefix no verdict of theirs holds."""
+    if not isinstance(text, str):
+        return False
+    if not text:
+        return True
+    try:
+        found = steps(text)
+    except Unreadable:
+        return False
+    # An `export` that sets nothing prints the whole environment, secrets included.
+    return all(
+        step[0] == "export" and step[1:] and HARMLESS_SETTINGS.issuperset(step[1:])
+        for step in found
+    )
