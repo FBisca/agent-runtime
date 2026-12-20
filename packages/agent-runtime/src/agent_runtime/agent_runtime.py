@@ -311,9 +311,8 @@ def terminal_identity(address):
         return None
     if not isinstance(reply, dict) or not names_process(reply.get("pid")):
         return None
-    parent = reply.get(
-        "parent", ""
-    )  # a missing one is not null: that would make the terminal a Lead's
+    # A missing parent is not a null one: that would make the terminal a Lead's.
+    parent = reply.get("parent", "")
     return reply if parent is None or is_text(parent) else None
 
 
