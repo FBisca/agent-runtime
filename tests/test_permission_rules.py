@@ -776,5 +776,28 @@ class OutsideTests(RulesCase):
                 self.assertIn(verdict.rule, rules.LEFT)
 
 
+@pytest.mark.spec("The command that will run is the one judged")
+class PrefixTests(unittest.TestCase):
+    def test_only_a_prefix_that_is_proven_to_change_nothing_is_harmless(self):
+        for prefix, harmless in (
+            ("", True),
+            ("export GIT_EDITOR=true", True),
+            ("export CI=1 GIT_PAGER=cat\nexport GIT_TERMINAL_PROMPT=0", True),
+            ("cd ..", False),
+            ("export CI=1 && cd ..", False),
+            ("export PATH=/opt/bin", False),
+            ("export GIT_DIR=elsewhere", False),
+            ("export GIT_EDITOR=/opt/edit", False),
+            ("export CI=$(touch made)", False),
+            ("export CI=1 &&", False),
+            ("export CI=1 \\", False),
+            ("alias rm=trash", False),
+            ("rm CI=1", False),
+            ("source setup.sh", False),
+        ):
+            with self.subTest(prefix):
+                self.assertIs(rules.harmless_prefix(prefix), harmless)
+
+
 if __name__ == "__main__":
     unittest.main()

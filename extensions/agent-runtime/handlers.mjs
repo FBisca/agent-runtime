@@ -71,22 +71,25 @@ export function toToolCall({ toolName, input } = {}) {
  * The permission hook's input for what Pi's permission chain asks about, or null for a prompt that is not this
  * session's own shell command: those pass on unanswered.
  *
- * The prompt names the step a rule matched, and the whole command beside it only when that is more than the step. An
- * allow lets the whole command run, so a prompt that may hide the rest of it is not one the hook can judge.
+ * `command` is the exact text Pi's Bash tool was called with and `prefix` what that tool runs before it; null when
+ * unknown. The prompt itself names the step a rule matched, and the whole command beside it only when that is more
+ * than the step, without the blank or invisible characters around it. An allow lets the exact text run, so that is
+ * what the hook judges, and only when the prompt is about it.
  */
-export function toPermissionPrompt({ details, cwd } = {}) {
+export function toPermissionPrompt({ details, command, prefix, cwd } = {}) {
   const { kind, request, evidence } = details?.payload || {};
-  // Pi looks for the whole command only where its own shell tool keeps it.
   if (kind !== "bash" || details.toolName !== "bash") return null;
   if (request?.requester?.forwarded !== false || !Array.isArray(evidence)) return null;
   if (evidence.length > 1 || (evidence.length && evidence[0]?.label !== "full command")) return null;
-  const command = evidence.length ? evidence[0].text : request.value;
-  if (typeof command !== "string" || !command || typeof cwd !== "string") return null;
+  const asked = evidence.length ? evidence[0].text : request.value;
+  if (typeof command !== "string" || !command || command.trim() !== asked) return null;
+  if (typeof prefix !== "string" || typeof cwd !== "string") return null;
   return {
     hook_event_name: "PermissionRequest",
     tool_name: "Bash",
     tool_input: { command },
     cwd,
+    shell_prefix: prefix,
   };
 }
 

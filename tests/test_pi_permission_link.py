@@ -58,26 +58,39 @@ const mod = await import(given.index);
 mod.default({
   on(name, fn) {(handlers[name] ||= []).push(fn);},
   sendMessage() {},
+  ...(given.settings && {getSettings: () => given.settings}),
+  getAllTools: () => [{name: "bash", sourceInfo: {source: given.shell}}],
   events: {on(name, fn) {(bus[name] ||= []).push(fn);}},
 });
 const turn = new AbortController();
 const ctx = {cwd: given.cwd, signal: turn.signal, sessionManager: {getSessionId: () => "mine"}};
-const fire = async (name) => {for (const fn of handlers[name] || []) await fn({}, ctx);};
+const fire = async (name, event = {}) => {for (const fn of handlers[name] || []) await fn(event, ctx);};
 const ready = async (sessionId) => {for (const fn of bus["permissions:ready"] || []) await fn({sessionId});};
 await ready("mine");
 await fire("session_start");
+if (given.later) given.settings = given.later;
 await ready("a subagent's");
 const others = links.size;
 await ready("mine");
 await ready("mine");
-const ask = (details) => links.get("agent-runtime")(details);
+// Pi tells every extension of a call before any may change it. Then each is handed the call in turn, and the permission
+// system asks in its own: this extension had its turn already, or (`late`) has it after.
+const ask = async ({sent, rewritten, late, details}, at = 0) => {
+  const toolCallId = "call-" + at, input = {command: sent};
+  await fire("tool_execution_start", {toolCallId, toolName: "bash", args: {command: sent}});
+  if (!late) await fire("tool_call", {toolCallId, toolName: "bash", input});
+  if (rewritten) input.command = rewritten;
+  const verdict = await links.get("agent-runtime")({...details, toolCallId});
+  await fire("tool_execution_end", {toolCallId, toolName: "bash"});
+  return verdict;
+};
 const say = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 """
 ANSWER_EACH = """
 const verdicts = [];
 for (const [at, details] of given.asks.entries()) {
   if (given.hooks) process.env.AGENT_RUNTIME_HOOK = given.hooks[at];
-  verdicts.push(await ask(details));
+  verdicts.push(await ask(details, at));
 }
 await fire("session_shutdown");
 say({others, verdicts, left: links.size});
@@ -98,9 +111,11 @@ await fire("session_shutdown");
 """
 
 
-def bash_ask(command, unit=None, **changed):
-    """What Pi's permission system hands its chain for a shell rule. It names the step the rule matched, and the whole
-    command beside it only when that is more than the step."""
+def bash_ask(sent, unit=None, rewritten=None, late=False, **changed):
+    """A call of Pi's Bash tool, and what the permission system hands its chain when a shell rule asks about it. That
+    names the step the rule matched, and the whole command beside it only when it is more than the step. Both have lost
+    whatever blank or invisible characters the command began and ended with."""
+    command = (rewritten or sent).strip()
     unit = unit or command
     whole = [{"label": "full command", "text": command, "detail": None}]
     request = {
@@ -119,17 +134,17 @@ def bash_ask(command, unit=None, **changed):
         "annotations": [],
         **changed.pop("payload", {}),
     }
-    return {
+    details = {
         "requestId": "r1",
         "source": "tool_call",
         "agentName": None,
-        "toolCallId": "c1",
         "toolName": "bash",
         "command": unit,
         "payload": payload,
         "accessIntent": {"surface": "bash", "matchValues": [unit], "boundaryValue": None},
         **changed,
     }
+    return {"sent": sent, "rewritten": rewritten, "late": late, "details": details}
 
 
 class PiSessionCase(PermissionHookCase):
@@ -150,7 +165,16 @@ class PiSessionCase(PermissionHookCase):
         script, config = self.root / "session.mjs", self.root / "given.json"
         script.write_text(SESSION + body)
         config.write_text(
-            json.dumps({"index": INDEX.as_uri(), "cwd": str(self.tree), "asks": asks, **given})
+            json.dumps(
+                {
+                    "index": INDEX.as_uri(),
+                    "cwd": str(self.tree),
+                    "asks": asks,
+                    "settings": {},
+                    "shell": "builtin",
+                    **given,
+                }
+            )
         )
         started = subprocess.Popen(
             [
@@ -195,6 +219,7 @@ class SameJudgementTests(PiSessionCase):
             ("git reset --hard", None, "deny", "git reset --soft"),
             ("make && rm notes.txt", "rm notes.txt", "deny", "make"),
             ("bash -c 'rm notes.txt'", None, "deny", "bash"),
+            ("rm notes.txt\u00a0", None, "deny", "does not show"),
         )
         claude = [self.ask(command)["hookSpecificOutput"]["decision"] for command, *_rest in table]
         logged = [(line["verdict"], line["rule"]) for line in self.lines()]
@@ -233,13 +258,55 @@ class SameJudgementTests(PiSessionCase):
             "evidence the link does not know": bash_ask(
                 command, payload={"evidence": [{"label": "script", "text": "make", "detail": None}]}
             ),
-            "nothing it can read": {},
+            "nothing it can read": {"sent": command, "details": {}},
         }
         *answers, shell_rule = self.verdicts(*others.values(), bash_ask(command))
         self.assertEqual(shell_rule, {"kind": "allow"})
         for what, answer in zip(others, answers, strict=True):
             with self.subTest(what):
                 self.assertEqual(answer, DEFER)
+
+
+@pytest.mark.spec("The command that will run is the one judged")
+class WhatRunsTests(PiSessionCase):
+    def test_the_exact_command_is_judged_whenever_the_permission_system_asks(self):
+        hidden = "rm notes.txt\u00a0"
+        asks = {
+            "before this extension's turn": (bash_ask("rm notes.txt", late=True), "allow"),
+            "before its turn, about a hidden character": (bash_ask(hidden, late=True), "deny"),
+            "after another extension changed it": (
+                bash_ask("ls", rewritten="rm notes.txt"),
+                "allow",
+            ),
+            "after a change that hides a character": (bash_ask("ls", rewritten=hidden), "deny"),
+            "before its turn, after a change nobody told it of": (
+                bash_ask("ls", rewritten="rm notes.txt", late=True),
+                "defer",
+            ),
+        }
+        answers = self.verdicts(*(asked for asked, _kind in asks.values()))
+        for (what, (_asked, kind)), answer in zip(asks.items(), answers, strict=True):
+            with self.subTest(what):
+                self.assertEqual(answer["kind"], kind)
+
+    def test_a_shell_that_runs_more_than_the_command_gets_no_answer(self):
+        for what, given, expected in (
+            ("a prefix that moves", {"settings": {"shellCommandPrefix": "cd .."}}, DEFER),
+            (
+                "a prefix that changes nothing",
+                {"settings": {"shellCommandPrefix": "export GIT_EDITOR=true"}},
+                {"kind": "allow"},
+            ),
+            (
+                "a prefix the settings lost after the shell tool took it",
+                {"settings": {"shellCommandPrefix": "cd .."}, "later": {"theme": "dark"}},
+                DEFER,
+            ),
+            ("a Pi that does not say", {"settings": None}, DEFER),
+            ("a shell tool of another extension", {"shell": "npm:remote-shell"}, DEFER),
+        ):
+            with self.subTest(what):
+                self.assertEqual(self.verdicts(bash_ask("rm notes.txt"), **given), [expected])
 
 
 @pytest.mark.spec("An implementer's shell prompt is judged before a person is asked")

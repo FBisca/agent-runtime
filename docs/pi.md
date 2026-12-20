@@ -100,6 +100,11 @@ mutating verb while the lead has undelivered reports.
   and reason. While the hook holds a prompt for the run's Lead, Pi goes on; a turn or session that ends closes the
   prompt. A path outside the project, a subagent's prompt, a shell tool under another name, every session that is
   not a run's current implementer, and any failure pass on to the next link and then to Pi's own prompt.
+- **What runs is what is judged.** The link judges the exact text of the call, not the prompt's copy of it. When
+  another extension changes commands, load this one before the permission system, or the changed ones pass on. Pi's
+  `shellCommandPrefix` runs before every command, so the link answers only when that is empty or a few `export`s
+  proven to change nothing, such as `export GIT_EDITOR=true` (`HARMLESS_SETTINGS` in `permission_rules.py`). It does
+  not answer for another extension's `bash` tool.
 
 The link answers nothing until you name it in `~/.pi/agent/extensions/pi-permission-system/config.json`, after your
 own links. The installer prints this entry and never writes the file:

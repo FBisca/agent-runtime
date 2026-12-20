@@ -256,6 +256,12 @@ export function permissionDecision(prompt, { env = process.env, signal } = {}) {
   });
 }
 
+/** Whether Pi's own Bash tool runs the commands. Another extension's has a setup of its own, which Pi cannot tell. */
+function ownShell(pi) {
+  const shell = pi.getAllTools?.().find((tool) => tool.name === "bash");
+  return shell?.sourceInfo?.source === "builtin";
+}
+
 /**
  * Offer Pi's permission system the link `agent-runtime`, which puts this session's shell prompts to the permission
  * hook. It decides nothing until the operator names it in that system's `authorizerChain`, and Pi runs without it
@@ -265,10 +271,19 @@ export function linkPermissions(pi, { env = process.env } = {}) {
   let ctx = null;
   let closing = null;
   let dispose = null;
+  let prefix = null; // what Pi's Bash tool runs in the same shell before every command; null when Pi does not say
+  const calls = new Map(); // the input of each call under way, by its id
+
+  // Pi tells of a call before any extension may change it, and then hands each extension the input it will run, which
+  // another may still change in place. So this session knows a call whether its turn comes before the prompt or after.
+  pi.on("tool_execution_start", async (call) => void calls.set(call.toolCallId, call.args));
+  pi.on("tool_call", async (call) => void calls.set(call.toolCallId, call.input));
+  pi.on("tool_execution_end", async (call) => void calls.delete(call.toolCallId));
 
   const authorize = async (details) => {
-    const prompt = toPermissionPrompt({ details, cwd: ctx?.cwd });
-    if (!prompt) return toPermissionVerdict(null);
+    const command = calls.get(details?.toolCallId)?.command;
+    const prompt = toPermissionPrompt({ details, command, prefix, cwd: ctx?.cwd });
+    if (!prompt || !ownShell(pi)) return toPermissionVerdict(null);
     const signal = AbortSignal.any([closing.signal, ctx.signal].filter(Boolean));
     return toPermissionVerdict(await permissionDecision(prompt, { env, signal }));
   };
@@ -276,6 +291,9 @@ export function linkPermissions(pi, { env = process.env } = {}) {
   pi.on("session_start", async (_event, context) => {
     ctx = context;
     closing = new AbortController();
+    // The tool took its prefix as the session began, so a setting changed later is not the one that runs.
+    const settings = pi.getSettings?.();
+    prefix = settings ? (settings.shellCommandPrefix ?? "") : null;
   });
 
   // The permission system says it is ready again before the first turn, so a session that started after it is not
@@ -306,9 +324,9 @@ export function install(pi, options = {}) {
     return turnProposal(event, stopDecision({ env }));
   });
 
-  pi.on("tool_call", async (event) => toToolCall(event) || undefined);
-
   linkPermissions(pi, { env });
+
+  pi.on("tool_call", async (event) => toToolCall(event) || undefined);
 
   const poll = () => {
     pollWakes(pi, { env, panes });
