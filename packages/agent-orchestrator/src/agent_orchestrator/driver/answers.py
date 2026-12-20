@@ -95,6 +95,11 @@ def _request_number(request_path):
     return int(digits) if digits.isdigit() else 1
 
 
+def _wake_key(asked):
+    """What the Lead is woken for once. A request's path can come back when its file was removed; a prompt's id cannot."""
+    return "#".join(filter(None, (asked["path"], asked.get("permission"))))
+
+
 def _held_text(unit, kind, number, text):
     """What the Lead is told the moment a worker's message is held behind an open request."""
     return "%s sent %s while request #%d is open: %s" % (unit, kind, number, text)
@@ -159,7 +164,7 @@ def foreign_attempt(text, unit, expected):
     )
 
 
-DECISION_KEYS = {"action", "reason", "answer", "contract", "request"}
+DECISION_KEYS = {"action", "reason", "answer", "contract", "prompt"}
 
 
 def read_decision(source):
@@ -189,17 +194,13 @@ def read_decision(source):
     unknown = sorted(set(value) - DECISION_KEYS)
     if unknown:
         raise Refused("the decision has unknown fields: %s" % ", ".join(unknown), "write " + shape)
-    for key, what, number in (
-        ("contract", "a version", "the request's contract version"),
-        ("request", "a number", "the request you read (request.json is 1)"),
-    ):
-        named = value.get(key)
-        if named is not None and (not isinstance(named, int) or isinstance(named, bool)):
-            raise Refused(
-                "the decision's %s is not %s" % (key, what),
-                "write `%s` as the number of %s, or leave it out" % (key, number),
-            )
-    for key in ("action", "reason", "answer"):
+    named = value.get("contract")
+    if named is not None and (not isinstance(named, int) or isinstance(named, bool)):
+        raise Refused(
+            "the decision's contract is not a version",
+            "write `contract` as the number of the request's contract version, or leave it out",
+        )
+    for key in ("action", "reason", "answer", "prompt"):
         if value.get(key) is not None and not isinstance(value[key], str):
             raise Refused("the decision's %s is not a string" % key, "write " + shape)
     return value
@@ -220,7 +221,7 @@ def decide(args):
 
 
 def _decision_fields(args, source):
-    """(action, reason, answer, named contract, named request) of a Lead's decision, refused when it names too
+    """(action, reason, answer, named contract, named prompt) of a Lead's decision, refused when it names too
     little."""
     if not source:
         action, reason, answer = args.action, args.reason, args.answer
@@ -229,19 +230,19 @@ def _decision_fields(args, source):
                 "the decision needs an action and a --reason",
                 "run `decide <plan> <unit> <action> --reason <why>`, or `decide <plan> <unit> --json <file|->`",
             )
-        return action, reason, answer, None, getattr(args, "request", None)
-    if args.action or args.reason or args.answer or getattr(args, "request", None):
+        return action, reason, answer, None, getattr(args, "prompt", None)
+    if args.action or args.reason or args.answer or getattr(args, "prompt", None):
         raise Refused(
             "--json carries the whole decision, and the command line named more",
             "put the whole decision in the JSON, or drop --json and use the flags",
         )
     value = read_decision(source)
-    return tuple(value.get(key) for key in ("action", "reason", "answer", "contract", "request"))
+    return tuple(value.get(key) for key in ("action", "reason", "answer", "contract", "prompt"))
 
 
-def _open_request(args, unit, unit_dir, action, number):
-    """(requests, request) the unit's newest request, refused when it is not open or not the one `number` names."""
-    about = permissions.GONE if action in contracts.PERMISSION_ACTIONS else ""
+def _open_request(args, unit, unit_dir, about_a_prompt):
+    """(requests, request) the unit's newest request, refused when it is not open."""
+    about = permissions.GONE if about_a_prompt else ""
     requests = numbered(unit_dir, "request", ".json")
     try:
         request = contracts.load(requests[-1], contracts.validate_request) if requests else None
@@ -254,11 +255,6 @@ def _open_request(args, unit, unit_dir, action, number):
             about + "%s has no open request" % unit,
             "a unit has a request only while the driver waits for the Lead: `await %s` names the next one"
             % args.plan,
-        )
-    if number is not None and number != len(requests):
-        raise Refused(
-            about + "request #%d of %s is not open, request #%d is" % (number, unit, len(requests)),
-            "read %s before you answer it" % requests[-1],
         )
     return requests, request
 
@@ -314,20 +310,21 @@ def _decision_document(action, reason, answer, version):
 
 def decided(args, source):
     """`decide`: the Lead's decision written beside the request it answers, under the unit's own lock."""
-    action, reason, answer, named, number = _decision_fields(args, source)
+    action, reason, answer, named, read = _decision_fields(args, source)
     _, ledger_path, run_dir = _engine().plan_home(args)
     unit = args.unit.lower()
     unit_dir = run_dir / unit
+    about_a_prompt = bool(read) or action in contracts.PERMISSION_ACTIONS
     with _unit_lock(unit_dir):
-        requests, request = _open_request(args, unit, unit_dir, action, number)
+        requests, request = _open_request(args, unit, unit_dir, about_a_prompt)
         version = _contract_version(request, named)
         prompt = None
         data = ledgers.snapshot(ledger_path) or {}
         asked = permissions.booked(data, unit, requests[-1])
-        if asked.get("permission") or action in contracts.PERMISSION_ACTIONS:
+        if asked.get("permission") or about_a_prompt:
             lead = data.get("lead_terminal")
             prompt = permissions.answerable_prompt(
-                run_dir, lead, asked, requests, request, action, number
+                run_dir, lead, asked, requests[-1], request, action, read
             )
         menu = contracts.menu_actions(request)
         if action not in menu:
@@ -532,7 +529,6 @@ class Answers:
                     self.run_dir,
                     task["request"].get("permission"),
                     "decide %s %s" % (getattr(self, "plan_path", "<plan>"), unit),
-                    _request_number(path),
                 ),
             )
             write_atomic(path, json.dumps(row, indent=2) + "\n")
@@ -540,7 +536,7 @@ class Answers:
             "decision",
             unit,
             "decision %s: %s -> %s" % (unit, cell(task["event"]["reason"], 200), path),
-            key=str(path),
+            key=_wake_key(task["request"]),
         )
 
     def close_request(self, task_id, reason):
@@ -604,7 +600,7 @@ class Answers:
             unit,
             "%s: the prompt is gone, request #%d expired; send no keys, nothing to decide"
             % (unit, number),
-            key=str(path),
+            key=_wake_key(request),
         )
         self.replay_held(task, task_id)  # what arrived behind it still reaches the Lead
 

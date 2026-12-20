@@ -75,14 +75,14 @@ def give_answer(run_dir, prompt_id, answer, reason):
     return True
 
 
-def prompt_shown(run_dir, prompt_id, decide, number):
+def prompt_shown(run_dir, prompt_id, decide):
     """What the Lead's request says of the prompt it is about, or None when the prompt closed before it was written."""
     prompt = prompt_id and open_prompt(run_dir, prompt_id)
     if not prompt:
         return None
     return dict(
         {key: prompt[key] for key in contracts.PERMISSION_FIELDS},
-        decide='%s "<action>" --reason "<why>" --request %d' % (decide, number),
+        decide='%s "<action>" --reason "<why>" --prompt %s' % (decide, prompt_id),
     )
 
 
@@ -108,31 +108,34 @@ def booked(data, unit, path):
     return {}
 
 
-def answerable_prompt(run_dir, lead, asked, requests, request, action, number):  # noqa: PLR0913
-    """The open prompt this answer may settle, or a refusal. `asked` is the ledger's own record of the unit's newest
-    request, `request` that request's file, and `number` the one the Lead named.
+def answerable_prompt(run_dir, lead, asked, path, request, action, read):  # noqa: PLR0913
+    """The open prompt this answer may settle, or a refusal. `asked` is the ledger's own record of the unit's open
+    request, `path` and `request` that request's file, and `read` the id of the prompt the Lead read, if named.
 
-    The prompt itself says what command it is and who may allow it; the request says what the Lead read."""
+    Only that id says which prompt an answer is for: a request's number comes back when its file was removed. The
+    prompt itself says what command it is and who may allow it; the request says what the Lead read."""
+    waits = asked.get("permission")
+    if not waits:
+        raise Refused(GONE + "the unit's open request asks about something else", "read %s" % path)
     refusal = permission_refusal(lead)
     if refusal:
         raise Refused(refusal, "leave it to them; a worker waits, or hands in what it cannot do")
-    if not asked.get("permission"):
-        raise Refused(
-            GONE + "request #%d asks about something else" % len(requests), "read %s" % requests[-1]
-        )
-    if number is None and asked.get("another"):
+    if read != waits and (read or asked.get("another")):
         raise Refused(
             GONE
-            + "the unit asked about more than one, and request #%d took the place of the last"
-            % len(requests),
-            "read %s; if your answer is for that command, add --request %d"
-            % (requests[-1], len(requests)),
+            + (
+                "%s has another prompt open now" % path.parent.name
+                if read
+                else "%s asked about more than one, and the last took the place of another"
+                % path.parent.name
+            ),
+            "read %s; if your answer is for that command, add --prompt %s" % (path, waits),
         )
-    prompt = open_prompt(run_dir, asked["permission"])
-    read = request.get("permission") or {}
-    if prompt is None or (read.get("id"), read.get("command")) != (prompt["id"], prompt["command"]):
+    prompt = open_prompt(run_dir, waits)
+    shown = request.get("permission") or {}
+    if prompt is None or (shown.get("id"), shown.get("command")) != (waits, prompt["command"]):
         raise Refused(
-            GONE + "nothing waits on the command in request #%d any more" % len(requests),
+            GONE + "nothing waits on the command in %s any more" % path,
             "the driver closes the request on its next round; answer nothing",
         )
     if action == contracts.ALLOW_ONCE and prompt["person"]:

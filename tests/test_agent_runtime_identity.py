@@ -125,11 +125,52 @@ class CallerIdentityTests(unittest.TestCase):
             ("the list of terminals", "run_command", broken, elsewhere),
             ("one live terminal", "hc_get", broken, elsewhere),
             ("the store", "hc_role", lambda *_args: None, {"t1": {"pid": 40, "parent": "tX"}}),
+            ("a listing of nothing it knows", "run_command", lambda _argv: "{}", elsewhere),
+            (
+                "a row without an address",
+                "run_command",
+                lambda _argv: '{"terminals": [{"state": "live"}]}',
+                elsewhere,
+            ),
+            ("a terminal without a pid", "hc_get", lambda _address: {"parent": None}, elsewhere),
+            ("a terminal without a parent", "hc_get", lambda _address: {"pid": 40}, elsewhere),
         ):
             with self.subTest(what):
                 caller = self.caller({}, terminals, **{target: value})
                 self.assertEqual((caller["kind"], caller["verified"]), ("unknown", False))
                 self.assertTrue(caller.get("unread"))
+
+    @pytest.mark.spec("Caller identity")
+    def test_a_nearer_terminal_that_did_not_answer_leaves_the_caller_unverified(self):
+        terminals = {"far": {"pid": 30, "parent": None}, "near": {"pid": 40, "parent": "far"}}
+
+        def get(address):
+            if address == "near":
+                raise RuntimeError("hc did not answer")
+            return terminals[address]
+
+        caller = self.caller({}, terminals, hc_get=get)
+        self.assertFalse(caller["verified"])
+        self.assertIn("near", caller["unread"])
+
+    @pytest.mark.spec("Caller identity")
+    def test_a_terminal_that_ended_since_the_listing_leaves_nothing_unread(self):
+        terminals = {"lead": {"pid": 40, "parent": None}, "ended": {"pid": 999, "parent": "lead"}}
+        listings = [["lead", "ended"], ["lead"]]
+
+        def get(address):
+            if address == "ended":
+                raise RuntimeError("no such terminal")
+            return terminals[address]
+
+        def run(_argv):
+            rows = [{"address": a, "state": "live"} for a in listings.pop(0)]
+            return json.dumps({"terminals": rows})
+
+        self.assertEqual(
+            self.caller({}, terminals, hc_get=get, run_command=run),
+            {"kind": "lead", "verified": True, "terminal": "lead"},
+        )
 
 
 class SharedGenerationTests(unittest.TestCase):

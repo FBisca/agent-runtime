@@ -9,6 +9,7 @@ import string
 import sys
 import tempfile
 import time
+import tracemalloc
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -654,6 +655,7 @@ class OutsideTests(RulesCase):
             ("a phrase", "a b " * 12_000),
             ("rows", '(1, "ab c"),' * 4_000),
             ("pushes", "git push origin x " * 3_000),
+            ("paths", '"%s/src/a.py",' % self.tree * 3_000),
         ):
             with self.subTest(what):
                 before = time.process_time()
@@ -672,6 +674,24 @@ class OutsideTests(RulesCase):
             ],
         )
 
+    def test_a_link_whose_name_holds_punctuation_is_followed_wherever_the_name_ends(self):
+        """Nothing in a text says where a name ends, but the folder it would be in says which names there are."""
+        for mark in sorted(set(string.punctuation) - set("/'")):
+            name = "far%sfile" % mark
+            for folder in (self.tree, self.tree / "src"):
+                (folder / name).symlink_to(self.outside)
+            for path in (name, "src/" + name, "src/../" + name, "%s/%s" % (self.tree, name)):
+                command = "python3 -c 'open(\"%s\")'" % path
+                with self.subTest(command):
+                    self.assertEqual(self.judge(command).kind, rules.PERSON)
+
+    def test_a_long_option_takes_no_more_memory_than_it_is_long(self):
+        word = "-D" + "a" * 20_000
+        tracemalloc.start()
+        self.addCleanup(tracemalloc.stop)
+        self.assertEqual(self.judge("tool " + word).kind, rules.LEAD)
+        self.assertLess(tracemalloc.get_traced_memory()[1], 100 * len(word) + 5_000_000)
+
     def test_a_force_push_in_another_form_is_left_to_a_person(self):
         """A program the rules do not know by name may still be git, and the Lead may not allow its force push."""
         self.check(
@@ -684,6 +704,8 @@ class OutsideTests(RulesCase):
                 "ssh host 'git push --force origin main'",
                 "python3 -c \"run(['git', 'push', '--delete', 'origin', 'main'])\"",
                 "git send-pack --force origin main",
+                "/usr/bin/git push -o 'ci -o' --force origin main",
+                "ssh host 'git push -o \"ci -o\" --force origin main'",
                 "git -c 'alias.p=push --force' p origin main",
             ],
         )

@@ -17,7 +17,14 @@ from tools_harness import InProcessToolCase
 
 pytestmark = pytest.mark.integration
 
-STARTER = {"name": "lead", "address": "t0", "parent": None, "state": "live", "status": "working"}
+STARTER = {
+    "name": "lead",
+    "address": "t0",
+    "parent": None,
+    "state": "live",
+    "status": "working",
+    "pid": 2**31 - 1,  # no process has it
+}
 SUB = {"name": "sub", "address": "t5", "parent": "t0", "state": "live", "status": "working"}
 
 

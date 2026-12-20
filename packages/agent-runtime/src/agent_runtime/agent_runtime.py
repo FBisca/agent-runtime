@@ -276,18 +276,24 @@ def hc_role(env, address, reply):
 
 
 def live_terminal_addresses():
-    """Addresses of the live terminals (`ls` rows carry no pid); None when hc cannot be read. Only live
-    ones, so a finished terminal's recycled pid cannot verify anyone."""
+    """Addresses of the live terminals (`ls` rows carry no pid); None when hc cannot be read, or lists a row that does
+    not say whether it is live and where. Only live ones, so a finished terminal's recycled pid cannot verify anyone."""
     try:
-        listing = json.loads(run_command(["hc", "ls", "--all", "--json"]))
+        rows = json.loads(run_command(["hc", "ls", "--all", "--json"]))["terminals"]
+        live = [row["address"] for row in rows if row["state"] == "live"]
+    except (OSError, RuntimeError, ValueError, LookupError, TypeError, subprocess.SubprocessError):
+        return None
+    return live if all(isinstance(address, str) for address in live) else None
+
+
+def terminal_identity(address):
+    """`hc get`'s answer for a terminal, or None when hc gives none that names its root process and its parent."""
+    try:
+        reply = hc_get(address)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return None
-    rows = listing.get("terminals") if isinstance(listing, dict) else None
-    return [
-        r["address"]
-        for r in rows or []
-        if isinstance(r, dict) and r.get("state") == "live" and isinstance(r.get("address"), str)
-    ]
+    named = isinstance(reply, dict) and type(reply.get("pid")) is int and "parent" in reply
+    return reply if named else None
 
 
 def ancestor_pids():
@@ -324,20 +330,23 @@ def caller_identity(env, info):
     if addresses is None:
         unread = "hc did not list its terminals"
     nearest = None  # (hops from this process, kind, address): the closest live terminal root wins
+    silent = []
     for address in addresses or []:
-        try:
-            reply = hc_get(address)
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-            unread = "hc did not answer for terminal %s" % address
-            continue
-        pid = reply.get("pid") if isinstance(reply, dict) else None
-        if isinstance(pid, int) and not isinstance(pid, bool) and pid in ancestors:
-            hops = ancestors.index(pid)
+        reply = terminal_identity(address)
+        if reply is None:
+            silent.append(address)
+        elif reply["pid"] in ancestors:
+            hops = ancestors.index(reply["pid"])
             if nearest is None or hops < nearest[0]:
-                nearest = (hops, hc_role(env, address, reply) or "unknown", address)
-    if nearest and nearest[1] != "unknown":
+                nearest = (hops, hc_role(env, address, reply), address)
+    if silent:  # one that ended since the listing holds nobody
+        live = live_terminal_addresses()
+        silent = [address for address in silent if live is None or address in live]
+    if silent:  # it can be nearer than the nearest that answered
+        unread = "hc did not say who runs in terminal %s" % silent[0]
+    elif nearest and nearest[1]:
         return {"kind": nearest[1], "verified": True, "terminal": nearest[2]}
-    if nearest:
+    elif nearest:
         unread = "the dispatch store could not say who runs in terminal %s" % nearest[2]
     marked = env.get("HC_TERMINAL_ID") and info.get("role") in ("lead", "worker")
     caller = {"kind": info["role"] if marked else "unknown", "verified": False}

@@ -132,7 +132,7 @@ class PermissionCase(GateFixture, unittest.TestCase):
             "demo-t1 waits on a permission prompt",
             [],
             menu=contracts.PERMISSION_ACTIONS,
-            permission=permissions.prompt_shown(self.run_dir, prompt.id, "decide", 1),
+            permission=permissions.prompt_shown(self.run_dir, prompt.id, "decide"),
         )
         path.write_text(json.dumps(request), encoding="utf-8")
         return path
@@ -227,7 +227,7 @@ class LeadRequestTests(PermissionCase):
         prompt = self.prompt()
         self.seeded(prompt)
         path = self.root / "decision-in.json"
-        path.write_text(json.dumps({"action": "allow once", "reason": "fine", "request": 1}))
+        path.write_text(json.dumps({"action": "allow once", "reason": "fine", "prompt": prompt.id}))
         argv = ["decide", str(self.plan), "t1", "--json", str(path)]
         result = self.cli(*argv, "--state-dir", str(self.state_dir))
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -255,10 +255,14 @@ class AnswerBindingTests(PermissionCase):
     def test_an_answer_to_a_command_another_took_the_place_of_is_refused(self):
         first, second = self.prompt(command="make a"), self.prompt(command="make b")
         self.asked(first, second)
-        self.assert_refused(self.decide("allow once"), "the prompt is gone", "--request 2")
-        self.assert_refused(self.decide("allow once", "a", "--request", "1"), "the prompt is gone")
+        self.assert_refused(
+            self.decide("allow once"), "the prompt is gone", "--prompt " + second.id
+        )
+        self.assert_refused(
+            self.decide("allow once", "a", "--prompt", first.id), "the prompt is gone"
+        )
         self.assertIsNone(second.answer())
-        self.assertEqual(self.decide("allow once", "b", "--request", "2").returncode, 0)
+        self.assertEqual(self.decide("allow once", "b", "--prompt", second.id).returncode, 0)
         self.assertEqual((second.answer() or {}).get("answer"), "allow once")
 
     def test_a_request_that_shows_another_command_than_its_prompt_is_refused(self):
@@ -269,14 +273,34 @@ class AnswerBindingTests(PermissionCase):
         self.assert_refused(self.decide("allow once"), "the prompt is gone")
         self.assertIsNone(prompt.answer())
 
+    def test_an_answer_for_a_prompt_whose_request_file_was_removed_reaches_no_other(self):
+        """A worker can remove the file of an expired request, and the next one then takes its name."""
+        first, second = self.prompt(command="make a"), self.prompt(command="make b")
+        hidden = second.path.with_suffix(".hidden")
+        os.rename(second.path, hidden)
+        request = str(self.run_dir / "t1" / "request.json")
+        opens = [["rm", request], ["mv", str(hidden), str(second.path)]]
+        gone = dict(self.working(), **self.lets_go(first))
+        self.waits([self.blocked(), gone, self.blocked(run=opens), {"run": [["false"]]}])
+        self.run_until_dead()
+        self.assertEqual(self.nth_request()["permission"]["command"], "make b")
+        self.assertEqual(len(self.wake_lines("decision")), 2)
+        self.assert_refused(
+            self.decide("allow once", "a", "--prompt", first.id), "the prompt is gone"
+        )
+        self.assertIsNone(second.answer())
+        self.assertEqual(self.decide("allow once", "b", "--prompt", second.id).returncode, 0)
+
     def test_a_request_rewritten_to_another_open_prompt_is_refused(self):
         """Two workers wait; one makes its unit's request show the other's prompt after the Lead read it."""
         mine, other = self.prompt(command="make a"), self.prompt(command="make b")
         path = self.seeded(mine)
         request = json.loads(path.read_text())
-        shown = permissions.prompt_shown(self.run_dir, other.id, "decide", 1)
+        shown = permissions.prompt_shown(self.run_dir, other.id, "decide")
         path.write_text(json.dumps(dict(request, permission=shown)))
-        self.assert_refused(self.decide("allow once", "a", "--request", "1"), "the prompt is gone")
+        self.assert_refused(
+            self.decide("allow once", "a", "--prompt", mine.id), "the prompt is gone"
+        )
         self.assertIsNone(mine.answer())
         self.assertIsNone(other.answer())
 
@@ -288,7 +312,9 @@ class AnswerBindingTests(PermissionCase):
         request = json.loads(path.read_text())
         del request["permission"]
         path.write_text(json.dumps(request))
-        self.assert_refused(self.decide("allow once"), "the prompt is gone", "--request 2")
+        self.assert_refused(
+            self.decide("allow once"), "the prompt is gone", "--prompt " + second.id
+        )
         self.assertIsNone(second.answer())
 
     def test_only_the_runs_lead_or_a_person_answers(self):

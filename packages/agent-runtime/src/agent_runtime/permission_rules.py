@@ -9,9 +9,8 @@ import os
 import re
 import shlex
 import subprocess
-from collections import deque
 from collections.abc import Callable
-from itertools import chain, takewhile
+from itertools import chain
 from typing import NamedTuple
 
 # Who answers the prompt: the rules allow or refuse it, or leave it to the run's Lead, or to a person alone.
@@ -640,25 +639,65 @@ URL = re.compile(
     r"[a-z][a-z0-9+.-]{0,20}(?<!file)://(?![/.~])[\w.~%:@-]+(?:[/?#][\w.~%/?&=+#@-]*)?", re.I
 )
 NOT_IN_A_NAME = re.compile(r"[^\w./-]")  # a path can begin after any of these, and end before it
+IN_A_NAME = re.compile(r"[\w.-]")
 ATTACHED = re.compile(r"-[A-Za-z0-9]+")  # a short option, and perhaps its value
-LONGEST_PATH = 4096
+LONGEST_PATH, LONGEST_NAME = 4096, 255  # no system takes longer ones
 
 
 def readable_as_paths(word):
     """Every text in a word that a program could take for a path, the word itself first. From each place where one can
-    begin it runs to the next character no plain name holds, to the next that is no space either, and to the end."""
+    begin it runs to the next character no plain name holds, and as far as a path can be long."""
     yield word
     text = URL.sub(" ", word)
     option = ATTACHED.match(text)
-    yield from (text[at:] for at in (range(2, option.end() + 1) if option else ()))
-    name_ends = phrase_ends = len(text)
+    for start in range(2, option.end() + 1) if option else ():
+        yield text[start : start + LONGEST_PATH]
+    name_ends = len(text)
     for found in reversed([None, *NOT_IN_A_NAME.finditer(text)]):
         start = found.end() if found else 0
-        for end in {name_ends, phrase_ends, min(len(text), start + LONGEST_PATH)}:
+        for end in {name_ends, len(text)}:
             yield text[start : min(end, start + LONGEST_PATH)]
-        if found:
-            name_ends = found.start()
-            phrase_ends = phrase_ends if found[0] == " " else name_ends
+        name_ends = found.start() if found else 0
+
+
+class Folders:
+    """What the rules look up in the folders a text could lead through, each thing once."""
+
+    def __init__(self, cwd):
+        self.cwd, self.there, self.linked = cwd, {}, {}
+
+    def has(self, path, name):
+        """Whether a name is in the folder at `path`."""
+        if len(name) > LONGEST_NAME:
+            return False
+        found = os.path.join(path, name)
+        if found not in self.there:
+            self.there[found] = os.path.lexists(os.path.join(self.cwd, found))
+        return self.there[found]
+
+    def links(self, path):
+        """The names of the links in the folder at `path`."""
+        if path not in self.linked:
+            try:
+                with os.scandir(os.path.join(self.cwd, path)) as entries:
+                    self.linked[path] = [entry.name for entry in entries if entry.is_symlink()]
+            except OSError:
+                self.linked[path] = []
+        return self.linked[path]
+
+    def reached(self, text):
+        """Each place a text could lead to, as far as the filesystem has a say: below a name that is not there, a path
+        stays where it is. A name may end before its part of the text does, and its folder says which names there are."""
+        here = "/" if text.startswith("/") else ""
+        for part in text.split("/"):
+            for name in self.links(here) if part else ():
+                if part.startswith(name) and not IN_A_NAME.match(part, len(name)):
+                    yield os.path.join(here, name)
+            if not self.has(here, part):
+                yield os.path.join(here, part[:LONGEST_NAME])
+                return
+            here = os.path.join(here, part)
+        yield here
 
 
 def names_outside(args, place):
@@ -666,27 +705,17 @@ def names_outside(args, place):
 
     Nothing says which of its words are paths, so every part of a word that could be one counts: after an option, in a
     list, inside a quoted text. A part that only looks like one costs a person's answer, never a wrong allow."""
-    there = {}
+    folders = Folders(place.cwd)
 
-    def is_there(path):
-        if path not in there:
-            there[path] = os.path.lexists(os.path.join(place.cwd, path))
-        return there[path]
-
-    def leading_somewhere():
-        """Those the filesystem or a `..` has a say in, as far as it has one: below a name that is not there, a path
-        without `..` stays where it is. Most of a long text is no path at all."""
-        for path in (path for word in args for path in readable_as_paths(word)):
-            if path.startswith("~"):
+    def places():
+        for text in (text for word in args for text in readable_as_paths(word)):
+            if text.startswith("~"):
                 yield "/"  # somebody's home folder
-            elif ".." in path or path.startswith("/"):
-                yield path
-            else:
-                names = path.split("/")
-                known = takewhile(is_there, ("/".join(names[:n]) for n in range(1, len(names) + 1)))
-                yield from deque(known, maxlen=1)
+            if ".." in text:
+                yield text  # it can lead back out of a name that is not there
+            yield from folders.reached(text)
 
-    return outside(leading_somewhere(), place)
+    return outside(places(), place)
 
 
 BETWEEN_WORDS = re.compile(r"[\s'\"(),\[\]{};|&<>`\\]+")
@@ -694,13 +723,25 @@ BETWEEN_WORDS = re.compile(r"[\s'\"(),\[\]{};|&<>`\\]+")
 
 def forces_push(step):
     """Whether a step could be a force push in a form `judge_git` does not read: git by another name or path, behind
-    another program, inside a quoted text or an alias. What only looks like one costs a person's answer."""
-    words = [word for word in BETWEEN_WORDS.split(" ".join(step)) if word != "--"]
+    another program, inside a quoted text or an alias. What only looks like one costs a person's answer.
+
+    The step's own words are one reading, with each option's value in its place. Inside a text nothing says which word
+    is a value, so there every word is taken for an option or a ref of its own."""
+    words = pushed(step)
+    loose = pushed(BETWEEN_WORDS.split(" ".join(step)))
+    flags = [word for word in loose if word.startswith("-")]
+    others = [word for word in loose if not word.startswith("-")]
+    return overwriting(*push_words(words))[1] or overwriting(flags, ["", *others])[1]
+
+
+def pushed(words):
+    """The words after the first one that has git push."""
     last = [re.split(r"[/=]", word)[-1].lower() for word in words]
     git = next((at for at, name in enumerate(last) if name.startswith("git")), len(words))
     pushes = ("push", "send-pack", "git-push", "git-send-pack")
-    push = next((at for at in range(git, len(words)) if last[at] in pushes), len(words))
-    return overwriting(*push_words(words[push + 1 :]))[1]
+    return words[
+        next((at for at in range(git, len(words)) if last[at] in pushes), len(words)) + 1 :
+    ]
 
 
 def judge_step(step, place, git):
