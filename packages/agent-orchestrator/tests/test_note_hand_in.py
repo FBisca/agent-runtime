@@ -96,10 +96,13 @@ class NoteHandInTests(RunFixture, unittest.TestCase):
     @pytest.mark.spec("A note leaves the ticket's state alone")
     def test_returning_a_note_preserves_fix_and_refusal_counts(self):
         self.send_note()
-        self.driver.mark("t1", fix=2, refused=1)
+        with self.driver.book() as data:
+            data.setdefault("rounds", {})["t1"] = 2
+            data["tasks"]["t1"]["refused"] = 1
         self.hand_in()
-        task = self.driver.task("t1")
-        self.assertEqual((task.get("fix"), task.get("refused")), (2, 1))
+        with self.driver.book() as data:
+            counts = (data["rounds"]["t1"], data["tasks"]["t1"].get("refused"))
+        self.assertEqual(counts, (2, 1))
         self.assertEqual(len(self.calls("resume")), 1)
         self.assertEqual(self.run_events("report-refused"), [])
 
