@@ -456,6 +456,8 @@ class JoinedTests(RulesCase):
 
     def test_a_harmless_command_that_reads_outside_both_folders_is_left_to_a_person(self):
         (self.tree / "secret").symlink_to(self.outside / "secret")
+        (self.tree / "-docs").mkdir()
+        (self.tree / ":(optional)door").symlink_to(self.outside)
         commands = [
             "git commit -F ../outside/secret",
             "git commit -qF../outside/secret",
@@ -464,6 +466,17 @@ class JoinedTests(RulesCase):
             "git commit -qF':(optional)../outside/secret'",
             "git commit --file=':(optional)%s/secret'" % self.outside,
             "git commit --templ=../outside/secret",
+            # an option's value may look like an option, or like the end of them
+            "git commit -F -docs/../../outside/secret",
+            "git commit --file -docs/../../outside/secret",
+            "git add --pathspec-from-file -docs/../../outside/secret",
+            "git commit -F -m --template=../outside/secret",
+            "git commit -F -- --template=../outside/secret",
+            "git commit --mess -m --template=../outside/secret",
+            "git commit -mx --template=../outside/secret",
+            "git diff --no-index --line-prefix -S ../outside/secret notes.txt",
+            "git diff --no-index --line-prefix -- -O../outside/secret notes.txt src/a.py",
+            "git diff --no-index -- ':(optional)door/secret' notes.txt",  # here the name is literal
             "git commit -t../outside/secret",
             "git commit -Sm --file=../outside/secret",  # `m` is the key's name, so no message follows
             "git diff --no-index -U ../outside/secret notes.txt",  # `-U` takes only an attached value
@@ -497,7 +510,9 @@ class JoinedTests(RulesCase):
                 "git commit -qtsrc/template.txt",
                 "git commit --file=':(optional)docs/message.txt'",
                 "git commit -m x --author '/a b <a@example.com>'",
-                "git log -G/etc/hosts -S /etc/hosts --grep=/etc/hosts",
+                "git commit -F -docs/message.txt",
+                "git commit --mess /etc/hosts --allow-empty -m '--file=/etc/hosts'",
+                "git log -G/etc/hosts -S/etc/hosts --grep=/etc/hosts",
                 "git log -Osrc/order -- src/a.py",
                 "git log --oneline origin/main..HEAD -- src",
                 "git show HEAD~1:src/a.py",

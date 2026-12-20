@@ -518,66 +518,88 @@ def is_harmless(name, args):
     return not options and command in HARMLESS_GIT and not writes
 
 
-# Git's options that take a value, by command: the letters whose value names a file to read, the letters whose value
-# is text and may be the next word, and the ones whose text is always attached. A value ends a cluster of letters.
-VALUES = {
-    "commit": ("Ft", "mcCU", "Su"),
-    **dict.fromkeys(("diff", "log", "show"), ("O", "SGlLnI", "MCBXU")),
+# The letters of git's options that take a value, by command: those whose value names a file to read, and the others.
+# The first of them ends a cluster of letters.
+LETTERS = {
+    "commit": ("Ft", "mcCUSu"),
+    **dict.fromkeys(("diff", "log", "show"), ("O", "SGlLnIMCBXU")),
 }
 FILES = ("--file", "--template", "--pathspec-from-file")
-TEXTS = {
+# Every other option of `git commit` whose value may be the next word.
+COMMIT_TEXT_LETTERS = "mcCU"
+COMMIT_TEXTS = (
     "--message",
-    "--grep",
     "--author",
-    "--committer",
-    "--trailer",
     "--date",
-}  # the next word is the value
-MAGIC = re.compile(r"(?::\([^)]*\))+")  # git drops `:(optional)` from the front of a file's name
+    "--trailer",
+    "--fixup",
+    "--squash",
+    "--cleanup",
+    "--reuse-message",
+    "--reedit-message",
+    "--unified",
+    "--inter-hunk-context",
+)
 
 
-def short_value(word, kinds):
-    """(the file a cluster of letters names or None, whether the next word is a text that belongs to it)."""
-    files, texts, attached = kinds
+def names(options, word):
+    """Whether a word is one of these long options. Git takes the start of one for the whole."""
+    name = word.partition("=")[0]
+    return len(name) > 2 and any(option.startswith(name) for option in options)
+
+
+def cluster(word, letters):
+    """(the first letter of a cluster that takes a value, the value attached to it)."""
     for at, letter in enumerate(word[1:], 2):
-        if letter in files:
-            return word[at:], False
-        if letter in texts + attached:
-            return None, letter in texts and at == len(word)
-    return None, False
+        if letter in "".join(letters):
+            return letter, word[at:]
+    return "", ""
 
 
-def path_words(args, kinds):
-    """Every word of a command that could be a path, and every file an option names."""
-    found, rest = [], list(args)
+def without_texts(args):
+    """The words of a `git commit` without its message and other texts, which are free to look like paths."""
+    kept, rest = [], list(args)
     while rest:
         word = rest.pop(0)
         if word == "--":
-            found += rest
-            break
-        text_next = word in TEXTS
+            return kept + rest
         if word.startswith("--"):
-            name, _, value = word.partition(
-                "="
-            )  # git takes the start of a long option for the whole
-            found += [value] if any(option.startswith(name) for option in FILES) else []
-        elif word.startswith("-"):
-            file, text_next = short_value(word, kinds)
-            found += [file] if file else []
+            file, text = names(FILES, word), names(COMMIT_TEXTS, word)
+            attached = "=" in word
         else:
-            found.append(word)
-        if text_next:
-            del rest[:1]
-    return [MAGIC.sub("", word, count=1) if MAGIC.match(word) else word for word in found]
+            letter, value = cluster(word, LETTERS["commit"]) if word.startswith("-") else ("", "")
+            file, text = letter and letter in "Ft", letter and letter in COMMIT_TEXT_LETTERS
+            attached = bool(value)
+        following = rest[:1] if (file or text) and not attached else []
+        del rest[: len(following)]
+        kept += [] if text else [word, *following]
+    return kept
+
+
+def readings(word, letters):
+    """Every path git could take from one word, whatever stands before it.
+
+    Most commands have too many options to know which of them takes the next word as its value, so no word is skipped
+    and none is read in one way only: as it stands, and as an option with a file attached."""
+    found = [word]
+    if word.startswith("--"):
+        found += [word.partition("=")[2]] if names(FILES, word) else []
+    elif word.startswith("-"):
+        letter, value = cluster(word, letters)
+        found += [value] if letter and letter in letters[0] else []
+    # git drops this prefix from a file an option names, but not from other paths
+    return found + [path.removeprefix(":(optional)") for path in found]
 
 
 def reads_outside(name, args, place):
     """Whether a harmless command could read outside the ticket's folders: there, or through a path or link to there."""
     if name in ("pwd", "echo"):
         return False
-    words = path_words(args, VALUES.get(args[0] if name == "git" else name, ("", "", "")))
+    command = args[0] if name == "git" else name
+    words = without_texts(args) if command == "commit" else args
+    paths = [path for word in words for path in readings(word, LETTERS.get(command, ("", "")))]
     folders = own_folders(place)
-    targets = {os.path.realpath(os.path.join(place.cwd, word)) for word in (".", *words)}
+    targets = {os.path.realpath(os.path.join(place.cwd, path)) for path in (".", *paths)}
     return any(not set(folders) & set(ancestry(target)) for target in targets)
 
 
