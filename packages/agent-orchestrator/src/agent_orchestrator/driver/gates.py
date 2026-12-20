@@ -262,32 +262,30 @@ class Gates:
         return record
 
     def step_reviewed(self, task_id):
-        """The verdict is in; the worker hears nothing until CI is in too, and then hears it once: the review's
-        findings and the CI failures together. CI's deadline is the idle watchdog's, as every wait on a check."""
+        """The verdict is in. Merge blockers start the fix round now: the reviewed head is about to change, so its CI
+        is not waited for, and a failure already known goes along. A passing verdict waits for CI, whose deadline is
+        the idle watchdog's, as every wait on a check."""
         task = self.task(task_id)
-        verdict = task["verdict"]
         try:
             url = self.pr_url(task_id)[0]
         except (contracts.ContractError, ValueError) as error:
             return self.request(task_id, "ci", str(error))
-        state, head = task.get("ci_state"), task.get("ci_head")
-        # CI counts when it ran on the commit that was reviewed: GitHub can still show the previous head's checks.
-        if state not in ("green", "failed", "error") or (
-            head and not head.startswith(task["report"]["head"][:7])
-        ):
+        found = contracts.review_items(task["verdict"])
+        state = self.driver.pull.reviewed_ci(task)
+        if state == "pending":
             # GitHub starts no checks on a conflicting pull request: the rebase comes first, or CI never arrives.
             view = self.pr_view(url)
             if merge_state(view) == "conflict":
                 return self.conflict(task_id, url, view) is not False
-            narrate.say("wait", "ci", "review is in; waiting for CI on %s" % url, task=task_id)
-            return False
-        found = contracts.review_items(verdict)
+            if not found:
+                narrate.say("wait", "ci", "review is in; waiting for CI on %s" % url, task=task_id)
+                return False
         if state == "error":
             return self.request(task_id, "ci", "gh pr checks failed for %s" % url)
-        if state == "failed":
-            return self.driver.pull.ci_failed(task_id, url, task, found)
         if found:
-            return self.fail_gate(task_id, task["report"], "review", found)
+            return self.driver.pull.blocked(task_id, url, task, found)
+        if state == "failed":
+            return self.driver.pull.ci_failed(task_id, url, task)
         self.mark(task_id, gate="ready-for-ci")
 
     def step_ci(self, task_id):

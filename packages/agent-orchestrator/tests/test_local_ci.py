@@ -268,6 +268,34 @@ class BoundedTests(LocalCiFixture):
         self.assertEqual(self.started[1].options["env"]["LOCAL_CI_SHA"], NEWER)
 
 
+class BlockedReviewTests(LocalCiFixture):
+    """A blocking verdict makes the run on the reviewed head worthless: the head is about to change."""
+
+    ITEMS = [{"id": "R1", "kind": "blocking", "source": "review"}]
+
+    @pytest.mark.spec("Local CI runs are bounded and replaced")
+    def test_a_blocked_heads_run_is_killed_and_the_next_head_gets_the_slot(self):
+        self.poll("t1", HEAD)
+        self.poll("t2", NEWER)
+        self.assertEqual(len(self.started), 1, "one slot: t2 waits")
+        self.assertTrue(self.lane.blocked("t1", URL, self.driver.task("t1"), self.ITEMS))
+        self.assertEqual(self.driver.rounds, [("review", self.ITEMS)])
+        self.assertEqual(self.killed, [self.started[0].pid])
+        self.poll("t2", NEWER)
+        self.assertEqual(len(self.started), 2)
+
+    @pytest.mark.spec("Review and CI run together")
+    def test_a_blocked_head_that_failed_locally_does_not_wait_for_the_base(self):
+        self.poll()
+        self.finish(self.started[0], 1)
+        self.poll()
+        self.assertTrue(self.lane.blocked("t1", URL, self.driver.task("t1"), self.ITEMS))
+        ((source, items),) = self.driver.rounds
+        self.assertEqual(source, "review")
+        self.assertEqual([i["source"] for i in items], ["review", "ci"])
+        self.assertEqual(len(self.started), 1, "no base run")
+
+
 class EvidenceTests(LocalCiFixture):
     @pytest.mark.spec("A local CI failure is evidence for the fix round")
     def test_the_finding_carries_the_local_command_log_and_last_lines(self):

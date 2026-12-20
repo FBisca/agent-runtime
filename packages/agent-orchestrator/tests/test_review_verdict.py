@@ -234,14 +234,13 @@ class TogetherTests(ReviewerFixture, unittest.TestCase):
         self.assertEqual(len(worker), 1, "the worker hears once")
 
     @pytest.mark.spec("Review and CI run together")
-    def test_a_verdict_waits_for_ci_and_no_round_is_raised_before_it_is_in(self):
-        self.checks(["pending", "pending", "green"])
+    def test_a_blocking_verdict_starts_the_fix_round_while_ci_still_runs(self):
+        self.checks(["pending"])
+        self.checks_after_fix(["green"])
         self.waits(
             [
                 self.worker_done(tests=True),
                 self.reviewer_done(block(FINDING)),
-                self.working(),
-                self.working(),
                 self.worker_done("t1r1"),
                 self.reviewer_again(),
             ]
@@ -249,9 +248,28 @@ class TogetherTests(ReviewerFixture, unittest.TestCase):
         self.run_driver()
         order = [(e["kind"], e.get("state")) for e in self.run_events("ci", "round")]
         first_round = next(i for i, (kind, _) in enumerate(order) if kind == "round")
-        self.assertIn(("ci", "pending"), order[:first_round])
-        self.assertIn(("ci", "green"), order[:first_round])
-        self.assertTrue(any(e["gate"] == "reviewed" for e in self.run_events("ci")))
+        self.assertEqual({state for _, state in order[:first_round]}, {"pending"})
+        findings = json.loads((self.run_dir / "t1r1" / "findings.json").read_text())
+        self.assertEqual([i["source"] for i in findings["items"]], ["review"])
+        self.assertEqual(self.task("t1r1")["status"], "COMPLETE")
+
+    @pytest.mark.spec("Review and CI run together")
+    def test_a_passing_verdict_waits_for_ci_and_raises_no_round(self):
+        self.checks(["pending", "pending", "green"])
+        self.waits(
+            [
+                self.worker_done(tests=True),
+                self.reviewer_done(),
+                self.working(),
+                self.working(),
+            ]
+        )
+        self.run_driver()
+        self.assertTrue(
+            any(e["gate"] == "reviewed" and e["state"] == "pending" for e in self.run_events("ci"))
+        )
+        self.assertEqual(self.run_events("round"), [])
+        self.assertEqual(self.task()["status"], "COMPLETE")
 
     @pytest.mark.spec("Review and CI run together")
     def test_every_ticket_is_reviewed(self):

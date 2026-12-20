@@ -558,6 +558,28 @@ class Pull:  # noqa: PLR0904
             "log_path": str(log),
         }
 
+    def reviewed_ci(self, task):
+        """green, failed or error for the commit that was reviewed, else pending: GitHub can still show the previous
+        head's checks."""
+        state, head = task.get("ci_state"), task.get("ci_head")
+        if state not in ("green", "failed", "error"):
+            return "pending"
+        return "pending" if head and not head.startswith(task["report"]["head"][:7]) else state
+
+    def blocked(self, task_id, url, task, found):
+        """A verdict with merge blockers: one fix round now, with the CI failures already known for that head. A local
+        run still going on it is killed, so the next head gets the slot; a local failure does not wait for the base
+        branch's run either, since the fix is checked again anyway."""
+        state, items = self.reviewed_ci(task), list(found)
+        if state == "failed":
+            if not self.local or self.driver.main_failed is not None:
+                return self.ci_failed(task_id, url, task, found)
+            items += self.ci_items(task_id, url, task.get("ci_rows") or [])
+        moved = self.fail_gate(task_id, task["report"], "review", items)
+        if state == "pending" and self.local:
+            self.local.stop(task_id)
+        return moved
+
     def ci_failed(self, task_id, url, task, review_items=()):
         """What a pull request whose checks failed asks for, in order: the Lead once per run when the same checks fail
         on the base branch; else a fix round carrying each failed step's last lines. The driver never re-runs a check:
