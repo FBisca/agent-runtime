@@ -153,6 +153,7 @@ class DeleteTests(RulesCase):
             "rm ''=ls..=ls",
             "rm ''.git1==ls",
             "rm b==+x",
+            "rm '../%s''/x'" % self.tree.name,  # zsh can read the two quotes as one in the name
             "rm a\\ b",
             "rm a\u00a0b",
             "rm .git~x",  # zsh can read the tilde as a pattern that matches .git

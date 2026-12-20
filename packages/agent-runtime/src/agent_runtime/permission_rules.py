@@ -35,9 +35,10 @@ class Verdict(NamedTuple):
 # One piece of a command as bash and zsh both read it: blanks, a separator, a quoted text with nothing to expand
 # in it, or plain characters. Anything else (a variable, a glob, a redirect, a lone `&`) matches no piece. No shell
 # gives a character beyond ASCII a meaning, but one that cannot be printed (a no-break space) hides from a reader.
+# With `rcquotes` zsh reads the two quotes in `'a''b'` as one that belongs to the word.
 PIECE = re.compile(
     r"""(?P<blank>[ \t]+)|(?P<separator>\n|&&|\|\||[;|])"""
-    r"""|'(?P<single>[^'\0]*)'|"(?P<double>[^"$`\\!\0]*)"|(?P<plain>(?:[A-Za-z0-9_@%+=:,./~-]|[^\x00-\x7f])+)"""
+    r"""|'(?P<single>[^'\0]*)'(?!')|"(?P<double>[^"$`\\!\0]*)"|(?P<plain>(?:[A-Za-z0-9_@%+=:,./~-]|[^\x00-\x7f])+)"""
 )
 EXPANDS = re.compile(r"^[~=]|[=:][~=]")  # `~` is a home folder here, and zsh reads `=ls` as a path
 RESERVED = frozenset(
