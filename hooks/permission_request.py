@@ -10,6 +10,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import sys
 from datetime import datetime, timezone
 from typing import NamedTuple
@@ -85,10 +86,13 @@ def run_dirs(slug, terminal):
     root = os.path.expanduser(DEFAULT_ROOT)
     if os.path.isdir(root):
         yield from (os.path.join(root, name, slug) for name in sorted(os.listdir(root)))
-    launch = " ".join(terminal["argv"])
-    for end in re.finditer("/%s(?=/)" % re.escape(slug), launch):
-        for start in re.finditer(r"(?<=[\s'\"])/", launch[: end.start() + 1]):
-            yield launch[start.start() : end.end()]
+    words = terminal["argv"]
+    if words[1:2] == ["-lc"]:  # the runtime quoted the command for the login shell that runs it
+        words = shlex.split(words[2])
+    for word in words:
+        for end in re.finditer("/%s(?=/)" % re.escape(slug), word):
+            for start in re.finditer(r"(?<!\S)/", word[: end.start() + 1]):
+                yield word[start.start() : end.end()]
 
 
 def builds(task, assignment_id):

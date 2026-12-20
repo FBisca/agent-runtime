@@ -17,7 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "agent-runtime" / "src"))
 import pytest  # noqa: E402
 from agent_runtime import agent_runtime as lib  # noqa: E402
-from agent_runtime import dispatch_store  # noqa: E402
+from agent_runtime import dispatch_store, profiles  # noqa: E402
 from hook_harness import HOOKS, PLUGIN, SHIM, FakeCliProcess  # noqa: E402
 from hook_helpers import HookStoreCase  # noqa: E402
 
@@ -74,10 +74,10 @@ class PermissionHookCase(HookStoreCase):
         self.addCleanup(cli.close)
         return cli
 
-    def terminal(self, cli, address="t0"):
+    def terminal(self, cli, address="t0", shell="/bin/zsh"):
         """hc's record of a terminal: the program it was started with, and the command that started it."""
         task = "Read %s/t1/task.md and follow it.\n\nWhen done, report." % self.run_dir
-        launch = ["/bin/zsh", "-lc", "env -u X claude --model opus '%s'" % task]
+        launch = profiles.login_shell({"SHELL": shell}, ["env", "-u", "X", "claude", task])
         (self.root / (address + ".json")).write_text(
             json.dumps({"address": address, "pid": cli.proc.pid, "argv": launch})
         )
@@ -196,12 +196,18 @@ class WhoseGetsJudgedTests(PermissionHookCase):
 
     def test_a_run_that_keeps_its_state_elsewhere_is_found(self):
         self.ledger.unlink()
-        self.keep_run_in(self.root / "my state")
-        self.terminal(self.cli)
-        answer = self.ask("git reset --hard")
-        self.assertIsNotNone(answer)
-        self.assertEqual(answer["hookSpecificOutput"]["decision"]["behavior"], "deny")
-        self.assertEqual([line["rule"] for line in self.lines()], ["reset-hard"])
+        for state, shell in (
+            ("my state", "/bin/zsh"),
+            ('Lee\'s "own" runs', "/bin/zsh"),
+            ("bare", ""),
+        ):
+            with self.subTest(state, shell=shell):
+                self.keep_run_in(self.root / state)
+                self.terminal(self.cli, shell=shell)
+                answer = self.ask("git reset --hard")
+                self.assertIsNotNone(answer)
+                self.assertEqual(answer["hookSpecificOutput"]["decision"]["behavior"], "deny")
+                self.assertEqual([line["rule"] for line in self.lines()], ["reset-hard"])
 
     def test_the_request_the_driver_opened_for_this_prompt_does_not_silence_the_hook(self):
         request = {"from_gate": None, "prompt": self.assignment}
