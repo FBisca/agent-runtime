@@ -3,6 +3,7 @@
 import copy
 import json
 import unittest
+from contextlib import contextmanager
 from unittest import mock
 
 import pytest
@@ -69,12 +70,61 @@ class NoteHandInTests(RunFixture, unittest.TestCase):
 
     @pytest.mark.spec("A hand-in goes back with an unread note")
     def test_progress_committed_after_the_send_allows_the_hand_in(self):
+        from agent_orchestrator.driver import watch
+
+        self.progress("before-send")
         self.send_note()
         self.progress("after-send")
-        self.driver.read_progress([assignment("demo-t1")])
+        call = watch.runtime_call
+
+        def bounded_status(*args):
+            return dict(call(*args), progress_omitted=1)
+
+        with mock.patch.object(watch, "runtime_call", side_effect=bounded_status):
+            self.driver.read_progress([assignment("demo-t1")])
         self.hand_in()
         self.assertEqual(self.driver.task("t1").get("gate"), "reported")
         self.assertEqual(self.calls("resume"), [])
+
+    @pytest.mark.spec("A hand-in goes back with an unread note")
+    def test_diagnostic_only_status_cannot_prove_progress_followed_the_note(self):
+        from agent_orchestrator.driver import notes
+
+        call = notes.runtime_call
+
+        def diagnostic_status(lead, tool, args):
+            if tool == "status":
+                return {"state": "working", "delivery_error": "store unavailable"}
+            return call(lead, tool, args)
+
+        self.progress("before-send")
+        with mock.patch.object(notes, "runtime_call", side_effect=diagnostic_status):
+            self.send_note()
+        self.driver.read_progress([assignment("demo-t1")])
+        self.hand_in()
+        self.assertEqual(len(self.calls("resume")), 1)
+        self.assertEqual(self.run_events("report"), [])
+
+    @pytest.mark.spec("A hand-in goes back with an unread note")
+    def test_an_older_progress_report_reappearing_after_truncation_stays_unread(self):
+        from agent_orchestrator.driver import notes, watch
+
+        older = dict(message_id="older", assignment_id="a-demo-t1", text="first")
+        latest = dict(message_id="latest", assignment_id="a-demo-t1", text="second")
+        bounded = {"state": "working", "progress": [latest], "progress_omitted": 1}
+        expanded = {"state": "working", "progress": [older, latest]}
+        call = notes.runtime_call
+
+        def bounded_status(lead, tool, args):
+            return bounded if tool == "status" else call(lead, tool, args)
+
+        with mock.patch.object(notes, "runtime_call", side_effect=bounded_status):
+            self.send_note()
+        with mock.patch.object(watch, "runtime_call", return_value=expanded):
+            self.driver.read_progress([assignment("demo-t1")])
+        self.hand_in()
+        self.assertEqual(len(self.calls("resume")), 1)
+        self.assertEqual(self.run_events("report"), [])
 
     @pytest.mark.spec("A hand-in goes back with an unread note")
     def test_progress_from_before_the_send_does_not_prove_the_note_was_read(self):
@@ -89,6 +139,34 @@ class NoteHandInTests(RunFixture, unittest.TestCase):
     def test_a_second_hand_in_after_the_note_return_is_gated(self):
         self.send_note()
         self.hand_in()
+        self.hand_in()
+        self.assertEqual(self.driver.task("t1").get("gate"), "reported")
+        self.assertEqual(len(self.calls("resume")), 1)
+
+    @pytest.mark.spec("A hand-in goes back with an unread note")
+    def test_a_restart_after_binding_the_resumed_worker_does_not_return_the_note_twice(self):
+        self.send_note()
+        book_type = type(self.driver.book)
+        write = book_type.__call__
+        interrupted = False
+
+        @contextmanager
+        def stop_after_binding(book):
+            nonlocal interrupted
+            with write(book) as data:
+                yield data
+            if not interrupted and data["tasks"]["t1"].get("nudges") == 1:
+                interrupted = True
+                raise KeyboardInterrupt("stopped after committing the resumed assignment")
+
+        with (
+            mock.patch.object(book_type, "__call__", stop_after_binding),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.hand_in()
+        spec = load_script()
+        self.driver = spec.Driver(spec.build_parser().parse_args(self.driver_args()))
+        self.driver.start()
         self.hand_in()
         self.assertEqual(self.driver.task("t1").get("gate"), "reported")
         self.assertEqual(len(self.calls("resume")), 1)

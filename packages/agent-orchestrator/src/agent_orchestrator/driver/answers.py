@@ -24,7 +24,7 @@ from ..invariants import next_path
 from ..timeutil import iso as now
 from .book import ARCHIVE, checkpoint
 from .handoff import read_hand_in, read_verdict
-from .notes import _return_notes, _unread_notes
+from .notes import _book_returned_notes, _return_notes, _unread_notes
 from .records import unit_task_md
 from .report import cell
 from .state import JsonRefusal, Refused, numbered, write_atomic
@@ -694,7 +694,7 @@ class Answers:
             "carries the whole report JSON as its text." % error,
         )
 
-    def nudge(self, task_id, text):
+    def nudge(self, task_id, text, *, note_ids=()):
         """Put `text` to the task's worker in its own session: the live pane is resumed, a gone one replaced. The
         new assignment is the one whose report the task then waits for."""
         task = self.task(task_id)
@@ -724,6 +724,7 @@ class Answers:
                 updated_at=now(),
             )
             self.keep_address(data, task_id, name)
+            _book_returned_notes(self, data, task_id, note_ids)
         self.nudged = True
 
     def take_verdict(self, task_id, text):

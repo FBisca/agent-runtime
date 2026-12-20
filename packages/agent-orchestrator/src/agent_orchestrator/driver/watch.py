@@ -252,7 +252,7 @@ class Attention:  # noqa: PLR0904
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 self.log("progress-unread", assignment_id=assignment_id, error=str(error)[:500])
                 continue
-            _read_notes(self, assignment_id, answer.get("progress") or [])
+            _read_notes(self, assignment_id, answer)
             if logged is None:
                 logged = {
                     entry.get("message_id")

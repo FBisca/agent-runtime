@@ -1287,6 +1287,21 @@ The `message` command SHALL refuse a note its ticket's worker cannot act on, sav
 - WHEN the Lead runs `message` for a ticket whose hand-in the driver has accepted
 - THEN the command refuses, naming the step the ticket is at
 
+### Requirement: A hand-in goes back with an unread note
+The driver SHALL return a valid hand-in to its worker with the text of every note it cannot show that worker has read, once per note.
+
+#### Scenario: no sign the note was read
+- WHEN a valid hand-in arrives from an assignment that has made no progress report since the note was sent
+- THEN the driver resumes the same worker with the note's text and asks it to hand in again
+
+#### Scenario: progress after the note
+- WHEN a valid hand-in arrives from an assignment that made a progress report after the note was sent to it
+- THEN the hand-in is gated as usual
+
+#### Scenario: the note was already returned
+- WHEN the worker hands in again after its hand-in went back with the note
+- THEN the hand-in is gated as usual
+
 ### Requirement: A note leaves the ticket's state alone
 A note SHALL neither answer a request nor count as a failure of the ticket.
 
