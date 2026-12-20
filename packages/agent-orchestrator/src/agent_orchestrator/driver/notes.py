@@ -45,7 +45,7 @@ def current_task(data, ticket):
     tasks = [
         t
         for t in data["tasks"].values()
-        if t["packet"].get("unit") == ticket and t.get("status") != "RELEASED"
+        if t["packet"].get("unit") == ticket.lower() and t.get("status") != "RELEASED"
     ]
     return tasks[-1] if tasks else None
 
@@ -64,25 +64,35 @@ def _save(args):
             "launch the run and wait for the ticket's worker before sending a note",
         )
     terminals = terminal_rows()
+    unit = args.ticket.lower()
     with ledger(ledger_path) as data:
-        task = current_task(data, args.ticket)
+        task = current_task(data, unit)
         gate = task.get("gate") if task else None
         stage = (
             (task.get("request") or {}).get("from_gate")
             if gate in ("requested", "decided")
             else gate
         )
-        if stage in (*HANDED_IN, "cleanup"):
+        # An accepted BLOCKED hand-in opens its request without passing through `reported`.
+        if stage in (*HANDED_IN, "cleanup") or (
+            gate in ("requested", "decided")
+            and (task.get("request") or {}).get("kind") == "blocked"
+        ):
             raise Refused(
                 "%s has handed in and is at %s" % (args.ticket, gate),
                 "wait for a fix round before sending guidance to its worker",
             )
         worker = task["packet"].get("worker") if task else None
+        address = task.get("address") if task else None
         terminal = next(
             (
                 t
                 for t in terminals
-                if isinstance(t, dict) and t.get("name") == worker and t.get("state") == "live"
+                if isinstance(t, dict)
+                and t.get("name") == worker
+                and t.get("state") == "live"
+                and address
+                and t.get("address") == address
             ),
             None,
         )
@@ -106,10 +116,10 @@ def _save(args):
             "worker": worker,
             "sent": None,
         }
-        data.setdefault("notes", {}).setdefault(args.ticket, []).append(note)
+        data.setdefault("notes", {}).setdefault(unit, []).append(note)
         run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         events.append(
-            run_dir / "events.jsonl", "note", unit=args.ticket, note_id=note["id"], worker=worker
+            run_dir / "events.jsonl", "note", unit=unit, note_id=note["id"], worker=worker
         )
     lock_path = await_lock_path(args)
     driver_running = bool(lock_path and lock_held(lock_path))

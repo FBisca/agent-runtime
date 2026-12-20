@@ -31,8 +31,9 @@ class NoteTests(RunFixture, unittest.TestCase):
         task = dict(
             status="ACTIVE",
             runtime_id="term-demo-t1",
+            address="term-demo-t1",
             assignment_id="a-demo-t1",
-            packet={"unit": "T1", "task_id": "demo-t1", "worker": "demo-t1"},
+            packet={"unit": "t1", "task_id": "demo-t1", "worker": "demo-t1"},
         )
         task.update(fields)
         self.ledger_file.write_text(
@@ -47,14 +48,14 @@ class NoteTests(RunFixture, unittest.TestCase):
             encoding="utf-8",
         )
 
-    def terminal(self, state="live", status="working"):
+    def terminal(self, state="live", status="working", address="term-demo-t1"):
         (self.home / "live.json").write_text(
             json.dumps(
                 {
                     "terminals": [
                         {
                             "name": "demo-t1",
-                            "address": "term-demo-t1",
+                            "address": address,
                             "state": state,
                             "status": status,
                         }
@@ -74,17 +75,65 @@ class NoteTests(RunFixture, unittest.TestCase):
             str(self.state_dir),
         )
 
+    def dispatched_driver(self):
+        from agent_orchestrator.driver import runtime
+
+        spec = load_script()
+        self.ledger_file.unlink()
+        driver = spec.Driver(spec.build_parser().parse_args(self.driver_args()))
+        with (
+            mock.patch.dict("os.environ", self.env()),
+            mock.patch.object(runtime, "runtime_process", self.runtime_process),
+        ):
+            driver.start()
+            driver.dispatch(driver.last_plan, driver.last_plan["tickets"][0])
+        return driver
+
     @pytest.mark.spec("The Lead sends a note to a ticket's worker")
     def test_a_note_is_saved_for_the_named_worker(self):
+        self.dispatched_driver()
         result = self.message()
         self.assertEqual(result.returncode, 0, result.stderr)
         answer = json.loads(result.stdout)
         self.assertEqual(answer.get("ticket"), "T1")
         self.assertEqual(answer["worker"], "demo-t1")
-        note = self.ledger()["notes"]["T1"][0]
+        note = self.ledger()["notes"]["t1"][0]
         self.assertEqual(note["id"], answer["note_id"])
         self.assertEqual(note["text"], "Reuse the retry helper")
         self.assertIsNone(note["sent"])
+        self.round(self.loop_driver())
+        sent = self.calls("message")
+        self.assertEqual([call["args"]["to"] for call in sent], ["demo-t1"])
+        self.assertEqual(self.ledger()["notes"]["t1"][0]["sent"]["assignment_id"], "a-demo-t1")
+
+    @pytest.mark.spec("The Lead sends a note to a ticket's worker")
+    def test_parallel_tickets_deliver_only_to_the_selected_worker(self):
+        data = self.ledger()
+        data["tasks"]["demo-t2"] = {
+            "status": "ACTIVE",
+            "runtime_id": "term-demo-t2",
+            "address": "term-demo-t2",
+            "assignment_id": "a-demo-t2",
+            "packet": {"unit": "t2", "task_id": "demo-t2", "worker": "demo-t2"},
+        }
+        self.ledger_file.write_text(json.dumps(data), encoding="utf-8")
+        terminals = json.loads((self.home / "live.json").read_text(encoding="utf-8"))
+        terminals["terminals"].append(
+            {
+                "name": "demo-t2",
+                "address": "term-demo-t2",
+                "state": "live",
+                "status": "working",
+            }
+        )
+        (self.home / "live.json").write_text(json.dumps(terminals), encoding="utf-8")
+        result = self.message()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.round(self.loop_driver())
+        inbox = json.loads((self.home / "inbox.json").read_text(encoding="utf-8"))
+        self.assertEqual([note["to"] for note in inbox], ["demo-t1"])
+        self.assertEqual(json.loads(result.stdout)["worker"], "demo-t1")
+        self.assertEqual(list(self.ledger()["notes"]), ["t1"])
 
     @pytest.mark.spec("The Lead sends a note to a ticket's worker")
     def test_saving_and_sending_a_note_log_its_ticket_and_id(self):
@@ -93,7 +142,7 @@ class NoteTests(RunFixture, unittest.TestCase):
         logged = self.run_events("note", "note-sent")
         self.assertEqual([e["kind"] for e in logged], ["note", "note-sent"])
         self.assertEqual(
-            [(e["unit"], e["note_id"]) for e in logged], [("T1", answer["note_id"])] * 2
+            [(e["unit"], e["note_id"]) for e in logged], [("t1", answer["note_id"])] * 2
         )
 
     def refused(self, mention):
@@ -122,6 +171,14 @@ class NoteTests(RunFixture, unittest.TestCase):
                 elif case == "released":
                     data["tasks"]["demo-t1"]["status"] = "RELEASED"
                 self.ledger_file.write_text(json.dumps(data), encoding="utf-8")
+                self.refused("no live worker")
+
+    @pytest.mark.spec("A note that cannot reach its worker is refused")
+    def test_a_reused_worker_name_is_not_the_bound_terminal(self):
+        for status in ("working", "blocked"):
+            with self.subTest(status=status):
+                self.seed()
+                self.terminal(address="another-leads-terminal", status=status)
                 self.refused("no live worker")
 
     @pytest.mark.spec("A note that cannot reach its worker is refused")
@@ -159,13 +216,39 @@ class NoteTests(RunFixture, unittest.TestCase):
                 self.seed(gate=gate, report={"status": "COMPLETE"})
                 self.refused(gate)
 
+    @pytest.mark.spec("A note that cannot reach its worker is refused")
+    def test_an_accepted_blocked_hand_in_refuses_a_later_note(self):
+        driver = self.dispatched_driver()
+        report = {
+            "contract": 3,
+            "covers": {},
+            "task_id": "t1",
+            "status": "BLOCKED",
+            "summary": "needs a decision",
+            "acceptance_met": False,
+            "files": [],
+            "decisions": [],
+            "interfaces": [],
+            "checks": [],
+            "head": self.base,
+            "pr": None,
+            "blocker": "needs the staging database",
+        }
+        driver.take_report("t1", json.dumps(report))
+        self.assertEqual(self.run_events("report-refused"), [])
+        self.assertEqual(len(self.run_events("report")), 1)
+        task = self.ledger()["tasks"]["t1"]
+        self.assertEqual(task["gate"], "requested")
+        self.assertIsNone(task["request"]["from_gate"])
+        self.refused("requested")
+
     @pytest.mark.spec("A note leaves the ticket's state alone")
     def test_a_note_reminds_the_lead_an_open_request_still_needs_decide(self):
         from agent_orchestrator import contracts
 
-        path = self.run_dir_of() / "T1" / "request.json"
+        path = self.run_dir_of() / "t1" / "request.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        request = contracts.make_request("T1", "demo-t1", "question", "Which helper?", [])
+        request = contracts.make_request("t1", "demo-t1", "question", "Which helper?", [])
         path.write_text(json.dumps(request), encoding="utf-8")
         self.seed(gate="requested", request={"path": str(path), "from_gate": None})
         result = self.message()
@@ -182,7 +265,7 @@ class NoteTests(RunFixture, unittest.TestCase):
         self.assertIs(answer.get("driver_running"), False)
         self.assertIn("next launch delivers", answer["delivery"])
         self.assertEqual(self.calls("message"), [])
-        self.assertEqual(self.ledger()["notes"]["T1"][0]["id"], answer["note_id"])
+        self.assertEqual(self.ledger()["notes"]["t1"][0]["id"], answer["note_id"])
 
     @pytest.mark.spec("A saved note survives an interruption")
     def test_a_restart_after_send_keeps_one_inbox_note_under_the_same_id(self):
@@ -200,14 +283,14 @@ class NoteTests(RunFixture, unittest.TestCase):
             self.assertRaises(KeyboardInterrupt),
         ):
             self.round(self.loop_driver())
-        self.assertIsNone(self.ledger()["notes"]["T1"][0]["sent"])
+        self.assertIsNone(self.ledger()["notes"]["t1"][0]["sent"])
         self.round(self.loop_driver())
         sent = self.calls("message")
         self.assertEqual(len(sent), 2)
         self.assertEqual(sent[0]["args"]["message_id"], sent[1]["args"]["message_id"])
         inbox = json.loads((self.home / "inbox.json").read_text(encoding="utf-8"))
         self.assertEqual(len(inbox), 1)
-        self.assertEqual(inbox[0]["message_id"], self.ledger()["notes"]["T1"][0]["id"])
+        self.assertEqual(inbox[0]["message_id"], self.ledger()["notes"]["t1"][0]["id"])
 
     @pytest.mark.spec("A saved note survives an interruption")
     def test_a_refused_send_stays_pending_and_retries_with_the_same_id(self):
@@ -215,7 +298,7 @@ class NoteTests(RunFixture, unittest.TestCase):
         refusal = self.home / "refuse_message.json"
         refusal.write_text("true", encoding="utf-8")
         self.round(self.loop_driver())
-        self.assertIsNone(self.ledger()["notes"]["T1"][0]["sent"])
+        self.assertIsNone(self.ledger()["notes"]["t1"][0]["sent"])
         self.assertEqual(self.run_events("note-sent"), [])
         self.assertEqual(len(self.run_events("note-send-failed")), 1)
         refusal.write_text("false", encoding="utf-8")
@@ -223,7 +306,7 @@ class NoteTests(RunFixture, unittest.TestCase):
         sent = self.calls("message")
         self.assertEqual(len(sent), 2)
         self.assertEqual(sent[0]["args"]["message_id"], sent[1]["args"]["message_id"])
-        self.assertEqual(self.ledger()["notes"]["T1"][0]["sent"]["assignment_id"], "a-demo-t1")
+        self.assertEqual(self.ledger()["notes"]["t1"][0]["sent"]["assignment_id"], "a-demo-t1")
 
     @pytest.mark.spec("The Lead alone sends notes")
     def test_a_spawned_worker_cannot_send_notes(self):
@@ -277,7 +360,7 @@ class NoteTests(RunFixture, unittest.TestCase):
                 driver = self.loop_driver()
 
                 def delivery_precedes_gate(*_args):
-                    self.assertIsNotNone(self.ledger()["notes"]["T1"][0]["sent"])
+                    self.assertIsNotNone(self.ledger()["notes"]["t1"][0]["sent"])
                     return 0
 
                 driver.advance.side_effect = delivery_precedes_gate
@@ -296,7 +379,7 @@ class NoteTests(RunFixture, unittest.TestCase):
                 self.assertEqual(sent[0]["lead"], "orchestrate:demo")
                 self.assertEqual(sent[0]["args"]["to"], "demo-t1")
                 self.assertEqual(sent[0]["args"]["text"], "Reuse the retry helper")
-                note = self.ledger()["notes"]["T1"][0]
+                note = self.ledger()["notes"]["t1"][0]
                 self.assertEqual(sent[0]["args"]["message_id"], note["id"])
                 self.assertEqual(note["sent"]["assignment_id"], "a-demo-t1")
                 self.round(driver)
