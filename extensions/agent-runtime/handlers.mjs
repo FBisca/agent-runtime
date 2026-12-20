@@ -3,9 +3,9 @@
  *
  * The extension decides nothing: `agent-runtime-hook` decides whether a turn may end, and the driver
  * writes the wakes. What the adapter owns is the shape of the answer in Pi's dialect — one more
- * provider request at a turn boundary, one push into an idle session, and the refusal of a sleep that
- * would park a turn the driver has to wake. Every function here is pure, so a defect lands on the
- * translation and not on a Pi session.
+ * provider request at a turn boundary, one push into an idle session, the refusal of a sleep that
+ * would park a turn the driver has to wake, and a verdict in Pi's permission chain. Every function
+ * here is pure, so a defect lands on the translation and not on a Pi session.
  */
 
 const SLEEP_LIMIT = 60; // seconds; a sleep this long parks a turn that a wake has to end
@@ -65,6 +65,37 @@ export function toToolCall({ toolName, input } = {}) {
   if (seconds < SLEEP_LIMIT) return null;
   const waited = Number.isFinite(seconds) ? seconds + " s of sleep" : "an endless sleep";
   return { block: true, reason: SLEEP_REASON.replace("%s", waited) };
+}
+
+/**
+ * The permission hook's input for what Pi's permission chain asks about, or null for a prompt that is not this
+ * session's own shell command: those pass on unanswered.
+ *
+ * The prompt names the step a rule matched, and the whole command beside it only when that is more than the step. An
+ * allow lets the whole command run, so a prompt that may hide the rest of it is not one the hook can judge.
+ */
+export function toPermissionPrompt({ details, cwd } = {}) {
+  const { kind, request, evidence } = details?.payload || {};
+  // Pi looks for the whole command only where its own shell tool keeps it.
+  if (kind !== "bash" || details.toolName !== "bash") return null;
+  if (request?.requester?.forwarded !== false || !Array.isArray(evidence)) return null;
+  if (evidence.length > 1 || (evidence.length && evidence[0]?.label !== "full command")) return null;
+  const command = evidence.length ? evidence[0].text : request.value;
+  if (typeof command !== "string" || !command || typeof cwd !== "string") return null;
+  return {
+    hook_event_name: "PermissionRequest",
+    tool_name: "Bash",
+    tool_input: { command },
+    cwd,
+  };
+}
+
+/** The permission hook's answer as a verdict of Pi's permission chain; anything but an allow or a deny passes on. */
+export function toPermissionVerdict(answer) {
+  const decision = answer?.hookSpecificOutput?.decision;
+  if (decision?.behavior === "allow") return { kind: "allow" };
+  if (decision?.behavior === "deny") return { kind: "deny", reason: decision.message };
+  return { kind: "defer" };
 }
 
 /** The longest sleep in a shell command, in seconds, read segment by segment (`;`, `&&`, `|`, …). */

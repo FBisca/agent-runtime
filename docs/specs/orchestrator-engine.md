@@ -1370,6 +1370,17 @@ The permission hook SHALL judge a shell command's permission prompt only in the 
 - WHEN the hook fails, gets input it cannot read, or cannot read the run's state
 - THEN it answers nothing and the normal prompt stays
 
+### Requirement: Claude and Pi implementers get the same judgement
+The hook SHALL judge a command by one set of rules, whichever harness asks.
+
+#### Scenario: one command, two harnesses
+- WHEN the same command in the same worktree prompts in a Claude implementer and in a Pi implementer
+- THEN both get the same verdict with the same reason
+
+#### Scenario: a path outside the project on Pi
+- WHEN Pi asks about a path outside the project instead of a shell rule
+- THEN the Pi link passes the prompt on unanswered
+
 ### Requirement: A delete inside the ticket's own folders is allowed
 The hook SHALL allow `rm` only when every target is a plain path below the ticket's worktree or the session's own temporary folder.
 

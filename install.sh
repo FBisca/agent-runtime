@@ -737,6 +737,15 @@ EOT
 }
 EOT
 
+  cat <<'EOT'
+
+The same extension can have an implementer's shell prompts judged as Claude Code's are, through the Pi package @gotgenes/pi-permission-system. It answers nothing until you name it, after your own links, in ~/.pi/agent/extensions/pi-permission-system/config.json:
+
+{
+  "authorizerChain": ["<your own links>", "agent-runtime"]
+}
+EOT
+
   wire=
   [ -z "$root" ] || wire=$root
   state=$(config_state "$pi_hosts" '"pi"' "$wire")

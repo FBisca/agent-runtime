@@ -5,26 +5,36 @@
  * It asks `agent-runtime-hook` for the Stop decision (the same entry Claude Code and Codex run) and
  * turns a block into one more provider request; it watches the lead's driver `wakes.jsonl` and pushes
  * a wake into an idle session instead of the lead sleeping for it; it sends the wake line the Lead's
- * watcher leaves for this terminal; and it refuses a shell command that sleeps a minute or longer,
- * naming `receive_events` as the way to wait. The hook decides the stop, the driver and the watcher
+ * watcher leaves for this terminal; it refuses a shell command that sleeps a minute or longer,
+ * naming `receive_events` as the way to wait; and it puts the shell prompts of Pi's permission system to
+ * the permission hook Claude Code runs. The hooks decide the stop and the prompt, the driver and the watcher
  * write the wakes, and the server refuses a mutating verb while the lead has undelivered reports.
  * A Pi session without this extension keeps its own scheduling.
  */
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { toToolCall, toTurnEnd, toWake } from "./handlers.mjs";
+import {
+  toPermissionPrompt,
+  toPermissionVerdict,
+  toToolCall,
+  toTurnEnd,
+  toWake,
+} from "./handlers.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WAKE_POLL_MS = 2000; // how often wakes.jsonl is read while the session sits idle
 const PANE_TTL_MS = 15000; // how long one reading of the terminals stands before hc is asked again
 const HOOK_TIMEOUT_MS = 5000;
 const HC_TIMEOUT_MS = 2000;
+const PERMISSION_TIMEOUT_MS = 630_000; // as in hooks.json: longer than the hook holds a prompt for the Lead
+const PERMISSION_LINK = "agent-runtime"; // the name an operator puts in `authorizerChain`
+const PERMISSION_SERVICES = Symbol.for("@gotgenes/pi-permission-system:session-services"); // one per session
 const STOP_PAYLOAD = { hook_event_name: "Stop", stop_hook_active: false };
 const NUDGE_TYPE = "agent-runtime-stop"; // the guard's reason, as a custom message
 const WAKE_TYPE = "agent-runtime-wake"; // one wake, the driver's or the watcher's, as a custom message
@@ -213,6 +223,77 @@ function pushFile(pi, session, file) {
   return pushed;
 }
 
+/**
+ * What `agent-runtime-hook permission` answers for one prompt, or null. The hook may hold a prompt for minutes while
+ * the run's Lead reads it, so Pi goes on meanwhile, and `signal` ends the hook, which closes the prompt. A missing
+ * entry, an error or an unreadable answer is no answer.
+ */
+export function permissionDecision(prompt, { env = process.env, signal } = {}) {
+  return new Promise((resolve) => {
+    const hook = spawn(hookPath(env), ["permission"], {
+      env,
+      signal,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    // Not `spawn`'s own timeout: that one keeps Pi alive for its whole length when the hook cannot start.
+    const timer = setTimeout(() => hook.kill(), PERMISSION_TIMEOUT_MS);
+    const settle = (answer) => {
+      clearTimeout(timer);
+      resolve(answer);
+    };
+    let printed = "";
+    hook.stdout.setEncoding("utf8").on("data", (text) => (printed += text));
+    hook.stdin.on("error", () => {}); // a hook that ended unread has answered nothing, which `close` finds
+    hook.on("error", () => settle(null));
+    hook.on("close", (status) => {
+      try {
+        settle(status === 0 ? JSON.parse(printed) : null);
+      } catch {
+        settle(null);
+      }
+    });
+    hook.stdin.end(JSON.stringify(prompt));
+  });
+}
+
+/**
+ * Offer Pi's permission system the link `agent-runtime`, which puts this session's shell prompts to the permission
+ * hook. It decides nothing until the operator names it in that system's `authorizerChain`, and Pi runs without it
+ * when that system is not installed.
+ */
+export function linkPermissions(pi, { env = process.env } = {}) {
+  let ctx = null;
+  let closing = null;
+  let dispose = null;
+
+  const authorize = async (details) => {
+    const prompt = toPermissionPrompt({ details, cwd: ctx?.cwd });
+    if (!prompt) return toPermissionVerdict(null);
+    const signal = AbortSignal.any([closing.signal, ctx.signal].filter(Boolean));
+    return toPermissionVerdict(await permissionDecision(prompt, { env, signal }));
+  };
+
+  pi.on("session_start", async (_event, context) => {
+    ctx = context;
+    closing = new AbortController();
+  });
+
+  // The permission system says it is ready again before the first turn, so a session that started after it is not
+  // missed. A subagent in this process has a session, and prompts, of its own.
+  pi.events?.on("permissions:ready", (ready) => {
+    const own = ctx?.sessionManager?.getSessionId();
+    if (dispose || !own || ready?.sessionId !== own) return;
+    const service = globalThis[PERMISSION_SERVICES]?.get(own);
+    dispose = service?.registerAuthorizer(PERMISSION_LINK, authorize) ?? null;
+  });
+
+  pi.on("session_shutdown", async () => {
+    closing?.abort();
+    dispose?.();
+    ctx = closing = dispose = null;
+  });
+}
+
 /** Wire the rhythm into one Pi session. Background work starts at `session_start`, never in the factory. */
 export function install(pi, options = {}) {
   const env = options.env || process.env;
@@ -226,6 +307,8 @@ export function install(pi, options = {}) {
   });
 
   pi.on("tool_call", async (event) => toToolCall(event) || undefined);
+
+  linkPermissions(pi, { env });
 
   const poll = () => {
     pollWakes(pi, { env, panes });

@@ -294,6 +294,20 @@ class ExistingConfigurationTests(AdapterCase):
             self.assertEqual(printed.get(key), written[key], key)
 
     @pytest.mark.spec("Existing configuration kept")
+    def test_the_pi_permission_link_is_a_step_the_operator_takes(self):
+        """Existing configuration kept: the link's place in Pi's permission chain is printed, after the operator's own
+        links, and the chain they have is not touched."""
+        chain = self.home / ".pi/agent/extensions/pi-permission-system/config.json"
+        chain.parent.mkdir(parents=True)
+        original = '{"authorizerChain": ["mine"]}\n'
+        chain.write_text(original, encoding="utf-8")
+        result = self.run_installer("--components", "runtime,pi")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("~/.pi/agent/extensions/pi-permission-system/config.json", result.stdout)
+        self.assertIn('"authorizerChain": ["<your own links>", "agent-runtime"]', result.stdout)
+        self.assertEqual(chain.read_text(encoding="utf-8"), original)
+
+    @pytest.mark.spec("Existing configuration kept")
     def test_s4_an_entry_that_points_somewhere_else_is_a_conflict_and_is_not_rewritten(self):
         """Existing configuration kept: a wired entry for another install is named as a conflict, with the way out, and kept."""
         codex = self.home / ".codex" / "config.toml"
