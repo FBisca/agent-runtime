@@ -86,18 +86,18 @@ def store_path(env=None):
     return root / "agent-runtime" / "dispatch.sqlite3"
 
 
-def open_readonly(env=None):
+def open_readonly(env=None, busy_ms=BUSY_MS):
     """A read-only connection (never creates or changes a file); raises sqlite3.Error when unavailable."""
     path = store_path(env)
     db = sqlite3.connect(
         "file:%s?mode=ro"
         % path.as_posix().replace("%", "%25").replace("?", "%3f").replace("#", "%23"),
         uri=True,
-        timeout=BUSY_MS / 1000,
+        timeout=busy_ms / 1000,
         isolation_level=None,
     )
     db.row_factory = sqlite3.Row
-    db.execute("PRAGMA busy_timeout=%d" % BUSY_MS)
+    db.execute("PRAGMA busy_timeout=%d" % busy_ms)
     return db
 
 
@@ -211,7 +211,7 @@ def worker_check(who, env=None):
         db.close()
 
 
-# --- Stop-guard block budget (the only file hooks write; never the dispatch store) ---------------------
+# --- Stop-guard block budget (a hook never writes the dispatch store) ---------------------
 
 BUDGET = rhythm.REQUEST_CAP  # blocks per user work period; -1 marks "spent and already noted"
 
