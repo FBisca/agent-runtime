@@ -34,7 +34,8 @@ back to its approved bytes),
 `reroute` (the Lead's `reroute` changed one class or step route: `class` or `step`, `old`, `new`, `reason`,
 `revision`), `reroute-adopted` (the live driver took the rerouted record up: `revision`, `changes`),
 `note` (a Lead note saved: `unit`, `note_id`, `worker`), `note-sent` (the note delivered: `unit`, `note_id`,
-`worker`, `assignment_id`, `at`), `note-send-failed` (a send stays owed: `unit`, `note_id`, `error`) and
+`worker`, `assignment_id`, `at`), `note-send-failed` (a send stays owed: `unit`, `note_id`, `error`),
+`note-returned` (a valid hand-in goes back with unread guidance: `unit`, `note_id`, `task`, `assignment_id`) and
 `repacket` (an open attempt whose ticket the re-approval changed was given its next packet: `unit`, `task`, `packet`
 `task.v<n>.md`, `resumed`, `digest`) and
 `repacket-skipped` (a ticket the re-approval changed has an open attempt the adoption could not reach: `unit`, `task`,

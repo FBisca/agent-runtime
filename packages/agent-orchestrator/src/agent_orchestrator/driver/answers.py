@@ -24,6 +24,7 @@ from ..invariants import next_path
 from ..timeutil import iso as now
 from .book import ARCHIVE, checkpoint
 from .handoff import read_hand_in, read_verdict
+from .notes import _return_notes, _unread_notes
 from .records import unit_task_md
 from .report import cell
 from .state import JsonRefusal, Refused, numbered, write_atomic
@@ -660,15 +661,24 @@ class Answers:
         if error:
             self.log("report-refused", unit=unit, task=task_id, reason=error, payload=text)
             return self.refuse_report(task_id, error)
-        self.log("report", unit=unit, task=task_id, report=report)
-        if report["status"] == "BLOCKED":
-            return self.request(
-                task_id,
-                "blocked",
-                "%s: %s" % (report["summary"], report["blocker"]),
-                from_hand_in=True,
-            )
-        self.mark(task_id, gate="reported", handed_in=report)
+        requested = None
+        with self.book() as data:
+            notes = _unread_notes(data, unit)
+            if not notes:
+                self.log("report", unit=unit, task=task_id, report=report)
+                if report["status"] == "BLOCKED":
+                    reason = "%s: %s" % (report["summary"], report["blocker"])
+                    requested = self.book_request(
+                        data, task_id, "blocked", reason, from_hand_in=True
+                    )
+                else:
+                    data["tasks"][task_id].update(
+                        gate="reported", handed_in=report, updated_at=now()
+                    )
+        if notes:
+            return _return_notes(self, task_id, notes)
+        if requested is not None:
+            self.announce_request(task_id, "blocked", reason, requested)
 
     def refuse_report(self, task_id, error):
         """Tell the worker what its hand-in got wrong, in its own session; a third refusal is the Lead's."""

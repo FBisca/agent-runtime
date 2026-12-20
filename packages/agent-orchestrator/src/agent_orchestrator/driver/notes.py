@@ -136,6 +136,84 @@ def _save(args):
     }
 
 
+def _unread_notes(data, ticket):
+    """Notes belong to the ticket, so replacing an attempt cannot discard guidance."""
+    return [
+        note
+        for note in data.get("notes", {}).get(ticket, [])
+        if not note.get("read") and not note.get("returned")
+    ]
+
+
+def _return_notes(driver, task_id, notes):
+    """Resume first: a refused resume must leave the notes owed, not silently consumed."""
+    driver.nudge(
+        task_id,
+        "Read these Lead notes before you hand in again:\n\n"
+        + "\n\n".join(note["text"] for note in notes)
+        + "\n\nApply the guidance, then hand in again through your agent-runtime `report` call. "
+        "If your work already covers it, hand in unchanged. This is not a fix round or a refusal.",
+    )
+    ids = {note["id"] for note in notes}
+    with driver.book() as data:
+        task = data["tasks"][task_id]
+        for note in data["notes"][task["packet"]["unit"]]:
+            if note["id"] in ids:
+                note["returned"] = {
+                    "task": task_id,
+                    "assignment_id": task["assignment_id"],
+                    "at": now(),
+                }
+                driver.log(
+                    "note-returned",
+                    unit=task["packet"]["unit"],
+                    note_id=note["id"],
+                    **note["returned"],
+                )
+
+
+def _read_notes(driver, assignment_id, reports):
+    """Only a report beyond a post-send snapshot proves ordering; runtime reports have no timestamps."""
+    with driver.book() as data:
+        for notes in data.get("notes", {}).values():
+            for note in notes:
+                sent = note.get("sent") or {}
+                baseline = sent.get("progress_ids")
+                if sent.get("assignment_id") != assignment_id or baseline is None:
+                    continue
+                proof = next(
+                    (
+                        report
+                        for report in reports
+                        if report.get("assignment_id") == assignment_id
+                        and report.get("message_id")
+                        and report["message_id"] not in baseline
+                    ),
+                    None,
+                )
+                if proof and not note.get("read"):
+                    note["read"] = {
+                        "assignment_id": assignment_id,
+                        "message_id": proof["message_id"],
+                    }
+
+
+def _progress_baseline(driver, target):
+    """A failed or ambiguous status cannot prove that a later-observed report followed the send."""
+    try:
+        answer = runtime_call(driver.lead, "status", {"name": target["worker"]})
+    except (ValueError, OSError, subprocess.TimeoutExpired) as error:
+        driver.log("progress-unread", assignment_id=target["assignment_id"], error=str(error)[:500])
+        return None
+    if answer.get("state") == "unknown":
+        return None
+    return [
+        report["message_id"]
+        for report in answer.get("progress") or []
+        if report.get("assignment_id") == target["assignment_id"] and report.get("message_id")
+    ]
+
+
 def deliver_notes(driver):
     """Send pending notes with a durable identity; a failed send stays owed for the next round."""
     with driver.book() as data:
@@ -165,9 +243,10 @@ def deliver_notes(driver):
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
             driver.log("note-send-failed", unit=ticket, note_id=note["id"], error=str(error))
             continue
+        baseline = _progress_baseline(driver, target)
         with driver.book() as data:
             saved = next(n for n in data["notes"][ticket] if n["id"] == note["id"])
-            saved["sent"] = dict(target, at=now())
+            saved["sent"] = dict(target, at=now(), progress_ids=baseline)
             driver.log("note-sent", unit=ticket, note_id=note["id"], **saved["sent"])
         delivered += 1
     return delivered

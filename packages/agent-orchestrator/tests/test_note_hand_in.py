@@ -1,0 +1,156 @@
+"""Unread Lead notes at the driver's hand-in and runtime boundaries."""
+
+import copy
+import json
+import unittest
+from unittest import mock
+
+import pytest
+from fixtures import RunFixture, assignment, load_script
+
+pytestmark = pytest.mark.integration
+
+
+class NoteHandInTests(RunFixture, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        from agent_orchestrator.driver import runtime
+
+        self.enterContext(mock.patch.dict("os.environ", self.env()))
+        self.enterContext(mock.patch.object(runtime, "runtime_process", self.runtime_process))
+        spec = load_script()
+        self.driver = spec.Driver(spec.build_parser().parse_args(self.driver_args()))
+        self.driver.start()
+        self.driver.dispatch(self.driver.last_plan, self.driver.last_plan["tickets"][0])
+        self.task_id = "t1"
+
+    def save_note(self, text="Reuse the retry helper", **fields):
+        note = dict({"id": "note-one", "text": text, "sent": None}, **fields)
+        with self.driver.book() as data:
+            data.setdefault("notes", {}).setdefault("t1", []).append(note)
+        return note
+
+    def send_note(self):
+        from agent_orchestrator.driver.notes import deliver_notes
+
+        self.save_note()
+        deliver_notes(self.driver)
+
+    def hand_in(self, **fields):
+        task = self.driver.task(self.task_id)
+        report = dict(
+            contract=3,
+            covers={},
+            task_id=self.task_id,
+            status="COMPLETE",
+            summary="done",
+            acceptance_met=True,
+            files=[],
+            decisions=[],
+            interfaces=[],
+            checks=[],
+            head=self.base,
+            pr=None,
+        )
+        report.update(fields)
+        self.driver.take_report(task["packet"]["task_id"], json.dumps(report))
+
+    def progress(self, message_id, assignment_id="a-demo-t1"):
+        (self.home / "progress.json").write_text(
+            json.dumps(
+                {
+                    "demo-t1": [
+                        dict(message_id=message_id, assignment_id=assignment_id, text="working")
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    @pytest.mark.spec("A hand-in goes back with an unread note")
+    def test_progress_committed_after_the_send_allows_the_hand_in(self):
+        self.send_note()
+        self.progress("after-send")
+        self.driver.read_progress([assignment("demo-t1")])
+        self.hand_in()
+        self.assertEqual(self.driver.task("t1").get("gate"), "reported")
+        self.assertEqual(self.calls("resume"), [])
+
+    @pytest.mark.spec("A hand-in goes back with an unread note")
+    def test_progress_from_before_the_send_does_not_prove_the_note_was_read(self):
+        self.progress("before-send")
+        self.send_note()
+        self.driver.read_progress([assignment("demo-t1")])
+        self.hand_in()
+        self.assertEqual(len(self.calls("resume")), 1)
+        self.assertEqual(self.run_events("report"), [])
+
+    @pytest.mark.spec("A hand-in goes back with an unread note")
+    def test_a_second_hand_in_after_the_note_return_is_gated(self):
+        self.send_note()
+        self.hand_in()
+        self.hand_in()
+        self.assertEqual(self.driver.task("t1").get("gate"), "reported")
+        self.assertEqual(len(self.calls("resume")), 1)
+
+    @pytest.mark.spec("A note leaves the ticket's state alone")
+    def test_returning_a_note_preserves_fix_and_refusal_counts(self):
+        self.send_note()
+        self.driver.mark("t1", fix=2, refused=1)
+        self.hand_in()
+        task = self.driver.task("t1")
+        self.assertEqual((task.get("fix"), task.get("refused")), (2, 1))
+        self.assertEqual(len(self.calls("resume")), 1)
+        self.assertEqual(self.run_events("report-refused"), [])
+
+    @pytest.mark.spec("A note leaves the ticket's state alone")
+    def test_a_return_logs_the_ticket_and_note_id(self):
+        self.send_note()
+        self.hand_in()
+        self.assertEqual(
+            [(event["unit"], event["note_id"]) for event in self.run_events("note-returned")],
+            [("t1", "note-one")],
+        )
+
+    @pytest.mark.spec("A saved note survives an interruption")
+    def test_a_new_attempt_still_owes_the_previous_attempts_unread_note(self):
+        self.send_note()
+        with self.driver.book() as data:
+            previous = data["tasks"]["t1"]
+            successor = copy.deepcopy(previous)
+            previous["status"] = "RELEASED"
+            successor["packet"]["task_id"] = "t1r1"
+            successor["assignment_id"] = "replacement-assignment"
+            data["tasks"]["t1r1"] = successor
+        self.task_id = "t1r1"
+        self.progress("replacement-progress", "replacement-assignment")
+        self.driver.read_progress([assignment("demo-t1", id="replacement-assignment")])
+        self.hand_in()
+        resumes = self.calls("resume")
+        self.assertEqual(len(resumes), 1)
+        self.assertIn("Reuse the retry helper", resumes[0]["args"]["task"])
+        self.assertIsNone(self.driver.task("t1r1").get("gate"))
+
+    @pytest.mark.spec("A hand-in goes back with an unread note")
+    def test_a_blocked_hand_in_returns_every_note_including_unsent_guidance(self):
+        self.send_note()
+        self.save_note("Keep the existing interface", id="note-two")
+        self.hand_in(status="BLOCKED", acceptance_met=False, blocker="needs credentials")
+        resumes = self.calls("resume")
+        self.assertEqual(len(resumes), 1)
+        self.assertIn("Reuse the retry helper", resumes[0]["args"]["task"])
+        self.assertIn("Keep the existing interface", resumes[0]["args"]["task"])
+        self.assertEqual(self.run_events("report"), [])
+        self.assertIsNone(self.driver.task("t1").get("request"))
+
+    @pytest.mark.spec("A hand-in goes back with an unread note")
+    def test_an_unread_note_resumes_the_sender_with_its_text(self):
+        self.send_note()
+        self.hand_in()
+        resumes = self.calls("resume")
+        self.assertEqual(len(resumes), 1)
+        self.assertEqual(resumes[0]["args"]["name"], "demo-t1")
+        self.assertIn("Reuse the retry helper", resumes[0]["args"]["task"])
+        self.assertIn("hand in again", resumes[0]["args"]["task"])
+        self.assertEqual(self.run_events("report"), [])
+        self.assertIsNone(self.driver.task("t1").get("gate"))
