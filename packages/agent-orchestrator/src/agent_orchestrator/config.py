@@ -33,11 +33,12 @@ PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 
 class ConfigError(ValueError):
-    """The repo config is refused; optional dotted metadata lets callers avoid raw diagnostics."""
+    """The repo config is refused; key/position metadata lets callers avoid raw diagnostics."""
 
-    def __init__(self, *args, dotted=None):
+    def __init__(self, *args, dotted=None, position=None):
         super().__init__(*args)
         self.dotted = dotted
+        self.position = position
 
 
 @dataclass(frozen=True)
@@ -66,11 +67,12 @@ class RepoConfig:
     repos: dict = field(default_factory=dict)
 
 
-def _path(root, value, dotted):
+def _path(root, value, dotted, *, position=None):
     if not isinstance(value, str) or not value:
         raise ConfigError(
             f"{CONFIG_PATH}: {dotted} must be a non-empty path — set it to a directory",
             dotted=dotted,
+            position=position,
         )
     path = Path(value).expanduser()
     return path if path.is_absolute() else root / path
@@ -178,12 +180,13 @@ def _repos(root, data):
             f"write {REPOS}: {{app: ../app}}",
             dotted=REPOS,
         )
-    for name in value:
+    for position, name in enumerate(value, 1):
         if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
             raise ConfigError(
                 f"{CONFIG_PATH}: {REPOS}.{name}: must be the name of one folder of plans — "
                 "write the folder's name, with no '/'",
                 dotted=f"{REPOS}.{name}",
+                position=position,
             )
     others = [node for node in data if node != REPOS]
     if others:
@@ -191,7 +194,10 @@ def _repos(root, data):
             f"{CONFIG_PATH}: {', '.join(map(str, others))}: a config that declares {REPOS} is a plans repository's "
             f"and holds only {REPOS} — move it to the config of the repository {REPOS} names"
         )
-    return {name: _path(root, path, f"{REPOS}.{name}") for name, path in value.items()}
+    return {
+        name: _path(root, path, f"{REPOS}.{name}", position=position)
+        for position, (name, path) in enumerate(value.items(), 1)
+    }
 
 
 def load(root):

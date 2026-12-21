@@ -171,6 +171,31 @@ def test_unresolved_map_entry_refuses_with_a_remedy(workspace, location):
 
 
 @pytest.mark.spec("Complete workspace snapshot")
+@pytest.mark.parametrize("names", [("@web", "@api"), ("web:ui", "api:server")], ids=["at", "colon"])
+@pytest.mark.parametrize("failure", ["missing-checkout", "malformed-path"])
+def test_redacted_map_refusals_identify_the_distinct_offending_entries(workspace, names, failure):
+    credential = "SYNTHETIC-MAP-CREDENTIAL-DO-NOT-DISCLOSE"
+    clone = f"https://user:{credential}@github.com/acme/app.git"
+    invalid = clone if failure == "missing-checkout" else {"url": clone}
+    errors = []
+    for index in (0, 1):
+        repos = {names[0]: "../app", names[1]: "../other"}
+        repos[names[index]] = invalid
+        (workspace.plans / ".orchestrate/config.yaml").write_text(
+            json.dumps({"repos": repos}), encoding="utf-8"
+        )
+        result = workspace.invoke()
+        assert result.returncode == 2
+        assert result.stdout == ""
+        assert credential not in result.stderr
+        assert "retry" in result.stderr
+        errors.append(result.stderr)
+    assert errors[0] != errors[1], "redaction must not collapse distinct offending entries"
+    for index, error in enumerate(errors):
+        assert f"repos.{names[index]}" in error or f"map entry {index + 1}" in error
+
+
+@pytest.mark.spec("Complete workspace snapshot")
 @pytest.mark.spec("A plans repository's config declares its repositories")
 @pytest.mark.parametrize(
     "repos, dotted",
@@ -203,7 +228,7 @@ def test_repository_map_refusals_never_disclose_credentials(workspace, source):
     clone = f"https://user:{credential}@github.com/acme/app.git"
     content = {
         "path": json.dumps({"repos": {"application": clone}}),
-        "folder-name": json.dumps({"repos": {clone: "../app"}}),
+        "folder-name": json.dumps({"repos": {"other": "../other", clone: "../app"}}),
         "yaml-syntax": f"repos:\n  application: [{clone}\n",
     }[source]
     (workspace.plans / ".orchestrate/config.yaml").write_text(content, encoding="utf-8")
@@ -213,6 +238,8 @@ def test_repository_map_refusals_never_disclose_credentials(workspace, source):
     assert credential not in result.stderr, "repository-map refusals must not echo credentials"
     if source == "path":
         assert "repos.application" in result.stderr
+    elif source == "folder-name":
+        assert "map entry 2" in result.stderr
     assert "retry" in result.stderr
 
 

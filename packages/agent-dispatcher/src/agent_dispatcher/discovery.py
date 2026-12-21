@@ -34,15 +34,22 @@ def read_snapshot(root: Path) -> list[dict]:
         mapped = config.load(checkout).repos
     except (config.ConfigError, OSError) as error:
         dotted = error.dotted if isinstance(error, config.ConfigError) else None
+        position = error.position if isinstance(error, config.ConfigError) else None
         if dotted == "repos" or (dotted is not None and dotted.startswith("repos.")):
             raise PreviewError(
-                f".orchestrate/config.yaml: {display_map_key(dotted)}: invalid repository map — "
+                f".orchestrate/config.yaml: {display_map_key(dotted, position)}: invalid repository map — "
                 "map one folder name to a non-empty local path and retry"
             ) from error
         raise PreviewError(
             ".orchestrate/config.yaml cannot be read as a repository config — fix the config and retry"
         ) from error
-    directories = [checkout, *(mapped_checkout(name, path) for name, path in mapped.items())]
+    directories = [
+        checkout,
+        *(
+            mapped_checkout(name, path, position)
+            for position, (name, path) in enumerate(mapped.items(), 1)
+        ),
+    ]
     issues = {}
     for directory in directories:
         for issue in read_issues(directory):
@@ -51,17 +58,18 @@ def read_snapshot(root: Path) -> list[dict]:
     return list(issues.values())
 
 
-def display_map_key(dotted: str) -> str:
+def display_map_key(dotted: str, position: int | None = None) -> str:
     node, separator, name = dotted.partition(".")
     # URL-like keys can carry credentials too; paths and raw config values are never diagnostics.
     if ":" in name or "@" in name:
         name = "<redacted>"
-    return json.dumps(node + separator + name)
+    locator = f" (map entry {position})" if position is not None else ""
+    return json.dumps(node + separator + name) + locator
 
 
-def mapped_checkout(name: str, target: Path) -> Path:
+def mapped_checkout(name: str, target: Path, position: int | None = None) -> Path:
     remedy = (
-        f".orchestrate/config.yaml: {display_map_key(f'repos.{name}')}: configured path does not resolve to "
+        f".orchestrate/config.yaml: {display_map_key(f'repos.{name}', position)}: configured path does not resolve to "
         "one checkout root — set this map entry to an existing path inside one Git checkout and retry"
     )
     try:
