@@ -33,7 +33,11 @@ PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 
 
 class ConfigError(ValueError):
-    """The repo config is refused; the text names the dotted path and the fix."""
+    """The repo config is refused; optional dotted metadata lets callers avoid raw diagnostics."""
+
+    def __init__(self, *args, dotted=None):
+        super().__init__(*args)
+        self.dotted = dotted
 
 
 @dataclass(frozen=True)
@@ -65,7 +69,8 @@ class RepoConfig:
 def _path(root, value, dotted):
     if not isinstance(value, str) or not value:
         raise ConfigError(
-            f"{CONFIG_PATH}: {dotted} must be a non-empty path — set it to a directory"
+            f"{CONFIG_PATH}: {dotted} must be a non-empty path — set it to a directory",
+            dotted=dotted,
         )
     path = Path(value).expanduser()
     return path if path.is_absolute() else root / path
@@ -170,13 +175,15 @@ def _repos(root, data):
     if not isinstance(value, dict) or not value:
         raise ConfigError(
             f"{CONFIG_PATH}: {REPOS} must be a non-empty mapping of folder name to repository path — "
-            f"write {REPOS}: {{app: ../app}}"
+            f"write {REPOS}: {{app: ../app}}",
+            dotted=REPOS,
         )
     for name in value:
         if not isinstance(name, str) or not name or "/" in name or name in (".", ".."):
             raise ConfigError(
                 f"{CONFIG_PATH}: {REPOS}.{name}: must be the name of one folder of plans — "
-                "write the folder's name, with no '/'"
+                "write the folder's name, with no '/'",
+                dotted=f"{REPOS}.{name}",
             )
     others = [node for node in data if node != REPOS]
     if others:

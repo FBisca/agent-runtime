@@ -113,7 +113,14 @@ def workspace(tmp_path):
 
 
 @pytest.mark.spec("Complete workspace snapshot")
-def test_preview_keeps_repository_qualified_identities(workspace):
+@pytest.mark.parametrize("mapped_path", ["app", "app/nested", "app/tracked.txt"])
+def test_preview_keeps_repository_qualified_identities(workspace, mapped_path):
+    (workspace.app / "nested").mkdir()
+    (workspace.app / "tracked.txt").write_text("tracked", encoding="utf-8")
+    workspace.tops[workspace.app / "nested"] = workspace.app
+    (workspace.plans / ".orchestrate/config.yaml").write_text(
+        f"repos:\n  application: ../{mapped_path}\n  other: ../other\n", encoding="utf-8"
+    )
     result = workspace.invoke()
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
@@ -143,14 +150,14 @@ def test_preview_deduplicates_pages_and_excludes_pull_requests(workspace):
 
 
 @pytest.mark.spec("Complete workspace snapshot")
-@pytest.mark.parametrize("location", ["missing", "app*", "app/nested", "file", "not-a-repository"])
+@pytest.mark.parametrize("location", ["missing", "app*", "file", "not-a-repository"])
 def test_unresolved_map_entry_refuses_with_a_remedy(workspace, location):
     (workspace.app / "nested").mkdir()
     (workspace.plans.parent / "app-second").mkdir()
     nonrepo = workspace.plans.parent / "not-a-repository"
     nonrepo.mkdir()
     (workspace.plans.parent / "file").write_text("not a checkout", encoding="utf-8")
-    workspace.tops[workspace.app / "nested"] = workspace.app
+    workspace.tops[workspace.plans.parent] = None
     workspace.tops[nonrepo] = None
     (workspace.plans / ".orchestrate/config.yaml").write_text(
         f"repos:\n  application: ../{location}\n", encoding="utf-8"
@@ -159,8 +166,54 @@ def test_unresolved_map_entry_refuses_with_a_remedy(workspace, location):
     assert result.returncode == 2, "an unresolved repository map must refuse the entire preview"
     assert result.stdout == ""
     assert "repos.application" in result.stderr
-    assert f"../{location}" in result.stderr
+    assert "configured path" in result.stderr
     assert "one checkout root" in result.stderr
+
+
+@pytest.mark.spec("Complete workspace snapshot")
+@pytest.mark.spec("A plans repository's config declares its repositories")
+@pytest.mark.parametrize(
+    "repos, dotted",
+    [
+        ({"application": ""}, "repos.application"),
+        ({"application": []}, "repos.application"),
+        ([], "repos"),
+        ({"bad/name": "../app"}, "repos.bad/name"),
+    ],
+    ids=["empty-path", "non-string-path", "non-mapping", "invalid-folder"],
+)
+def test_malformed_map_identifies_the_entry_and_correction(workspace, repos, dotted):
+    (workspace.plans / ".orchestrate/config.yaml").write_text(
+        json.dumps({"repos": repos}), encoding="utf-8"
+    )
+    result = workspace.invoke()
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert dotted in result.stderr, "the config refusal must identify the offending map entry"
+    assert "non-empty local path" in result.stderr
+    assert "one folder name" in result.stderr
+    assert "retry" in result.stderr
+
+
+@pytest.mark.spec("Complete workspace snapshot")
+@pytest.mark.spec("Incomplete discovery is not an empty queue")
+@pytest.mark.parametrize("source", ["path", "folder-name", "yaml-syntax"])
+def test_repository_map_refusals_never_disclose_credentials(workspace, source):
+    credential = "SYNTHETIC-MAP-CREDENTIAL-DO-NOT-DISCLOSE"
+    clone = f"https://user:{credential}@github.com/acme/app.git"
+    content = {
+        "path": json.dumps({"repos": {"application": clone}}),
+        "folder-name": json.dumps({"repos": {clone: "../app"}}),
+        "yaml-syntax": f"repos:\n  application: [{clone}\n",
+    }[source]
+    (workspace.plans / ".orchestrate/config.yaml").write_text(content, encoding="utf-8")
+    result = workspace.invoke()
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert credential not in result.stderr, "repository-map refusals must not echo credentials"
+    if source == "path":
+        assert "repos.application" in result.stderr
+    assert "retry" in result.stderr
 
 
 @pytest.mark.spec("Incomplete discovery is not an empty queue")

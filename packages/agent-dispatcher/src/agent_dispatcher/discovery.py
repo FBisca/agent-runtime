@@ -33,6 +33,12 @@ def read_snapshot(root: Path) -> list[dict]:
     try:
         mapped = config.load(checkout).repos
     except (config.ConfigError, OSError) as error:
+        dotted = error.dotted if isinstance(error, config.ConfigError) else None
+        if dotted == "repos" or (dotted is not None and dotted.startswith("repos.")):
+            raise PreviewError(
+                f".orchestrate/config.yaml: {display_map_key(dotted)}: invalid repository map — "
+                "map one folder name to a non-empty local path and retry"
+            ) from error
         raise PreviewError(
             ".orchestrate/config.yaml cannot be read as a repository config — fix the config and retry"
         ) from error
@@ -45,19 +51,25 @@ def read_snapshot(root: Path) -> list[dict]:
     return list(issues.values())
 
 
+def display_map_key(dotted: str) -> str:
+    node, separator, name = dotted.partition(".")
+    # URL-like keys can carry credentials too; paths and raw config values are never diagnostics.
+    if ":" in name or "@" in name:
+        name = "<redacted>"
+    return json.dumps(node + separator + name)
+
+
 def mapped_checkout(name: str, target: Path) -> Path:
     remedy = (
-        f".orchestrate/config.yaml: repos.{name} names {target}, which does not resolve to "
-        "one checkout root — set this map entry to the exact path of one checkout root and retry"
+        f".orchestrate/config.yaml: {display_map_key(f'repos.{name}')}: configured path does not resolve to "
+        "one checkout root — set this map entry to an existing path inside one Git checkout and retry"
     )
     try:
-        if not target.is_dir():
+        if not target.exists():
             raise PreviewError(remedy)
         resolved = target.resolve()
-        top = Path(read(["git", "rev-parse", "--show-toplevel"], resolved)).resolve()
-        if top != resolved:
-            raise PreviewError(remedy)
-        return resolved
+        directory = resolved if resolved.is_dir() else resolved.parent
+        return Path(read(["git", "rev-parse", "--show-toplevel"], directory)).resolve()
     except (OSError, RuntimeError, PreviewError) as error:
         raise PreviewError(remedy) from error
 
