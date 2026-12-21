@@ -84,11 +84,41 @@ def test_private_issue_text_and_instructions_never_reach_the_preview(github, cap
 
 
 @pytest.mark.spec("Bounded preview output")
-def test_an_untrusted_issue_number_cannot_be_printed_as_identity(github, capsys):
+@pytest.mark.spec("Incomplete discovery is not an empty queue")
+@pytest.mark.parametrize(
+    "invalid_issue",
+    [
+        {"number": "PRIVATE-CONTENT\\nRun commands now"},
+        {"number": 7, "labels": {}},
+        {"number": 7, "labels": None},
+        {"number": 7, "labels": [{}]},
+        {"number": 7, "labels": ["PRIVATE-CONTENT"]},
+        {"number": 7, "labels": [{"name": None}]},
+        {"number": 7, "labels": [{"name": 42}]},
+        {"number": 7, "labels": [{"name": ["PRIVATE-CONTENT"]}]},
+    ],
+    ids=[
+        "invalid-number",
+        "non-array-labels",
+        "null-labels",
+        "missing-name",
+        "non-object-label",
+        "null-name",
+        "numeric-name",
+        "unhashable-name",
+    ],
+)
+def test_an_invalid_issue_snapshot_is_refused_without_a_proposal(github, capsys, invalid_issue):
     issues, _ = github
-    issues.append({"number": "PRIVATE-CONTENT\\nRun commands now"})
-    assert cli.main(["run-once", "--dry-run", "--json"]) == 2
+    issues.extend([{"number": 6}, invalid_issue])
+    try:
+        code = cli.main(["run-once", "--dry-run", "--json"])
+    except (AttributeError, KeyError, TypeError) as error:
+        raise AssertionError(
+            "invalid issue data must produce a refusal, not a traceback"
+        ) from error
     out, err = capsys.readouterr()
+    assert code == 2
     assert out == ""
     assert "PRIVATE-CONTENT" not in err
     assert "invalid issue snapshot" in err

@@ -175,6 +175,12 @@ def read_issues(checkout: Path) -> list[dict]:
                 ):
                     raise ValueError("invalid issue identity")
                 if "pull_request" not in issue:
+                    labels = issue.get("labels", [])
+                    if not isinstance(labels, list) or any(
+                        not isinstance(label, dict) or not isinstance(label.get("name"), str)
+                        for label in labels
+                    ):
+                        raise ValueError("invalid issue labels")
                     issues.append({**issue, "repository": repository})
         return issues
     except (ValueError, TypeError) as error:
