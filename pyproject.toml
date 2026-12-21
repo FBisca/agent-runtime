@@ -30,11 +30,10 @@ dev = [
 [tool.pytest.ini_options]
 minversion = "8.0"
 testpaths = ["tests", "packages/agent-orchestrator/tests", "packages/agent-eval/tests", "packages/agent-dispatcher/tests"]
-# Suites import their shared helpers by module name rather than relying on collection order.
-pythonpath = ["packages/agent-orchestrator/tests", "packages/agent-eval/tests", "tests", "tests/installer"]
-# Import by path so sibling packages can use the same test module names without collisions.
+# A test imports its package's helpers (`fixtures`, `local_http`) by module name.
+pythonpath = ["packages/agent-orchestrator/tests", "tests"]
 # `-q` keeps the output readable; `--strict-markers` turns an unknown marker into an error.
-addopts = "-q --strict-markers --import-mode=importlib"
+addopts = "-q --strict-markers"
 # A test past this many seconds fails, so a slow one cannot hide inside a passing run.
 timeout = 18
 markers = [

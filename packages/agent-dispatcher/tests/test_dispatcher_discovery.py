@@ -204,8 +204,9 @@ def test_redacted_map_refusals_identify_the_distinct_offending_entries(workspace
         ({"application": []}, "repos.application"),
         ([], "repos"),
         ({"bad/name": "../app"}, "repos.bad/name"),
+        ({"": "../app"}, "repos."),
     ],
-    ids=["empty-path", "non-string-path", "non-mapping", "invalid-folder"],
+    ids=["empty-path", "non-string-path", "non-mapping", "invalid-folder", "empty-folder"],
 )
 def test_malformed_map_identifies_the_entry_and_correction(workspace, repos, dotted):
     (workspace.plans / ".orchestrate/config.yaml").write_text(

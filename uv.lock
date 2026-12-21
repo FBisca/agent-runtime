@@ -21,10 +21,14 @@ version = "0.1.0"
 source = { editable = "packages/agent-dispatcher" }
 dependencies = [
     { name = "agent-orchestrator" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "agent-orchestrator", editable = "packages/agent-orchestrator" }]
+requires-dist = [
+    { name = "agent-orchestrator", editable = "packages/agent-orchestrator" },
+    { name = "pyyaml", specifier = ">=6.0" },
+]
 
 [[package]]
 name = "agent-eval"

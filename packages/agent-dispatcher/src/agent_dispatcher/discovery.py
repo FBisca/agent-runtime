@@ -6,6 +6,7 @@ import re
 import subprocess
 from pathlib import Path
 
+import yaml
 from agent_orchestrator import config
 
 
@@ -33,16 +34,7 @@ def read_snapshot(root: Path) -> list[dict]:
     try:
         mapped = config.load(checkout).repos
     except (config.ConfigError, OSError) as error:
-        dotted = error.dotted if isinstance(error, config.ConfigError) else None
-        position = error.position if isinstance(error, config.ConfigError) else None
-        if dotted == "repos" or (dotted is not None and dotted.startswith("repos.")):
-            raise PreviewError(
-                f".orchestrate/config.yaml: {display_map_key(dotted, position)}: invalid repository map — "
-                "map one folder name to a non-empty local path and retry"
-            ) from error
-        raise PreviewError(
-            ".orchestrate/config.yaml cannot be read as a repository config — fix the config and retry"
-        ) from error
+        raise PreviewError(config_refusal(checkout, error)) from error
     directories = [
         checkout,
         *(
@@ -56,6 +48,55 @@ def read_snapshot(root: Path) -> list[dict]:
             identity = (issue["repository"].casefold(), issue["number"])
             issues.setdefault(identity, issue)
     return list(issues.values())
+
+
+def config_refusal(checkout: Path, error: Exception) -> str:
+    """Adapt recognized map errors without forwarding YAML diagnostics or changing the reader."""
+    fallback = (
+        ".orchestrate/config.yaml cannot be read as a repository config — fix the config and retry"
+    )
+    if not isinstance(error, config.ConfigError):
+        return fallback
+    prefix = re.escape(str(config.CONFIG_PATH)) + r": "
+    message = str(error)
+    position = None
+    if re.fullmatch(
+        prefix
+        + r"repos must be a non-empty mapping of folder name to repository path — write repos: \{app: \.\./app\}",
+        message,
+    ):
+        dotted = "repos"
+    else:
+        match = re.fullmatch(
+            prefix + r"(repos\..*)(?: must be a non-empty path — set it to a directory|"
+            r": must be the name of one folder of plans — write the folder's name, with no '/')",
+            message,
+            re.DOTALL,
+        )
+        if match is None:
+            return fallback
+        dotted = match.group(1)
+        position = map_position(checkout, dotted)
+        if position is None:
+            return fallback
+    return (
+        f".orchestrate/config.yaml: {display_map_key(dotted, position)}: invalid repository map — "
+        "map one folder name to a non-empty local path and retry"
+    )
+
+
+def map_position(checkout: Path, dotted: str) -> int | None:
+    """Reread only for a display locator; config.load alone decides whether a config is accepted."""
+    try:
+        data = yaml.safe_load((checkout / config.CONFIG_PATH).read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return None
+    repos = data.get("repos") if isinstance(data, dict) else None
+    if isinstance(repos, dict):
+        for position, name in enumerate(repos, 1):
+            if f"repos.{name}" == dotted:
+                return position
+    return None
 
 
 def display_map_key(dotted: str, position: int | None = None) -> str:
