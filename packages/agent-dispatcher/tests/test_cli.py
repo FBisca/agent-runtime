@@ -113,13 +113,48 @@ def tree(root):
 
 
 @pytest.mark.spec("Read-only issue preview")
+@pytest.mark.spec("Reproducible queue order")
+@pytest.mark.spec("Backlog is spare work")
 def test_a_candidate_preview_only_reads_repositories_and_github(workspace):
     repo, home, requests, invoke = workspace
     before = tree(repo), tree(home)
-    result = invoke([{"number": 7}], "--dry-run", "--json")
+    result = invoke(
+        [
+            {"number": 7, "created_at": "2026-01-02T00:00:00Z"},
+            {
+                "number": 8,
+                "created_at": "2026-01-03T00:00:00Z",
+                "labels": [{"name": "status:verify"}],
+            },
+            {
+                "number": 6,
+                "created_at": "2026-01-01T00:00:00Z",
+                "labels": [{"name": "status:backlog"}, {"name": "bug"}],
+            },
+        ],
+        "--dry-run",
+        "--json",
+    )
     assert result.returncode == 0, result.stderr
-    candidate = {"repository": "acme/app", "number": 7, "step": "triage", "reason": "no-status"}
-    assert json.loads(result.stdout) == {"rows": [candidate], "first_candidate": candidate}
+    candidate = {
+        "repository": "acme/app",
+        "number": 8,
+        "step": "release-verification",
+        "reason": "verify",
+    }
+    assert json.loads(result.stdout) == {
+        "rows": [
+            {
+                "repository": "acme/app",
+                "number": 6,
+                "step": "backlog-reassessment",
+                "reason": "backlog",
+            },
+            {"repository": "acme/app", "number": 7, "step": "triage", "reason": "no-status"},
+            candidate,
+        ],
+        "first_candidate": candidate,
+    }
     assert (tree(repo), tree(home)) == before
     assert [json.loads(line) for line in requests.read_text().splitlines()] == [
         ["git", "rev-parse", "--show-toplevel"],

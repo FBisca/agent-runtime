@@ -85,3 +85,29 @@ The dispatcher SHALL exclude paused or ambiguous issues from selection.
 #### Scenario: a status label is not recognized
 - WHEN a status label is not recognized
 - THEN the row names an unsupported status instead of sending it to triage
+
+### Requirement: Reproducible queue order
+The dispatcher SHALL propose at most one next step from a complete snapshot independent of response order.
+
+#### Scenario: eligible verification, triage, build checks and planning coexist
+- WHEN eligible verification, triage, build checks and planning coexist
+- THEN the candidate order is verification before triage before build checks before planning
+
+#### Scenario: issues in one class arrive out of creation order with a tie for oldest
+- WHEN issues in one class arrive out of creation order with a tie for oldest
+- THEN the oldest wins with ties broken by repository identity then numeric issue number
+
+### Requirement: Backlog is spare work
+The dispatcher SHALL propose backlog reassessment only for explicitly eligible types when the ordinary queue is empty.
+
+#### Scenario: a backlog bug is older than an ordinary candidate
+- WHEN a backlog bug is older than an ordinary candidate
+- THEN the ordinary candidate wins
+
+#### Scenario: the only eligible issue has status:backlog and exactly one type of bug, debt or chore
+- WHEN the only eligible issue has status:backlog and exactly one type of bug, debt or chore
+- THEN the first candidate is a reassessment, not a build
+
+#### Scenario: only backlog features, docs, missing types or conflicting types remain
+- WHEN only backlog features, docs, missing types or conflicting types remain
+- THEN the first candidate is null
