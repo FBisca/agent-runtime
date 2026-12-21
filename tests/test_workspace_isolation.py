@@ -161,6 +161,8 @@ class ToolchainTests(unittest.TestCase):
             self.assertIn(command, workflow)
         self.assertIn("uv sync --frozen", workflow)
         self.assertIn("uv run pytest -n 4", workflow)
+        self.assertIn("uv build --wheel --all-packages", workflow)
+        self.assertIn('"$RUNNER_TEMP/dispatcher-only/bin/agent-dispatcher" --help', workflow)
         self.assertIn("shellcheck", workflow)
         for entry in ("ubuntu-latest", "macos-latest", '"3.11"', '"3.12"', '"3.13"'):
             self.assertIn(entry, workflow)

@@ -1,0 +1,128 @@
+"""The installed preview command, with synthetic read-only GitHub and git boundaries."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    repo = tmp_path / "checkout"
+    repo.mkdir()
+    (repo / "tracked.txt").write_text("unchanged\n", encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    requests = tmp_path / "requests.jsonl"
+    snapshot = tmp_path / "snapshot.json"
+    snapshot.write_text("[]", encoding="utf-8")
+    fake = f"""#!{sys.executable}
+import json
+import os
+import sys
+from pathlib import Path
+
+tool = Path(sys.argv[0]).name
+args = sys.argv[1:]
+with open(os.environ["REQUESTS"], "a", encoding="utf-8") as log:
+    log.write(json.dumps([tool, *args]) + "\\n")
+if tool == "git" and args == ["rev-parse", "--show-toplevel"]:
+    print(os.environ["CHECKOUT"])
+elif tool == "git" and args == ["remote", "get-url", "origin"]:
+    print("git@github.com:acme/app.git")
+elif tool == "gh" and args == [
+    "api", "--method", "GET", "--hostname", "github.com", "--paginate", "--slurp",
+    "repos/acme/app/issues?state=open&per_page=100",
+]:
+    print(json.dumps([json.loads(Path(os.environ["SNAPSHOT"]).read_text())]))
+else:
+    sys.exit("unexpected external request")
+"""
+    for name in ("git", "gh", "agent-runtime", "agent-orchestrator", "claude", "pi", "codex"):
+        executable = binaries / name
+        executable.write_text(fake, encoding="utf-8")
+        executable.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": str(binaries),
+        "HOME": str(home),
+        "XDG_STATE_HOME": str(home / "state"),
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "CHECKOUT": str(repo),
+        "REQUESTS": str(requests),
+        "SNAPSHOT": str(snapshot),
+    }
+    command = Path(sys.executable).parent / "agent-dispatcher"
+
+    def invoke(issues, *options):
+        snapshot.write_text(json.dumps(issues), encoding="utf-8")
+        result = subprocess.run(
+            [str(command), "run-once", *options],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        return result
+
+    return repo, home, requests, invoke
+
+
+@pytest.mark.spec("Read-only issue preview")
+def test_installed_preview_of_an_empty_repository_has_no_candidate(workspace):
+    _, _, _, invoke = workspace
+    result = invoke([], "--dry-run", "--json")
+    assert result.returncode == 0, result.stderr
+    assert result.stderr == ""
+    assert json.loads(result.stdout) == {"rows": [], "first_candidate": None}
+
+
+@pytest.mark.spec("Read-only issue preview")
+def test_installed_command_refuses_execution_before_external_reads(workspace):
+    _, _, requests, invoke = workspace
+    result = invoke([], "--json")
+    assert result.returncode == 2
+    assert result.stdout == ""
+    assert "agent-dispatcher run-once --dry-run --json" in result.stderr
+    assert not requests.exists(), "unsafe invocation made an external request"
+
+
+def tree(root):
+    return {
+        str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
+        for path in root.rglob("*")
+    }
+
+
+@pytest.mark.spec("Read-only issue preview")
+def test_a_candidate_preview_only_reads_repositories_and_github(workspace):
+    repo, home, requests, invoke = workspace
+    before = tree(repo), tree(home)
+    result = invoke([{"number": 7}], "--dry-run", "--json")
+    assert result.returncode == 0, result.stderr
+    candidate = {"repository": "acme/app", "number": 7, "step": "triage", "reason": "no-status"}
+    assert json.loads(result.stdout) == {"rows": [candidate], "first_candidate": candidate}
+    assert (tree(repo), tree(home)) == before
+    assert [json.loads(line) for line in requests.read_text().splitlines()] == [
+        ["git", "rev-parse", "--show-toplevel"],
+        ["git", "remote", "get-url", "origin"],
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "--hostname",
+            "github.com",
+            "--paginate",
+            "--slurp",
+            "repos/acme/app/issues?state=open&per_page=100",
+        ],
+    ]
