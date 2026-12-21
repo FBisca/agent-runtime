@@ -114,6 +114,7 @@ def workspace(tmp_path):
 
 
 @pytest.mark.spec("Complete workspace snapshot")
+@pytest.mark.spec("Reproducible queue order")
 @pytest.mark.parametrize("mapped_path", ["app", "app/nested", "app/tracked.txt"])
 def test_preview_keeps_repository_qualified_identities(workspace, mapped_path):
     (workspace.app / "nested").mkdir()
@@ -127,13 +128,14 @@ def test_preview_keeps_repository_qualified_identities(workspace, mapped_path):
     assert result.stderr == ""
     rows = json.loads(result.stdout)["rows"]
     assert [(row["repository"], row["number"]) for row in rows] == [
-        ("acme/plans", 1),
         ("acme/app", 7),
         ("acme/other", 7),
+        ("acme/plans", 1),
     ]
 
 
 @pytest.mark.spec("Complete workspace snapshot")
+@pytest.mark.spec("Reproducible queue order")
 def test_preview_deduplicates_pages_and_excludes_pull_requests(workspace):
     workspace.pages["acme/app"] = [
         [{"number": 7}],
@@ -143,10 +145,10 @@ def test_preview_deduplicates_pages_and_excludes_pull_requests(workspace):
     assert result.returncode == 0, result.stderr
     assert result.stderr == ""
     assert [(row["repository"], row["number"]) for row in json.loads(result.stdout)["rows"]] == [
-        ("acme/plans", 1),
         ("acme/app", 7),
         ("acme/app", 8),
         ("acme/other", 7),
+        ("acme/plans", 1),
     ]
 
 
