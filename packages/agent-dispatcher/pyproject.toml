@@ -3,7 +3,10 @@ name = "agent-dispatcher"
 version = "0.1.0"
 description = "Read-only previews of the next GitHub issue to consider."
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["agent-orchestrator>=0.1.0", "PyYAML>=6.0"]
+
+[tool.uv.sources]
+agent-orchestrator = { workspace = true }
 
 [project.scripts]
 agent-dispatcher = "agent_dispatcher.cli:main"
