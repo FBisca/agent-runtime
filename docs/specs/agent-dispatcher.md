@@ -55,3 +55,33 @@ The dispatcher SHALL withhold the entire proposal when any repository read is in
 #### Scenario: a GitHub failure includes a credential in its diagnostic
 - WHEN a GitHub failure includes a credential in its diagnostic
 - THEN stderr gives a sanitized reason and recovery action without the credential
+
+### Requirement: Issue status routing
+The dispatcher SHALL classify an issue by its current GitHub labels without deciding project priorities.
+
+#### Scenario: an issue has a type and area but no status or pause
+- WHEN an issue has a type and area but no status or pause
+- THEN the proposed step is triage
+
+#### Scenario: an issue has one ready-to-plan, ready-to-build or verify status
+- WHEN an issue has one ready-to-plan, ready-to-build or verify status
+- THEN the proposed step is respectively planning, build eligibility check or release verification
+
+#### Scenario: an issue is building, in plan review or ready for review
+- WHEN an issue is building, in plan review or ready for review
+- THEN the row reports the existing work as waiting rather than proposing a new job
+
+### Requirement: Conflicts and pauses veto work
+The dispatcher SHALL exclude paused or ambiguous issues from selection.
+
+#### Scenario: blocked or needs-decision accompanies a ready status
+- WHEN blocked or needs-decision accompanies a ready status
+- THEN the row waits for the recorded pause to clear
+
+#### Scenario: an issue has multiple status labels
+- WHEN an issue has multiple status labels
+- THEN the row requests inspection rather than choosing a status
+
+#### Scenario: a status label is not recognized
+- WHEN a status label is not recognized
+- THEN the row names an unsupported status instead of sending it to triage

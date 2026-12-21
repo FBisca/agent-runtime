@@ -8,19 +8,7 @@ from pathlib import Path
 
 from .discovery import PreviewError, read_snapshot
 from .discovery import read as read
-
-
-def preview(issues: list[dict]) -> dict:
-    rows = [
-        {
-            "repository": issue["repository"],
-            "number": issue["number"],
-            "step": "triage",
-            "reason": "no-status",
-        }
-        for issue in issues
-    ]
-    return {"rows": rows, "first_candidate": rows[0] if rows else None}
+from .queue import preview as preview
 
 
 def render_text(proposal: dict) -> str:
