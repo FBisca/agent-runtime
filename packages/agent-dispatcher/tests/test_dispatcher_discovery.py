@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 pytestmark = pytest.mark.integration
 
@@ -198,24 +199,36 @@ def test_redacted_map_refusals_identify_the_distinct_offending_entries(workspace
 @pytest.mark.spec("Complete workspace snapshot")
 @pytest.mark.spec("A plans repository's config declares its repositories")
 @pytest.mark.parametrize(
-    "repos, dotted",
+    "repos, dotted, position",
     [
-        ({"application": ""}, "repos.application"),
-        ({"application": []}, "repos.application"),
-        ([], "repos"),
-        ({"bad/name": "../app"}, "repos.bad/name"),
-        ({"": "../app"}, "repos."),
+        ({"application": ""}, "repos.application", 1),
+        ({"application": []}, "repos.application", 1),
+        ([], "repos", None),
+        ({"bad/name": "../app"}, "repos.bad/name", 1),
+        ({"": "../app"}, "repos.", 1),
+        ({"3": "../app", 3: "../other"}, "repos.3", 2),
+        ({3: "../other", "3": "../app"}, "repos.3", 1),
     ],
-    ids=["empty-path", "non-string-path", "non-mapping", "invalid-folder", "empty-folder"],
+    ids=[
+        "empty-path",
+        "non-string-path",
+        "non-mapping",
+        "invalid-folder",
+        "empty-folder",
+        "numeric-key-second",
+        "numeric-key-first",
+    ],
 )
-def test_malformed_map_identifies_the_entry_and_correction(workspace, repos, dotted):
+def test_malformed_map_identifies_the_entry_and_correction(workspace, repos, dotted, position):
     (workspace.plans / ".orchestrate/config.yaml").write_text(
-        json.dumps({"repos": repos}), encoding="utf-8"
+        yaml.safe_dump({"repos": repos}, sort_keys=False), encoding="utf-8"
     )
     result = workspace.invoke()
     assert result.returncode == 2
     assert result.stdout == ""
     assert dotted in result.stderr, "the config refusal must identify the offending map entry"
+    if position is not None:
+        assert f"map entry {position}" in result.stderr
     assert "non-empty local path" in result.stderr
     assert "one folder name" in result.stderr
     assert "retry" in result.stderr

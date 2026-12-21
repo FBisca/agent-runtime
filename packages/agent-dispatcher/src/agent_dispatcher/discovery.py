@@ -69,14 +69,16 @@ def config_refusal(checkout: Path, error: Exception) -> str:
     else:
         match = re.fullmatch(
             prefix + r"(repos\..*)(?: must be a non-empty path — set it to a directory|"
-            r": must be the name of one folder of plans — write the folder's name, with no '/')",
+            r"(?P<folder_error>: must be the name of one folder of plans — write the folder's name, with no '/'))",
             message,
             re.DOTALL,
         )
         if match is None:
             return fallback
         dotted = match.group(1)
-        position = map_position(checkout, dotted)
+        position = map_position(
+            checkout, dotted, folder_error=match.group("folder_error") is not None
+        )
         if position is None:
             return fallback
     return (
@@ -85,7 +87,7 @@ def config_refusal(checkout: Path, error: Exception) -> str:
     )
 
 
-def map_position(checkout: Path, dotted: str) -> int | None:
+def map_position(checkout: Path, dotted: str, *, folder_error: bool = False) -> int | None:
     """Reread only for a display locator; config.load alone decides whether a config is accepted."""
     try:
         data = yaml.safe_load((checkout / config.CONFIG_PATH).read_text(encoding="utf-8"))
@@ -94,8 +96,18 @@ def map_position(checkout: Path, dotted: str) -> int | None:
     repos = data.get("repos") if isinstance(data, dict) else None
     if isinstance(repos, dict):
         for position, name in enumerate(repos, 1):
-            if f"repos.{name}" == dotted:
-                return position
+            if f"repos.{name}" != dotted:
+                continue
+            # The error text erases key types; valid strings cannot cause a folder-name error.
+            if (
+                folder_error
+                and isinstance(name, str)
+                and name
+                and "/" not in name
+                and name not in (".", "..")
+            ):
+                continue
+            return position
     return None
 
 
