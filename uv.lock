@@ -8,11 +8,17 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "agent-dispatcher",
     "agent-eval",
     "agent-orchestrator",
     "agent-runtime",
     "agent-runtime-workspace",
 ]
+
+[[package]]
+name = "agent-dispatcher"
+version = "0.1.0"
+source = { editable = "packages/agent-dispatcher" }
 
 [[package]]
 name = "agent-eval"

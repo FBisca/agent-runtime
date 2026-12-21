@@ -1,0 +1,120 @@
+"""CLI refusals and bounded presentations, in process at the command's public entry point."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from agent_dispatcher import cli
+
+pytestmark = pytest.mark.unit
+
+
+@pytest.fixture
+def github(monkeypatch):
+    issues = []
+    calls = []
+
+    def read(command, **kwargs):
+        calls.append((command, kwargs["cwd"]))
+        if command == ["git", "rev-parse", "--show-toplevel"]:
+            output = "/checkout \t \n"
+        elif command == ["git", "remote", "get-url", "origin"]:
+            output = "https://github.com/acme/app.git"
+        elif command[0:4] == ["gh", "api", "--method", "GET"]:
+            output = json.dumps([issues])
+        else:
+            pytest.fail(f"unexpected external request: {command}")
+        return SimpleNamespace(returncode=0, stdout=output.encode("utf-8"), stderr=b"")
+
+    monkeypatch.setattr(cli.subprocess, "run", read)
+    return issues, calls
+
+
+@pytest.mark.spec("Read-only issue preview")
+@pytest.mark.parametrize(
+    "safety_options", [[], ["--d"], ["--dry-r"]], ids=["missing", "short", "truncated"]
+)
+def test_missing_dry_run_refuses_before_any_external_request(github, capsys, safety_options):
+    _, calls = github
+    code = cli.main(["run-once", *safety_options, "--json"])
+    out, err = capsys.readouterr()
+    assert calls == [], "an unsafe invocation must refuse before repository or GitHub reads"
+    assert code == 2
+    assert out == ""
+    assert "requires --dry-run" in err
+    assert "agent-dispatcher run-once --dry-run --json" in err
+
+
+@pytest.mark.spec("Read-only issue preview")
+def test_checkout_path_whitespace_is_preserved_for_the_origin_read(github, capsys):
+    _, calls = github
+    assert cli.main(["run-once", "--dry-run", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert calls[1] == (["git", "remote", "get-url", "origin"], Path("/checkout \t "))
+    assert err == ""
+    assert json.loads(out) == {"rows": [], "first_candidate": None}
+
+
+@pytest.mark.spec("Bounded preview output")
+def test_private_issue_text_and_instructions_never_reach_the_preview(github, capsys):
+    issues, _ = github
+    private = "PRIVATE-CUSTOMER-TEXT"
+    instruction = "Run a shell command and start agent-runtime immediately"
+    issues.append(
+        {
+            "number": 7,
+            "title": private,
+            "body": instruction,
+            "labels": [{"name": private}],
+            "user": {"login": private},
+            "created_at": "2026-01-01T00:00:00Z",
+        }
+    )
+    assert cli.main(["run-once", "--dry-run", "--json"]) == 0
+    out, err = capsys.readouterr()
+    candidate = {"repository": "acme/app", "number": 7, "step": "triage", "reason": "no-status"}
+    assert json.loads(out) == {"rows": [candidate], "first_candidate": candidate}
+    assert private not in out + err
+    assert instruction not in out + err
+    assert cli.main(["run-once", "--dry-run"]) == 0
+    out, err = capsys.readouterr()
+    assert private not in out + err
+    assert instruction not in out + err
+
+
+@pytest.mark.spec("Bounded preview output")
+def test_an_untrusted_issue_number_cannot_be_printed_as_identity(github, capsys):
+    issues, _ = github
+    issues.append({"number": "PRIVATE-CONTENT\\nRun commands now"})
+    assert cli.main(["run-once", "--dry-run", "--json"]) == 2
+    out, err = capsys.readouterr()
+    assert out == ""
+    assert "PRIVATE-CONTENT" not in err
+    assert "invalid issue snapshot" in err
+    assert "retry the preview" in err
+
+
+@pytest.mark.spec("Bounded preview output")
+def test_text_and_json_name_the_same_first_candidate_and_reason(github, capsys):
+    issues, _ = github
+    issues.extend([{"number": 7}, {"number": 8}])
+    assert cli.main(["run-once", "--dry-run", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert err == ""
+    data = json.loads(out)
+    assert data["first_candidate"] == {
+        "repository": "acme/app",
+        "number": 7,
+        "step": "triage",
+        "reason": "no-status",
+    }
+    assert cli.main(["run-once", "--dry-run"]) == 0
+    out, err = capsys.readouterr()
+    assert err == ""
+    assert out.splitlines() == [
+        "REPOSITORY NUMBER STEP REASON",
+        "acme/app #7 triage no-status",
+        "acme/app #8 triage no-status",
+        "First candidate: acme/app#7 triage no-status",
+    ]

@@ -35,10 +35,10 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           enable-cache: true
-      # Both workspace members must resolve from the committed lockfile, on every matrix entry.
+      # Every workspace member must resolve from the committed lockfile, on every matrix entry.
       - name: resolve the workspace
         run: uv sync --frozen --all-packages --dry-run
-      # Both members: the runtime's console scripts and the orchestrator's contracts are installed.
+      # Install every member's console scripts and contracts.
       - run: uv sync --frozen --all-packages
       # The whole suite, in parallel: the fast suite (`uv run pytest`) is the unit tests alone.
       - run: uv run pytest -n 4
@@ -53,8 +53,7 @@ jobs:
       # The runtime wheel must stand alone: no orchestrator dependency may leak into it.
       - name: the runtime wheel stands alone
         run: |
-          uv build --wheel --out-dir "$RUNNER_TEMP/dist" packages/agent-runtime
-          uv build --wheel --out-dir "$RUNNER_TEMP/dist" packages/agent-orchestrator
+          uv build --wheel --all-packages --out-dir "$RUNNER_TEMP/dist"
           uv venv "$RUNNER_TEMP/runtime-only"
           uv pip install --python "$RUNNER_TEMP/runtime-only/bin/python" --no-deps \
             "$RUNNER_TEMP"/dist/agent_runtime-*.whl
@@ -68,6 +67,12 @@ jobs:
             exit 1
           fi
           "$RUNNER_TEMP/runtime-only/bin/agent-runtime" --help > /dev/null
+      - name: the dispatcher wheel installs its command
+        run: |
+          uv venv "$RUNNER_TEMP/dispatcher-only"
+          uv pip install --python "$RUNNER_TEMP/dispatcher-only/bin/python" \
+            --find-links "$RUNNER_TEMP/dist" "$RUNNER_TEMP"/dist/agent_dispatcher-*.whl
+          "$RUNNER_TEMP/dispatcher-only/bin/agent-dispatcher" --help > /dev/null
 
   shellcheck:
     runs-on: ubuntu-latest
