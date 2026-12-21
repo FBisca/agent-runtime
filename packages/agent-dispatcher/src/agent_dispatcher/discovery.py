@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -175,6 +176,10 @@ def read_issues(checkout: Path) -> list[dict]:
                 ):
                     raise ValueError("invalid issue identity")
                 if "pull_request" not in issue:
+                    if "created_at" in issue:
+                        created_at = datetime.strptime(issue["created_at"], "%Y-%m-%dT%H:%M:%SZ")
+                        if created_at.isoformat() + "Z" != issue["created_at"]:
+                            raise ValueError("invalid issue timestamp")
                     labels = issue.get("labels", [])
                     if not isinstance(labels, list) or any(
                         not isinstance(label, dict) or not isinstance(label.get("name"), str)

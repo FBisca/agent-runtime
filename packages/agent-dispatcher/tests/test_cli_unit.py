@@ -85,6 +85,7 @@ def test_private_issue_text_and_instructions_never_reach_the_preview(github, cap
 
 @pytest.mark.spec("Bounded preview output")
 @pytest.mark.spec("Incomplete discovery is not an empty queue")
+@pytest.mark.spec("Reproducible queue order")
 @pytest.mark.parametrize(
     "invalid_issue",
     [
@@ -96,6 +97,10 @@ def test_private_issue_text_and_instructions_never_reach_the_preview(github, cap
         {"number": 7, "labels": [{"name": None}]},
         {"number": 7, "labels": [{"name": 42}]},
         {"number": 7, "labels": [{"name": ["PRIVATE-CONTENT"]}]},
+        {"number": 7, "created_at": None},
+        {"number": 7, "created_at": "PRIVATE-CONTENT\\nRun commands now"},
+        {"number": 7, "created_at": "2026-02-30T00:00:00Z"},
+        {"number": 7, "created_at": "2026-1-01T00:00:00Z"},
     ],
     ids=[
         "invalid-number",
@@ -106,11 +111,15 @@ def test_private_issue_text_and_instructions_never_reach_the_preview(github, cap
         "null-name",
         "numeric-name",
         "unhashable-name",
+        "null-created-at",
+        "malformed-created-at",
+        "impossible-created-at",
+        "noncanonical-created-at",
     ],
 )
 def test_an_invalid_issue_snapshot_is_refused_without_a_proposal(github, capsys, invalid_issue):
     issues, _ = github
-    issues.extend([{"number": 6}, invalid_issue])
+    issues.extend([{"number": 6, "created_at": "2026-01-01T00:00:00Z"}, invalid_issue])
     try:
         code = cli.main(["run-once", "--dry-run", "--json"])
     except (AttributeError, KeyError, TypeError) as error:

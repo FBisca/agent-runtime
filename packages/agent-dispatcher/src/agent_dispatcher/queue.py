@@ -6,6 +6,13 @@ READY_STEPS = {
     "verify": "release-verification",
 }
 WAITING_STATUSES = {"building", "plan-review", "ready-to-review", "backlog"}
+CANDIDATE_ORDER = {
+    "release-verification": 0,
+    "triage": 1,
+    "build-eligibility-check": 2,
+    "planning": 3,
+    "backlog-reassessment": 4,
+}
 
 
 def route(labels: set[str]) -> tuple[str, str]:
@@ -18,6 +25,14 @@ def route(labels: set[str]) -> tuple[str, str]:
     for status, step in READY_STEPS.items():
         if f"status:{status}" in labels:
             return step, status
+    if "status:backlog" in labels:
+        types = labels & {"bug", "debt", "chore", "feature", "docs"}
+        if not types:
+            return "inspect", "missing-backlog-type"
+        if len(types) > 1:
+            return "inspect", "conflicting-backlog-types"
+        if types <= {"bug", "debt", "chore"}:
+            return "backlog-reassessment", "backlog"
     for status in WAITING_STATUSES:
         if f"status:{status}" in labels:
             return "waiting", status
@@ -28,7 +43,14 @@ def route(labels: set[str]) -> tuple[str, str]:
 
 def preview(issues: list[dict]) -> dict:
     rows = []
-    for issue in issues:
+    for issue in sorted(
+        issues,
+        key=lambda issue: (
+            issue.get("created_at", ""),
+            issue["repository"].casefold(),
+            issue["number"],
+        ),
+    ):
         step, reason = route({label["name"] for label in issue.get("labels", [])})
         rows.append(
             {
@@ -38,5 +60,9 @@ def preview(issues: list[dict]) -> dict:
                 "reason": reason,
             }
         )
-    first = next((row for row in rows if row["step"] not in {"waiting", "inspect"}), None)
+    first = min(
+        (row for row in rows if row["step"] in CANDIDATE_ORDER),
+        key=lambda row: CANDIDATE_ORDER[row["step"]],
+        default=None,
+    )
     return {"rows": rows, "first_candidate": first}
