@@ -1,6 +1,7 @@
 """CLI refusals and bounded presentations, in process at the command's public entry point."""
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,10 +15,10 @@ def github(monkeypatch):
     issues = []
     calls = []
 
-    def read(command, **_kwargs):
-        calls.append(command)
+    def read(command, **kwargs):
+        calls.append((command, kwargs["cwd"]))
         if command == ["git", "rev-parse", "--show-toplevel"]:
-            output = "/checkout"
+            output = "/checkout \t \n"
         elif command == ["git", "remote", "get-url", "origin"]:
             output = "https://github.com/acme/app.git"
         elif command[0:4] == ["gh", "api", "--method", "GET"]:
@@ -31,15 +32,28 @@ def github(monkeypatch):
 
 
 @pytest.mark.spec("Read-only issue preview")
-def test_missing_dry_run_refuses_before_any_external_request(github, capsys):
+@pytest.mark.parametrize(
+    "safety_options", [[], ["--d"], ["--dry-r"]], ids=["missing", "short", "truncated"]
+)
+def test_missing_dry_run_refuses_before_any_external_request(github, capsys, safety_options):
     _, calls = github
-    code = cli.main(["run-once", "--json"])
+    code = cli.main(["run-once", *safety_options, "--json"])
     out, err = capsys.readouterr()
     assert calls == [], "an unsafe invocation must refuse before repository or GitHub reads"
     assert code == 2
     assert out == ""
     assert "requires --dry-run" in err
     assert "agent-dispatcher run-once --dry-run --json" in err
+
+
+@pytest.mark.spec("Read-only issue preview")
+def test_checkout_path_whitespace_is_preserved_for_the_origin_read(github, capsys):
+    _, calls = github
+    assert cli.main(["run-once", "--dry-run", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert calls[1] == (["git", "remote", "get-url", "origin"], Path("/checkout \t "))
+    assert err == ""
+    assert json.loads(out) == {"rows": [], "first_candidate": None}
 
 
 @pytest.mark.spec("Bounded preview output")

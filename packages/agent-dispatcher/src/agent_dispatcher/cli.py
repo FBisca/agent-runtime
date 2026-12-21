@@ -23,7 +23,7 @@ def read(command: list[str], cwd: Path) -> str:
         raise PreviewError(
             f"{command[0]} read failed — check repository access and authentication, then retry"
         )
-    return result.stdout.strip()
+    return result.stdout.removesuffix("\n")
 
 
 def read_snapshot(root: Path) -> list[dict]:
@@ -101,12 +101,14 @@ def render_text(proposal: dict) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="agent-dispatcher")
+    parser = argparse.ArgumentParser(prog="agent-dispatcher", allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
-    once = commands.add_parser("run-once", help="preview issues without changing work")
+    once = commands.add_parser(
+        "run-once", help="preview issues without changing work", allow_abbrev=False
+    )
     once.add_argument("--dry-run", action="store_true", help="required: explicitly preview only")
     once.add_argument("--json", action="store_true", help="print the proposal as JSON")
-    args = parser.parse_args(argv)
+    args, _ = parser.parse_known_args(argv)
     if not args.dry_run:
         safe = "agent-dispatcher run-once --dry-run" + (" --json" if args.json else "")
         print(
@@ -114,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 2
+    # The safety refusal names the remedy; the full parse still rejects every unknown option.
+    parser.parse_args(argv)
     try:
         result = preview(read_snapshot(Path.cwd()))
     except PreviewError as error:
