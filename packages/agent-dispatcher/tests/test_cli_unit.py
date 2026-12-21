@@ -25,7 +25,7 @@ def github(monkeypatch):
             output = json.dumps([issues])
         else:
             pytest.fail(f"unexpected external request: {command}")
-        return SimpleNamespace(returncode=0, stdout=output, stderr="")
+        return SimpleNamespace(returncode=0, stdout=output.encode("utf-8"), stderr=b"")
 
     monkeypatch.setattr(cli.subprocess, "run", read)
     return issues, calls

@@ -13,8 +13,9 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def workspace(tmp_path):
-    repo = tmp_path / "checkout"
+    repo = tmp_path / "checkout\r"
     repo.mkdir()
+    (tmp_path / "checkout").mkdir()
     (repo / "tracked.txt").write_text("unchanged\n", encoding="utf-8")
     home = tmp_path / "home"
     home.mkdir()
@@ -36,12 +37,21 @@ with open(os.environ["REQUESTS"], "a", encoding="utf-8") as log:
 if tool == "git" and args == ["rev-parse", "--show-toplevel"]:
     print(os.environ["CHECKOUT"])
 elif tool == "git" and args == ["remote", "get-url", "origin"]:
-    print("git@github.com:acme/app.git")
+    print(
+        "git@github.com:acme/app.git"
+        if Path.cwd() == Path(os.environ["CHECKOUT"])
+        else "git@github.com:acme/sibling.git"
+    )
 elif tool == "gh" and args == [
     "api", "--method", "GET", "--hostname", "github.com", "--paginate", "--slurp",
     "repos/acme/app/issues?state=open&per_page=100",
 ]:
     print(json.dumps([json.loads(Path(os.environ["SNAPSHOT"]).read_text())]))
+elif tool == "gh" and args == [
+    "api", "--method", "GET", "--hostname", "github.com", "--paginate", "--slurp",
+    "repos/acme/sibling/issues?state=open&per_page=100",
+]:
+    print(json.dumps([[{{"number": 99}}]]))
 else:
     sys.exit("unexpected external request")
 """

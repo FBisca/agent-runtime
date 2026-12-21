@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
@@ -14,7 +15,8 @@ class PreviewError(ValueError):
 
 def read(command: list[str], cwd: Path) -> str:
     try:
-        result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=30)
+        # Universal-newline decoding would erase a checkout's trailing carriage return.
+        result = subprocess.run(command, cwd=cwd, capture_output=True, text=False, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise PreviewError(
             f"{command[0]} read unavailable — check the installed CLI and retry the preview"
@@ -23,7 +25,7 @@ def read(command: list[str], cwd: Path) -> str:
         raise PreviewError(
             f"{command[0]} read failed — check repository access and authentication, then retry"
         )
-    return result.stdout.removesuffix("\n")
+    return os.fsdecode(result.stdout.removesuffix(b"\n"))
 
 
 def read_snapshot(root: Path) -> list[dict]:
