@@ -1,0 +1,110 @@
+"""Read a complete GitHub issue snapshot before proposing any work."""
+
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+from agent_orchestrator import config
+
+
+class PreviewError(ValueError):
+    """A read failed; a partial snapshot must never become a proposal."""
+
+
+def read(command: list[str], cwd: Path) -> str:
+    try:
+        # Universal-newline decoding would erase a checkout's trailing carriage return.
+        result = subprocess.run(command, cwd=cwd, capture_output=True, text=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise PreviewError(
+            f"{command[0]} read unavailable — check the installed CLI and retry the preview"
+        ) from error
+    if result.returncode:
+        raise PreviewError(
+            f"{command[0]} read failed — check repository access and authentication, then retry"
+        )
+    return os.fsdecode(result.stdout.removesuffix(b"\n"))
+
+
+def read_snapshot(root: Path) -> list[dict]:
+    checkout = Path(read(["git", "rev-parse", "--show-toplevel"], root))
+    try:
+        mapped = config.load(checkout).repos
+    except (config.ConfigError, OSError) as error:
+        raise PreviewError(
+            ".orchestrate/config.yaml cannot be read as a repository config — fix the config and retry"
+        ) from error
+    directories = [checkout, *(mapped_checkout(name, path) for name, path in mapped.items())]
+    issues = {}
+    for directory in directories:
+        for issue in read_issues(directory):
+            identity = (issue["repository"].casefold(), issue["number"])
+            issues.setdefault(identity, issue)
+    return list(issues.values())
+
+
+def mapped_checkout(name: str, target: Path) -> Path:
+    remedy = (
+        f".orchestrate/config.yaml: repos.{name} names {target}, which does not resolve to "
+        "one checkout root — set this map entry to the exact path of one checkout root and retry"
+    )
+    try:
+        if not target.is_dir():
+            raise PreviewError(remedy)
+        resolved = target.resolve()
+        top = Path(read(["git", "rev-parse", "--show-toplevel"], resolved)).resolve()
+        if top != resolved:
+            raise PreviewError(remedy)
+        return resolved
+    except (OSError, RuntimeError, PreviewError) as error:
+        raise PreviewError(remedy) from error
+
+
+def read_issues(checkout: Path) -> list[dict]:
+    remote = read(["git", "remote", "get-url", "origin"], checkout)
+    match = re.fullmatch(
+        r"(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)"
+        r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
+        remote,
+    )
+    if match is None:
+        raise PreviewError(
+            "origin is not a GitHub repository — configure origin with its GitHub clone URL"
+        )
+    repository = match.group(1)
+    raw = read(
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "--hostname",
+            "github.com",
+            "--paginate",
+            "--slurp",
+            f"repos/{repository}/issues?state=open&per_page=100",
+        ],
+        checkout,
+    )
+    try:
+        pages = json.loads(raw)
+        if not isinstance(pages, list) or not all(isinstance(page, list) for page in pages):
+            raise ValueError("invalid pages")
+        issues = []
+        for page in pages:
+            for issue in page:
+                if (
+                    not isinstance(issue, dict)
+                    or type(issue.get("number")) is not int
+                    or issue["number"] <= 0
+                ):
+                    raise ValueError("invalid issue identity")
+                if "pull_request" not in issue:
+                    issues.append({**issue, "repository": repository})
+        return issues
+    except (ValueError, TypeError) as error:
+        raise PreviewError(
+            "GitHub returned an invalid issue snapshot — check gh and retry the preview"
+        ) from error

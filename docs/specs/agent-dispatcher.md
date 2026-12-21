@@ -29,3 +29,29 @@ The dispatcher SHALL report issue identity and routing reasons without disclosin
 #### Scenario: the same snapshot is requested as text and JSON
 - WHEN the same snapshot is requested as text and JSON
 - THEN both presentations identify the same first candidate and reason
+
+### Requirement: Complete workspace snapshot
+The dispatcher SHALL consider every open issue in the current repository and its declared repository map exactly once.
+
+#### Scenario: two mapped repositories share issue number 7 and the plans repository has its own issue
+- WHEN two mapped repositories share issue number 7 and the plans repository has its own issue
+- THEN the preview lists all three distinct repository-qualified identities
+
+#### Scenario: a later page repeats an issue and includes a new issue alongside a pull request
+- WHEN a later page repeats an issue and includes a new issue alongside a pull request
+- THEN the resulting issue set includes each open issue once and no pull request
+
+#### Scenario: a mapped checkout cannot be resolved uniquely
+- WHEN a mapped checkout cannot be resolved uniquely
+- THEN the command refuses with the offending map entry and remedy
+
+### Requirement: Incomplete discovery is not an empty queue
+The dispatcher SHALL withhold the entire proposal when any repository read is incomplete.
+
+#### Scenario: the last page fails after a successful first repository
+- WHEN the last page fails after a successful first repository
+- THEN the invocation fails with no queue on stdout
+
+#### Scenario: a GitHub failure includes a credential in its diagnostic
+- WHEN a GitHub failure includes a credential in its diagnostic
+- THEN stderr gives a sanitized reason and recovery action without the credential

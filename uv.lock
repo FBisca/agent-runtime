@@ -19,6 +19,12 @@ members = [
 name = "agent-dispatcher"
 version = "0.1.0"
 source = { editable = "packages/agent-dispatcher" }
+dependencies = [
+    { name = "agent-orchestrator" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "agent-orchestrator", editable = "packages/agent-orchestrator" }]
 
 [[package]]
 name = "agent-eval"
