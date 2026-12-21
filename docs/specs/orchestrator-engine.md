@@ -967,7 +967,7 @@ The first-review brief SHALL give the reviewer's pass as numbered steps in one o
 
 #### Scenario: the pass
 - WHEN a reviewer receives the brief for a unit's first review
-- THEN the brief names the ticket's scenarios (the task file), the diff `base...head`, the implementer's report, the plan and the repository's rules files, and gives the pass in order: read the whole diff first; name what a user or caller would hit (wrong behaviour, data loss, a lost wake, a run that cannot finish or restart, a satisfied scenario no test proves, a test that still passes with the change reverted); read a library's or tool's documentation when a claim depends on it; make each finding one checkable claim about one quoted line
+- THEN the brief names the ticket's scenarios (the task file), the diff `base...head`, the implementer's report, the plan and the repository's rules files, and gives the pass in order: read the whole diff first; name what a user or caller would hit (wrong behaviour, data loss, a lost wake, a run that cannot finish or restart, a satisfied scenario no test proves, a test that still passes with the change reverted); judge the protection added or lost by test changes; read a library's or tool's documentation when a claim depends on it; make each finding one checkable claim about one quoted line
 
 #### Scenario: the reviewer reads and judges only
 - WHEN a reviewer receives the brief
@@ -1196,12 +1196,23 @@ The contract SHALL tell a worker where progress, choices, unrelated check failur
 - WHEN the contract is written
 - THEN it says that when the host refuses a push, a pull request or an install, the worker commits locally and hands in BLOCKED naming the command and the refusal
 
+### Requirement: Selective test admission
+The driver SHALL ask workers and reviewers to judge related tests together by the protection they add or preserve, without requiring a separate test for each scenario.
+
+#### Scenario: a worker chooses evidence
+- WHEN the contract and task brief are written
+- THEN they ask for red evidence for each scenario, allow a test to prove several, and ask the worker to explain each changed group's protection and cost in the report's `notes`
+
+#### Scenario: a reviewer judges a test change
+- WHEN the reviewer receives the first-review brief
+- THEN it directs the reviewer to compare changed and removed assertions with the still-valid baseline and the other candidates, treat duplication or cost alone as advisory with a concrete alternative, and block lost required protection
+
 ### Requirement: A fix round asks for the cause, not the instance
-The briefs of a fix round SHALL ask for a failing test per finding and a search for the same pattern, and SHALL keep a Lead's ruling in the worker's report.
+The briefs of a fix round SHALL ask for failing evidence for each finding being fixed and a search for the same pattern, and SHALL keep a Lead's ruling in the worker's report.
 
 #### Scenario: red first and the pattern
 - WHEN a review fix round's brief is written
-- THEN it asks for a failing test per finding before its fix, and for a search of the code for the same pattern, the other places fixed or listed in the report's `notes`
+- THEN it asks for failing test output for each finding before its fix, allowing a test to demonstrate several failures, and for a search of the code for the same pattern, the other places fixed or listed in the report's `notes`
 
 #### Scenario: the ruling is kept
 - WHEN a Lead's answer is sent to a worker

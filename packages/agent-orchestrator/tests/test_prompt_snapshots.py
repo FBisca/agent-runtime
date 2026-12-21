@@ -110,6 +110,7 @@ def world(tmp_path, monkeypatch):
     return World(tmp_path, monkeypatch)
 
 
+@pytest.mark.spec("Selective test admission")
 def test_task(world, tmp_path):
     ticket = {"#": "T1", "What it delivers": "a retry loop that ends"}
     scenarios = ["- **S1** WHEN it fails THEN it stops", "- **S2** WHEN it works THEN it returns"]
@@ -174,8 +175,12 @@ def reviewer_world(tmp_path, monkeypatch, rules, rulebook=False):
     return world
 
 
+@pytest.mark.spec("Selective test admission")
 def test_review_first(tmp_path, monkeypatch):
     world = reviewer_world(tmp_path, monkeypatch, rules=False)
+    world.driver.book.task("t1")["report"]["notes"] = [
+        "Extended the retry case: one extra attempt would escape the success check. No new setup."
+    ]
     assert_snapshot("review", review_brief(world.driver, world.packet()), tmp_path)
 
 
@@ -265,11 +270,15 @@ def test_fix_of_a_conflict_is_the_rebase_brief(world, tmp_path):
 
 
 @pytest.mark.spec("The report contract matches Report")
-def test_the_contract_says_how_to_ask_the_lead_and_what_red_is():
+@pytest.mark.spec("Selective test admission")
+def test_the_contract_explains_questions_red_and_test_admission():
     from agent_orchestrator.driver.ticket_dispatch import CONTRACT
 
     assert "plain message" in CONTRACT and "BLOCKED report with `blocker`" in CONTRACT
     assert "minimal compiling skeleton" in CONTRACT and "assertion failure" in CONTRACT
+    assert "judge related cases together" in lowered(CONTRACT)
+    assert "in the report's `notes`" in CONTRACT
+    assert "report.md" not in CONTRACT
 
 
 def lowered(text):
@@ -335,12 +344,11 @@ def test_the_contract_says_progress_never_ends_the_turn_and_the_hand_in_is_compl
 
 
 @pytest.mark.spec("A fix round asks for the cause, not the instance")
-def test_a_fix_round_asks_for_a_failing_test_per_finding_and_a_search_for_the_pattern(
-    world, tmp_path
-):
+def test_a_fix_round_asks_for_red_evidence_and_a_search_for_the_pattern(world, tmp_path):
     findings = {"source": "review", "attempt": 2, "items": [BLOCKING, PLAIN]}
     text = lowered(world.driver.fix_text(world.task(fix={}), "t1r2", world.run_dir, findings))
-    assert "a failing test per finding before its fix" in text
+    assert "for each finding you fix, keep the failing test output from before the fix" in text
+    assert "extend or share a test" in text
     assert "search the code for the same pattern" in text
     assert "listed in the report's `notes`" in text
 
