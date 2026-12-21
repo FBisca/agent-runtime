@@ -19,6 +19,13 @@ a plan's ticket names the scenarios it implements.
 - Fails: a behaviour added or changed with no test in the change; a test that still passes with the change reverted;
   a test weakened, skipped or reclassified to make the suite pass or run faster.
 
+**Retained tests earn their cost.** Compare related cases as a group against still-valid assertions across the suite.
+- Do: extend existing cases at the cheapest reliable boundary. Keep distinct contracts, real integration boundaries,
+  mandatory checks and historical regressions. For a replacement, name the assertion that keeps each guarantee.
+- Advisory: another full driver run for a decision already proved in process, unless it proves a distinct boundary.
+  Cite the retained assertion or cheaper alternative; similar coverage alone never proves redundancy.
+- Fails: a required guarantee loses its evidence, even if its requirement tag survives.
+
 **The public surface stays compatible.** Names a package exports, function signatures, CLI options and their
 parsing, exit codes, file formats, JSON/YAML keys and event shapes are contracts.
 - Do: keep the old form working, or change every caller and the spec in the same change.

@@ -57,6 +57,8 @@ class ReviewBriefTests(unittest.TestCase):
         anchors = [
             "Read the whole diff first",
             "Name what a user or caller would hit",
+            "For added, changed or removed tests",
+            "Block lost required protection",
             "When a claim depends on how a library or tool behaves",
             "Each finding is one specific, checkable claim",
         ]

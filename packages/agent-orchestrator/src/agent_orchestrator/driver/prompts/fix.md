@@ -12,6 +12,6 @@ $items
 
 $ci_instructions
 $lead_answer
-Write a failing test per finding before its fix, and keep its failing output. Then search the code for the same pattern: the other places are fixed or listed in the report's `notes`. Fix each finding you agree with. A finding you disagree with: leave the code and say why in your report's `notes`; the re-review judges it.
+For each finding you fix, keep the failing test output from before the fix. Extend or share a test when it demonstrates each failure. Then search the code for the same pattern: the other places are fixed or listed in the report's `notes`. Fix each finding you agree with. A finding you disagree with: leave the code and say why in your report's `notes`; the re-review judges it.
 Commit and push to the same branch; open no new pull request. Run before you hand in: $checks.
 $check_instructions
