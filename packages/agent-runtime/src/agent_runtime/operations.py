@@ -83,9 +83,17 @@ SERVER_CHANGED = "hc server identity changed or is unverifiable"
 ADDRESS_REUSED = "its terminal address was reused by later work"
 
 
+def disputed(store, assignment):
+    """Why the recorded terminal's end would say nothing about this launch, or None."""
+    launched = store.launched_elsewhere(assignment)
+    if launched:
+        return "it was launched on terminal %s but reported from another" % launched
+    return None
+
+
 def held_guidance(name, assignment, address, obstacle=None):
     """What to tell a caller about work whose start or stop nothing has confirmed. `obstacle` is why a
-    stop cannot confirm a recorded terminal gone."""
+    stop cannot confirm this work gone from its recorded terminal."""
     if not address:
         way_out = (
             "%sno terminal address is recorded, so neither stop nor a retry can release it: "
@@ -94,8 +102,8 @@ def held_guidance(name, assignment, address, obstacle=None):
         )
     elif obstacle:
         way_out = (
-            "%s, so terminal %s cannot be confirmed gone: ask the operator to inspect this operation"
-            % (obstacle, address)
+            "%s, so a stop cannot confirm this work gone: ask the operator to inspect this "
+            "operation and terminal %s" % (obstacle, address)
         )
     else:
         way_out = "run stop name=%s to confirm terminal %s gone, which releases the slot" % (

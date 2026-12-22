@@ -1417,3 +1417,33 @@ def test_a_matching_report_reconciles_once_and_a_repeated_stop_settles_nothing_m
         "a repeated stop settles only its own generation, once"
     )
     assert store.assignment_info(assignment)["state"] == "complete"
+
+
+@pytest.mark.spec("Truthful managed recovery guidance")
+@pytest.mark.parametrize("name_at", ["launched", "reporter", "gone"])
+def test_a_report_from_another_terminal_before_the_launch_reply_lets_no_stop_settle_it(
+    managed_start, monkeypatch, name_at
+):
+    harness, session, arguments = managed_start
+
+    def report_elsewhere(answer, _ctx):
+        publish(session, held_assignment(), "t12", "progress")
+        return answer
+
+    with monkeypatch.context() as patch:
+        around_hc_run(patch, report_elsewhere)
+        response, text = harness.call(session, "spawn", arguments)
+    assert response["isError"], text
+    assignment = held_assignment()
+    assert assignment in text and "t9" in text and "operator" in text, text
+    assert "stop name=" not in text, "stopping the reporter settles no launch: " + text
+    session.state = {}
+    reporter = {"out": raw("w1", "t0", address="t12")}
+    named = {"launched": {}, "reporter": {"get:w1": reporter}, "gone": {"get:w1": GONE}}[name_at]
+    show(harness, **named, **({} if name_at == "reporter" else {"get:t12": GONE}))
+    stopped, text = harness.call(session, "stop", {"name": "w1"})
+    assert stopped["isError"] is (name_at == "launched"), text
+    assert held_assignment() == assignment, "the reporter's end frees nothing: " + text
+    assert assignment in text and "operator" in text and "stop name=" not in text, text
+    expected = [["kill", "t12"], ["rm", "t12"]] if name_at == "reporter" else []
+    assert terminal_effects(harness) == expected

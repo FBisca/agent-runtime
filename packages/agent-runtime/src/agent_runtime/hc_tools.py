@@ -67,6 +67,7 @@ from .observation import (
 from .operations import (
     ADDRESS_REUSED,
     SERVER_CHANGED,
+    disputed,
     held_guidance,
     linked_task,
     operation,
@@ -173,12 +174,14 @@ def unconfirmed_launch(store, identity, name, cause, owned):
     """A managed launch that may have started: no claim of removal, no invitation to retry. `owned` is
     whether the hc server it was launched on is still the one here."""
     assignment = identity["assignment_id"]
+    obstacle = None if owned else SERVER_CHANGED
     try:
         address = store.recorded_address(assignment)
+        obstacle = obstacle or disputed(store, assignment)
     except (dispatch.StoreError, sqlite3.Error) as error:
         # The guidance must still reach the caller; without the address it promises less.
         address, cause = None, "%s; store failure (%s) reading its terminal" % (cause, error)
-    guidance = held_guidance(name, assignment, address, None if owned else SERVER_CHANGED)
+    guidance = held_guidance(name, assignment, address, obstacle)
     return ToolError("%s; launch outcome is uncertain: %s" % (cause, guidance))
 
 
@@ -190,7 +193,14 @@ def stop_obstacle(store, row, env, lead):
         return SERVER_CHANGED
     if store.address_passed_on(row["assignment_id"]):
         return ADDRESS_REUSED
-    return None
+    return disputed(store, row["assignment_id"])
+
+
+def confirmable(store, row, env, lead):
+    """Whether this terminal's end, seen by `lead`, is evidence that this work stopped."""
+    return same_operation_owner(row["owner"], env, lead) and not disputed(
+        store, row["assignment_id"]
+    )
 
 
 def unconfirmed_slots(store, team, name, env, caller):
@@ -1220,8 +1230,7 @@ def release_stopped(store, confirmed, env, ctx):
         pending += [
             child
             for child in store.managed_children(assignment)
-            if same_operation_owner(child["owner"], env, lead)
-            and absent_reserved_address([child], env, ctx)
+            if confirmable(store, child, env, lead) and absent_reserved_address([child], env, ctx)
         ]
 
 
@@ -1328,7 +1337,7 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
     confirmed = [
         reserved
         for reserved in reservations
-        if reserved["address"] in addresses and same_operation_owner(reserved["owner"], env, caller)
+        if reserved["address"] in addresses and confirmable(store, reserved, env, caller)
     ]
     try:
         if sub_lead:
