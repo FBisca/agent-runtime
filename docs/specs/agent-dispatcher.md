@@ -201,3 +201,18 @@ The runtime SHALL keep a single restricted foreground attempt accountable from i
 #### Scenario: a timeout, interruption, parent loss or possible surviving child leaves termination uncertain
 - WHEN a timeout, interruption, parent loss or possible surviving child leaves termination uncertain
 - THEN the unresolved reservation survives restart and blocks duplicate spend without relaunch or destructive targeting by name
+
+### Requirement: Isolated proposal rehearsal
+The dispatcher SHALL exercise proposal generation with a controlled test worker without granting installed builds a live execution path.
+
+#### Scenario: an admitted synthetic investigation reaches the test worker
+- WHEN an admitted synthetic investigation reaches the test worker
+- THEN one bounded input reaches the isolated worker without repository access, inherited credentials, command execution, HC, MCP, delegation or external effects
+
+#### Scenario: the worker supplies a well-formed proposal citing available evidence
+- WHEN the worker supplies a well-formed proposal citing available evidence
+- THEN the local result identifies the issue, proposed labels, next step, evidence references and missing checks as a proposal only
+
+#### Scenario: the response is malformed, oversized, cites unknown evidence or claims unsupported completion
+- WHEN the response is malformed, oversized, cites unknown evidence or claims unsupported completion
+- THEN the command refuses that response without echoing raw output, writing to GitHub or trying another worker

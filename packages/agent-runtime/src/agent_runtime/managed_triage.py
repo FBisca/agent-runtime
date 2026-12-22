@@ -8,15 +8,19 @@ import os
 import select
 import signal
 import subprocess
+import tempfile
 import time
 import uuid
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 
 from . import managed_admission as admission
 from . import managed_controls as controls
 from .managed_identity import issue_identity
 
 API_VERSION = 1
+# Declares that a worker inherits no variable, directory or stream of its caller; the dispatcher
+# refuses a runtime without it.
+WORKER_VERSION = 1
 # The one subscription a triage attempt may spend; no other route stands in for it.
 ROUTE = "claude-code"
 # How long the descendants of an exited child get to disappear before one counts as surviving.
@@ -98,8 +102,14 @@ def _eligible_subscription(db, account):
     return subscription
 
 
-def supervise(permit, *, evidence, argv, timeout):
+def supervise(
+    permit, *, evidence, argv, timeout, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
+):
     """Run one foreground child under an admitted permit; return its exit status.
+
+    The child starts in an empty directory that is also its home, with no inherited variable, and
+    reads and writes only the streams given here. That withholds; it does not contain: a live
+    route needs real containment first.
 
     `evidence` is the digest as the caller last verified it, not the one it admitted. The
     reservation is settled only on a proven non-start, or once the child exited by itself and
@@ -116,18 +126,20 @@ def supervise(permit, *, evidence, argv, timeout):
         _eligible_subscription(db, json.loads(subscription)["account"])
 
     admission.start_once(permit, owner="triage", check=unchanged)
-    try:
-        process, lifeline = _start(argv)
-    except OSError:
-        _settle(permit, "never-started")
-        raise admission.AdmissionError(
-            "Managed triage worker did not start; its reservation was released. Check the "
-            "worker installation before admitting a new attempt."
-        ) from None
-    try:
-        unproven = _unproven_end(process, lifeline, timeout)
-    finally:
-        os.close(lifeline)
+    with ExitStack() as cleanup:
+        try:
+            home = cleanup.enter_context(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
+            process, lifeline = _start(argv, home, stdin, stdout)
+        except OSError:
+            _settle(permit, "never-started")
+            raise admission.AdmissionError(
+                "Managed triage worker did not start; its reservation was released. Check the "
+                "worker installation before admitting a new attempt."
+            ) from None
+        try:
+            unproven = _unproven_end(process, lifeline, timeout)
+        finally:
+            os.close(lifeline)
     if unproven:
         raise admission.AdmissionError(
             "Managed triage unresolved: %s; the reservation stays held and nothing is relaunched. "
@@ -138,14 +150,17 @@ def supervise(permit, *, evidence, argv, timeout):
     return process.returncode
 
 
-def _start(argv):
+def _start(argv, home, stdin, stdout):
     """A child leading its own process group, and the read end of a pipe only it can hold open."""
     reader, writer = os.pipe()
     try:
         process = subprocess.Popen(
             argv,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            cwd=home,
+            # HOME is set, or the child would look up the operator's own in the password database.
+            env={"HOME": home, "TMPDIR": home, "PATH": ""},
+            stdin=stdin,
+            stdout=stdout,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
             pass_fds=(writer,),
