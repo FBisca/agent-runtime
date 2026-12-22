@@ -43,6 +43,16 @@ def issue_identity(issue):
     )
 
 
+def process_generation(pid):
+    """A process incarnation is independent of terminal scope hints."""
+    exists, stamp = runtime.process_start_stamp(pid)
+    if not exists or not stamp:
+        raise IdentityError(
+            "Caller process ownership is unreadable; restore process evidence before starting or binding work."
+        )
+    return "%s:%s" % (pid, stamp)
+
+
 def verify_generation(address, generation):
     """Prove the exact process incarnation belongs to the dedicated terminal."""
     match = re.fullmatch(r"([0-9]+):(.+)", generation) if isinstance(generation, str) else None
@@ -67,7 +77,7 @@ def verify_generation(address, generation):
         if pid <= 1 or pid in seen:
             break
         if pid == terminal["pid"]:
-            return
+            return process_generation(pid)
         seen.add(pid)
         entry = runtime.ps_entry(pid)
         if not entry:
@@ -149,7 +159,7 @@ def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
         raise IdentityError(
             "Managed server scope does not match the runtime; use the dedicated terminal's actual server scope."
         )
-    verify_generation(address, generation)
+    owner = verify_generation(address, generation)
     require_unused_terminal(address)
     try:
         store = dispatch_store.Store(env)
@@ -166,6 +176,9 @@ def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
                 ).fetchone()
                 or db.execute(
                     "SELECT 1 FROM manual_callers WHERE scope=? AND address=?", (scope, address)
+                ).fetchone()
+                or db.execute(
+                    "SELECT 1 FROM manual_processes WHERE generation=?", (owner,)
                 ).fetchone()
                 or db.execute(
                     "SELECT 1 FROM workers w JOIN teams t ON t.id=w.team WHERE t.scope=? AND w.address=?",
@@ -273,7 +286,7 @@ def ancestor_bindings(rows):
     return found, whole
 
 
-def claim_manual(env, observed):
+def claim_manual(env, ctx):
     """The manual decision and a competing operator bind have exactly one winner.
 
     This records prior delegation, not a structured team: legacy callers keep
@@ -285,13 +298,19 @@ def claim_manual(env, observed):
     try:
         store = dispatch_store.Store(env)
         with store.transaction() as db:
-            current = bindings(env)
-            if current != observed or any(
-                row["scope"] == scope and row["address"] == address for row in current
-            ):
+            if managed_caller(env, ctx.session.get("managed")) is not None:
                 raise IdentityError(
                     "Managed ownership changed during the manual claim; retry identity resolution, never reuse the previous launch decision."
                 )
+            caller = runtime.caller_identity(env, runtime.resolve(env))
+            if caller.get("verified") is True and not caller.get("unread"):
+                terminal = runtime.terminal_identity(caller.get("terminal"))
+                if not terminal or terminal.get("address") != caller.get("terminal"):
+                    raise IdentityError(
+                        "Caller terminal ownership is unreadable; restore verified terminal evidence before retrying."
+                    )
+                owner = process_generation(terminal["pid"])
+                db.execute("INSERT OR IGNORE INTO manual_processes VALUES (?)", (owner,))
             db.execute("INSERT OR IGNORE INTO manual_callers VALUES (?,?)", (scope, address))
     except (OSError, sqlite3.Error, dispatch_store.StorageError) as error:
         raise IdentityError(
@@ -299,21 +318,15 @@ def claim_manual(env, observed):
         ) from error
 
 
-def require_launch(arguments, env, ctx):
-    """Resolve recorded ownership before dispatch mode, registration or any effect.
-
-    A remembered binding is only a fail-closed hint: it never authorizes a start.
-    Generation is read afresh, not from task arguments or the manual identity cache.
-    """
+def managed_caller(env, known):
+    """Resolve this caller against current authority, not the scope hint alone."""
     rows = bindings(env)
-    known = ctx.session.get("managed")
     if not rows:
         if known:
             raise IdentityError(
                 "Managed authority is missing; restore its binding before retrying, never fall back to manual work."
             )
-        claim_manual(env, rows)
-        return
+        return None
     scope = hc_server(env)
     info = runtime.resolve(env)
     caller = runtime.caller_identity(env, info)
@@ -331,18 +344,29 @@ def require_launch(arguments, env, ctx):
         None,
     )
     if row is None:
-        if known or (
-            (caller.get("verified") is not True or caller.get("unread") or not whole)
-            and any(row["scope"] == scope for row in rows)
-        ):
+        if known or caller.get("verified") is not True or caller.get("unread") or not whole:
             raise IdentityError(
                 "Managed identity cannot be resolved; restore verified caller evidence before retrying."
             )
-        claim_manual(env, rows)
-        return
-    ctx.session["managed"] = public_scope(row)
+        return None
     if generation is None and row in inherited:
         generation = row["generation"]
+    return row, caller, generation
+
+
+def require_launch(arguments, env, ctx):
+    """Resolve recorded ownership before dispatch mode, registration or any effect.
+
+    A remembered binding is only a fail-closed hint: it never authorizes a start.
+    Generation is read afresh, not from task arguments or the manual identity cache.
+    """
+    identity = managed_caller(env, ctx.session.get("managed"))
+    if identity is None:
+        claim_manual(env, ctx)
+        return
+    row, caller, generation = identity
+    scope = hc_server(env)
+    ctx.session["managed"] = public_scope(row)
     if (
         caller.get("verified") is not True
         or caller.get("unread")

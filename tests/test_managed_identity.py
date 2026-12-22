@@ -156,6 +156,53 @@ def test_plain_controller_cannot_escape_binding_by_losing_its_scope_hint(
 
 
 @pytest.mark.spec("Closed managed boundary")
+def test_plain_call_refuses_scope_loss_with_truncated_ancestry(
+    caller, terminal, monkeypatch, capsys
+):
+    bind(caller)
+    harness, session = terminal
+    session.state.clear()
+    session.env.pop("HC_SCOPE")
+    monkeypatch.setattr(os, "getppid", lambda: 100)
+    monkeypatch.setattr(runtime, "hc_get", lambda _address: {"pid": 42})
+    monkeypatch.setattr(
+        runtime,
+        "ps_entry",
+        lambda pid: (pid + 1 if 100 <= pid < 120 else 42 if pid == 120 else 1, "/bin/sh"),
+    )
+    monkeypatch.setattr(runtime, "cli_generation", lambda **_options: None)
+    monkeypatch.setattr(
+        runtime,
+        "caller_identity",
+        lambda *_: {"verified": False, "kind": "lead", "unread": "process ancestry is incomplete"},
+    )
+    assert runtime.call_ancestry_refusal(42) is None
+    assert runtime.ancestry()[1] is False
+    with mock.patch.dict(os.environ, session.env, clear=True):
+        code = runtime.main(
+            [
+                "call",
+                "spawn",
+                "--lead",
+                "plain-controller",
+                "--json",
+                json.dumps(
+                    {
+                        "kind": "worker",
+                        "cli": "codex",
+                        "name": "w1",
+                        "task": "work",
+                        "cwd": caller["HOME"],
+                    }
+                ),
+            ]
+        )
+    output = capsys.readouterr()
+    assert not harness.runs("run"), "unresolved managed ownership must refuse before launch"
+    assert code == 1 and "managed" in output.out.lower(), output
+
+
+@pytest.mark.spec("Closed managed boundary")
 @pytest.mark.parametrize("occupied", ["empty-team", "manual-work", "binding", "stale-generation"])
 def test_binding_refuses_prior_manual_use_and_stale_reuse(caller, monkeypatch, occupied):
     store = Store(caller)
@@ -192,6 +239,10 @@ def test_binding_does_not_convert_a_live_manual_legacy_team(caller, terminal, mo
     )
     assert not response["isError"], text
     assert Store(caller).owned_team("scope", "t0", GENERATION) is None
+    # Simulate a pre-upgrade legacy team or dispatch-store loss: no manual claim
+    # or structured team may mask the live-child ownership check.
+    store_path(caller).unlink()
+    assert managed_identity.bindings(caller) == []
     monkeypatch.setattr(runtime, "live_terminal_addresses", lambda: ["t0", "t9"])
     monkeypatch.setattr(
         runtime,
@@ -268,7 +319,13 @@ def test_managed_resume_is_closed_without_required_evidence(
 
 @pytest.mark.spec("Closed managed boundary")
 @pytest.mark.parametrize(
-    "interleaving", ["actor-registration", "legacy-launch", "binding-before-store"]
+    "interleaving",
+    [
+        "actor-registration",
+        "legacy-launch",
+        "binding-before-store",
+        "scope-loss-actor-registration",
+    ],
 )
 def test_manual_start_and_root_binding_cannot_both_win(caller, terminal, monkeypatch, interleaving):
     harness, session = terminal
@@ -286,7 +343,10 @@ def test_manual_start_and_root_binding_cannot_both_win(caller, terminal, monkeyp
         else:
             bound[0] = True
 
-    if interleaving == "actor-registration":
+    if interleaving == "scope-loss-actor-registration":
+        session.env.pop("HC_SCOPE")
+        monkeypatch.setattr(runtime, "cli_generation", lambda **_options: None)
+    if interleaving in ("actor-registration", "scope-loss-actor-registration"):
         original = Store.actor
 
         def actor(store, *args, **kwargs):
@@ -376,18 +436,39 @@ def test_managed_sublead_requires_verified_inheritance_before_opening_a_terminal
 
 @pytest.mark.spec("Runtime managed identity")
 @pytest.mark.parametrize("dispatch", ["1", "0"])
+@pytest.mark.parametrize("binding_time", ["before-start", "during-start"])
 def test_manual_session_sharing_repository_and_model_keeps_original_rules(
-    caller, terminal, monkeypatch, dispatch
+    caller, terminal, monkeypatch, dispatch, binding_time
 ):
-    bind(caller)
+    if binding_time == "before-start":
+        bind(caller)
     monkeypatch.setenv("XDG_STATE_HOME", caller["XDG_STATE_HOME"])
     managed_controls.operator_request("pause")
     harness, session = terminal
     session.env.update(HC_TERMINAL_ID="t2", AGENT_RUNTIME_DISPATCH=dispatch)
     monkeypatch.setattr(runtime, "cli_generation", lambda **_options: "43:manual-stamp")
+    monkeypatch.setattr(runtime, "ancestry", lambda: ([101, 43], True))
+    monkeypatch.setattr(
+        runtime,
+        "process_start_stamp",
+        lambda pid: (True, "manual-stamp" if pid == 43 else "root-stamp"),
+    )
+    monkeypatch.setattr(
+        runtime,
+        "terminal_identity",
+        lambda address: {"address": address, "pid": 43 if address == "t2" else 42, "parent": None},
+    )
     monkeypatch.setattr(
         runtime, "caller_identity", lambda *_: {"verified": True, "terminal": "t2", "kind": "lead"}
     )
+    if binding_time == "during-start":
+        original = managed_identity.claim_manual
+
+        def claim_manual(*args, **kwargs):
+            bind(caller)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(managed_identity, "claim_manual", claim_manual)
     response, text = harness.call(
         session,
         "spawn",
