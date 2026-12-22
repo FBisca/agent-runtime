@@ -30,6 +30,67 @@ def operator_environment(tmp_path):
     return home, env
 
 
+@pytest.mark.spec("All-use daily allowance")
+def test_reloading_policy_after_restart_retains_daily_usage(
+    operator_environment, monkeypatch, capsys
+):
+    _, env = operator_environment
+    monkeypatch.setenv("XDG_STATE_HOME", env["XDG_STATE_HOME"])
+    monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "/bin/sh"))
+    midnight = 1772928000.0  # 2026-03-08 00:00 UTC
+    clock = [midnight]
+    monkeypatch.setattr(managed_controls.time, "time", lambda: clock[0])
+    policy = {"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}}
+    managed_controls.configure_sampling(
+        {
+            "pi-openai": {
+                "provider": "codex",
+                "account": "operator@example.invalid",
+                "max_age_seconds": 120,
+            }
+        }
+    )
+    managed_controls.configure_quota(policy)
+    for observed, used in ((midnight, 20), (midnight + 3600, 35)):
+        clock[0] = observed
+        managed_controls.publish_observation(
+            "pi-openai",
+            {
+                "provider": "codex",
+                "account": "operator@example.invalid",
+                "observed_at": observed,
+                "short": {"used_percent": 20, "window_minutes": 300, "resets_at": observed + 300},
+                "weekly": {
+                    "used_percent": used,
+                    "window_minutes": 10080,
+                    "resets_at": midnight + 86400,
+                },
+            },
+            started_at=observed,
+        )
+    assert cli.main(["status"]) == 0
+    assert "quota: held (daily-limit-reached)" in capsys.readouterr().out
+    restarted = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from agent_runtime import managed_controls as c, agent_runtime as r; "
+            "from agent_dispatcher import cli; "
+            "r.ps_entry=lambda pid: (1, '/bin/sh'); "
+            f"c.time.time=lambda: {clock[0]!r}; c.configure_quota({policy!r}); "
+            "raise SystemExit(cli.main(['status', '--json']))",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert restarted.returncode == 0, restarted.stderr
+    quota = json.loads(restarted.stdout)["providers"]["pi-openai"]["quota"]
+    assert quota.get("daily_used_percent") == 15, "restart must retain today's subscription usage"
+    assert quota["state"] == "held"
+
+
 @pytest.mark.spec("Operator controls")
 @pytest.mark.parametrize(
     "command", [("agent-dispatcher", "resume", "--json"), ("agent-runtime", "controls", "resume")]

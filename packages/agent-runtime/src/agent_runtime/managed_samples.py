@@ -83,14 +83,18 @@ def configure_sampling(routes: dict, *, version: int = 1) -> dict:
     configured = checked_routes(routes)
     with controls.control_database(write=True) as db:
         for route in ROUTES:
+            config = json.dumps(configured[route], sort_keys=True) if route in configured else None
+            previous = db.execute("SELECT config FROM sampling WHERE route=?", (route,)).fetchone()
+            if previous is None or previous[0] != config:
+                db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
             if route not in configured:
                 db.execute("DELETE FROM sampling WHERE route=?", (route,))
                 continue
-            config = json.dumps(configured[route], sort_keys=True)
             # A changed binding cannot inherit evidence from a different account.
             db.execute(
                 "INSERT INTO sampling(route,config) VALUES (?,?) ON CONFLICT(route) DO UPDATE SET "
                 "sample=CASE WHEN config=excluded.config THEN sample END, "
+                "conflict_at=CASE WHEN config=excluded.config THEN conflict_at END, "
                 "last_started_at=CASE WHEN config=excluded.config THEN last_started_at END, "
                 "last_read_reason=CASE WHEN config=excluded.config THEN last_read_reason END, "
                 "config=excluded.config",
@@ -169,13 +173,6 @@ def publish_observation(
         config, previous, last_started = row
         normalized = checked_sample(sample, decode_state(config), now)
         previous_sample = decode_state(previous) if previous else None
-        newer = normalized is not None and (
-            previous_sample is None or normalized["observed_at"] > previous_sample["observed_at"]
-        )
-        if newer:
-            db.execute(
-                "UPDATE sampling SET sample=? WHERE route=?", (json.dumps(normalized), route)
-            )
         failure = (
             "invalid-sample"
             if sample is not None
@@ -185,14 +182,18 @@ def publish_observation(
                 else "collector-failed"
             )
         )
-        attempt_reason = "ok" if normalized else failure
+        attempt_reason = (
+            accept_observation(db, route, normalized, previous_sample, decode_state(config))
+            if normalized is not None
+            else failure
+        )
         if last_started is None or started_at > last_started:
             db.execute(
                 "UPDATE sampling SET last_started_at=?, last_read_reason=? WHERE route=?",
                 (started_at, attempt_reason, route),
             )
         stored = db.execute(
-            "SELECT config,sample,last_started_at,last_read_reason FROM sampling WHERE route=?",
+            "SELECT config,sample,last_started_at,last_read_reason,conflict_at FROM sampling WHERE route=?",
             (route,),
         ).fetchone()
         status = observation_status(
@@ -202,8 +203,35 @@ def publish_observation(
             stored[2],
             stored[3],
             now,
+            conflict_at=stored[4],
         )
     return {**status, "attempt_reason": attempt_reason}
+
+
+def accept_observation(db, route: str, sample: dict, previous: dict | None, config: dict) -> str:
+    """Keep the newest sample without trusting contradictory peer or opening evidence."""
+    if previous is None or sample["observed_at"] > previous["observed_at"]:
+        from .managed_quota import record_observation
+
+        record_observation(db, route, sample, config)
+        db.execute(
+            "UPDATE sampling SET sample=?, conflict_at=NULL WHERE route=?",
+            (json.dumps(sample), route),
+        )
+    elif sample["observed_at"] == previous["observed_at"] and sample != previous:
+        db.execute(
+            "UPDATE sampling SET conflict_at=? WHERE route=?", (sample["observed_at"], route)
+        )
+        if sample["weekly"] != previous["weekly"]:
+            # A later sample cannot reconstruct usage hidden by a contradictory weekly reading.
+            db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
+        return "conflicting-observation"
+    elif sample["observed_at"] < previous["observed_at"]:
+        from .managed_quota import invalidate_conflicting_opening
+
+        if invalidate_conflicting_opening(db, route, sample):
+            return "conflicting-observation"
+    return "ok"
 
 
 def observation_status(
@@ -213,11 +241,15 @@ def observation_status(
     started: float | None,
     last_reason: str | None,
     now: float,
+    conflict_at: float | None = None,
 ) -> dict:
-    age = None
+    age = now - sample["observed_at"] if sample is not None else None
     reason = "no-sample"
-    if sample is not None:
-        age = now - sample["observed_at"]
+    if started is not None and started > now:
+        reason = "clock-ambiguity"
+    elif conflict_at is not None:
+        reason = "conflicting-observation"
+    elif sample is not None and age is not None:
         if sample["weekly"]["resets_at"] <= now:
             reason = "weekly-window-expired"
         elif sample["short"]["resets_at"] <= now:
@@ -245,20 +277,28 @@ def observation_status(
 
 def provider_status() -> dict:
     from . import managed_controls as controls
+    from .managed_quota import quota_status
 
     with controls.control_database() as db:
         if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 2:
             return {}
-        return {
+        now = controls.time.time()
+        conflict_column = (
+            "conflict_at" if db.execute("PRAGMA user_version").fetchone()[0] >= 4 else "NULL"
+        )
+        providers = {
             route: observation_status(
                 route,
                 decode_state(config),
                 decode_state(sample) if sample else None,
                 started,
                 reason,
-                controls.time.time(),
+                now,
+                conflict_at=conflict,
             )
-            for route, config, sample, started, reason in db.execute(
-                "SELECT * FROM sampling ORDER BY route"
+            for route, config, sample, started, reason, conflict in db.execute(
+                "SELECT route,config,sample,last_started_at,last_read_reason,"
+                f"{conflict_column} FROM sampling ORDER BY route"
             )
         }
+        return quota_status(db, providers, now)

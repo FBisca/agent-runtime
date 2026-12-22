@@ -37,12 +37,20 @@ def sampling_pool(pool, monkeypatch):
 
 
 @pytest.mark.spec("Subscription sampling")
-def test_sampling_migration_preserves_existing_operator_intent_without_read_side_effects(pool):
+@pytest.mark.parametrize("old_version", [1, 2, 3])
+def test_sampling_migration_preserves_existing_operator_intent_without_read_side_effects(
+    pool, old_version
+):
     path = managed_controls.state_path()
-    # Seed the already-shipped operator-only schema, not a second implementation of sampling.
+    # Seed each shipped schema without copying its table definitions into the test.
     with closing(sqlite3.connect(path)) as db, db:
-        db.execute("DROP TABLE sampling")
-        db.execute("PRAGMA user_version=1")
+        if old_version == 1:
+            db.execute("DROP TABLE sampling")
+        else:
+            db.execute("ALTER TABLE sampling DROP COLUMN conflict_at")
+        if old_version < 3:
+            db.execute("DROP TABLE quota")
+        db.execute(f"PRAGMA user_version={old_version}")
     before = path.read_bytes()
     assert managed_controls.operator_request("status") == pool
     assert path.read_bytes() == before, "status must never migrate or write state"
@@ -262,7 +270,8 @@ def test_managed_worker_cannot_control_the_pool_through_a_runtime_tool(pool, act
 
 @pytest.mark.spec("Operator controls")
 @pytest.mark.parametrize(
-    "action", ["pause", "drain", "resume", "configure-sampling", "publish-observation"]
+    "action",
+    ["pause", "drain", "resume", "configure-sampling", "configure-quota", "publish-observation"],
 )
 def test_an_agent_cannot_bypass_tool_refusal_with_the_local_control_api(pool, monkeypatch, action):
     monkeypatch.setattr(
@@ -271,7 +280,9 @@ def test_an_agent_cannot_bypass_tool_refusal_with_the_local_control_api(pool, mo
         lambda _pid: (1, "node /opt/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"),
     )
     with pytest.raises(managed_controls.ControlError, match="plain terminal"):
-        if action == "configure-sampling":
+        if action == "configure-quota":
+            managed_controls.configure_quota({})
+        elif action == "configure-sampling":
             managed_controls.configure_sampling({})
         elif action == "publish-observation":
             managed_controls.publish_observation("pi-openai", None, started_at=SAMPLE_TIME)

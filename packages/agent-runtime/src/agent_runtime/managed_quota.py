@@ -1,0 +1,239 @@
+"""Conservative subscription-wide quota decisions for managed routes.
+
+The operator configures a complete route map through configure_quota(version=1).
+Each route opts in unless enabled=False and needs daily_limit_percent and/or
+reserve_percent (finite 0..100); daily rules also require an IANA timezone.
+The account and freshness remain explicit configure_sampling inputs. No defaults
+or rules here enable dispatch. Invalid policies are stored only as bounded reasons.
+
+providers[route].available describes observation freshness for compatibility;
+providers[route].quota.available is the independent quota decision. An eligible
+quota never overrides the operator intent, capacity or the disabled execution pool.
+"""
+
+import json
+from datetime import datetime
+from decimal import Decimal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from .managed_samples import ROUTES, decode_state, number, operator
+
+
+def configure_quota(routes: dict, *, version: int = 1) -> dict:
+    """Replace local operator rules; this never opts the execution pool in."""
+    from . import managed_controls as controls
+
+    operator(version)
+    if not isinstance(routes, dict) or any(
+        not isinstance(route, str) or not 1 <= len(route) <= 80 for route in routes
+    ):
+        raise controls.ControlError(
+            "Invalid quota routes; use explicit local route names and rules."
+        )
+    configured = {route: checked_policy(route, policy) for route, policy in routes.items()}
+    with controls.control_database(write=True) as db:
+        for (route,) in db.execute("SELECT route FROM quota").fetchall():
+            if route not in routes:
+                db.execute("DELETE FROM quota WHERE route=?", (route,))
+        for route, policy in configured.items():
+            previous = db.execute("SELECT config FROM quota WHERE route=?", (route,)).fetchone()
+            previous_policy = decode_state(previous[0]) if previous else {}
+            # Reserves are independent restrictions, not part of the daily evidence identity.
+            compatible = all(
+                previous_policy.get(key) == policy.get(key)
+                for key in ("daily_limit_percent", "timezone", "disabled_reason")
+            )
+            db.execute(
+                "INSERT INTO quota(route,config) VALUES (?,?) ON CONFLICT(route) DO UPDATE SET "
+                "history=CASE WHEN ? THEN history END, config=excluded.config",
+                (route, json.dumps(policy, sort_keys=True), compatible),
+            )
+    return controls.operator_request("status")
+
+
+def checked_policy(route: str, policy) -> dict:
+    """Invalid or unsupported policy is visible, but can never confer permission."""
+    if route not in ROUTES:
+        return {"disabled_reason": "unsupported-route"}
+    if not isinstance(policy, dict) or set(policy) - {
+        "enabled",
+        "daily_limit_percent",
+        "reserve_percent",
+        "timezone",
+    }:
+        return {"disabled_reason": "invalid-policy"}
+    if type(policy.get("enabled", True)) is not bool:
+        return {"disabled_reason": "invalid-policy"}
+    if policy.get("enabled") is False:
+        return {"disabled_reason": "route-opted-out"}
+    rules = {
+        key: policy[key] for key in ("daily_limit_percent", "reserve_percent") if key in policy
+    }
+    if not rules:
+        return {"disabled_reason": "no-rules"}
+    if any(not number(value) or not 0 <= value <= 100 for value in rules.values()):
+        return {"disabled_reason": "invalid-policy"}
+    if "daily_limit_percent" in rules:
+        zone = policy.get("timezone")
+        try:
+            if not isinstance(zone, str):
+                return {"disabled_reason": "invalid-timezone"}
+            ZoneInfo(zone)
+        except (ValueError, ZoneInfoNotFoundError):
+            return {"disabled_reason": "invalid-timezone"}
+        rules["timezone"] = zone
+    return rules
+
+
+def record_observation(db, route: str, sample: dict, sampling: dict) -> None:
+    """Update the day ledger atomically with a newly accepted observation."""
+    row = db.execute("SELECT config,history FROM quota WHERE route=?", (route,)).fetchone()
+    if row is None:
+        return
+    policy = decode_state(row[0])
+    if "daily_limit_percent" not in policy:
+        return
+    local = datetime.fromtimestamp(sample["observed_at"], ZoneInfo(policy["timezone"]))
+    date = local.date().isoformat()
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    history: dict = decode_state(row[1]) if row[1] else {}
+    if history.get("date") != date:
+        previous = history.get("latest")
+        history = {"date": date, "baseline": None, "baseline_at": None}
+        if sample["observed_at"] == midnight:
+            history.update(baseline=sample["weekly"]["used_percent"], baseline_at=midnight)
+        elif previous and (
+            0 < midnight - previous["observed_at"] < sampling["max_age_seconds"]
+            and previous["weekly"]["resets_at"] == sample["weekly"]["resets_at"]
+            and previous["weekly"]["used_percent"] <= sample["weekly"]["used_percent"]
+        ):
+            history.update(
+                baseline=previous["weekly"]["used_percent"], baseline_at=previous["observed_at"]
+            )
+    previous = history.get("latest")
+    if previous and (
+        previous["weekly"]["resets_at"] != sample["weekly"]["resets_at"]
+        or previous["weekly"]["used_percent"] > sample["weekly"]["used_percent"]
+    ):
+        history.update(baseline=None, baseline_at=None, reason="daily-discontinuity")
+    history["latest"] = sample
+    db.execute("UPDATE quota SET history=? WHERE route=?", (json.dumps(history), route))
+
+
+def invalidate_conflicting_opening(db, route: str, sample: dict) -> bool:
+    """Late weekly evidence must agree with the retained daily interval's bounds."""
+    row = db.execute("SELECT history FROM quota WHERE route=?", (route,)).fetchone()
+    if row is None or row[0] is None:
+        return False
+    history = decode_state(row[0])
+    opening_at = history.get("baseline_at")
+    if opening_at is None or sample["observed_at"] < opening_at:
+        return False
+    latest_weekly = history["latest"]["weekly"]
+    maximum = (
+        history["baseline"]
+        if sample["observed_at"] == opening_at
+        else latest_weekly["used_percent"]
+    )
+    same_window = sample["weekly"]["resets_at"] == latest_weekly["resets_at"]
+    if same_window and history["baseline"] <= sample["weekly"]["used_percent"] <= maximum:
+        return False
+    db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
+    return True
+
+
+def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> dict:
+    result: dict = {
+        "state": "unknown",
+        "available": False,
+        "reason": "daily-baseline-missing",
+        "daily_used_percent": None,
+        "remedy": "Publish trustworthy local-midnight evidence before using a daily allowance.",
+    }
+    if policy.get("disabled_reason") or not policy:
+        result.update(
+            state="disabled",
+            reason=policy.get("disabled_reason", "no-rules"),
+            remedy="Configure valid local quota rules for claude-code or pi-openai before admission.",
+        )
+        return result
+    if not provider["available"]:
+        result.update(reason=provider["reason"], remedy=provider["remedy"])
+        return result
+    result["reason"] = history.get("reason", result["reason"])
+    today = (
+        datetime.fromtimestamp(now, ZoneInfo(policy["timezone"])).date().isoformat()
+        if "daily_limit_percent" in policy
+        else None
+    )
+    if history.get("baseline") is not None and history.get("date") == today:
+        result["daily_used_percent"] = float(
+            Decimal(str(provider["observation"]["weekly"]["used_percent"]))
+            - Decimal(str(history["baseline"]))
+        )
+        if result["daily_used_percent"] >= policy["daily_limit_percent"]:
+            result.update(
+                state="held",
+                reason="daily-limit-reached",
+                remedy="Wait for a proven new local-day baseline or revise the local daily policy.",
+            )
+        else:
+            result.update(state="eligible", available=True, reason="ok")
+    if "daily_limit_percent" not in policy:
+        result.update(state="eligible", available=True, reason="ok")
+    if "reserve_percent" in policy:
+        for window in ("weekly", "short"):
+            remaining = Decimal(100) - Decimal(str(provider["observation"][window]["used_percent"]))
+            if remaining <= Decimal(str(policy["reserve_percent"])):
+                result.update(
+                    state="held",
+                    available=False,
+                    reason=f"{window}-reserve-reached",
+                    remedy="Wait for both remaining balances above the reserve and refresh this route.",
+                )
+                break
+    if result["available"]:
+        result["remedy"] = (
+            "Quota permits evaluation; operator intent and capacity must still allow admission."
+        )
+    return result
+
+
+def quota_status(db, providers: dict, now: float) -> dict:
+    """Read policy and history from the same snapshot as the provider observations."""
+    rows = (
+        []
+        if db.execute("PRAGMA user_version").fetchone()[0] < 3
+        else db.execute("SELECT route,config,history FROM quota").fetchall()
+    )
+    policies = {
+        route: (decode_state(config), decode_state(history) if history else {})
+        for route, config, history in rows
+    }
+    result = {}
+    for route in sorted(providers.keys() | policies.keys()):
+        provider = providers.get(
+            route,
+            {
+                "provider": ROUTES.get(route),
+                "available": False,
+                "reason": "no-sampling-mapping",
+                "age_seconds": None,
+                "max_age_seconds": None,
+                "observation": None,
+                "last_started_at": None,
+                "last_read_reason": None,
+                "remedy": "Configure the route account and freshness in the local sampling policy.",
+            },
+        )
+        policy, history = policies.get(route, ({}, {}))
+        result[route] = {
+            **provider,
+            "quota": evaluate_quota(
+                policy,
+                provider,
+                history,
+                now,
+            ),
+        }
+    return result

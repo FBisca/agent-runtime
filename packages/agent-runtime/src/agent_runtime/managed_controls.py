@@ -11,12 +11,13 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
+from .managed_quota import configure_quota as configure_quota
 from .managed_samples import configure_sampling as configure_sampling
 from .managed_samples import publish_observation as publish_observation
 from .managed_samples import sampling_routes as sampling_routes
 
 API_VERSION = 1
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 4
 INTENTS = {"pause": "paused", "drain": "draining", "resume": "running"}
 
 
@@ -64,7 +65,7 @@ def read_intent(path: Path) -> tuple[str, float | None]:
 
 
 def check_schema(db: sqlite3.Connection) -> None:
-    if db.execute("PRAGMA user_version").fetchone()[0] not in (1, SCHEMA_VERSION):
+    if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3, SCHEMA_VERSION):
         raise ControlError(
             "Managed control schema is incompatible; upgrade agent-runtime and retry."
         )
@@ -86,7 +87,13 @@ def migrate(db: sqlite3.Connection) -> None:
             "CREATE TABLE sampling (route TEXT PRIMARY KEY, config TEXT NOT NULL, "
             "sample TEXT, last_started_at REAL, last_read_reason TEXT)"
         )
-        db.execute("PRAGMA user_version=2")
+    if version < 3:
+        db.execute(
+            "CREATE TABLE quota (route TEXT PRIMARY KEY, config TEXT NOT NULL, history TEXT)"
+        )
+    if version < 4:
+        db.execute("ALTER TABLE sampling ADD COLUMN conflict_at REAL")
+        db.execute("PRAGMA user_version=4")
 
 
 @contextmanager
@@ -110,6 +117,7 @@ def control_database(path: Path | None = None, *, write: bool = False):
                 db.execute("BEGIN IMMEDIATE")
                 migrate(db)
             else:
+                db.execute("BEGIN")
                 check_schema(db)
             yield db
     except (OSError, sqlite3.Error) as error:
