@@ -1,0 +1,317 @@
+"""Find relevant code in one configured repository at a revision GitHub confirms.
+
+Source is read only from that commit's blobs, never from the working tree, so untracked files,
+uncommitted edits and the targets of links are out of reach.
+"""
+
+import os
+import re
+import subprocess
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .discovery import PreviewError
+from .triage_evidence import Gap, Thread, configured_repositories, github
+
+FILE_LIMIT = 10_000
+FILE_BYTES = 500_000
+TOTAL_BYTES = 50_000_000
+TERM_LIMIT = 40
+NAMED_LIMIT = 20
+EXCERPT_LIMIT = 10
+EXCERPT_CHARS = 4_000
+CONTEXT_LINES = 5
+
+URL = re.compile(r"\b\w+://\S+")
+PATH_TOKEN = re.compile(r"[\w.~+@/-]+")
+QUOTED_NAME = re.compile(r"`([A-Za-z_]\w{2,})(?:\(\))?`|\b([A-Za-z_]\w{2,})\(\)")
+WORD = re.compile(r"\b[A-Za-z_]\w{3,}\b")
+SENSITIVE_DIRECTORIES = {".aws", ".gnupg", ".kube", ".ssh"}
+SENSITIVE_NAMES = re.compile(
+    r"\.env.*|.*\.env|\.git-credentials|\.htpasswd|\.netrc|\.npmrc|\.pypirc"
+    r"|id_(dsa|ecdsa|ed25519|rsa)|.*\.(jks|key|keystore|p12|pem|pfx|ppk)"
+    r"|.*\.(tfstate|tfvars)(\..*)?|.*(credential|passwd|password|secret).*"
+)
+# A heuristic: it recognises common credential shapes and cannot show that a file holds none.
+SENSITIVE_TEXT = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_\w{30,}"
+    r"|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}"
+    r"|://[^/\s:@'\"]+:[^/\s@'\"{}$]+@"
+    # A literal of letters and digits assigned to a credential's name. Bare values count, as
+    # configuration files write them, but not ones that open as a call or an index in code.
+    # The repeats are bounded so that a long unbroken line cannot make the scan quadratic.
+    r"|(?i:password|passwd|secret|token|api[_-]?key)[\w-]{0,64}[\"']?\s*(?::=|=>|[:=])"
+    r"(?:\s*[\"'](?=[^\"'\s]*[0-9])(?=[^\"'\s]*[A-Za-z])[^\"'\s]{8,}[\"']"
+    r"|[^\S\n]*(?![\w.]*[(\[{<])(?=[^\"'\s]{0,256}?[0-9])(?=[^\"'\s\\]{0,256}?[A-Za-z])"
+    r"[^\"'\s]{8})"
+)
+
+
+@dataclass(frozen=True)
+class Excerpt:
+    repository: str
+    revision: str
+    path: str
+    first_line: int
+    last_line: int
+    # Content stays out of reprs, so a traceback or a log line cannot carry it.
+    text: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Code:
+    excerpts: tuple[Excerpt, ...]
+    gaps: tuple[Gap, ...]
+
+    @property
+    def complete(self) -> bool:
+        return not self.gaps
+
+
+@dataclass(frozen=True)
+class Entry:
+    path: str
+    mode: bytes
+    identity: str
+    size: int
+
+
+def git(checkout: Path, *args: str, stdin: bytes | None = None) -> bytes:
+    """Read the object store as committed: no replacement objects and no fetch of missing ones."""
+    try:
+        result = subprocess.run(
+            ["git", "--no-replace-objects", *args],
+            cwd=checkout,
+            input=stdin,
+            capture_output=True,
+            timeout=30,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise PreviewError("git read unavailable — check git and retry") from error
+    if result.returncode:
+        raise PreviewError("git read failed — fetch the repository and retry")
+    return result.stdout
+
+
+def published_revision(checkout: Path, repository: str) -> str | None:
+    """The default branch's head as GitHub reports it for exactly this repository."""
+    try:
+        commit = github(checkout, f"repos/{repository}/commits/HEAD?per_page=1")
+    except PreviewError:
+        return None
+    if not isinstance(commit, dict):
+        return None
+    revision, url = commit.get("sha"), commit.get("url")
+    if not isinstance(revision, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision):
+        return None
+    # gh follows the redirect of a renamed repository, so the answer names where it came from.
+    origin = f"https://api.github.com/repos/{repository}/commits/{revision}"
+    if not isinstance(url, str) or url.casefold() != origin.casefold():
+        return None
+    return revision
+
+
+def tree(checkout: Path, revision: str) -> list[Entry]:
+    listing = git(
+        checkout, "ls-tree", "-r", "-z", "--full-tree", "--long", f"{revision}^{{commit}}"
+    )
+    entries = []
+    for record in listing.split(b"\0")[:-1]:
+        meta, path = record.split(b"\t", 1)
+        mode, _, identity, size = meta.split()
+        # A submodule has no size; its mode keeps it from ever being read.
+        entries.append(
+            Entry(os.fsdecode(path), mode, identity.decode(), 0 if size == b"-" else int(size))
+        )
+    return entries
+
+
+def permitted(entry: Entry, scope: Sequence[str]) -> bool:
+    """A regular file, inside an approved path, whose name does not mark it as sensitive."""
+    if entry.mode not in (b"100644", b"100755") or not entry.path.isprintable():
+        return False
+    prefixes = (prefix.removeprefix("./").rstrip("/") for prefix in scope)
+    if not any(
+        prefix == "." or entry.path == prefix or entry.path.startswith(f"{prefix}/")
+        for prefix in prefixes
+    ):
+        return False
+    *directories, name = entry.path.casefold().split("/")
+    return not SENSITIVE_DIRECTORIES.intersection(directories) and not any(
+        SENSITIVE_NAMES.fullmatch(part) for part in (*directories, name)
+    )
+
+
+def mentions(thread: Thread) -> tuple[list[str], list[str]]:
+    """The code names and the path-like words the thread uses. Both are only things to look up."""
+    text = URL.sub(" ", "\n".join((thread.title, thread.body, *thread.comments)))
+    terms = [quoted or called for quoted, called in QUOTED_NAME.findall(text)]
+    terms += [
+        word
+        for word in WORD.findall(text)
+        if "_" in word.strip("_") or re.search(r"[a-z0-9][A-Z]", word)
+    ]
+    paths = (token.rstrip(".").removeprefix("./") for token in PATH_TOKEN.findall(text))
+    return list(dict.fromkeys(terms)), list(
+        dict.fromkeys(path for path in paths if "." in path or "/" in path)
+    )
+
+
+def is_path(word: str) -> bool:
+    """Whether a word can only be meant as a path, so that finding nothing there is a shortfall."""
+    parts = word.split("/")
+    return len(parts) > 1 and (
+        ".." in parts or re.search(r".\.[A-Za-z0-9]+$", parts[-1]) is not None
+    )
+
+
+def requested(paths: list[str], entries: list[Entry]) -> tuple[list[Entry], bool, bool]:
+    """The entries the thread names by a path or its tail, whether a name found none, and whether
+    there were more names than are looked up."""
+    by_suffix = {}
+    for entry in entries:
+        parts = entry.path.split("/")
+        for start in range(len(parts)):
+            by_suffix.setdefault("/".join(parts[start:]), []).append(entry)
+    names = [path for path in paths if path in by_suffix or is_path(path)]
+    named = {entry: None for name in names[:NAMED_LIMIT] for entry in by_suffix.get(name, ())}
+    missing = any(name not in by_suffix for name in names[:NAMED_LIMIT])
+    return list(named), missing, len(names) > NAMED_LIMIT
+
+
+def contents(checkout: Path, entries: list[Entry]) -> list[bytes]:
+    stdin = "".join(f"{entry.identity}\n" for entry in entries).encode()
+    output = git(checkout, "cat-file", "--batch", stdin=stdin)
+    blobs, start = [], 0
+    for entry in entries:
+        end = output.index(b"\n", start)
+        if output[start:end] != f"{entry.identity} blob {entry.size}".encode():
+            raise PreviewError("git read failed — fetch the repository and retry")
+        start = end + 1 + entry.size + 1
+        blobs.append(output[end + 1 : start - 1])
+    return blobs
+
+
+def decode(blob: bytes) -> str | None:
+    """The text of a file, or None for anything binary."""
+    try:
+        return None if b"\0" in blob else blob.decode()
+    except UnicodeDecodeError:
+        return None
+
+
+def within_bounds(entries: list[Entry]) -> tuple[list[Entry], bool]:
+    """The leading entries that fit the byte bounds, and whether any did not."""
+    selected, total = [], 0
+    for entry in entries:
+        if entry.size <= FILE_BYTES and total + entry.size <= TOTAL_BYTES:
+            total += entry.size
+            selected.append(entry)
+    return selected, len(selected) < len(entries)
+
+
+def ranked(
+    checkout: Path, entries: list[Entry], named: list[Entry], pattern: re.Pattern | None
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """The relevant files, best first, as (path, text), and why any were withheld."""
+    matches, reasons = [], []
+    for entry, blob in zip(entries, contents(checkout, entries), strict=True):
+        text = decode(blob)
+        if text is None:
+            if entry in named:
+                reasons.append("source-omitted")
+            continue
+        distinct = set(pattern.findall(text)) if pattern else set()
+        if not distinct and entry not in named:
+            continue
+        if SENSITIVE_TEXT.search(text):
+            reasons.append("source-omitted")
+            continue
+        matches.append(((entry not in named, -len(distinct), entry.path), text))
+    matches.sort(key=lambda match: match[0])
+    return [(rank[-1], text) for rank, text in matches], reasons
+
+
+def window(text: str, pattern: re.Pattern | None) -> tuple[int, int, str] | None:
+    """The first and last line and the text around the line using the most names.
+
+    Only that line when the lines around it are long, and nothing when it is too long itself.
+    """
+    lines = text.removesuffix("\n").split("\n")
+    anchor = 0
+    if pattern:
+        anchor = max(range(len(lines)), key=lambda line: len(set(pattern.findall(lines[line]))))
+    for first, last in (
+        (max(anchor - CONTEXT_LINES, 0), min(anchor + CONTEXT_LINES + 1, len(lines))),
+        (anchor, anchor + 1),
+    ):
+        excerpt = "\n".join(lines[first:last])
+        if len(excerpt) <= EXCERPT_CHARS:
+            return first + 1, last, excerpt
+    return None
+
+
+def search(
+    checkout: Path, repository: str, revision: str, thread: Thread, scope: Sequence[str]
+) -> tuple[list[Excerpt], list[str]]:
+    """Excerpts of the files the thread names or whose text uses its names, and why any are missing."""
+    entries = tree(checkout, revision)
+    if len(entries) > FILE_LIMIT:
+        return [], ["bound-reached"]
+    terms, paths = mentions(thread)
+    named, missing, over = requested(paths, entries)
+    reasons = ["bound-reached"] if over or len(terms) > TERM_LIMIT else []
+    terms = terms[:TERM_LIMIT]
+    if missing or not all(permitted(entry, scope) for entry in named):
+        reasons.append("source-omitted")
+    # Named files are read first, so that the total bound never crowds them out.
+    wanted = dict.fromkeys([*named, *(entries if terms else ())])
+    selected, over = within_bounds([entry for entry in wanted if permitted(entry, scope)])
+    if over:
+        reasons.append("bound-reached")
+    pattern = re.compile(rf"(?<!\w)(?:{'|'.join(terms)})(?!\w)") if terms else None
+    matches, withheld = ranked(checkout, selected, named, pattern)
+    reasons += withheld
+    if len(matches) > EXCERPT_LIMIT:
+        reasons.append("bound-reached")
+    excerpts = []
+    for path, text in matches[:EXCERPT_LIMIT]:
+        if (found := window(text, pattern)) is None:
+            reasons.append("bound-reached")
+            continue
+        excerpts.append(Excerpt(repository, revision, path, *found))
+    return excerpts, reasons
+
+
+def collect(root: Path, repository: str, thread: Thread, scope: Sequence[str]) -> Code:
+    """Excerpts of one configured repository's committed source that bear on the thread.
+
+    `scope` is the repository paths the caller approves, `.` for all of them. Every shortfall is a
+    gap: nothing here says an issue is fixed, or that no code is involved.
+    """
+
+    def incomplete(reason: str) -> Code:
+        return Code((), (Gap("code", repository, reason),))
+
+    try:
+        repositories = configured_repositories(root)
+    except PreviewError:
+        return incomplete("unverified-repository")
+    if repository.casefold() not in repositories:
+        return incomplete("unverified-repository")
+    repository, checkout = repositories[repository.casefold()]
+    revision = published_revision(checkout, repository)
+    if revision is None:
+        return incomplete("unverified-revision")
+    try:
+        excerpts, reasons = search(checkout, repository, revision, thread, scope)
+    except PreviewError:
+        return incomplete("revision-unavailable")
+    if not excerpts and not reasons:
+        reasons = ["no-match"]
+    gaps = tuple(Gap("code", repository, reason) for reason in dict.fromkeys(reasons))
+    return Code(tuple(excerpts), gaps)
