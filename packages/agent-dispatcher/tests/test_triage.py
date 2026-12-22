@@ -2,15 +2,20 @@
 
 import json
 import os
+import sqlite3
+import subprocess
 import sys
 import traceback
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 from agent_dispatcher import controls, triage, triage_evidence, triage_sources
-from agent_runtime import managed_triage
+from agent_runtime import managed_controls, managed_triage
+from test_cli import tree
 from test_managed_triage import states
 
-pytest_plugins = ["test_managed_triage"]
+pytest_plugins = ["test_managed_triage", "test_cli"]
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Isolated proposal rehearsal")]
 
 REVISION = "2" * 40
@@ -69,7 +74,7 @@ def worker(tmp_path):
     return Worker(tmp_path)
 
 
-def investigation(gaps=(triage_evidence.Gap("duplicates", "acme/other", "bound-reached"),)):
+def synthetic_packet(gaps=(triage_evidence.Gap("duplicates", "acme/other", "bound-reached"),)):
     evidence = triage_evidence.Evidence(
         triage_evidence.Thread("Export drops the last row", "Synthetic body.", ("A comment.",)),
         (triage_evidence.Candidate("acme/other", 3, "closed", "similar-title"),),
@@ -81,7 +86,7 @@ def investigation(gaps=(triage_evidence.Gap("duplicates", "acme/other", "bound-r
 
 
 def propose(argv, built=None):
-    return triage.propose(built or investigation(), account="local", argv=argv, timeout=10)
+    return triage.propose(built or synthetic_packet(), account="local", argv=argv, timeout=10)
 
 
 def test_one_bounded_input_reaches_a_worker_that_inherits_nothing(
@@ -175,7 +180,7 @@ def test_a_cited_reply_becomes_a_local_proposal_and_nothing_more(
     authority, worker, github, gaps, missing
 ):
     reply = {**GOOD, "missing_checks": missing}
-    assert propose(worker.argv(reply), investigation(gaps)) == {
+    assert propose(worker.argv(reply), synthetic_packet(gaps)) == {
         "outcome": "proposal",
         "issue": {"repository": "acme/app", "number": 7},
         "labels": ["bug"],
@@ -241,3 +246,94 @@ def test_an_unacceptable_reply_is_refused_without_echoing_it(
 
 def test_a_worker_that_fails_yields_no_proposal(authority, worker, github):
     assert_refused_once_without_echo(worker.argv(MARKED, status=1), "worker-failed", worker, github)
+
+
+OPEN_ISSUES = "repos/acme/app/issues?state=open&per_page=100"
+
+
+@pytest.fixture
+def sources(investigation, monkeypatch):
+    """The synthetic checkout and GitHub as this process's own, beside the synthetic pool."""
+    investigation.selected["body"] = "Synthetic body: `drop_last_row` loses a row."
+    investigation.publish()
+    for name in ("PATH", "HOME", "XDG_CONFIG_HOME", "ANSWERS", "REQUESTS"):
+        monkeypatch.setenv(name, investigation.env[name])
+    for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"):
+        monkeypatch.setenv(name, investigation.env[name])
+    return investigation
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """Every program the rehearsal starts, in order."""
+    programs = []
+
+    class Recorded(subprocess.Popen):
+        def __init__(self, args, *rest, **options):
+            programs.append(Path(args[0]).name)
+            super().__init__(args, *rest, **options)
+
+    monkeypatch.setattr(subprocess, "Popen", Recorded)
+    return programs
+
+
+def rows():
+    """All the pool store holds, so that a queue or a schedule kept anywhere in it would show."""
+    with closing(sqlite3.connect(managed_controls.state_path())) as db:
+        names = db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        return {name: db.execute(f"SELECT * FROM {name}").fetchall() for (name,) in names}
+
+
+def rehearse(sources, argv):
+    return triage.rehearse(sources.repo, account="local", argv=argv, timeout=10)
+
+
+@pytest.mark.spec("Inactive live triage boundary")
+def test_a_rehearsal_from_selection_to_shutdown_leaves_only_one_local_proposal(
+    authority, pool, sources, started, worker
+):
+    code = f"code:acme/app@{sources.revision}:src/export.py:1-3"
+    files = tree(sources.repo), tree(sources.home), set(tree(pool))
+    before = rows()
+    proposal = rehearse(sources, worker.argv({**GOOD, "citations": ["thread", code]}))
+    assert proposal == {
+        "outcome": "proposal",
+        "issue": {"repository": "acme/app", "number": 7},
+        "labels": ["bug"],
+        "next_step": "Reproduce the export with two rows.",
+        "evidence": ["thread", code],
+        "missing_checks": ["No test run."],
+        "gaps": [
+            {"source": "duplicates", "repository": "acme/app", "reason": "read-failed"},
+            {"source": "code", "repository": "acme/app", "reason": "source-omitted"},
+        ],
+        "complete": False,
+    }
+    assert all(request.startswith("repos/") for request in sources.requests()), "reads only"
+    # No launchctl, crontab or at, no second worker, and nothing runs once the worker ended.
+    interpreter = Path(sys.executable).name
+    assert set(started) == {"git", "gh", interpreter}
+    assert started.count(interpreter) == 1 and started[-1] == interpreter
+    assert (tree(sources.repo), tree(sources.home), set(tree(pool))) == files, "nothing kept"
+    assert not Path(worker.launches()[0]["home"]).exists()
+    after = rows()
+    assert list(states().values()) == ["stopped"], "the one attempt is settled"
+    assert {**after, "reservations": []} == before, "no backlog, schedule or changed permission"
+
+
+@pytest.mark.spec("Inactive live triage boundary")
+def test_a_failed_rehearsal_is_not_retried(authority, sources, worker):
+    with pytest.raises(triage.Refused, match="worker-failed"):
+        rehearse(sources, worker.argv(status=1))
+    assert len(worker.launches()) == 1
+    assert sources.requests().count(OPEN_ISSUES) == 1, "one selection, no replacement"
+    assert list(states().values()) == ["stopped"]
+
+
+@pytest.mark.spec("Inactive live triage boundary")
+def test_a_rehearsal_with_nothing_eligible_starts_no_worker(authority, sources, worker):
+    sources.answers[OPEN_ISSUES] = [[[]]]
+    sources.publish()
+    assert rehearse(sources, worker.argv()) is None
+    assert worker.launches() == []
+    assert states() == {}

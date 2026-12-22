@@ -7,8 +7,9 @@ reply is only data: it is checked against the evidence it was given and never fo
 import hashlib
 import json
 import tempfile
+from pathlib import Path
 
-from . import controls, triage_evidence
+from . import cli, controls, triage_evidence
 from .discovery import PreviewError
 
 # Above a thread and excerpts at their own limits in four-byte characters.
@@ -129,3 +130,13 @@ def propose(
         "gaps": model["gaps"],
         "complete": not model["gaps"],
     }
+
+
+def rehearse(root: Path, *, account: str, argv: list[str], timeout: float) -> dict | None:
+    """Take one test worker from selection to shutdown; None when no issue is eligible.
+
+    The selection and investigation are triage-one's. The proposal is the only result: nothing is
+    stored, published, scheduled or tried again. Raises as propose and triage-one do.
+    """
+    built = cli.investigation(root)
+    return None if built is None else propose(built, account=account, argv=argv, timeout=timeout)

@@ -47,8 +47,16 @@ the same limits), the whole thread is left out and recorded as a
 
 ## Proposal rehearsal
 
-`agent_dispatcher.triage.propose` tries the proposal step with a test worker the
-caller supplies. No command reaches it, and an installed build admits no attempt.
+`agent_dispatcher.triage.rehearse` runs one attempt from selection to shutdown: it
+picks and investigates an issue as `triage-one` does, then gives the evidence to a
+test worker the caller supplies, through `triage.propose`. It returns the proposal,
+or `None` when no issue is eligible. It publishes, queues and schedules nothing and
+never retries. The pool keeps the attempt's reservation record: settled once the
+worker is confirmed gone, held when that can't be proven.
+
+No command reaches either function, and an installed build admits no attempt: no
+option, environment variable or policy file turns one on. Preview, status, operator
+controls and manual sessions work as they did before.
 
 The worker reads the model packet as JSON on standard input, each piece of
 evidence under an id. It starts in an empty directory that is also its home, with

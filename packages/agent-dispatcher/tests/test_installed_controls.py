@@ -7,9 +7,12 @@ import sys
 from pathlib import Path
 
 import pytest
+from agent_runtime import managed_controls
 from agent_runtime_harness import cli_with_process_table
+from test_managed_triage import admit
 from tools_harness import FAKE
 
+pytest_plugins = ["test_managed_triage"]
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Managed execution compatibility")]
 
 REPO = Path(__file__).resolve().parents[3]
@@ -169,8 +172,11 @@ class NestedReview:
         )
 
     def sub_lead_spawns(self, arguments):
-        """A `spawn` tool call from the sub-Lead's session to the installed MCP server."""
-        env = dict(self.env, HC_TERMINAL_ID=self.SUB_LEAD, AGENT_RUNTIME_DISPATCH="1")
+        return self.spawns(arguments, AGENT_RUNTIME_DISPATCH="1")
+
+    def spawns(self, arguments, **session):
+        """A `spawn` tool call from the session at `t5` to the installed MCP server."""
+        env = dict(self.env, HC_TERMINAL_ID=self.SUB_LEAD, **session)
         with subprocess.Popen(
             self.argv(["agent-runtime-mcp"], ps=self.root / "bin" / "ps"),
             cwd=self.root / "review",
@@ -217,3 +223,126 @@ def test_a_nested_review_after_a_pause_elsewhere_is_refused_with_the_status_reas
     assert reason in text, "the runtime and status must name one hold: " + text
     calls = [json.loads(line)[0] for line in tree.log.read_text().splitlines()]
     assert "run" not in calls, "no reviewer may reach the terminal"
+
+
+# What a caller of the installed library could try: the rehearsal entry point with its own worker.
+LAUNCH = """
+import sys
+from agent_dispatcher import triage, triage_evidence
+from agent_runtime import agent_runtime as runtime
+runtime.ps_entry = lambda _pid: (1, '/bin/sh')  # the operator's plain terminal
+built = triage_evidence.Packet('owner/project', 17, None, (), False, (), ())
+triage.propose(built, account='local', argv=[sys.argv[1]], timeout=5)
+"""
+
+
+@pytest.mark.spec("Inactive live triage boundary")
+def test_no_installed_path_launches_a_worker_or_changes_permission(installed, daily, tmp_path):
+    """`daily` leaves a pool that lacks only a live route: running, fresh and within allowance."""
+    marker = tmp_path / "launched"
+    (tmp_path / "bin").mkdir()
+    fake = tmp_path / "bin" / "claude"
+    fake.write_text(f"#!/bin/sh\necho launched >> {marker}\n")
+    fake.chmod(0o755)
+    policy = tmp_path / "policy.json"
+    policy.write_text(json.dumps({"routes": {}, "triage_available": True, "worker": str(fake)}))
+    env = clean_env(tmp_path, f"{fake.parent}:/usr/bin:/bin")
+    settings = dict.fromkeys(("AGENT_RUNTIME_DISPATCH", "AGENT_RUNTIME_LIVE"), "1")
+    env.update(settings, AGENT_DISPATCHER_WORKER=str(fake))
+    store = managed_controls.state_path()
+    before = store.read_bytes()
+    # The library first: it is the one way to hand an installed build an executable.
+    library = subprocess.run(
+        [str(installed / "python"), "-c", LAUNCH, str(fake)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert not marker.exists(), "the installed library launched the caller's executable"
+    assert library.returncode != 0 and "pool-disabled" in library.stderr, library.stderr
+    for arguments in (
+        ["run-once"],
+        ["run-once", "--dry-run", "--worker", str(fake)],
+        ["triage-one", "--worker", str(fake)],
+        ["triage-one", "--evidence-only", "--worker", str(fake)],
+        ["rehearse", "--worker", str(fake)],
+        ["quota", "configure", "--file", str(policy)],
+    ):
+        result = subprocess.run(
+            cli_with_process_table(
+                installed / "agent-dispatcher", *arguments, python=installed / "python"
+            ),
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert result.returncode == 2 and result.stdout == "", (arguments, result.stdout)
+    assert not marker.exists()
+    assert store.read_bytes() == before, "managed permissions and reservations are untouched"
+
+
+@pytest.mark.spec("Inactive live triage boundary")
+def test_existing_previews_controls_and_manual_sessions_keep_their_authority(
+    installed, daily, tmp_path, monkeypatch
+):
+    # A rehearsal left unresolved holds a slot: the one new thing existing paths could trip over.
+    with monkeypatch.context() as patch:
+        patch.setattr(managed_controls, "triage_available", lambda: True)
+        admit()
+    tree = NestedReview(installed, tmp_path)
+    checkout = tmp_path / "implementation"
+    for command in (["init", "-q"], ["remote", "add", "origin", "git@github.com:acme/app.git"]):
+        checked(["git", *command], cwd=checkout, env=tree.env)
+    labelled = {"number": 8, "labels": [{"name": "status:verify"}]}
+    listing = [
+        [
+            {"number": 7, "created_at": "2026-01-01T00:00:00Z"},
+            {**labelled, "created_at": "2026-01-02T00:00:00Z"},
+        ]
+    ]
+    tree.program("gh", f"#!/bin/sh\necho '{json.dumps(listing)}'\n")
+
+    status = tree.status()
+    assert (status["mode"], status["dispatch_enabled"], status["slots_held"]) == (
+        "disabled",
+        False,
+        1,
+    )
+    assert tree.operator("pause").returncode == 0
+    before = managed_controls.state_path().read_bytes()
+    preview = tree.operator("run-once", "--dry-run", "--json")
+    assert preview.returncode == 0, preview.stderr
+    assert json.loads(preview.stdout)["first_candidate"] == {
+        "repository": "acme/app",
+        "number": 8,
+        "step": "release-verification",
+        "reason": "verify",
+    }
+    agent = subprocess.run(
+        tree.argv(["agent-dispatcher", "resume"], ps=tmp_path / "bin" / "ps"),
+        cwd=checkout,
+        env=tree.env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert agent.returncode == 2 and "Agent sessions cannot change" in agent.stderr, agent.stderr
+    assert managed_controls.state_path().read_bytes() == before
+
+    # A session nobody bound to managed work still dispatches, whatever the pool holds.
+    tree.show((tree.SUB_LEAD, tree.SUB_LEAD_PID, None))
+    review = {"kind": "worker", "cli": "claude", "name": "helper", "task": "look at this"}
+    reply = tree.spawns({**review, "cwd": str(tmp_path / "review")})
+    text = reply["content"][0]["text"]
+    calls = [json.loads(line)[0] for line in tree.log.read_text().splitlines()]
+    assert "run" in calls, "a manual session must still reach the terminal: " + text
+    assert "operator-" not in text and "slots-held" not in text, text
+
+    assert tree.operator("resume").returncode == 0
+    status = tree.status()
+    assert (status["operator_intent"], status["dispatch_enabled"]) == ("running", False)
+    assert status["blocked_reason"] == "pool-disabled"

@@ -216,3 +216,18 @@ The dispatcher SHALL exercise proposal generation with a controlled test worker 
 #### Scenario: the response is malformed, oversized, cites unknown evidence or claims unsupported completion
 - WHEN the response is malformed, oversized, cites unknown evidence or claims unsupported completion
 - THEN the command refuses that response without echoing raw output, writing to GitHub or trying another worker
+
+### Requirement: Inactive live triage boundary
+The installed dispatcher SHALL keep real model execution and GitHub mutation unavailable throughout the rehearsal milestone.
+
+#### Scenario: the installed command is asked to launch a real worker including through caller-provided settings or a fake executable
+- WHEN the installed command is asked to launch a real worker including through caller-provided settings or a fake executable
+- THEN it refuses before launching any model or changing managed permissions
+
+#### Scenario: a rehearsal runs from selection through shutdown against synthetic sources
+- WHEN a rehearsal runs from selection through shutdown against synthetic sources
+- THEN its only result is one local proposal with no GitHub mutation, persistent issue backlog, automatic retry or scheduled work
+
+#### Scenario: existing preview, status, operator controls or ordinary manual sessions are used
+- WHEN existing preview, status, operator controls or ordinary manual sessions are used
+- THEN their previous authority and compatibility remain unchanged

@@ -227,6 +227,10 @@ import json, os, sys
 from pathlib import Path
 
 endpoint = sys.argv[-1]
+# Anything but a read is logged whole, so that a write could not pass for one.
+read = ["api", "--method", "GET", "--hostname", "github.com"]
+if sys.argv[1:-1] not in (read, [*read, "--paginate", "--slurp"]):
+    endpoint = " ".join(sys.argv[1:])
 log = Path(os.environ["REQUESTS"])
 seen = log.read_text().splitlines() if log.exists() else []
 log.write_text("\\n".join([*seen, endpoint]) + "\\n")
@@ -300,8 +304,11 @@ print(json.dumps(answer))
         ],
     }
 
-    def invoke(*options):
+    def publish():
         Path(env["ANSWERS"]).write_text(json.dumps(answers), encoding="utf-8")
+
+    def invoke(*options):
+        publish()
         executable = Path(sys.executable).parent / "agent-dispatcher"
         return subprocess.run(
             [str(executable), "triage-one", "--evidence-only", *options],
@@ -321,6 +328,8 @@ print(json.dumps(answer))
         revision=revision,
         selected=selected,
         answers=answers,
+        env=env,
+        publish=publish,
         invoke=invoke,
         requests=requests,
     )
