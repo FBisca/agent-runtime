@@ -84,6 +84,42 @@ So is one with nothing to cite: a withheld thread, no possible duplicate and no
 related code. Collecting the same evidence again won't change either refusal, so
 both say to triage the issue by hand.
 
+## Pilot containment
+
+**The attended Claude pilot is stopped.** No command runs it, and
+`agent_runtime.triage_containment.require_pilot` refuses it as
+`login-unconfinable`. What inert probes showed on macOS 27.2:
+
+- A worker that `sandbox-exec` denies `process-fork` is one process, so reaping
+  it proves that nothing of it is left.
+- A worker that may start a process can't be contained: `posix_spawn` leaves the
+  process group even when the `setsid` and `setpgid` system calls are denied.
+- Claude Code 2.1.355 reads its subscription login by running
+  `/usr/bin/security`, which takes a new process.
+
+So a live route needs a codeowner decision on how the login reaches the worker.
+It also needs two things that don't exist yet:
+
+- A proxy run by the supervisor. A profile can name only `localhost` or any
+  host, so it can't allow Anthropic alone.
+- A profile Claude can run under. Under the one below, 2.1.355 prints its version
+  and fails a headless run. It got as far as `Not logged in` only under a looser
+  diagnostic profile that still denied new processes, the network, Mach services
+  and the home directory.
+
+`triage_containment.run` starts one approved executable, pinned by its SHA-256,
+confined. The worker may read its own file, the system libraries and an empty
+home, write only that home, and use the streams it is handed. Everything else is
+denied, including new processes, the network, the Keychain service and
+other processes' arguments and environment. Before every start, an inert Python
+probe under the same profile (plus read access to its own Python) tries to do
+each of those, and the run is refused before the worker exists if the platform,
+the executable or a denial is not as required.
+
+Limits: if the supervisor itself is killed, its worker keeps running, still
+confined. `sandbox-exec` is deprecated by Apple, so a macOS update can change what
+a profile means; the probe is what notices.
+
 ## Issue evidence collector
 
 `agent_dispatcher.triage_evidence.collect` reads one issue's description and
