@@ -340,7 +340,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
             **extra,
         )
 
-    def admit(identity):
+    def admit(ledger, identity):
         """Reserve against the route this launch resolves to now, not the one selected earlier."""
         if profile and profiles.profile_fingerprint(profiles.load(env).get(profile)) != (
             expected_profile
@@ -351,7 +351,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         route = managed_admission.resolved_route(
             cli, configured.get(profile, {}), arguments.get("model")
         )
-        return store.admit_managed(identity, ctx.managed, route)
+        return ledger.admit_managed(identity, ctx.managed, route)
 
     if not worker:
         program = profiles.login_shell(env, program)
@@ -386,7 +386,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                 "Managed dispatch store is unavailable; restore structured dispatch before retrying."
             )
         try:
-            reservation = admit(identity)
+            reservation = admit(store, identity)
         except ADMISSION_REFUSALS as error:
             stuck = settle(store, identity["assignment_id"])
             if stuck:
@@ -578,7 +578,7 @@ def start_managed_lead(  # noqa: PLR0913
     if identity.pop("_replay", None):
         return replayed(store, identity, name, caller)
     try:
-        admit(identity)
+        admit(store, identity)
     except ADMISSION_REFUSALS as error:
         store.lead_failed(assignment)
         raise ToolError(str(error)) from error
