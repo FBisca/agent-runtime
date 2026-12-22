@@ -5,11 +5,34 @@ refreshes quota, reserves capacity or launches work. Live dispatch stays disable
 Add `--step triage` to select the oldest issue with no status instead: the rows
 stay the same, and only the first candidate changes.
 
+## Local evidence report
+
+```sh
+agent-dispatcher triage-one --evidence-only [--json]
+```
+
+This picks the same issue as `run-once --dry-run --step triage`, collects its
+thread, possible duplicates and related code (the whole repository is in scope),
+and prints references only: issue numbers, states and match reasons; repository,
+revision, path and lines of code; and every coverage gap. It never prints issue
+text, source or command diagnostics, stores nothing and launches no model.
+
+Before it reports, it reads the issue and the default branch's head again. If the
+issue was edited, commented on, relabelled, closed or is otherwise no longer
+eligible, if the branch moved, or if either can't be confirmed, it exits 2 and
+discards the investigation. It doesn't move on to another issue; run it again.
+
+The model packet (`agent_dispatcher.triage_evidence.packet`) is what a model
+could later be given. If the title, description or any comment has text shaped
+like a private key or a credential (the same check as for source files below, with
+the same limits), the whole thread is left out and recorded as a
+`sensitive-content` gap. Passing this check doesn't show that text is safe to send.
+
 ## Issue evidence collector
 
 `agent_dispatcher.triage_evidence.collect` reads one issue's description and
 comments, then looks for possible duplicates among open and closed issues in every
-configured repository. It isn't a command yet. It only sends GET requests to
+configured repository. It only sends GET requests to
 GitHub, built from the configured repositories and the issue number, never from
 issue text. Titles are compared locally: the same words, or at least two
 significant words shared that make up half or more of both titles' significant
@@ -29,7 +52,7 @@ search never reports that no duplicate was found.
 ## Source evidence collector
 
 `agent_dispatcher.triage_sources.collect` finds code that bears on a collected
-thread in one configured repository. It isn't a command yet. It asks GitHub for
+thread in one configured repository. It asks GitHub for
 the head of the default branch and reads that commit from the local clone, so
 fetch first. Uncommitted edits, unpushed commits and untracked files are never
 read.

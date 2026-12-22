@@ -156,3 +156,18 @@ The collector SHALL confine code evidence to relevant, permitted text from the v
 #### Scenario: the repository identity, revision or relevant code cannot be verified
 - WHEN the repository identity, revision or relevant code cannot be verified
 - THEN the report records the code check as incomplete rather than inferring a fix
+
+### Requirement: Private triage report
+The dispatcher SHALL show a local evidence summary without publishing or automatically sharing private content.
+
+#### Scenario: the operator requests a local evidence report for a candidate containing sensitive text
+- WHEN the operator requests a local evidence report for a candidate containing sensitive text
+- THEN the report exposes only safe references and coverage indicators without raw thread, source, credential or diagnostic contents
+
+#### Scenario: the selected issue changes, closes or becomes ineligible before handoff
+- WHEN the selected issue changes, closes or becomes ineligible before handoff
+- THEN the dispatcher invalidates that investigation without selecting a replacement in the same invocation
+
+#### Scenario: an evidence source cannot be cleared for model input
+- WHEN an evidence source cannot be cleared for model input
+- THEN no content from that source enters the model packet or persistent diagnostics

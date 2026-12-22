@@ -12,7 +12,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .discovery import PreviewError
-from .triage_evidence import Gap, Thread, configured_repositories, github
+from .triage_evidence import (
+    SENSITIVE_TEXT,
+    Gap,
+    Thread,
+    configured_repositories,
+    github,
+    selected_repository,
+)
 
 FILE_LIMIT = 10_000
 FILE_BYTES = 500_000
@@ -33,21 +40,6 @@ SENSITIVE_NAMES = re.compile(
     r"|id_(dsa|ecdsa|ed25519|rsa)|.*\.(jks|key|keystore|p12|pem|pfx|ppk)"
     r"|.*\.(tfstate|tfvars)(\..*)?|.*(credential|passwd|password|secret).*"
 )
-# A heuristic: it recognises common credential shapes and cannot show that a file holds none.
-SENSITIVE_TEXT = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
-    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
-    r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_\w{30,}"
-    r"|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}"
-    r"|://[^/\s:@'\"]+:[^/\s@'\"{}$]+@"
-    # A literal of letters and digits assigned to a credential's name. Bare values count, as
-    # configuration files write them, but not ones that open as a call or an index in code.
-    # The repeats are bounded so that a long unbroken line cannot make the scan quadratic.
-    r"|(?i:password|passwd|secret|token|api[_-]?key)[\w-]{0,64}[\"']?\s*(?::=|=>|[:=])"
-    r"(?:\s*[\"'](?=[^\"'\s]*[0-9])(?=[^\"'\s]*[A-Za-z])[^\"'\s]{8,}[\"']"
-    r"|[^\S\n]*(?![\w.]*[(\[{<])(?=[^\"'\s]{0,256}?[0-9])(?=[^\"'\s\\]{0,256}?[A-Za-z])"
-    r"[^\"'\s]{8})"
-)
 
 
 @dataclass(frozen=True)
@@ -65,6 +57,8 @@ class Excerpt:
 class Code:
     excerpts: tuple[Excerpt, ...]
     gaps: tuple[Gap, ...]
+    # The confirmed head that was searched; None when the search never got that far.
+    revision: str | None = None
 
     @property
     def complete(self) -> bool:
@@ -314,4 +308,16 @@ def collect(root: Path, repository: str, thread: Thread, scope: Sequence[str]) -
     if not excerpts and not reasons:
         reasons = ["no-match"]
     gaps = tuple(Gap("code", repository, reason) for reason in dict.fromkeys(reasons))
-    return Code(tuple(excerpts), gaps)
+    return Code(tuple(excerpts), gaps, revision)
+
+
+def revalidate(root: Path, repository: str, code: Code) -> None:
+    """Refuse the handoff once the default branch is no longer at the revision that was searched."""
+    if code.revision is None:
+        return
+    repository, checkout = selected_repository(configured_repositories(root), repository)
+    if published_revision(checkout, repository) != code.revision:
+        raise PreviewError(
+            f"the default branch of {repository} moved or could not be confirmed, so this "
+            "investigation is discarded — fetch the repository and run triage-one again"
+        )
