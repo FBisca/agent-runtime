@@ -1,4 +1,4 @@
-"""Read-only issue previews and local operator controls; never launch work."""
+"""Read-only issue previews, evidence reports and local operator controls; never launch work."""
 
 import argparse
 import json
@@ -6,7 +6,7 @@ import subprocess as subprocess
 import sys
 from pathlib import Path
 
-from . import controls, monitor, quota
+from . import controls, monitor, quota, triage_evidence, triage_sources
 from .discovery import PreviewError, read_snapshot
 from .discovery import read as read
 from .queue import preview as preview
@@ -22,6 +22,43 @@ def render_text(proposal: dict) -> str:
         if first is not None
         else "First candidate: none"
     )
+    return "\n".join(lines)
+
+
+def investigate(root: Path) -> dict:
+    """Select once and report on that issue; a stale investigation is discarded, never replaced."""
+    first = preview(read_snapshot(root), "triage")["first_candidate"]
+    if first is None:
+        return {"candidate": None}
+    repository, number = first["repository"], first["number"]
+    evidence = triage_evidence.collect(root, repository, number)
+    # The excerpts stay in this process, so the whole repository is in scope; sensitive files are not.
+    code = triage_sources.collect(root, repository, evidence.thread, (".",))
+    # The issue is checked last, as close to the handoff as possible.
+    triage_sources.revalidate(root, repository, code)
+    triage_evidence.revalidate(root, repository, number, evidence)
+    return triage_evidence.report(triage_evidence.packet(repository, number, evidence, code))
+
+
+def render_report(report: dict) -> str:
+    candidate = report["candidate"]
+    if candidate is None:
+        return "Candidate: none"
+    lines = [
+        f"Candidate: {candidate['repository']}#{candidate['number']}",
+        f"Thread: {report['thread']}",
+    ]
+    lines += [
+        f"Possible duplicate: {row['repository']}#{row['number']} {row['state']} {row['reason']}"
+        for row in report["duplicates"]
+    ]
+    lines += [
+        f"Code: {row['repository']}@{row['revision']} "
+        f"{row['path']}:{row['first_line']}-{row['last_line']}"
+        for row in report["code"]
+    ]
+    lines.append(f"Coverage: {'complete' if report['complete'] else 'incomplete'}")
+    lines += [f"Gap: {gap['source']} {gap['repository']} {gap['reason']}" for gap in report["gaps"]]
     return "\n".join(lines)
 
 
@@ -57,6 +94,13 @@ def main(argv: list[str] | None = None) -> int:
     once.add_argument("--dry-run", action="store_true", help="required: explicitly preview only")
     once.add_argument("--step", choices=("triage",), help="select only a candidate for this step")
     once.add_argument("--json", action="store_true", help="print the proposal as JSON")
+    triage = commands.add_parser(
+        "triage-one", help="report local evidence for one triage candidate", allow_abbrev=False
+    )
+    triage.add_argument(
+        "--evidence-only", action="store_true", help="required: collect and report, nothing else"
+    )
+    triage.add_argument("--json", action="store_true", help="print the report as JSON")
     for action in ("status", "pause", "drain", "resume"):
         control = commands.add_parser(action, help=f"{action} local automation", allow_abbrev=False)
         control.add_argument("--json", action="store_true", help="print status as JSON")
@@ -80,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "quota":
         parser.parse_args(argv)
         return quota_command(args)
-    if args.command != "run-once":
+    if args.command not in ("run-once", "triage-one"):
         parser.parse_args(argv)
         try:
             if args.command in ("start", "stop"):
@@ -94,22 +138,29 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "status" and not args.json and sys.platform == "darwin":
             print(f"Quota monitor: {monitor.status()}")
         return 0
-    if not args.dry_run:
-        safe = "agent-dispatcher run-once --dry-run"
-        safe += (f" --step {args.step}" if args.step else "") + (" --json" if args.json else "")
+    safety = "--dry-run" if args.command == "run-once" else "--evidence-only"
+    if not (args.dry_run if args.command == "run-once" else args.evidence_only):
+        safe = f"agent-dispatcher {args.command} {safety}"
+        if args.command == "run-once" and args.step:
+            safe += f" --step {args.step}"
+        safe += " --json" if args.json else ""
         print(
-            f"agent-dispatcher: run-once requires --dry-run; execution is not supported — use {safe}",
+            f"agent-dispatcher: {args.command} requires {safety}; execution is not supported "
+            f"— use {safe}",
             file=sys.stderr,
         )
         return 2
     # The safety refusal names the remedy; the full parse still rejects every unknown option.
     parser.parse_args(argv)
     try:
-        result = preview(read_snapshot(Path.cwd()), args.step)
+        if args.command == "triage-one":
+            result, render = investigate(Path.cwd()), render_report
+        else:
+            result, render = preview(read_snapshot(Path.cwd()), args.step), render_text
     except PreviewError as error:
         print(f"agent-dispatcher: {error}", file=sys.stderr)
         return 2
-    print(json.dumps(result) if args.json else render_text(result))
+    print(json.dumps(result) if args.json else render(result))
     return 0
 
 

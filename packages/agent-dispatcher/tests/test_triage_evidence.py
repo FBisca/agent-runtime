@@ -2,11 +2,12 @@
 
 import json
 import re
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from agent_dispatcher import discovery, triage_evidence
+from agent_dispatcher import discovery, triage_evidence, triage_sources
 
 pytestmark = pytest.mark.unit
 
@@ -58,7 +59,11 @@ def github(monkeypatch):
                 assert paged, f"unexpected request: {endpoint}"
                 base, page = paged.groups()
                 pages = fake.pages.get(base, [])
-                output = json.dumps(pages[int(page) - 1] if int(page) <= len(pages) else [])
+                rows = pages[int(page) - 1] if int(page) <= len(pages) else []
+                if isinstance(rows, list) and base.startswith("repos/") and "comments" not in base:
+                    origin = f"https://api.github.com/{base.partition('/issues')[0]}"
+                    rows = [{"repository_url": origin, **row} for row in rows]
+                output = json.dumps(rows)
         return SimpleNamespace(returncode=0, stdout=output.encode(), stderr=b"")
 
     monkeypatch.setattr(discovery.subprocess, "run", run)
@@ -118,6 +123,30 @@ def test_titles_without_words_are_not_all_the_same_title(github):
     github.pages[listing("acme/other")] = [[issue(2, "\N{SPARKLES}"), issue(3, "\N{ROCKET}")]]
     evidence = triage_evidence.collect(Path("/app"), "acme/app", 7)
     assert [candidate.number for candidate in evidence.candidates] == [3]
+
+
+def origin(repository):
+    return f"https://api.github.com/repos/{repository}"
+
+
+@pytest.mark.spec("Read-only investigation evidence")
+@pytest.mark.parametrize(
+    "answered",
+    [origin("acme/app"), origin("acme/renamed"), None],
+    ids=["alias-of-the-selected-repository", "another-repository", "unnamed"],
+)
+def test_rows_answered_for_another_repository_are_withheld_as_incomplete(github, answered):
+    title = "Export drops the last row"
+    github.pages[listing("acme/other")] = [
+        [issue(3, title)],
+        [issue(7, title, repository_url=answered)],
+    ]
+    evidence = investigate()
+    assert [(row.repository, row.number) for row in evidence.candidates] == [("acme/other", 3)]
+    assert evidence.gaps == (
+        triage_evidence.Gap("duplicates", "acme/other", "unverified-repository"),
+    )
+    assert not evidence.no_duplicate_found
 
 
 UNRELATED = issue(1, "Dark mode for the settings page")
@@ -230,8 +259,16 @@ def test_an_unfinished_search_is_reported_and_never_rules_duplicates_out(
         ("acme/app", {"pull_request": {}}, "pull request"),
         ("acme/app", {"number": 8}, "moved"),
         ("acme/app", {"title": None}, "invalid issue"),
+        ("acme/app", {"labels": [{"name": 7}]}, "invalid issue"),
     ],
-    ids=["unconfigured", "transferred", "pull-request", "another-number", "invalid"],
+    ids=[
+        "unconfigured",
+        "transferred",
+        "pull-request",
+        "another-number",
+        "invalid",
+        "invalid-labels",
+    ],
 )
 def test_a_selection_that_is_not_the_configured_issue_is_refused_before_its_thread(
     github, selected, change, refusal
@@ -240,3 +277,98 @@ def test_a_selection_that_is_not_the_configured_issue_is_refused_before_its_thre
     with pytest.raises(discovery.PreviewError, match=refusal):
         triage_evidence.collect(Path("/app"), selected, 7)
     assert github.requests in ([], [ISSUE])
+
+
+def edit(**fields):
+    return lambda github: github.issue.update(fields)
+
+
+def label(name):
+    return edit(labels=[{"name": name}])
+
+
+def investigate():
+    return triage_evidence.collect(Path("/app"), "acme/app", 7)
+
+
+def revalidate(evidence):
+    triage_evidence.revalidate(Path("/app"), "acme/app", 7, evidence)
+
+
+@pytest.mark.spec("Private triage report")
+@pytest.mark.parametrize(
+    "change",
+    [
+        edit(state="closed"),
+        edit(body="Now about something else"),
+        label("bug"),
+        edit(updated_at="2026-01-02T00:00:00Z"),
+        serve(COMMENTS, [{"body": "edited"}]),
+        serve(COMMENTS, [{"body": "seen"}, {"body": "added"}]),
+        fail(f"{COMMENTS}&page=1"),
+    ],
+    ids=[
+        "closed",
+        "description-edited",
+        "relabelled-yet-eligible",
+        "touched",
+        "comment-edited",
+        "comment-added",
+        "unconfirmable",
+    ],
+)
+def test_a_changed_issue_invalidates_the_investigation(github, change):
+    github.issue["updated_at"] = "2026-01-01T00:00:00Z"
+    github.pages[COMMENTS] = [[{"body": "seen"}]]
+    evidence = investigate()
+    revalidate(evidence)
+    change(github)
+    with pytest.raises(discovery.PreviewError, match="investigation is discarded"):
+        revalidate(evidence)
+
+
+@pytest.mark.spec("Private triage report")
+@pytest.mark.parametrize(
+    "change",
+    [edit(state="closed"), label("blocked"), label("status:ready-to-plan")],
+    ids=["closed", "paused", "already-has-a-status"],
+)
+def test_an_issue_that_stopped_being_eligible_before_it_was_read_is_refused(github, change):
+    change(github)
+    evidence = investigate()
+    with pytest.raises(discovery.PreviewError, match="investigation is discarded"):
+        revalidate(evidence)
+
+
+# Assembled, so that no scanner takes this file for one that holds a credential.
+TOKEN = "ghp_" + "a1" * 18
+EXCERPT = triage_sources.Excerpt("acme/app", "2" * 40, "src/export.py", 1, 2, "def export():")
+CODE = triage_sources.Code((EXCERPT,), (triage_evidence.Gap("code", "acme/app", "no-match"),))
+
+
+@pytest.mark.spec("Private triage report")
+@pytest.mark.parametrize("part", ["title", "body", "comment"])
+def test_a_thread_that_cannot_be_cleared_stays_out_of_the_model_packet(github, part):
+    words = {name: f"PRIVATE-{name}" for name in ("title", "body", "comment")}
+    words[part] += f" {TOKEN}"
+    github.issue.update(title=words["title"], body=words["body"])
+    github.pages[COMMENTS] = [[{"body": words["comment"]}]]
+    built = triage_evidence.packet("acme/app", 7, investigate(), CODE)
+    content = repr(asdict(built))
+    assert "PRIVATE" not in content and TOKEN not in content, "no part of that source goes in"
+    assert built.thread is None
+    assert built.excerpts == (EXCERPT,), "a source that was cleared still goes in"
+    assert built.gaps == (
+        triage_evidence.Gap("thread", "acme/app", "sensitive-content"),
+        *CODE.gaps,
+    )
+
+
+@pytest.mark.spec("Private triage report")
+def test_a_thread_that_passes_the_screen_goes_into_the_model_packet(github):
+    github.issue["body"] = "The password field loses the last row."
+    evidence = investigate()
+    built = triage_evidence.packet("acme/app", 7, evidence, CODE)
+    assert built.thread == evidence.thread
+    assert triage_evidence.report(built)["thread"] == "included"
+    assert "password field" not in repr(built), "packet content stays out of reprs"

@@ -2,9 +2,11 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from agent_runtime_harness import cli_with_process_table
@@ -189,3 +191,205 @@ def test_a_candidate_preview_only_reads_repositories_and_github(workspace, pool_
             "repos/acme/app/issues?state=open&per_page=100",
         ],
     ]
+
+
+# Assembled, so that no scanner takes this file for one that holds a credential.
+TOKEN = "ghp_" + "a1" * 18
+ISSUE = "repos/acme/app/issues/7"
+HEAD = "repos/acme/app/commits/HEAD?per_page=1"
+SEARCH = "repos/acme/app/issues?state=all&sort=created&direction=desc&per_page=100"
+
+
+@pytest.fixture
+def investigation(tmp_path):
+    """A real checkout and git; only GitHub is a fake, which can change its answer between reads."""
+    git = shutil.which("git")
+    assert git, "this test needs git on PATH"
+    repo, home, binaries = tmp_path / "app", tmp_path / "home", tmp_path / "bin"
+    for directory in (repo / "src", home, binaries):
+        directory.mkdir(parents=True)
+    env = {
+        **os.environ,
+        "PATH": str(binaries),
+        "HOME": str(home),
+        "XDG_STATE_HOME": str(home / "state"),
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "ANSWERS": str(tmp_path / "answers.json"),
+        "REQUESTS": str(tmp_path / "requests.jsonl"),
+    }
+    (binaries / "git").symlink_to(git)
+    gh = binaries / "gh"
+    gh.write_text(
+        f"""#!{sys.executable}
+import json, os, sys
+from pathlib import Path
+
+endpoint = sys.argv[-1]
+log = Path(os.environ["REQUESTS"])
+seen = log.read_text().splitlines() if log.exists() else []
+log.write_text("\\n".join([*seen, endpoint]) + "\\n")
+answers = json.loads(Path(os.environ["ANSWERS"]).read_text())
+if endpoint not in answers and endpoint.endswith("&page=2"):
+    print("[]")
+    raise SystemExit
+given = answers[endpoint]
+answer = given[min(seen.count(endpoint), len(given) - 1)]
+if answer is None:
+    sys.exit("PRIVATE-DIAGNOSTIC {TOKEN}")
+print(json.dumps(answer))
+""",
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+
+    def run(*args):
+        command = [git, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]
+        result = subprocess.run(
+            command, cwd=repo, env=env, check=True, capture_output=True, text=True, timeout=10
+        )
+        return result.stdout.strip()
+
+    (repo / "src/export.py").write_text(
+        "# PRIVATE-SOURCE\ndef drop_last_row(rows):\n    return rows[:-1]\n", encoding="utf-8"
+    )
+    (repo / "src/fixture.py").write_text(
+        f"drop_last_row = 'PRIVATE-SOURCE {TOKEN}'\n", encoding="utf-8"
+    )
+    run("init", "-q", "-b", "main")
+    run("remote", "add", "origin", "https://github.com/acme/app.git")
+    run("add", "-A")
+    run("commit", "-qm", "published")
+    revision = run("rev-parse", "HEAD")
+
+    selected = {
+        "number": 7,
+        "title": "Export drops the last row",
+        "body": f"PRIVATE-BODY calls `drop_last_row` with {TOKEN}",
+        "state": "open",
+        "repository_url": "https://api.github.com/repos/acme/app",
+    }
+    answers = {
+        "repos/acme/app/issues?state=open&per_page=100": [
+            [
+                [
+                    {"number": 9, "created_at": "2026-01-02T00:00:00Z"},
+                    {"number": 7, "created_at": "2026-01-01T00:00:00Z"},
+                ]
+            ]
+        ],
+        ISSUE: [selected],
+        f"{ISSUE}/comments?per_page=100&page=1": [[{"body": "PRIVATE-COMMENT"}]],
+        f"{SEARCH}&page=1": [
+            [
+                {
+                    "number": 3,
+                    "title": "export drops the LAST row!",
+                    "state": "closed",
+                    "repository_url": "https://api.github.com/repos/acme/app",
+                }
+            ]
+        ],
+        f"{SEARCH}&page=2": [None],
+        HEAD: [
+            {
+                "sha": revision,
+                "url": f"https://api.github.com/repos/acme/app/commits/{revision}",
+            }
+        ],
+    }
+
+    def invoke(*options):
+        Path(env["ANSWERS"]).write_text(json.dumps(answers), encoding="utf-8")
+        executable = Path(sys.executable).parent / "agent-dispatcher"
+        return subprocess.run(
+            [str(executable), "triage-one", "--evidence-only", *options],
+            cwd=repo,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    def requests():
+        return Path(env["REQUESTS"]).read_text().splitlines()
+
+    return SimpleNamespace(
+        repo=repo,
+        home=home,
+        revision=revision,
+        selected=selected,
+        answers=answers,
+        invoke=invoke,
+        requests=requests,
+    )
+
+
+@pytest.mark.spec("Private triage report")
+def test_the_evidence_report_holds_references_and_coverage_but_no_contents(investigation):
+    before = tree(investigation.repo), tree(investigation.home)
+    result = investigation.invoke("--json")
+    assert result.returncode == 0, result.stderr
+    gap = {"repository": "acme/app"}
+    assert json.loads(result.stdout) == {
+        "candidate": {"repository": "acme/app", "number": 7},
+        "thread": "withheld",
+        "duplicates": [
+            {"repository": "acme/app", "number": 3, "state": "closed", "reason": "same-title"}
+        ],
+        "no_duplicate_found": False,
+        "code": [
+            {
+                "repository": "acme/app",
+                "revision": investigation.revision,
+                "path": "src/export.py",
+                "first_line": 1,
+                "last_line": 3,
+            }
+        ],
+        "gaps": [
+            {"source": "thread", **gap, "reason": "sensitive-content"},
+            {"source": "duplicates", **gap, "reason": "read-failed"},
+            {"source": "code", **gap, "reason": "source-omitted"},
+        ],
+        "complete": False,
+    }
+    text = investigation.invoke()
+    assert text.returncode == 0, text.stderr
+    assert text.stdout.splitlines() == [
+        "Candidate: acme/app#7",
+        "Thread: withheld",
+        "Possible duplicate: acme/app#3 closed same-title",
+        f"Code: acme/app@{investigation.revision} src/export.py:1-3",
+        "Coverage: incomplete",
+        "Gap: thread acme/app sensitive-content",
+        "Gap: duplicates acme/app read-failed",
+        "Gap: code acme/app source-omitted",
+    ]
+    for output in (result.stdout, result.stderr, text.stdout, text.stderr):
+        assert "PRIVATE" not in output and TOKEN not in output
+    assert (tree(investigation.repo), tree(investigation.home)) == before, "nothing is persisted"
+
+
+@pytest.mark.spec("Private triage report")
+@pytest.mark.parametrize("change", ["issue-closed", "default-branch-moved"])
+def test_stale_evidence_is_discarded_without_selecting_a_replacement(investigation, change):
+    if change == "issue-closed":
+        investigation.answers[ISSUE] = [
+            investigation.selected,
+            {**investigation.selected, "state": "closed"},
+        ]
+    else:
+        moved = "2" * 40
+        investigation.answers[HEAD].append(
+            {"sha": moved, "url": f"https://api.github.com/repos/acme/app/commits/{moved}"}
+        )
+    result = investigation.invoke("--json")
+    assert result.returncode == 2, result.stdout
+    assert result.stdout == ""
+    assert "investigation is discarded" in result.stderr
+    assert "PRIVATE" not in result.stderr and TOKEN not in result.stderr
+    requests = investigation.requests()
+    assert requests.count("repos/acme/app/issues?state=open&per_page=100") == 1
+    assert not any("issues/9" in request for request in requests)

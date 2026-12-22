@@ -4,8 +4,13 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .discovery import PreviewError, read, repository_identity, workspace_checkouts
+from .queue import route
+
+if TYPE_CHECKING:
+    from .triage_sources import Code, Excerpt
 
 PAGE_SIZE = 100
 THREAD_PAGES = 10
@@ -13,6 +18,21 @@ THREAD_CHARS = 200_000
 SEARCH_PAGES = 20
 CANDIDATE_LIMIT = 20
 STOP_WORDS = {"and", "are", "for", "from", "not", "that", "the", "this", "when", "with"}
+# A heuristic: it recognises common credential shapes and cannot show that a file holds none.
+SENSITIVE_TEXT = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+    r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_\w{30,}"
+    r"|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}"
+    r"|://[^/\s:@'\"]+:[^/\s@'\"{}$]+@"
+    # A literal of letters and digits assigned to a credential's name. Bare values count, as
+    # configuration files write them, but not ones that open as a call or an index in code.
+    # The repeats are bounded so that a long unbroken line cannot make the scan quadratic.
+    r"|(?i:password|passwd|secret|token|api[_-]?key)[\w-]{0,64}[\"']?\s*(?::=|=>|[:=])"
+    r"(?:\s*[\"'](?=[^\"'\s]*[0-9])(?=[^\"'\s]*[A-Za-z])[^\"'\s]{8,}[\"']"
+    r"|[^\S\n]*(?![\w.]*[(\[{<])(?=[^\"'\s]{0,256}?[0-9])(?=[^\"'\s\\]{0,256}?[A-Za-z])"
+    r"[^\"'\s]{8})"
+)
 
 
 class Unfinished(Exception):
@@ -29,6 +49,15 @@ class Thread:
     title: str = field(repr=False)
     body: str = field(repr=False)
     comments: tuple[str, ...] = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Stamp:
+    """What can change about an issue, and end its eligibility, without changing its thread."""
+
+    state: str
+    labels: tuple[str, ...] = field(repr=False)
+    updated_at: str | None
 
 
 @dataclass(frozen=True)
@@ -51,6 +80,7 @@ class Evidence:
     thread: Thread
     candidates: tuple[Candidate, ...]
     gaps: tuple[Gap, ...]
+    stamp: Stamp
 
     @property
     def no_duplicate_found(self) -> bool:
@@ -118,6 +148,13 @@ def is_issue(item) -> bool:
     )
 
 
+def answered_for(item: dict, repository: str) -> bool:
+    """gh follows redirects, so an answer counts only if it names the repository that was asked."""
+    url = item.get("repository_url")
+    origin = f"https://api.github.com/repos/{repository}"
+    return isinstance(url, str) and url.casefold() == origin.casefold()
+
+
 def search(
     repositories: dict, selected: tuple[str, int], title: str
 ) -> tuple[tuple[Candidate, ...], list[Gap]]:
@@ -132,6 +169,9 @@ def search(
                 for item in page:
                     if not is_issue(item):
                         raise Unfinished("read-failed")
+                    # A redirected origin would list another repository's issues as its own.
+                    if not answered_for(item, repository):
+                        raise Unfinished("unverified-repository")
                     identity = (key, item["number"])
                     if "pull_request" in item or identity == selected:
                         continue
@@ -150,18 +190,23 @@ def search(
     return tuple(ranked[:CANDIDATE_LIMIT]), gaps
 
 
+def is_label_list(labels) -> bool:
+    return isinstance(labels, list) and all(
+        isinstance(label, dict) and isinstance(label.get("name"), str) for label in labels
+    )
+
+
 def read_issue(checkout: Path, repository: str, number: int) -> dict:
     """The selected issue, only if GitHub answers for that exact identity."""
     issue = github(checkout, f"repos/{repository}/issues/{number}")
     if (
         not is_issue(issue)
+        or not is_label_list(issue.get("labels", []))
         or not isinstance(issue.get("body"), str | None)
         or not isinstance(issue.get("repository_url"), str)
     ):
         raise PreviewError("GitHub returned an invalid issue — check gh and retry")
-    # gh follows the redirect of a moved issue, so the answer names where it came from.
-    origin = f"https://api.github.com/repos/{repository}"
-    if issue["number"] != number or issue["repository_url"].casefold() != origin.casefold():
+    if issue["number"] != number or not answered_for(issue, repository):
         raise PreviewError(
             "the selected issue moved or its repository was renamed — "
             "check origin's URL and run the preview again"
@@ -171,7 +216,7 @@ def read_issue(checkout: Path, repository: str, number: int) -> dict:
     return issue
 
 
-def read_thread(checkout: Path, repository: str, number: int) -> tuple[Thread, list[Gap]]:
+def read_thread(checkout: Path, repository: str, number: int) -> tuple[Thread, Stamp, list[Gap]]:
     issue = read_issue(checkout, repository, number)
     title, body = issue["title"], issue.get("body") or ""
     comments, gaps = [], []
@@ -189,7 +234,9 @@ def read_thread(checkout: Path, repository: str, number: int) -> tuple[Thread, l
                 comments.append(text)
     except Unfinished as error:
         gaps.append(Gap("thread", repository, error.reason))
-    return Thread(title, body, tuple(comments)), gaps
+    labels = tuple(sorted(label["name"] for label in issue.get("labels", [])))
+    stamp = Stamp(issue["state"], labels, issue.get("updated_at"))
+    return Thread(title, body, tuple(comments)), stamp, gaps
 
 
 def configured_repositories(root: Path) -> dict[str, tuple[str, Path]]:
@@ -201,17 +248,103 @@ def configured_repositories(root: Path) -> dict[str, tuple[str, Path]]:
     return repositories
 
 
+def selected_repository(repositories: dict, repository: str) -> tuple[str, Path]:
+    """The configured name and checkout of a repository; no other repository is ever read."""
+    if repository.casefold() not in repositories:
+        raise PreviewError(
+            "the selection is not one of the configured repositories — run the preview again"
+        )
+    return repositories[repository.casefold()]
+
+
 def collect(root: Path, repository: str, number: int) -> Evidence:
     """Gather the selected thread and possible duplicates from the configured repositories only.
 
     Raises PreviewError when there is nothing to investigate; every later shortfall is a gap.
     """
     repositories = configured_repositories(root)
-    if repository.casefold() not in repositories:
-        raise PreviewError(
-            "the selection is not one of the configured repositories — run the preview again"
-        )
-    repository, checkout = repositories[repository.casefold()]
-    thread, thread_gaps = read_thread(checkout, repository, number)
+    repository, checkout = selected_repository(repositories, repository)
+    thread, stamp, thread_gaps = read_thread(checkout, repository, number)
     candidates, search_gaps = search(repositories, (repository.casefold(), number), thread.title)
-    return Evidence(thread, candidates, (*thread_gaps, *search_gaps))
+    return Evidence(thread, candidates, (*thread_gaps, *search_gaps), stamp)
+
+
+def revalidate(root: Path, repository: str, number: int, evidence: Evidence) -> None:
+    """Read the issue again and refuse the handoff unless it is unchanged and still eligible."""
+    repository, checkout = selected_repository(configured_repositories(root), repository)
+    thread, stamp, gaps = read_thread(checkout, repository, number)
+    earlier = tuple(gap for gap in evidence.gaps if gap.source == "thread")
+    if (
+        (thread, stamp, tuple(gaps)) != (evidence.thread, evidence.stamp, earlier)
+        or stamp.state != "open"
+        or route(set(stamp.labels))[0] != "triage"
+    ):
+        raise PreviewError(
+            f"{repository}#{number} changed, closed, stopped being eligible or could not be "
+            "confirmed unchanged, so this investigation is discarded — run triage-one again"
+        )
+
+
+@dataclass(frozen=True)
+class Packet:
+    """The bounded model input: screened sources, references and gaps. Not permission to send it."""
+
+    repository: str
+    number: int
+    thread: Thread | None
+    candidates: tuple[Candidate, ...]
+    no_duplicate_found: bool
+    excerpts: tuple["Excerpt", ...]
+    gaps: tuple[Gap, ...]
+
+
+def packet(repository: str, number: int, evidence: Evidence, code: "Code") -> Packet:
+    """Withhold the whole thread if any part of it looks like it holds a credential.
+
+    The source collector has already left out the files that failed its own screen.
+    """
+    thread, withheld = evidence.thread, ()
+    if any(SENSITIVE_TEXT.search(part) for part in (thread.title, thread.body, *thread.comments)):
+        thread, withheld = None, (Gap("thread", repository, "sensitive-content"),)
+    return Packet(
+        repository,
+        number,
+        thread,
+        evidence.candidates,
+        evidence.no_duplicate_found,
+        code.excerpts,
+        (*withheld, *evidence.gaps, *code.gaps),
+    )
+
+
+def report(built: Packet) -> dict:
+    """References and coverage only, named field by field so that no content can come along."""
+    return {
+        "candidate": {"repository": built.repository, "number": built.number},
+        "thread": "withheld" if built.thread is None else "included",
+        "duplicates": [
+            {
+                "repository": row.repository,
+                "number": row.number,
+                "state": row.state,
+                "reason": row.reason,
+            }
+            for row in built.candidates
+        ],
+        "no_duplicate_found": built.no_duplicate_found,
+        "code": [
+            {
+                "repository": row.repository,
+                "revision": row.revision,
+                "path": row.path,
+                "first_line": row.first_line,
+                "last_line": row.last_line,
+            }
+            for row in built.excerpts
+        ],
+        "gaps": [
+            {"source": gap.source, "repository": gap.repository, "reason": gap.reason}
+            for gap in built.gaps
+        ],
+        "complete": not built.gaps,
+    }

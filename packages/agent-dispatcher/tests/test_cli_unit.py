@@ -206,3 +206,24 @@ def test_text_and_json_name_the_same_first_candidate_and_reason(github, capsys):
         "acme/app #8 triage no-status",
         "First candidate: acme/app#7 triage no-status",
     ]
+
+
+@pytest.mark.spec("Private triage report")
+def test_an_investigation_without_evidence_only_refuses_before_any_external_request(github, capsys):
+    _, calls = github
+    code = cli.main(["triage-one", "--json"])
+    out, err = capsys.readouterr()
+    assert calls == []
+    assert code == 2
+    assert out == ""
+    assert "agent-dispatcher triage-one --evidence-only --json" in err
+
+
+@pytest.mark.spec("Private triage report")
+def test_an_evidence_report_with_no_eligible_issue_collects_nothing(github, capsys):
+    _, calls = github
+    assert cli.main(["triage-one", "--evidence-only", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"candidate": None}
+    assert cli.main(["triage-one", "--evidence-only"]) == 0
+    assert capsys.readouterr().out == "Candidate: none\n"
+    assert not any("issues/" in command[-1] for command, _ in calls)

@@ -5,11 +5,51 @@ refreshes quota, reserves capacity or launches work. Live dispatch stays disable
 Add `--step triage` to select the oldest issue with no status instead: the rows
 stay the same, and only the first candidate changes.
 
+## Install
+
+In a checkout, `uv sync --frozen --all-packages` installs the dispatcher and the
+orchestrator it needs from this repository. To install built wheels instead, name
+both as local files in one command:
+
+```sh
+uv build --wheel --all-packages --out-dir /tmp/dist
+uv venv /tmp/dispatcher
+uv pip install --python /tmp/dispatcher/bin/python \
+  /tmp/dist/agent_dispatcher-*.whl /tmp/dist/agent_orchestrator-*.whl
+```
+
+Don't install either one by name, or leave the orchestrator wheel to
+`--find-links`: public PyPI has an unrelated project named `agent-orchestrator`,
+and a newer version there wins over the local wheel.
+
+## Local evidence report
+
+```sh
+agent-dispatcher triage-one --evidence-only [--json]
+```
+
+This picks the same issue as `run-once --dry-run --step triage`, collects its
+thread, possible duplicates and related code (the whole repository is in scope),
+and prints references only: issue numbers, states and match reasons; repository,
+revision, path and lines of code; and every coverage gap. It never prints issue
+text, source or command diagnostics, stores nothing and launches no model.
+
+Before it reports, it reads the issue and the default branch's head again. If the
+issue was edited, commented on, relabelled, closed or is otherwise no longer
+eligible, if the branch moved, or if either can't be confirmed, it exits 2 and
+discards the investigation. It doesn't move on to another issue; run it again.
+
+The model packet (`agent_dispatcher.triage_evidence.packet`) is what a model
+could later be given. If the title, description or any comment has text shaped
+like a private key or a credential (the same check as for source files below, with
+the same limits), the whole thread is left out and recorded as a
+`sensitive-content` gap. Passing this check doesn't show that text is safe to send.
+
 ## Issue evidence collector
 
 `agent_dispatcher.triage_evidence.collect` reads one issue's description and
 comments, then looks for possible duplicates among open and closed issues in every
-configured repository. It isn't a command yet. It only sends GET requests to
+configured repository. It only sends GET requests to
 GitHub, built from the configured repositories and the issue number, never from
 issue text. Titles are compared locally: the same words, or at least two
 significant words shared that make up half or more of both titles' significant
@@ -24,12 +64,14 @@ is unique.
 | Possible duplicates returned | 20 |
 
 A failed read or a reached limit is recorded as a coverage gap, and an incomplete
-search never reports that no duplicate was found.
+search never reports that no duplicate was found. So is a list that GitHub answers
+for another repository, as it does when `origin` still has a renamed or
+transferred repository's old URL; its rows are left out.
 
 ## Source evidence collector
 
 `agent_dispatcher.triage_sources.collect` finds code that bears on a collected
-thread in one configured repository. It isn't a command yet. It asks GitHub for
+thread in one configured repository. It asks GitHub for
 the head of the default branch and reads that commit from the local clone, so
 fetch first. Uncommitted edits, unpushed commits and untracked files are never
 read.
@@ -60,9 +102,9 @@ Each excerpt is a line with up to five lines on either side.
 | Excerpts returned | 10 files |
 | One excerpt | 4,000 characters |
 
-A reached limit, an omitted file that the thread asked for, no match, or a
-repository or revision that can't be verified is recorded as a coverage gap. No
-result says that an issue is fixed.
+A reached limit, an omitted file that the thread asked for, no match, a file git
+can't read, or a repository or revision that can't be verified is recorded as a
+coverage gap. No result says that an issue is fixed.
 
 ## Background quota refresh on macOS
 
