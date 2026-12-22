@@ -170,9 +170,9 @@ def test_managed_sublead_requires_verified_inheritance_before_opening_a_terminal
             "cwd": caller["HOME"],
         },
     )
+    assert not harness.runs("run"), "unsupported sub-lead must be refused before hc run"
     assert response["isError"], "managed sub-lead must not start without inheritance support"
     assert "inheritance" in text.lower(), "refusal must explain how to avoid an unmanaged child"
-    assert not harness.runs("run"), "unsupported sub-lead must be refused before hc run"
 
 
 @pytest.mark.spec("Runtime managed identity")
