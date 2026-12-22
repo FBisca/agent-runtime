@@ -117,6 +117,9 @@ def test_the_review_shows_the_destination_and_every_outbound_character_as_inert_
     investigation, terminal
 ):
     hostile = "\x1b[2J\x1b]52;c;x\x07\x9b31m\u202egnp.exe\u200b"
+    # Printable to Python, yet drawn as nothing or blank (marks, filler letters, a blank symbol),
+    # and a right-to-left letter, which reorders what is around it.
+    hostile += "\ufe0f\U000e0100\u034f\u115f\u3164\uffa0\u2800\u05d0"
     investigation.selected["body"] = f"{BODY}\n{hostile} é"
     investigation.selected["updated_at"] = "2026-01-05T00:00:00Z"
     before = tree(investigation.repo), tree(investigation.home)
@@ -131,8 +134,9 @@ def test_the_review_shows_the_destination_and_every_outbound_character_as_inert_
         "Omitted: code acme/app source-omitted",
     ):
         assert f"\n{line}\n" in screen
-    assert not [c for c in screen if c != "\n" and not c.isprintable()]
-    assert "é" in screen, "readable text stays readable"
+    assert r"\ufe0f\udb40\udd00\u034f\u115f\u3164\uffa0\u2800\u05d0" in screen
+    assert not {c for c in screen if not (" " <= c <= "~" or c in "\né")}, "nothing else is drawn"
+    assert "é" in screen, "accented Latin stays readable"
     outbound = screen.split(f"\n{RULE}\n")[1]
     assert outbound.startswith(triage_consent.PROMPT)
     # The escapes read back as the very characters that would be sent, so nothing is ambiguous.

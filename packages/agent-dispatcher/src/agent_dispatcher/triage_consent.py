@@ -26,6 +26,8 @@ evidence you relied on) and "missing_checks" (what you could not check; never em
 evidence lists gaps).
 """
 RULE = "-" * 40
+# The first combining mark: the review draws nothing from here up.
+DRAWN_BELOW = "\u0300"
 REVIEW_AGAIN = "run agent-dispatcher triage-one --pilot to review again"
 
 
@@ -77,9 +79,16 @@ def prepare(root: Path, repository: str, number: int) -> Transmission:
 
 
 def inert(line: str) -> str:
-    """Write each character that could move the cursor, hide or reorder text as its JSON escape."""
+    """Draw printable ASCII and accented Latin; write every other character as its JSON escape.
+
+    Combining marks, blank letters and symbols and right-to-left scripts, which hide or reorder
+    text, all start above those, and Python calls many of them printable.
+    """
     return "".join(
-        character if character.isprintable() else json.dumps(character)[1:-1] for character in line
+        character
+        if character.isprintable() and character < DRAWN_BELOW
+        else json.dumps(character)[1:-1]
+        for character in line
     )
 
 

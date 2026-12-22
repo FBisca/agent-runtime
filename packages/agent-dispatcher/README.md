@@ -57,9 +57,11 @@ agent session or with input or output redirected, and it takes no other option.
 It picks and investigates the same issue as the evidence report, then shows the
 issue and when it was last updated, the code revision, the destination (Claude,
 the model and the account mapped for `claude-code` quota), every omission, and
-the exact text that would be sent: the instructions and the evidence. Characters
-that could move the cursor, hide or reorder text are written as `\uXXXX`
-escapes. This text holds issue and source content and stays in your terminal's
+the exact text that would be sent: the instructions and the evidence. Only
+printable ASCII and accented Latin letters and symbols are drawn. Every other
+character, including emoji, curly quotes, dashes and other scripts, is written
+as a `\uXXXX` escape, so nothing can move the cursor, hide or reorder text.
+This text holds issue and source content and stays in your terminal's
 scrollback; don't copy it into chats or notifications.
 
 Type `send <repository>#<number>` to approve it once; anything else cancels. Keys
