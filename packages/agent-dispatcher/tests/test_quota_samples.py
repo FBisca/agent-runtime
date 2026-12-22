@@ -321,3 +321,30 @@ def test_a_stalled_claude_read_does_not_delay_the_independent_pi_observation(
         remaining = list(observations)
     assert remaining[0]["route"] == "claude-code"
     assert remaining[0]["reason"] == "collector-timeout"
+
+
+ORGANIZATION = "Synthetic Organization"
+
+
+@pytest.mark.spec("Pilot subscription verification")
+@pytest.mark.parametrize(
+    "identity,usage,reported",
+    [
+        ({"accountOrganization": ORGANIZATION}, {}, ORGANIZATION),
+        ({}, {}, None),
+        ({"accountOrganization": ORGANIZATION}, {"accountOrganization": "Another"}, None),
+    ],
+    ids=["reported", "unreported", "contradicted"],
+)
+def test_a_reading_carries_the_one_organization_it_names_and_stays_usable_without_one(
+    collectors, identity, usage, reported
+):
+    row = deepcopy(collectors[0])
+    row["usage"]["identity"].update(identity)
+    row["usage"].update(usage)
+    config = managed_controls.sampling_routes()["pi-openai"]
+
+    sample, reason = quota.parse_reply(json.dumps([row]).encode(), config)
+
+    assert reason == "ok", "ordinary monitoring does not depend on an organization"
+    assert sample is not None and sample.get("organization") == reported

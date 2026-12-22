@@ -2,8 +2,11 @@
 
 import json
 import os
+import pty
+import select
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -389,3 +392,72 @@ def test_the_installed_commands_show_a_hold_and_release_it_only_for_the_operator
     assert first.stdout == f"Released: {hold} (never-started)\n"
     assert json.loads(again.stdout)["released"] is False
     assert tree.status()["slots_held"] == 0
+
+
+def on_terminal(argv, *, cwd, env) -> tuple[int, str]:
+    """Run `argv` with a pseudo-terminal as its screen and keyboard: its status and screen."""
+    keyboard, screen = pty.openpty()
+    try:
+        with subprocess.Popen(
+            argv, cwd=cwd, env=env, stdin=screen, stdout=screen, stderr=screen
+        ) as process:
+            os.close(screen)
+            output, deadline = b"", time.monotonic() + 10
+            while True:
+                if time.monotonic() > deadline:
+                    process.kill()
+                    raise AssertionError(f"the command never ended: {output!r}")
+                if not select.select([keyboard], [], [], 0.1)[0]:
+                    continue
+                try:
+                    chunk = os.read(keyboard, 65536)
+                except OSError:
+                    chunk = b""
+                if not chunk:
+                    break
+                output += chunk
+        return process.returncode, output.decode()
+    finally:
+        os.close(keyboard)
+
+
+@pytest.mark.spec("Pilot readiness check")
+def test_the_installed_readiness_check_is_the_operators_alone_and_stays_unproven(
+    installed, daily, tmp_path
+):
+    checkout, read = tmp_path / "checkout", tmp_path / "read"
+    (checkout / ".git").mkdir(parents=True)
+    (tmp_path / "bin").mkdir()
+    for name, script in (
+        ("gh", f"echo gh >> {read}"),
+        ("git", f"echo git >> {read}"),
+        ("ps", "echo '1 node /opt/bin/claude'"),
+    ):
+        (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tmp_path / "bin" / name).chmod(0o755)
+    env = clean_env(tmp_path, f"{tmp_path / 'bin'}:/usr/bin:/bin")
+
+    def command(*options, ps=None):
+        return cli_with_process_table(
+            installed / "agent-dispatcher",
+            *("triage-one", "--check-pilot", *options),
+            ps=ps,
+            python=installed / "python",
+        )
+
+    before = managed_controls.state_path().read_bytes()
+    status, screen = on_terminal(command(), cwd=checkout, env=env)
+    assert status == 2 and "readiness unproven" in screen and "pool-disabled" in screen, screen
+    assert "Type `" not in screen, "no approval is asked for what cannot be sent"
+
+    status, screen = on_terminal(command(ps=tmp_path / "bin" / "ps"), cwd=checkout, env=env)
+    assert status == 2 and "Agent sessions" in screen, screen
+    for options in ((), ("--pilot",), ("--evidence-only",), ("--json",), ("--file", "x"), ("7",)):
+        result = subprocess.run(
+            command(*options), cwd=checkout, env=env, capture_output=True, text=True, timeout=10
+        )
+        assert result.returncode == 2 and result.stdout == "", (options, result.stdout)
+        if not options:
+            assert "not redirected" in result.stderr, result.stderr
+    assert not read.exists(), "no repository or issue is read"
+    assert managed_controls.state_path().read_bytes() == before

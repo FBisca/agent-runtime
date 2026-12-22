@@ -27,7 +27,7 @@ PRIVATE = b"private evidence"
 
 # The stand-in command. `mode.json` says how this machine misbehaves.
 FAKE = r"""
-import json, os, signal, subprocess, sys
+import json, os, signal, subprocess, sys, time
 root = os.path.dirname(os.path.abspath(__file__))
 mode = json.load(open(os.path.join(root, "mode.json")))
 args = sys.argv[1:]
@@ -95,6 +95,10 @@ elif args[0] == "start":
     if os.read(0, 1):
         open(path("started"), "w").close()
         open(path("received"), "wb").write(sys.stdin.buffer.read())
+        if mode["reply"] == "flood":  # far past the bound, and the stream never ends
+            sys.stdout.write("x" * 200_000)
+            sys.stdout.flush()
+            time.sleep(60)
         sys.stdout.write(mode["reply"])
     if mode["vm"] == "ends":
         end_vm()
@@ -640,3 +644,26 @@ def test_a_real_vm_past_its_timeout_is_proven_gone_before_the_refusal():
 def test_a_real_guest_without_the_approved_worker_receives_nothing():
     with pytest.raises(containment.ContainmentError, match="guard-failed"):
         containment.run(["/usr/local/bin/claude"], PRIVATE, timeout=10)
+
+
+@pytest.mark.spec("Bounded pilot exchange")
+@MAC
+def test_a_reply_past_its_bound_ends_the_attempt_while_it_is_still_arriving(machine):
+    machine.configure(reply="flood")
+    journal = Journal(machine)
+
+    with pytest.raises(containment.ContainmentError, match="oversized-reply"):
+        attempt(**journal.callbacks())
+
+    assert journal.entries[-1][0] == "ended", "the VM is still proven gone"
+    assert not alive(machine.vm()) and "delete" in machine.calls()
+
+
+@pytest.mark.spec("Bounded pilot exchange")
+@MAC
+def test_a_packet_larger_than_a_pipe_arrives_whole(machine):
+    packet = b"private " * 120_000
+
+    assert containment.run(["python3", "-c", "pass"], packet, timeout=10).reply == b"reply"
+
+    assert machine.received() == packet

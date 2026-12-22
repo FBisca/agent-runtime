@@ -129,7 +129,8 @@ def test_the_review_shows_the_destination_and_every_outbound_character_as_inert_
     for line in (
         "Issue: acme/app#7, last updated 2026-01-05T00:00:00Z",
         f"Code revision: acme/app@{investigation.revision}",
-        f"Destination: Claude, model {triage_consent.MODEL}, account {ACCOUNT}",
+        f"Destination: Claude, model {triage_consent.MODEL}, account {ACCOUNT}, "
+        "organization unverified",
         "Omitted: duplicates acme/app read-failed",
         "Omitted: code acme/app source-omitted",
     ):

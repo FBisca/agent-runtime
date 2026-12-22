@@ -10,6 +10,7 @@ import sys
 import time
 from contextlib import closing, suppress
 from datetime import datetime
+from functools import partial
 from unittest import mock
 from zoneinfo import ZoneInfo
 
@@ -27,16 +28,19 @@ pytestmark = pytest.mark.integration
 PACKET = b"private evidence packet"
 EVIDENCE = "sha256:" + hashlib.sha256(PACKET).hexdigest()
 ROUTES = {"claude-code": "claude", "pi-openai": "codex"}
+# The billing organization the synthetic Claude readings and login name.
+ORG = "Synthetic Organization"
 # Captured before any fixture stands in for the operator's terminal.
 REQUIRE_OPERATOR = controls.require_operator
 
 
-def publish(route, observed_at, *, short=10, weekly=10):
+def publish(route, observed_at, *, short=10, weekly=10, organization=ORG):
     controls.publish_observation(
         route,
         {
             "provider": ROUTES[route],
             "account": "local",
+            "organization": organization,
             "observed_at": observed_at,
             "short": {"used_percent": short, "window_minutes": 300, "resets_at": observed_at + 300},
             "weekly": {"used_percent": weekly, "window_minutes": 10080, "resets_at": WEEK_ENDS},
@@ -131,6 +135,7 @@ def newer_store(monkeypatch):
         (newer_store, {}, "incompatible; upgrade"),
         (None, {"profile": {"env": {"ANTHROPIC_BASE_URL": "http://elsewhere"}}}, "unverified"),
         (None, {"cli": "pi", "model": "openai-codex/gpt-test"}, "route-unverified"),
+        (None, {"organization": "Another Organization"}, "organization-mismatched"),
     ],
     ids=[
         "agent-caller",
@@ -141,6 +146,7 @@ def newer_store(monkeypatch):
         "store-version",
         "provider-override",
         "other-subscription",
+        "other-organization",
     ],
 )
 def test_an_ineligible_request_is_refused_without_reserving(
@@ -301,7 +307,7 @@ def test_the_reservation_binds_the_exact_issue_evidence_and_account(authority):
             "triage",
             EVIDENCE,
             "claude-code",
-            '{"account": "local", "provider": "claude"}',
+            '{"account": "local", "organization": "%s", "provider": "claude"}' % ORG,
         )
     ]
     # A later invocation may select the same issue again, once this attempt is proven over.
@@ -583,6 +589,7 @@ LOGIN = {
     "authMethod": "claude.ai",
     "apiProvider": "firstParty",
     "email": "local",
+    "orgName": ORG,
     "subscriptionType": "max",
 }
 
@@ -859,6 +866,9 @@ def login(**changes):
         login(apiKeySource="ANTHROPIC_API_KEY"),  # a key is billed beside a signed-in account
         login(authMethod="oauth_token"),
         login(apiProvider="bedrock"),
+        login(orgName="Another Organization"),  # one email signs in to both
+        login(orgName=None),
+        login(orgName=[ORG, "Another Organization"]),
     ],
     ids=[
         "installed-build",
@@ -869,6 +879,9 @@ def login(**changes):
         "api-key",
         "token",
         "cloud-provider",
+        "same-email-another-organization",
+        "no-organization",
+        "several-organizations",
     ],
 )
 def test_a_login_that_is_not_the_observed_subscription_receives_nothing(
@@ -922,6 +935,12 @@ def exhausted_with_no_reserve(monkeypatch, permit):
     return used("short", 100)(monkeypatch, permit)
 
 
+def week_exhausted_with_no_reserve(monkeypatch, permit):
+    # A daily allowance wide enough that only the spent week can refuse.
+    reopen_day(reserve_percent=None, daily_limit_percent=100)
+    return used("weekly", 100)(monkeypatch, permit)
+
+
 @pytest.fixture
 def reset_imminent(monkeypatch):
     """The weekly window resets in ten minutes; request before the readings are published."""
@@ -938,8 +957,17 @@ def reset_imminent(monkeypatch):
         (booting(lambda *_: configure(daily_limit_percent=14)), "daily-baseline-missing"),
         (used("weekly", 25), "daily-limit-reached"),
         (exhausted_with_no_reserve, "allowance-exhausted"),
+        (week_exhausted_with_no_reserve, "allowance-exhausted"),
     ],
-    ids=["failed-read", "stale", "reserve", "daily-baseline", "daily-allowance", "exhausted"],
+    ids=[
+        "failed-read",
+        "stale",
+        "reserve",
+        "daily-baseline",
+        "daily-allowance",
+        "short-exhausted",
+        "weekly-exhausted",
+    ],
 )
 def test_insufficient_quota_at_the_handoff_starts_no_inference_before_an_imminent_reset(
     reset_imminent, authority, signed_in, boot, monkeypatch, arrange, refusal
@@ -996,3 +1024,75 @@ def test_a_change_while_the_guest_boots_withholds_the_evidence(
 
     assert asked == []
     assert states() == {"build": "reserved", permit["assignment_id"]: "stopped"}
+
+
+def reopen_day(opening=ORG, **rules):
+    """The day's history anew: a midnight reading naming `opening`, then a current one naming ORG."""
+    configure(**{"daily_limit_percent": 16, **rules})  # a changed daily rule discards the history
+    now = time.time()
+    midnight = datetime.fromtimestamp(now, ZoneInfo(ZONE)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    controls.configure_sampling({})
+    controls.configure_sampling(
+        {"claude-code": {"provider": "claude", "account": "local", "max_age_seconds": 121}}
+    )
+    publish("claude-code", midnight.timestamp(), organization=opening)
+    publish("claude-code", now)
+
+
+def read(*organizations):
+    """Later readings, naming each of `organizations` in turn."""
+
+    def arrange():
+        for organization in organizations:
+            publish("claude-code", time.time(), organization=organization)
+
+    return arrange
+
+
+def contradicted():
+    """A late reading, older than the newest one, that names another organization."""
+    at = time.time()
+    publish("claude-code", at)
+    publish("claude-code", at - 0.001, organization="Another Organization")
+
+
+@pytest.mark.spec("Pilot subscription verification")
+@pytest.mark.parametrize(
+    "arrange",
+    [
+        read(None),
+        read("Another Organization"),
+        read("Another Organization", ORG),
+        read(""),
+        contradicted,
+        partial(reopen_day, "Another Organization"),
+        partial(reopen_day, None),
+    ],
+    ids=[
+        "current-names-none",
+        "current-names-another",
+        "switched-and-back",
+        "current-names-blank",
+        "late-contradiction",
+        "baseline-names-another",
+        "baseline-names-none",
+    ],
+)
+def test_a_reading_or_baseline_of_no_single_organization_denies_only_the_pilot(
+    authority, signed_in, boot, monkeypatch, arrange
+):
+    arrange()
+    asked = []
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
+    monitored = controls.operator_request("status")["providers"]["claude-code"]
+    permit = admit()
+
+    with pytest.raises(admission.AdmissionError, match="organization-unverified"):
+        contain(permit)
+
+    assert asked == []
+    assert states() == {permit["assignment_id"]: "stopped"}
+    assert monitored["quota"]["state"] == "eligible", "ordinary monitoring is unaffected"
+    assert "Organization" not in str(monitored), "status prints no organization name"

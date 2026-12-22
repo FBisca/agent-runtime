@@ -102,6 +102,7 @@ def configure_sampling(routes: dict, *, version: int = 1) -> dict:
             previous = db.execute("SELECT config FROM sampling WHERE route=?", (route,)).fetchone()
             if previous is None or previous[0] != config:
                 db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
+                db.execute("DELETE FROM billing WHERE route=?", (route,))
             if route not in configured:
                 db.execute("DELETE FROM sampling WHERE route=?", (route,))
                 continue
@@ -129,6 +130,54 @@ def sampling_routes(*, version: int = 1) -> dict:
             route: decode_state(config)
             for route, config in db.execute("SELECT route,config FROM sampling")
         }
+
+
+def checked_organization(sample: dict) -> str | None:
+    """The billing organization a reading names, or None; monitoring needs none."""
+    name = sample.get("organization")
+    if isinstance(name, str) and 1 <= len(name) <= 320 and name.strip() == name:
+        return name
+    return None
+
+
+def note_billing(db, route: str, organization: str | None, observed_at: float) -> None:
+    """Keep the organization that every reading since `since` has named, or none of them."""
+    query = "SELECT organization,since,latest FROM billing WHERE route=?"
+    row = db.execute(query, (route,)).fetchone()
+    named, since, latest = row or (organization, observed_at, observed_at)
+    if organization == named:
+        latest = max(latest, observed_at)
+    elif observed_at > latest:
+        named, since, latest = organization, observed_at, observed_at
+    elif observed_at >= since:  # a late reading that contradicts the others
+        named, since = None, latest
+    db.execute("INSERT OR REPLACE INTO billing VALUES (?,?,?,?)", (route, named, since, latest))
+
+
+def billed_organization_at(db, route: str) -> str | None:
+    """The one organization behind both the current reading and today's opening one, or None."""
+    if db is None or not db.execute("SELECT 1 FROM sqlite_master WHERE name='billing'").fetchone():
+        return None
+    row = db.execute(
+        "SELECT billing.organization,billing.since,billing.latest,sampling.sample,quota.history "
+        "FROM billing JOIN sampling USING (route) JOIN quota USING (route) WHERE route=?",
+        (route,),
+    ).fetchone()
+    if row is None or row[0] is None or row[3] is None or row[4] is None:
+        return None
+    organization, since, latest, sample, history = row
+    opened = decode_state(history).get("baseline_at")
+    if opened is None or opened < since or decode_state(sample)["observed_at"] != latest:
+        return None
+    return organization
+
+
+def billed_organization(route: str, *, version: int = 1) -> str | None:
+    from . import managed_controls as controls
+
+    operator(version)
+    with controls.control_database() as db:
+        return billed_organization_at(db, route)
 
 
 def checked_sample(sample: dict | None, config: dict, now: float) -> dict | None:
@@ -221,6 +270,8 @@ def publish_observation(
                 else "collector-failed"
             )
         )
+        if normalized is not None and sample is not None:
+            note_billing(db, route, checked_organization(sample), normalized["observed_at"])
         attempt_reason = (
             accept_observation(db, route, normalized, previous_sample, decode_state(config))
             if normalized is not None

@@ -56,7 +56,8 @@ agent session or with input or output redirected, and it takes no other option.
 
 It picks and investigates the same issue as the evidence report, then shows the
 issue and when it was last updated, the code revision, the destination (Claude,
-the model and the account mapped for `claude-code` quota), every omission, and
+the model, the account mapped for `claude-code` quota and its
+[billing organization](#billing-organization)), every omission, and
 the exact text that would be sent: the instructions and the evidence. Only
 printable ASCII and accented Latin letters and symbols are drawn. Every other
 character, including emoji, curly quotes, dashes and other scripts, is written
@@ -68,16 +69,59 @@ Type `send <repository>#<number>` to approve it once; anything else cancels. Key
 typed before the review appears are discarded. The approval lives only in that
 process: no flag, file or environment variable supplies one, and none is stored.
 The same issue is then read again. A change to the issue, its eligibility, the
-evidence, the revision, the account or the model voids the approval, and no other
-issue is selected.
+evidence, the revision, the account, its organization or the model voids the
+approval, and no other issue is selected.
 
 **Nothing is sent.** No live route is installed, so the command exits 2 after an
 approval too. The exchange that would send it is described under
 [Pilot exchange](#pilot-exchange).
 
-The mapping names no billing organization, so the review can't show or check one.
 The agent-session check reads process ancestry: it can't tell your typing from a
 program that types into your terminal, such as `tmux send-keys`.
+
+## Readiness check
+
+```sh
+agent-dispatcher triage-one --check-pilot
+```
+
+Run it yourself from a plain terminal; like `--pilot` it refuses in an agent
+session or with input or output redirected, and it takes no other option. Its
+only input is one fixed synthetic example built into the dispatcher. It reads no
+repository or issue.
+
+It goes the way a private transmission would: the same review and one-time
+typed approval, then one attempt under the same
+[containment](#pilot-containment), account, organization and quota controls,
+with the reply checked like any other. It spends subscription quota when it gets
+that far. It prints the proposal, account, organization and model, keeps no
+proof and unlocks nothing.
+
+Anything that can't be established exits 2 as `readiness unproven`: the approved
+executable, service or image, the worker in that image, a restriction the guest
+couldn't prove, the login or its organization. The private route runs the same
+checks, so it is refused for the same reason.
+
+**On an installed build it always exits 2** before asking for approval: no live
+route is installed, which a mapped subscription's operator sees as
+`pool-disabled`.
+
+### Billing organization
+
+One email can belong to several organizations, so a pilot needs the name of the
+one billed. `quota refresh` records the organization CodexBar reports with each
+`claude-code` reading; there is nothing to configure. A pilot needs today's
+opening reading, every reading since it, the approved destination and the
+worker's login (`orgName`) to name the same one. A reading that names none, or
+two, or contradicts another leaves the organization unverified: review shows
+`organization unverified`, and no attempt can send anything until a new local
+day's readings agree. Preview, status, quota rules and general work don't depend
+on it. The name is kept in the private control store and status never prints it.
+
+Two organizations with the same name can't be told apart: CodexBar reports no
+organization id. Whether CodexBar's Claude readings report an organization, and
+under the same name as `claude auth status --json`, hasn't been checked against
+a real subscription.
 
 ## Proposal rehearsal
 
@@ -129,19 +173,22 @@ model, no tools, no MCP server and no saved session. The runtime refuses bytes
 other than the admitted ones before any VM exists.
 
 The reply is read and refused as the rehearsal's is, against the evidence ids and
-gaps in the reviewed bytes. `agent_dispatcher.triage.render` draws an accepted
+gaps in the reviewed bytes. The runtime stops reading a guest past 100,000 bytes,
+ends its VM and drops the reply. `agent_dispatcher.triage.render` draws an accepted
 proposal as inert text: labels, next step, citations, missing checks and
 coverage gaps. Neither the packet nor the reply is stored or published. A refused
 or failed attempt is not repeated.
 
-No command reaches the exchange, an installed build admits no attempt, and the
-approved guest image holds no Claude Code. Its tests use a synthetic issue, a
+Only the [readiness check](#readiness-check) reaches this route from a command,
+and only with its synthetic example. An installed build admits no attempt, and
+the approved guest image holds no Claude Code. Its tests use a synthetic issue, a
 synthetic pool and a stand-in for the VM; no provider is called.
 
 ## Pilot containment
 
-No command runs the attended Claude pilot, and it can't run yet; `--pilot` above
-only reviews and approves. What exists to run it is its confinement, proven with inert processes:
+No command sends private evidence, and the attended Claude pilot can't run yet;
+`--pilot` above only reviews and approves. What exists to run it is its
+confinement, proven with inert processes:
 `agent_runtime.triage_containment.run` gives one attempt its own Apple Container
 Linux VM, and nothing falls back to running a worker on this Mac.
 
@@ -171,14 +218,16 @@ held or leftover container keeps that log, so treat it as private.
 
 **The account is checked last**, once the guest is guarded and before the input
 is sent (`agent_runtime.managed_triage.supervise_contained`). The runner's login
-must be the admitted account on its own claude.ai subscription: an API key, a
+must be the admitted account and [billing organization](#billing-organization) on
+its own claude.ai subscription: an API key, a
 token, a cloud provider or a login that can't be read is refused. The operator's
 intent and authority, the held reservation, the latest quota read, the reserves
 and the daily allowance are checked again, and a fully used window is refused
 even with no reserve configured. An imminent weekly reset changes none of this.
 A refused attempt sends nothing and no other provider is tried; its reservation
-is released once the VM is proven gone. No installed build can ask a runner for
-its login, so every build refuses here.
+is released once the VM is proven gone. If shutdown or cleanup also fails, the
+error gives both reasons. No installed build can ask a runner for its login, so
+every build refuses here.
 
 ### Releasing a held attempt
 
@@ -211,6 +260,10 @@ A live route still needs:
 - A guest image holding Claude Code. None is approved.
 - A way to ask that runner for `claude auth status --json`, which the account
   check reads.
+- Proof on a real subscription that CodexBar and that login name the same
+  [billing organization](#billing-organization).
+- A check of the tools and servers Claude itself reports in that guest. Today
+  only the fixed flags and the guest's own restrictions limit them.
 - A provider channel. The guest has no network; a relay over the attach streams
   carried a synthetic request to the one destination the supervisor chose, but
   none is built. A published socket didn't work with a read-only root.
@@ -373,8 +426,8 @@ status or stored as observations. The configured account binding itself lives
 in the private local-user control store so subsequent refreshes can verify it.
 
 The additive runtime API is version 1: `configure_sampling(routes)`,
-`sampling_routes()` and `publish_observation(route, sample, started_at=...,
-reason=...)` on `agent_runtime.managed_controls`. Publication returns the bounded
+`sampling_routes()`, `publish_observation(route, sample, started_at=...,
+reason=...)` and `billed_organization(route)` on `agent_runtime.managed_controls`. Publication returns the bounded
 `attempt_reason` alongside durable observation status. This per-attempt outcome
 is not stored: status's `last_read_reason` still describes the newest invocation,
 not whichever result arrived last. These are local operator APIs, not model tools.

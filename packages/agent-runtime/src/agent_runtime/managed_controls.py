@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Literal, overload
 
 from .managed_quota import configure_quota as configure_quota
+from .managed_samples import billed_organization as billed_organization
 from .managed_samples import configure_sampling as configure_sampling
 from .managed_samples import publish_observation as publish_observation
 from .managed_samples import sampling_routes as sampling_routes
@@ -116,6 +117,12 @@ def migrate(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS containment (reservation_id TEXT PRIMARY KEY, "
         "state TEXT NOT NULL CHECK(state IN ('unstarted','started','empty')), boot TEXT, "
         "container TEXT)"
+    )
+    # Which organization a route's readings have named, and since when. Additive for the same
+    # reason, and apart from the sample so that no status prints the name.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS billing (route TEXT PRIMARY KEY, organization TEXT, "
+        "since REAL NOT NULL, latest REAL NOT NULL)"
     )
     db.execute("PRAGMA user_version=6")
 
