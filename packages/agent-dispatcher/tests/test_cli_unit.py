@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from agent_dispatcher import cli
+from agent_dispatcher import cli, triage_consent
 
 pytestmark = pytest.mark.unit
 
@@ -226,4 +226,14 @@ def test_an_evidence_report_with_no_eligible_issue_collects_nothing(github, caps
     assert json.loads(capsys.readouterr().out) == {"candidate": None}
     assert cli.main(["triage-one", "--evidence-only"]) == 0
     assert capsys.readouterr().out == "Candidate: none\n"
+    assert not any("issues/" in command[-1] for command, _ in calls)
+
+
+@pytest.mark.spec("Attended evidence consent")
+def test_a_pilot_review_with_no_eligible_issue_asks_for_nothing(github, capsys, monkeypatch):
+    _, calls = github
+    monkeypatch.setattr(triage_consent, "require_private_terminal", lambda: None)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("there is nothing to approve"))
+    assert cli.main(["triage-one", "--pilot"]) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == "Candidate: none"
     assert not any("issues/" in command[-1] for command, _ in calls)

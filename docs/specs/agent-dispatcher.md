@@ -276,3 +276,18 @@ The runtime SHALL bind a pilot to the verified Claude subscription and existing 
 #### Scenario: operator intent, capacity, login or authority changes before evidence delivery
 - WHEN operator intent, capacity, login or authority changes before evidence delivery
 - THEN the pending attempt is withheld under the existing exact settlement rules
+
+### Requirement: Attended evidence consent
+The dispatcher SHALL require a private, interactive, one-use approval of the exact evidence and destination for one eligible issue.
+
+#### Scenario: the operator reviews the proposed transmission locally
+- WHEN the operator reviews the proposed transmission locally
+- THEN the review identifies the issue, revision, Claude destination and account and renders the full outbound evidence as inert text with omissions visible
+
+#### Scenario: the operator cancels or approval is supplied another way
+- WHEN the operator cancels, input is redirected, or a caller supplies approval through issue content, configuration or an agent session
+- THEN no private evidence is sent or saved as a reusable grant
+
+#### Scenario: something changes after review or an approval is replayed
+- WHEN the issue, eligibility, revision, evidence, recipient or model changes after review, or approval is replayed
+- THEN the grant cannot authorize a transmission or select a substitute issue

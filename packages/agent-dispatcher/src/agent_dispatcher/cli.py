@@ -1,4 +1,4 @@
-"""Read-only issue previews, evidence reports and local operator controls; never launch work."""
+"""Read-only issue previews, evidence reviews and local operator controls; never launch work."""
 
 import argparse
 import json
@@ -6,7 +6,7 @@ import subprocess as subprocess
 import sys
 from pathlib import Path
 
-from . import controls, monitor, quota, triage_evidence, triage_sources
+from . import controls, monitor, quota, triage_consent, triage_evidence, triage_sources
 from .discovery import PreviewError, read_snapshot
 from .discovery import read as read
 from .queue import preview as preview
@@ -25,19 +25,19 @@ def render_text(proposal: dict) -> str:
     return "\n".join(lines)
 
 
+def selection(root: Path) -> tuple[str, int] | None:
+    """The one issue the queue picks for triage, as (repository, number)."""
+    first = preview(read_snapshot(root), "triage")["first_candidate"]
+    return None if first is None else (first["repository"], first["number"])
+
+
 def investigation(root: Path) -> triage_evidence.Packet | None:
     """Select once and investigate that issue; a stale investigation is discarded, never replaced."""
-    first = preview(read_snapshot(root), "triage")["first_candidate"]
-    if first is None:
+    selected = selection(root)
+    if selected is None:
         return None
-    repository, number = first["repository"], first["number"]
-    evidence = triage_evidence.collect(root, repository, number)
-    # The excerpts stay in this process, so the whole repository is in scope; sensitive files are not.
-    code = triage_sources.collect(root, repository, evidence.thread, (".",))
-    # The issue is checked last, as close to the handoff as possible.
-    triage_sources.revalidate(root, repository, code)
-    triage_evidence.revalidate(root, repository, number, evidence)
-    return triage_evidence.packet(repository, number, evidence, code)
+    evidence, code = triage_sources.investigate(root, *selected)
+    return triage_evidence.packet(*selected, evidence, code)
 
 
 def investigate(root: Path) -> dict:
@@ -90,6 +90,39 @@ def quota_command(args: argparse.Namespace) -> int:
         return 2
 
 
+def pilot_command(args: argparse.Namespace) -> int:
+    """Review one transmission and approve it once. No build can send it yet."""
+    if args.json:
+        print(
+            "agent-dispatcher: --pilot shows a private review on your terminal and has no JSON "
+            "output — drop --json",
+            file=sys.stderr,
+        )
+        return 2
+    root = Path.cwd()
+
+    def reviewed():
+        print("No live triage route is installed: you can approve, but nothing will be sent.")
+        selected = selection(root)
+        return None if selected is None else triage_consent.prepare(root, *selected)
+
+    try:
+        grant = triage_consent.ask(reviewed)
+        if grant is None:
+            print("Candidate: none")
+            return 0
+        grant.redeem(root)
+    except (PreviewError, controls.ControlError) as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+    print(
+        "agent-dispatcher: approved and unchanged, but nothing was sent: no live triage route is "
+        "installed, so the approval is discarded — use agent-dispatcher triage-one --evidence-only",
+        file=sys.stderr,
+    )
+    return 2
+
+
 def reconcile_command(args: argparse.Namespace) -> int:
     try:
         result = controls.reconcile(args.reservation)
@@ -121,8 +154,14 @@ def command_parser() -> argparse.ArgumentParser:
     triage = commands.add_parser(
         "triage-one", help="report local evidence for one triage candidate", allow_abbrev=False
     )
-    triage.add_argument(
-        "--evidence-only", action="store_true", help="required: collect and report, nothing else"
+    mode = triage.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--evidence-only", action="store_true", help="collect and report, nothing else"
+    )
+    mode.add_argument(
+        "--pilot",
+        action="store_true",
+        help="review on your terminal what Claude would receive and approve it once",
     )
     triage.add_argument("--json", action="store_true", help="print the report as JSON")
     for action in ("status", "pause", "drain", "resume"):
@@ -163,6 +202,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "reconcile":
         parser.parse_args(argv)
         return reconcile_command(args)
+    if args.command == "triage-one" and args.pilot:
+        parser.parse_args(argv)
+        return pilot_command(args)
     if args.command not in ("run-once", "triage-one"):
         parser.parse_args(argv)
         try:

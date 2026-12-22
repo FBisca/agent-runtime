@@ -45,6 +45,37 @@ like a private key or a credential (the same check as for source files below, wi
 the same limits), the whole thread is left out and recorded as a
 `sensitive-content` gap. Passing this check doesn't show that text is safe to send.
 
+## Private review of a pilot transmission
+
+```sh
+agent-dispatcher triage-one --pilot
+```
+
+Run it yourself from a plain terminal. It refuses, before reading anything, in an
+agent session or with input or output redirected, and it takes no other option.
+
+It picks and investigates the same issue as the evidence report, then shows the
+issue and when it was last updated, the code revision, the destination (Claude,
+the model and the account mapped for `claude-code` quota), every omission, and
+the exact text that would be sent: the instructions and the evidence. Characters
+that could move the cursor, hide or reorder text are written as `\uXXXX`
+escapes. This text holds issue and source content and stays in your terminal's
+scrollback; don't copy it into chats or notifications.
+
+Type `send <repository>#<number>` to approve it once; anything else cancels. Keys
+typed before the review appears are discarded. The approval lives only in that
+process: no flag, file or environment variable supplies one, and none is stored.
+The same issue is then read again. A change to the issue, its eligibility, the
+evidence, the revision, the account or the model voids the approval, and no other
+issue is selected.
+
+**Nothing is sent.** No live route is installed, so the command exits 2 after an
+approval too.
+
+The mapping names no billing organization, so the review can't show or check one.
+The agent-session check reads process ancestry: it can't tell your typing from a
+program that types into your terminal, such as `tmux send-keys`.
+
 ## Proposal rehearsal
 
 `agent_dispatcher.triage.rehearse` runs one attempt from selection to shutdown: it
@@ -87,8 +118,8 @@ both say to triage the issue by hand.
 
 ## Pilot containment
 
-No command runs the attended Claude pilot, and it can't run yet. What exists is
-its confinement, proven with inert processes:
+No command runs the attended Claude pilot, and it can't run yet; `--pilot` above
+only reviews and approves. What exists to run it is its confinement, proven with inert processes:
 `agent_runtime.triage_containment.run` gives one attempt its own Apple Container
 Linux VM, and nothing falls back to running a worker on this Mac.
 
