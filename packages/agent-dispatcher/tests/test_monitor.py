@@ -35,7 +35,7 @@ def service(monkeypatch, tmp_path):
     fake.write_text("""#!/bin/sh
 echo "$@" >> "$HOME/calls"
 case "$1" in
-    print) test -f "$HOME/loaded";;
+    print) test ! -f "$HOME/unreadable" || exit 5; test -f "$HOME/loaded" || exit 113;;
     bootstrap)
         test -f "$HOME/refuse" && exit 5
         touch "$HOME/loaded"
@@ -94,6 +94,15 @@ def test_untrusted_or_failed_start_leaves_no_login_job(service, monkeypatch):
     assert "bootout " not in (service / "calls").read_text()
 
 
+def test_stop_refuses_unreadable_service_state(service):
+    assert cli.main(["start"]) == 0
+    (service / "unreadable").touch()
+    assert monitor.status() == "unknown"
+    assert cli.main(["stop"]) == 2
+    assert (service / "loaded").exists()
+    assert list((service / "Library/LaunchAgents").glob("*.plist"))
+
+
 def test_interrupt_during_bootstrap_undoes_the_new_login_job(service, monkeypatch):
     original = monitor.launchctl
 
@@ -136,6 +145,7 @@ def test_a_timed_out_start_that_cannot_unload_leaves_no_login_job(service, monke
     assert cli.main(["start"]) == 2
     err = capsys.readouterr().err
     assert "bootout gui/" in err and "print gui/" in err
+    assert "loaded without" in monitor.status()
     assert (service / "loaded").exists()
     assert not list((service / "Library/LaunchAgents").glob("*.plist"))
 

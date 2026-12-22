@@ -46,17 +46,18 @@ def definition() -> bytes:
 
 
 def launchctl(*args: str) -> bool:
-    return (
-        subprocess.run(
-            [LAUNCHCTL, *args],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            timeout=15,
-            check=False,
-        ).returncode
-        == 0
+    result = subprocess.run(
+        [LAUNCHCTL, *args],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        timeout=15,
+        check=False,
     )
+    # launchctl print returns 113 for a missing service. A failed probe is not absence.
+    if args[0] == "print" and result.returncode not in (0, 113):
+        raise subprocess.CalledProcessError(result.returncode, [LAUNCHCTL, *args])
+    return result.returncode == 0
 
 
 def job_path() -> Path:
@@ -65,11 +66,14 @@ def job_path() -> Path:
 
 def status() -> str:
     try:
-        if not job_path().exists():
+        if sys.platform != "darwin":
             return "not installed"
+        installed = job_path().exists()
         if launchctl("print", f"gui/{os.getuid()}/{LABEL}"):
+            if not installed:
+                return "loaded without a login plist; run agent-dispatcher stop for recovery steps"
             return "loaded (every 3 minutes)"
-        return "installed but not loaded"
+        return "installed but not loaded" if installed else "not installed"
     except (OSError, subprocess.SubprocessError):
         return "unknown"
 
