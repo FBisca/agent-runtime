@@ -25,11 +25,11 @@ def render_text(proposal: dict) -> str:
     return "\n".join(lines)
 
 
-def investigate(root: Path) -> dict:
-    """Select once and report on that issue; a stale investigation is discarded, never replaced."""
+def investigation(root: Path) -> triage_evidence.Packet | None:
+    """Select once and investigate that issue; a stale investigation is discarded, never replaced."""
     first = preview(read_snapshot(root), "triage")["first_candidate"]
     if first is None:
-        return {"candidate": None}
+        return None
     repository, number = first["repository"], first["number"]
     evidence = triage_evidence.collect(root, repository, number)
     # The excerpts stay in this process, so the whole repository is in scope; sensitive files are not.
@@ -37,7 +37,12 @@ def investigate(root: Path) -> dict:
     # The issue is checked last, as close to the handoff as possible.
     triage_sources.revalidate(root, repository, code)
     triage_evidence.revalidate(root, repository, number, evidence)
-    return triage_evidence.report(triage_evidence.packet(repository, number, evidence, code))
+    return triage_evidence.packet(repository, number, evidence, code)
+
+
+def investigate(root: Path) -> dict:
+    built = investigation(root)
+    return {"candidate": None} if built is None else triage_evidence.report(built)
 
 
 def render_report(report: dict) -> str:

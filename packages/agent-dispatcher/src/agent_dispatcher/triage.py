@@ -7,8 +7,9 @@ reply is only data: it is checked against the evidence it was given and never fo
 import hashlib
 import json
 import tempfile
+from pathlib import Path
 
-from . import controls, triage_evidence
+from . import cli, controls, triage_evidence
 from .discovery import PreviewError
 
 # Above a thread and excerpts at their own limits in four-byte characters.
@@ -26,11 +27,20 @@ FIELDS = {"outcome", "labels", "next_step", "citations", "missing_checks"}
 class Refused(PreviewError):
     """An input or a reply that yields no proposal; a reason code is all it says of either."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, remedy: str = "collect the evidence again to propose anew"):
         super().__init__(
             f"the triage proposal was refused ({reason}); nothing was published and no other "
-            "worker is tried — collect the evidence again to propose anew"
+            f"worker is tried — {remedy}"
         )
+
+
+def unusable_input(reason: str, built: triage_evidence.Packet) -> Refused:
+    """A refusal of the packet itself, which collecting the same evidence would not change."""
+    return Refused(
+        reason,
+        "collecting the same evidence again will not help, so triage "
+        f"{built.repository}#{built.number} by hand on GitHub",
+    )
 
 
 def is_line(value, limit: int) -> bool:
@@ -92,9 +102,12 @@ def propose(
     admits no attempt or cannot prove the worker ended.
     """
     model = triage_evidence.model_input(built)
+    # A proposal has to cite something, so a worker given nothing could only be refused.
+    if not model["evidence"]:
+        raise unusable_input("no-citable-evidence", built)
     payload = json.dumps(model, ensure_ascii=False).encode("utf-8", "backslashreplace")
     if len(payload) > INPUT_BYTES:
-        raise Refused("oversized-input")
+        raise unusable_input("oversized-input", built)
     runtime = controls.triage_boundary()
     digest = "sha256:" + hashlib.sha256(payload).hexdigest()
     issue = {"host": "github.com", "repository": built.repository, "number": built.number}
@@ -129,3 +142,13 @@ def propose(
         "gaps": model["gaps"],
         "complete": not model["gaps"],
     }
+
+
+def rehearse(root: Path, *, account: str, argv: list[str], timeout: float) -> dict | None:
+    """Take one test worker from selection to shutdown; None when no issue is eligible.
+
+    The selection and investigation are triage-one's. The proposal is the only result: nothing is
+    stored, published, scheduled or tried again. Raises as propose and triage-one do.
+    """
+    built = cli.investigation(root)
+    return None if built is None else propose(built, account=account, argv=argv, timeout=timeout)
