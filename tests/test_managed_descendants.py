@@ -40,6 +40,7 @@ class Tree:
         self.current = "controller"
         self.show()
         by_address = {address: (pid, parent) for address, pid, parent in TERMINALS.values()}
+        self.by_address = by_address
         monkeypatch.setattr(
             runtime,
             "terminal_identity",
@@ -73,9 +74,10 @@ class Tree:
     def effects(self):
         return [argv for argv in self.harness.runs() if argv[0] in ("kill", "rm")]
 
-    def become(self, name):
-        """The next calls come from the CLI session inside `name`'s terminal."""
-        address, pid, _parent = TERMINALS[name]
+    def become(self, name, *, at=None):
+        """The next calls come from the CLI session inside `name`'s terminal, or the one `name`
+        took over from `at`."""
+        address, pid, _parent = TERMINALS[at or name]
         process, generation = pid + 100, "%s:root-stamp" % (pid + 100)
         if name == "controller":
             process, generation = 101, "42:root-stamp"
@@ -445,6 +447,7 @@ def break_sub_lead_launch(failure, tree, patch, replace_server):
 
 
 @pytest.mark.spec("Managed sub-lead launch evidence")
+@pytest.mark.spec("Truthful managed recovery guidance")
 @pytest.mark.parametrize(
     "failure,effects,recorded",
     [(failure, [], None) for failure in UNPROVEN_SUB_REPLIES]
@@ -473,6 +476,9 @@ def test_an_unproven_or_conflicting_sub_lead_launch_stays_held_and_untouched(
         assert response["isError"], "%s leaves the launch uncertain: %s" % (failure, text)
         assert tree.effects() == effects, "%s: only a proven terminal is touched" % failure
         assert "stays held" in text and "Do not retry" in text, text
+        if failure.startswith("server"):
+            assert launched_assignment() in text and "operator" in text, text
+            assert "stop name=" not in text, "another server cannot confirm the stop: " + text
         address, found = held_sub_lead(tree)
         assert address == recorded, "%s: %s" % (failure, text)
         assert found["state"] == "pending", "nothing adopts the sub-lead: %r" % found
@@ -489,3 +495,92 @@ def test_an_unproven_or_conflicting_sub_lead_launch_stays_held_and_untouched(
         tree.call("stop", name="sub")
         assert tree.effects() == effects, "a vanished name targets nothing"
         assert admission.status()["slots_held"] == 1, "a vanished name confirms nothing"
+
+
+def take_address(tree, name, previous):
+    """Let hc give the address of `previous`, which is gone, to a new terminal `name` of the root."""
+    address, pid, _parent = TERMINALS[previous]
+    reply = {"out": raw(name, "t0", address=address)}
+    tree.answer(**{"get:" + name: reply, "get:" + address: reply, "get:" + previous: GONE})
+    tree.by_address[address] = (pid, "t0")
+    return tree.started(name, step="other")["assignment_id"]
+
+
+def held():
+    return sorted(row["assignment_id"] for row in admission.status()["unresolved_operations"])
+
+
+@pytest.mark.spec("Truthful managed recovery guidance")
+def test_a_stop_leaves_alone_what_a_new_occupant_of_a_descendant_address_started(tree):
+    tree.started("sub", kind="lead")
+    tree.become("sub")
+    tree.started("rev")
+    tree.become("controller")
+    tree.show(sub=GONE, rev=GONE)
+    response, text = tree.call("stop", name="sub")
+    assert not response["isError"] and not held(), text
+    tree.show()
+    occupant = take_address(tree, "w2", "rev")
+    tree.become("w2", at="rev")
+    third = {"out": raw("third", "t7", address="t6")}
+    tree.answer(**{"get:third": third, "get:t6": third})
+    unrelated = sorted([occupant, tree.started("third")["assignment_id"]])
+    assert held() == unrelated
+    tree.become("controller")
+    tree.answer(**{"get:sub": GONE, "get:t5": GONE})
+    response, text = tree.call("stop", name="sub")
+    assert not response["isError"], text
+    assert not [other for other in unrelated if other in text], "only the original tree: " + text
+    gone = {key: GONE for key in ("get:w2", "get:t7", "get:third", "get:t6")}
+    tree.answer(**gone)
+    effects = tree.effects()
+    response, text = tree.call("stop", name="sub")
+    assert not response["isError"], text
+    assert held() == unrelated, "their absence is not for this stop to settle: " + text
+    assert tree.effects() == effects
+
+
+@pytest.mark.spec("Truthful managed recovery guidance")
+@pytest.mark.parametrize(
+    "reused_by,reason",
+    [("generation", "reused"), ("owner", "hc server")],
+    ids=["generation", "owner"],
+)
+def test_a_stop_is_not_advised_for_a_hold_whose_address_passed_on(tree, reused_by, reason):
+    tree.started("sub", kind="lead")
+    tree.become("sub")
+    reviewer = tree.started("rev")["assignment_id"]
+    tree.become("controller")
+    response, text = tree.call("stop", name="sub")
+    assert not response["isError"], text
+    assert held() == [reviewer] and "stop name=sub" in text, "recoverable by its owner: " + text
+    with socket.socket(socket.AF_UNIX) as replacement:
+        if reused_by == "owner":
+            path = Path(tree.session.env["HC_TERMINAL_SOCKET"])
+            path.unlink()
+            replacement.bind(str(path))
+        occupant = take_address(tree, "w2", "rev")
+        effects = tree.effects()
+        tree.answer(**{"get:sub": GONE, "get:t5": GONE})
+        response, text = tree.call("stop", name="sub")
+    assert not response["isError"], text
+    assert reviewer in text and reason in text and "operator" in text, text
+    assert occupant not in text and "stop name=" not in text, text
+    assert held() == sorted([reviewer, occupant]) and tree.effects() == effects
+
+
+@pytest.mark.spec("Truthful managed recovery guidance")
+def test_examining_a_hold_whose_address_passed_on_advises_no_stop(tree):
+    tree.show(run={"out": '{"first_message":{"sent":false}}'})
+    response, text = tree.start("w1")
+    assert response["isError"], text
+    original = launched_assignment()
+    tree.show()
+    occupant = take_address(tree, "w2", "w1")
+    effects = tree.effects()
+    response, text = tree.start("w1")
+    assert not response["isError"], text
+    reason = response["structuredContent"]["reason"]
+    assert original in reason and "reused" in reason and "operator" in reason, reason
+    assert "stop name=" not in reason and occupant not in reason, reason
+    assert tree.effects() == effects

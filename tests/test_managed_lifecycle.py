@@ -1,5 +1,8 @@
 """Operator intent and cleared holds at the managed delegation boundary."""
 
+import socket
+from pathlib import Path
+
 import pytest
 from agent_runtime import hc_tools
 from agent_runtime import managed_admission as admission
@@ -174,8 +177,15 @@ def lose_launch_reply(monkeypatch, error):
     monkeypatch.setattr(hc_tools, "run", run)
 
 
+def held_assignments():
+    return [row["assignment_id"] for row in admission.status()["unresolved_operations"]]
+
+
 def assert_held_guidance(text, name, *, recorded):
+    (assignment,) = held_assignments()
     assert "stays held" in text and "Do not retry" in text, text
+    assert assignment in text, "name the unresolved work: " + text
+    assert "work on" not in text, "no launch argument is repeated: " + text
     for claim in ("was removed", "spawn it again", "new operation_id"):
         assert claim not in text, text
     assert ("stop name=%s" % name in text) is recorded, text
@@ -183,6 +193,7 @@ def assert_held_guidance(text, name, *, recorded):
 
 
 @pytest.mark.spec("Idempotent recovery")
+@pytest.mark.spec("Truthful managed recovery guidance")
 @pytest.mark.parametrize(
     "kind,failure,recorded",
     [
@@ -191,8 +202,18 @@ def assert_held_guidance(text, name, *, recorded):
         ("lead", "not-sent", True),
         ("worker", "hc run timed out after 30s", False),
         ("worker", "not-sent", True),
+        ("lead", "echoed-command", False),
+        ("worker", "echoed-command", False),
     ],
-    ids=["lead-timeout", "lead-cancelled", "lead-unsent", "worker-timeout", "worker-unsent"],
+    ids=[
+        "lead-timeout",
+        "lead-cancelled",
+        "lead-unsent",
+        "worker-timeout",
+        "worker-unsent",
+        "lead-echoed-command",
+        "worker-echoed-command",
+    ],
 )
 def test_an_unconfirmed_launch_stays_held_and_never_advises_a_retry(
     tree, monkeypatch, capsys, kind, failure, recorded
@@ -200,6 +221,8 @@ def test_an_unconfirmed_launch_stays_held_and_never_advises_a_retry(
     name = "sub" if kind == "lead" else "w1"
     if failure == "not-sent":
         tree.show(run={"out": '{"first_message":{"sent":false}}'})
+    elif failure == "echoed-command":
+        tree.show(run={"rc": 1, "err": "connection lost running: claude work on " + name})
     else:
         lose_launch_reply(monkeypatch, failure)
     response, text = tree.start(name, kind=kind)
@@ -246,3 +269,110 @@ def test_stopping_an_unconfirmed_launch_names_the_slot_it_cannot_confirm(
         assert assignment in text and "no recorded address" in text, (
             "stop must not read as settled while the slot is held: " + text
         )
+        assert not text.startswith("stopped ") and "operator" in text, (
+            "nothing confirmed a stop: " + text
+        )
+
+
+def assert_inspection_only(text, assignment, reason):
+    assert assignment in text and reason in text, "name the work and why: " + text
+    assert "operator" in text, "direct the caller to inspection: " + text
+    for promise in ("stop name=", "before retrying", "and retry", "new operation_id"):
+        assert promise not in text, "no retry or release is promised: " + text
+    assert "work on" not in text, "no launch argument is repeated: " + text
+
+
+def lose_owner(tree, owner, replacement):
+    """Make the hc server that started the held work another one, or none."""
+    path = Path(tree.session.env["HC_TERMINAL_SOCKET"])
+    path.unlink()
+    if owner == "replaced":
+        replacement.bind(str(path))
+
+
+@pytest.mark.spec("Truthful managed recovery guidance")
+@pytest.mark.parametrize("owner", ["replaced", "missing"])
+@pytest.mark.parametrize("held", ["worker", "lead", "resume"])
+def test_a_replay_without_the_original_owner_sends_the_held_work_to_the_operator(
+    tree, monkeypatch, capsys, held, owner
+):
+    name = "sub" if held == "lead" else "w1"
+    if held == "resume":
+        tree.started(name)
+        real_hc = hc_tools.hc
+
+        def lose_send(argv, *args, **kwargs):
+            if argv[0] == "send":
+                raise hc_tools.ToolError("connection lost")
+            return real_hc(argv, *args, **kwargs)
+
+        monkeypatch.setattr(hc_tools, "hc", lose_send)
+        before = held_assignments()
+        operation_id = "build:review:1"
+        replay = dict(tool="resume", name=name, task="work on review", operation_id=operation_id)
+        response, text = tree.call(**replay)
+    else:
+        tree.show(run={"out": '{"first_message":{"sent":false}}'})
+        before, operation_id = [], "build:%s:1" % name
+        response, text = tree.start(name, kind=held)
+    assert response["isError"], text
+    (assignment,) = [found for found in held_assignments() if found not in before]
+    launched, pool = tree.launched(), admission.status()
+    with socket.socket(socket.AF_UNIX) as replacement:
+        lose_owner(tree, owner, replacement)
+        found = lookup(tree, capsys, operation_id)
+        assert (found["state"], found["assignment_id"]) == ("unknown", assignment), found
+        assert_inspection_only(found["reason"], assignment, "hc server")
+        if held == "resume":
+            response, text = tree.call(**replay)
+        else:
+            response, text = tree.start(name, kind=held)
+    assert response["isError"], text
+    assert_inspection_only(text, assignment, "hc server")
+    assert tree.launched() == launched and admission.status() == pool
+
+
+@pytest.mark.spec("Truthful managed recovery guidance")
+@pytest.mark.parametrize("owner", ["replaced", "missing"])
+@pytest.mark.parametrize("kind", ["worker", "lead"])
+@pytest.mark.parametrize("answer", ["gone", "unreachable"])
+def test_a_stop_without_the_original_owner_claims_nothing_and_offers_no_retry(
+    tree, kind, owner, answer
+):
+    name = "sub" if kind == "lead" else "w1"
+    tree.show(run={"out": '{"first_message":{"sent":false}}'})
+    response, text = tree.start(name, kind=kind)
+    assert response["isError"], text
+    (assignment,) = held_assignments()
+    effects = tree.effects()
+    with socket.socket(socket.AF_UNIX) as replacement:
+        lose_owner(tree, owner, replacement)
+        unreachable = {"rc": 1, "err": "cannot connect to the hc server"}
+        tree.show(**{name: GONE if answer == "gone" else unreachable})
+        response, text = tree.call("stop", name=name)
+    assert response["isError"] is (answer == "unreachable"), text
+    assert_inspection_only(text, assignment, "hc server")
+    assert not text.startswith("stopped "), "nothing confirmed a stop: " + text
+    assert held_assignments() == [assignment] and tree.effects() == effects
+
+
+@pytest.mark.spec("Truthful managed recovery guidance")
+@pytest.mark.parametrize("kind", ["worker", "lead"])
+def test_a_refused_stop_of_an_unaddressed_launch_names_the_held_work(tree, monkeypatch, kind):
+    name = "sub" if kind == "lead" else "w1"
+    lose_launch_reply(monkeypatch, "hc run timed out after 30s")
+    response, text = tree.start(name, kind=kind)
+    assert response["isError"], text
+    (assignment,) = held_assignments()
+    response, text = tree.call("stop", name=name)
+    assert response["isError"], text
+    assert_inspection_only(text, assignment, "no recorded address")
+    assert held_assignments() == [assignment] and not tree.effects()
+
+    def unreadable(*_args, **_kwargs):
+        raise controls.ControlError("managed control storage is unavailable")
+
+    monkeypatch.setattr(controls, "control_database", unreadable)
+    response, text = tree.call("stop", name=name)
+    assert response["isError"] and "captured" in text, "keep the refusal itself: " + text
+    assert "operator" in text and "unavailable" in text, "say why nothing is listed: " + text

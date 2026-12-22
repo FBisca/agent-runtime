@@ -436,6 +436,7 @@ def test_ambiguous_resume_retains_capacity_until_positive_reconciliation(
 
 
 @pytest.mark.spec("Idempotent recovery")
+@pytest.mark.spec("Truthful managed recovery guidance")
 @pytest.mark.parametrize("restart_at", ["before-request", "after-kill"])
 def test_stop_on_a_restarted_socket_cannot_settle_the_original_incarnation(
     managed_start, monkeypatch, restart_at
@@ -466,6 +467,9 @@ def test_stop_on_a_restarted_socket_cannot_settle_the_original_incarnation(
         assert not harness.runs("rm"), "an unrelated server incarnation must never receive remove"
         assert len(harness.runs("kill")) == (1 if restart_at == "after-kill" else 0)
         assert response["isError"], text
+    assert before["unresolved_operations"][0]["assignment_id"] in text, "name the work: " + text
+    assert "hc server" in text and "operator" in text, "say why and who inspects: " + text
+    assert "stop name=" not in text and "retrying" not in text, text
     assert admission.status() == before, (
         "a recycled terminal on another hc incarnation cannot prove the original work stopped"
     )
@@ -757,6 +761,7 @@ def test_released_history_does_not_pin_a_new_launch_or_its_continuations(
 
 
 @pytest.mark.spec("Idempotent recovery")
+@pytest.mark.spec("Truthful managed recovery guidance")
 def test_fresh_spawn_cannot_reuse_a_worker_with_unresolved_incarnation(managed_start):
     harness, session, arguments = managed_start
     response, text = harness.call(session, "spawn", arguments)
@@ -768,6 +773,8 @@ def test_fresh_spawn_cannot_reuse_a_worker_with_unresolved_incarnation(managed_s
     assert response["isError"], (
         "a fresh spawn must not share an unresolved worker incarnation's slot"
     )
+    (held,) = before["unresolved_operations"]
+    assert held["assignment_id"] in text and "operator" in text, "name the held work: " + text
     assert len(harness.runs("run")) == 1
     assert admission.status() == before
 
@@ -981,6 +988,7 @@ def test_recreated_dispatch_store_keeps_verified_managed_stop_ownership(managed_
 
 
 @pytest.mark.spec("Idempotent recovery")
+@pytest.mark.spec("Truthful managed recovery guidance")
 @pytest.mark.parametrize("restart_at", ["before-request", "worker-lookup", "before-send"])
 def test_managed_resume_refuses_a_detected_server_change_without_resending(
     managed_start, monkeypatch, restart_at
@@ -1021,6 +1029,11 @@ def test_managed_resume_refuses_a_detected_server_change_without_resending(
             "server replacement cannot inherit the original send destination"
         )
         assert response["isError"] and "server" in text, text
+        if restart_at == "before-request":
+            assert first["structuredContent"]["assignment_id"] in text, (
+                "name the held work: " + text
+            )
+            assert "operator" in text and "before using" not in text, text
         assert admission.status() == before, "only the new proven-unsent reservation may be settled"
         replay, text = harness.call(session, "resume", resume)
         if restart_at == "before-request":
@@ -1284,6 +1297,7 @@ def conflict_with_launch(conflict, managed_start, monkeypatch, replace_server, r
 
 
 @pytest.mark.spec("Managed worker launch evidence")
+@pytest.mark.spec("Truthful managed recovery guidance")
 @pytest.mark.parametrize(
     "conflict",
     [
@@ -1320,6 +1334,9 @@ def test_conflicting_evidence_gains_no_authority_and_keeps_the_slot(
         assert not response["isError"], "the original terminal still binds: " + text
         return
     assert response["isError"], "%s leaves the launch uncertain: %s" % (conflict, text)
+    if conflict.startswith("owner-changed"):
+        assert assignment in text and "operator" in text, "name the work to inspect: " + text
+        assert "stop name=" not in text, "another server cannot confirm the stop: " + text
     if conflict == "unsaveable":
         assert "disk full" in text, text
         assert terminal_effects(harness) == [["kill", "t9"], ["rm", "t9"]]

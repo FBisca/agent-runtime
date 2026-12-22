@@ -6,6 +6,7 @@ here: a caller or a test reads `hc_tools.<name>`, so each is re-exported explici
 as an unused import.
 """
 
+import functools
 import hashlib as hashlib
 import json
 import os
@@ -64,9 +65,8 @@ from .observation import (
     status_progress,
 )
 from .operations import (
-    OPERATION_ID as OPERATION_ID,
-)
-from .operations import (
+    ADDRESS_REUSED,
+    SERVER_CHANGED,
     held_guidance,
     linked_task,
     operation,
@@ -75,6 +75,10 @@ from .operations import (
     operation_owner,
     replayed,
     same_operation_owner,
+    stranded,
+)
+from .operations import (
+    OPERATION_ID as OPERATION_ID,
 )
 from .reports import legacy_report as legacy_report
 from .reports import report, task
@@ -165,46 +169,76 @@ CLIS = profiles.BUILTINS
 SUBAGENT_TOOL = {"claude": "Claude's Agent tool", "codex": "Codex's MultiAgent V2 spawn tool"}
 
 
-def unconfirmed_launch(store, identity, name, cause):
-    """A managed launch that may have started: no claim of removal, no invitation to retry."""
+def unconfirmed_launch(store, identity, name, cause, owned):
+    """A managed launch that may have started: no claim of removal, no invitation to retry. `owned` is
+    whether the hc server it was launched on is still the one here."""
+    assignment = identity["assignment_id"]
     try:
-        address = store.recorded_address(identity["assignment_id"])
+        address = store.recorded_address(assignment)
     except (dispatch.StoreError, sqlite3.Error) as error:
         # The guidance must still reach the caller; without the address it promises less.
         address, cause = None, "%s; store failure (%s) reading its terminal" % (cause, error)
-    return ToolError("%s; launch outcome is uncertain: %s" % (cause, held_guidance(name, address)))
+    guidance = held_guidance(name, assignment, address, None if owned else SERVER_CHANGED)
+    return ToolError("%s; launch outcome is uncertain: %s" % (cause, guidance))
 
 
-def unconfirmed_slots(store, team, name, env):
-    """What a stop of `name` leaves held, here or beneath it, and how to look again."""
+def stop_obstacle(store, row, env, lead):
+    """Why a stop by the terminal `lead` cannot confirm this work gone, or None."""
+    if not row["address"]:
+        return "no recorded address"
+    if not same_operation_owner(row["owner"], env, lead):
+        return SERVER_CHANGED
+    if store.address_passed_on(row["assignment_id"]):
+        return ADDRESS_REUSED
+    return None
+
+
+def unconfirmed_slots(store, team, name, env, caller):
+    """{assignment: (address, obstacle)} of the work still held under `name`, here or beneath it."""
     held = managed_admission.held_assignments()
-    pending, walked, left = store.managed_named(team, name), set(), {}
+    pending = [(row, caller, None) for row in store.managed_named(team, name)]
+    walked, left = set(), {}
     while pending:
-        row = pending.pop()
-        if row["assignment_id"] in held:
-            left[row["assignment_id"]] = row["address"]
-        address = row["address"]
-        if address and address not in walked:
-            walked.add(address)
-            pending += store.managed_children(hc_server(env), address)
-    if not left:
+        row, lead, above = pending.pop()
+        assignment, address = row["assignment_id"], row["address"]
+        if assignment in walked:
+            continue
+        walked.add(assignment)
+        obstacle = stop_obstacle(store, row, env, lead)
+        # A stop reaches work beneath a terminal only through confirming that one.
+        obstacle = obstacle or (above and "its Lead cannot be confirmed stopped")
+        if assignment in held:
+            left[assignment] = (address, obstacle)
+        pending += [(child, address, obstacle) for child in store.managed_children(assignment)]
+    return left
+
+
+def held_summary(left, name, *, offer_stop=True):
+    """What `unconfirmed_slots` found, and for each hold whether a stop can still settle it."""
+    listed, recoverable, stuck = [], [], []
+    for assignment, (address, obstacle) in sorted(left.items()):
+        if not address:
+            where = "no recorded address"
+        elif obstacle:
+            where = "terminal %s, %s" % (address, obstacle)
+        else:
+            where = "terminal " + address
+        listed.append("%s (%s)" % (assignment, where))
+        (recoverable if offer_stop and not obstacle else stuck).append(assignment)
+    if not listed:
         return ""
-    listed = ", ".join(
-        "%s (%s)" % (assignment, "terminal " + address if address else "no recorded address")
-        for assignment, address in sorted(left.items())
-    )
     advice = []
-    if any(left.values()):
+    if recoverable:
         advice.append(
-            "run stop name=%s to recheck: a slot is released once hc reports its terminal gone"
-            % name
+            "run stop name=%s to recheck %s: a slot is released once hc reports its terminal gone"
+            % (name, ", ".join(recoverable))
         )
-    if not all(left.values()):
+    if stuck:
         advice.append(
-            "stop cannot confirm work with no recorded address, so report it to the operator"
+            "stop cannot confirm %s, so report it to the operator for inspection" % ", ".join(stuck)
         )
     return "; still held and unconfirmed: %s. Do not start replacement work; %s" % (
-        listed,
+        ", ".join(listed),
         "; ".join(advice),
     )
 
@@ -240,6 +274,13 @@ def settle_failure(store, identity, reservation=None, **kwargs):
 
 class LaunchUncertain(ToolError):
     """`hc run` failed without proof that nothing was started."""
+
+
+# What managed work says of such a failure: hc's own words can repeat the launch arguments.
+UNPROVEN_EXIT = (
+    "hc run failed without proof that nothing was started (its output is withheld: it can repeat "
+    "the launch arguments)"
+)
 
 
 ADMISSION_REFUSALS = (managed_admission.ControlError, profiles.ProfileError, sqlite3.Error)
@@ -444,6 +485,9 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                 ) from stuck
             raise ToolError(str(error)) from error
 
+    def unchanged():
+        return same_operation_owner(owner, env, caller)
+
     def record():
         """The worker's own record: the assignment it belongs to and the profile it ran under."""
         if not store:
@@ -490,7 +534,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         if reservation is not None and not isinstance(error, CommandNotStarted):
             # Left pending, as for a lost reply: a report from the worker still binds it.
             record()
-            raise unconfirmed_launch(store, identity, name, error) from error
+            raise unconfirmed_launch(store, identity, name, error, unchanged()) from error
         # Cancel/timeout may leave a terminal behind; a missing binary cannot.
         if store:
             mine = identity["assignment_id"]
@@ -530,7 +574,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         refusal = err.strip() or out.strip() or "hc run failed"
         if getattr(ctx, "managed", None):
             if not launch_refused(code, out, err):
-                raise unconfirmed_launch(store, identity, name, refusal)
+                raise unconfirmed_launch(store, identity, name, UNPROVEN_EXIT, unchanged())
         if store:
             stuck = settle_failure(store, identity, reservation)
             if stuck:
@@ -548,13 +592,10 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     # The terminal a managed launch is proven to have started: only it is ever read, bound or removed.
     proven = None
 
-    def unchanged():
-        return same_operation_owner(owner, env, caller)
-
     def uncertain(cause):
         """Leave a managed launch pending and its terminal alone: nothing proves what either is."""
         record()  # the worker may still be running
-        raise unconfirmed_launch(store, identity, name, cause)
+        raise unconfirmed_launch(store, identity, name, cause, unchanged())
 
     def abandon(error):
         """A failed managed launch ends only its proven terminal, on the server that started it, and
@@ -566,7 +607,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         cause = error
         if stuck:
             cause = "%s; store failure (%s) left the assignment pending" % (error, stuck)
-        raise unconfirmed_launch(store, identity, name, cause) from error
+        raise unconfirmed_launch(store, identity, name, cause, unchanged()) from error
 
     def undo(error):
         """Every failure after a successful hc run ends the terminal, fails the assignment, leaves the worker inactive."""
@@ -654,9 +695,6 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     return result(dict(info, **identity), structured=True)
 
 
-SERVER_CHANGED = "hc server identity changed or is unverifiable"
-
-
 SUB_LEAD_LINE = (
     "agent-runtime: you are sub-Lead %s, started by Lead %s. Act on your own; you owe no report; "
     "send a decision you cannot settle alone with message to=lead."
@@ -693,7 +731,9 @@ def start_managed_lead(  # noqa: PLR0913
         # start_lead answers for every store failure after `hc run` with a ToolError, so a bare one
         # came before any terminal was opened.
         if not isinstance(error, (CommandNotStarted, dispatch.StoreError, sqlite3.Error)):
-            raise unconfirmed_launch(store, identity, name, error) from error
+            cause = UNPROVEN_EXIT if isinstance(error, LaunchUncertain) else error
+            owned = same_operation_owner(operation[0], env, caller)
+            raise unconfirmed_launch(store, identity, name, cause, owned) from error
         store.lead_failed(assignment, release_evidence="never-started")
         try:
             store.reconcile_managed_release(assignment)
@@ -1173,13 +1213,13 @@ def release_stopped(store, confirmed, env, ctx):
         row = pending.pop()
         store.confirm_stopped(row["assignment_id"], row["worker_id"])
         store.reconcile_managed_release(row["assignment_id"])
-        lead = row["address"]
-        if lead in walked:
+        assignment, lead = row["assignment_id"], row["address"]
+        if assignment in walked:
             continue
-        walked.add(lead)
+        walked.add(assignment)
         pending += [
             child
-            for child in store.managed_children(hc_server(env), lead)
+            for child in store.managed_children(assignment)
             if same_operation_owner(child["owner"], env, lead)
             and absent_reserved_address([child], env, ctx)
         ]
@@ -1188,18 +1228,43 @@ def release_stopped(store, confirmed, env, ctx):
 def stop_destination(managed, address, name, *, reservations=(), env=None, caller=None):
     """Every destructive effect must still target its captured assignment and server."""
     if managed and not address:
-        raise ToolError(
-            "Managed stop address is unverified; restore terminal identity before retrying."
-        )
+        raise ToolError("Managed stop address is unverified")
     if managed and not any(
         row["address"] == address and same_operation_owner(row["owner"], env, caller)
         for row in reservations
     ):
         raise ToolError(
-            "Managed stop target does not match a captured assignment and server incarnation; "
-            "reconcile the original operation before retrying the stop."
+            "Managed stop target does not match a captured assignment and server incarnation"
         )
     return address if managed else name
+
+
+def end_terminal(name, address, managed, reservations, env, caller, ctx, refuse):  # noqa: PLR0913
+    """Kill and remove the terminal a stop resolved. `refuse(error, effect)` raises when a managed one
+    can no longer be shown to be the captured terminal."""
+
+    def destination(effect):
+        try:
+            return stop_destination(
+                managed, address, name, reservations=reservations, env=env, caller=caller
+            )
+        except ToolError as error:
+            refuse(error, effect)
+
+    # A delayed stop belongs to this terminal, not the next holder of its name.
+    target = destination("no terminal was touched")
+    note = ""
+    try:
+        hc(["kill", target], env, ctx)
+    except ToolError as error:
+        note = " (kill: %s)" % error  # an exited terminal still needs removing
+    try:
+        hc(["rm", destination("kill was already sent and nothing was removed")], env, ctx)
+    except ToolError as error:
+        if not terminal_gone(error, target):
+            raise
+        note += " (rm: %s)" % error
+    return note
 
 
 def stop_target(name, caller, sub_lead, reservations, env, ctx):
@@ -1214,6 +1279,17 @@ def stop_target(name, caller, sub_lead, reservations, env, ctx):
         return sub_lead, "terminal already gone", absent_reserved_address(reservations, env, ctx)
     except ValueError:
         raise ToolError("cannot read %s" % name)
+
+
+def refuse_stop(store, team, name, env, caller, error, effect):  # noqa: PLR0913
+    """A managed stop that ends here names what it leaves held, and promises no retry."""
+    fallback = "; ask the operator to inspect %s" % name
+    try:
+        left = unconfirmed_slots(store, team, name, env, caller)
+        summary = held_summary(left, name, offer_stop=False) or fallback
+    except (managed_admission.ControlError, sqlite3.Error, dispatch.StoreError) as stuck:
+        summary = "; held work could not be listed (%s)%s" % (stuck, fallback)
+    raise ToolError("%s; %s%s" % (error, effect, summary)) from error
 
 
 def stop(arguments, env, ctx):  # noqa: PLR0912
@@ -1233,38 +1309,19 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
     # hc parents a sub-Lead like a worker: the start edge in the store is what makes it a sub-Lead.
     sub_lead = store.sub_lead(team, name)
     managed, reservations = stop_reservations(store, team, name, sub_lead)
+
+    refuse = functools.partial(refuse_stop, store, team, name, env, caller)
     # D1/D13: a terminal that is gone or now belongs to another lead is never touched; our record is still stopped.
-    sub_lead, reason, stopped_address = stop_target(name, caller, sub_lead, reservations, env, ctx)
-    note = ""
-    if reason is None:
-        # A delayed stop belongs to this terminal, not the next holder of its name.
-        target = stop_destination(
-            managed, stopped_address, name, reservations=reservations, env=env, caller=caller
+    try:
+        sub_lead, reason, stopped_address = stop_target(
+            name, caller, sub_lead, reservations, env, ctx
         )
-        try:
-            hc(["kill", target], env, ctx)
-        except ToolError as error:
-            note = " (kill: %s)" % error  # an exited terminal still needs removing
-        try:
-            hc(
-                [
-                    "rm",
-                    stop_destination(
-                        managed,
-                        stopped_address,
-                        name,
-                        reservations=reservations,
-                        env=env,
-                        caller=caller,
-                    ),
-                ],
-                env,
-                ctx,
-            )
-        except ToolError as error:
-            if not terminal_gone(error, target):
-                raise
-            note += " (rm: %s)" % error
+    except ToolError as error:
+        if managed:
+            refuse(error, "no terminal was touched")
+        raise
+    if reason is None:
+        note = end_terminal(name, stopped_address, managed, reservations, env, caller, ctx, refuse)
     else:
         note = " (%s; terminal untouched)" % reason
     addresses = confirmed_stop_addresses(reservations, reason, stopped_address, env, ctx)
@@ -1307,8 +1364,17 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
             % ("stop %s" % name, effect, error, name)
         ) from error
     release_stopped(store, confirmed, env, ctx)
-    left = unconfirmed_slots(store, team, name, env) if managed else ""
-    return result("stopped %s%s%s" % (name, note, left))
+    if not managed:
+        return result("stopped %s%s" % (name, note))
+    return result(stopped_report(store, team, name, note, env, caller))
+
+
+def stopped_report(store, team, name, note, env, caller):
+    """What a managed stop says: "stopped" only when none of the name's own work is still held."""
+    left = unconfirmed_slots(store, team, name, env, caller)
+    own = {row["assignment_id"] for row in store.managed_named(team, name)}
+    said = "stop of %s is unconfirmed" if own & left.keys() else "stopped %s"
+    return said % name + note + held_summary(left, name)
 
 
 HANDLERS = {
@@ -1379,6 +1445,23 @@ def call(name, arguments, env, ctx):
         return result(str(error), True)
 
 
+def stranded_refusal(arguments, env):
+    """The refusal for a spawn or resume whose operation left work held on an earlier hc server."""
+    left = stranded(env, arguments.get("operation_id"))
+    return left[1] if left else None
+
+
+def handle(name, arguments, env, ctx):
+    try:
+        return HANDLERS[name](arguments, env, ctx)
+    except dispatch.StoreError as error:
+        # An old key advises a new one, which held managed work must not be given.
+        refusal = str(error) == dispatch.HC_RESTARTED and stranded_refusal(arguments, env)
+        if not refusal:
+            raise
+        raise ToolError(refusal) from error
+
+
 def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
     if not dispatch_enabled(env) and name in ("spawn", "resume", "message", "report"):
         try:
@@ -1396,7 +1479,7 @@ def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
         try:
             ctx.managed = managed_identity.require_launch(arguments, env, ctx)
         except managed_identity.IdentityError as error:
-            raise ToolError(str(error)) from error
+            raise ToolError(stranded_refusal(arguments, env) or str(error)) from error
     if not dispatch_enabled(env):
         require_dispatch(env)
         return HANDLERS[name](arguments, env, ctx)
@@ -1456,7 +1539,7 @@ def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
             _, own_team = lead_store(env, ctx)
             if ctx.ack[:2] != (own_team, caller):
                 raise ToolError("foreign receipt")
-    outcome = HANDLERS[name](arguments, env, ctx)
+    outcome = handle(name, arguments, env, ctx)
     if name == "receive_events":
         return outcome
     outcome = bounded(outcome)
