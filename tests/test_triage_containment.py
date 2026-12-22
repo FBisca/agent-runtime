@@ -172,14 +172,32 @@ def machine(tmp_path, monkeypatch):
             os.kill(stand_in.vm(), signal.SIGKILL)
 
 
-def attempt():
-    return containment.run(["python3", "-c", "pass"], PRIVATE, timeout=10)
+def attempt(**journal):
+    return containment.run(["python3", "-c", "pass"], PRIVATE, timeout=10, **journal)
 
 
-def refusal():
+class Journal:
+    """What a run tells its caller to keep, and what had happened on the machine by then."""
+
+    def __init__(self, machine):
+        self.machine, self.entries = machine, []
+
+    def callbacks(self):
+        return {"starting": self.starting, "ended": self.ended}
+
+    def starting(self, name):
+        assert name.startswith("triage-")
+        self.entries.append(("starting", "start" in self.machine.calls()))
+
+    def ended(self):
+        state = (alive(self.machine.vm()), "delete" in self.machine.calls())
+        self.entries.append(("ended", *state))
+
+
+def refusal(**journal):
     """The refusal's text, or what was returned instead of refusing."""
     try:
-        return "released: %r" % (attempt(),)
+        return "released: %r" % (attempt(**journal),)
     except containment.ContainmentError as error:
         return str(error)
 
@@ -187,11 +205,33 @@ def refusal():
 @MAC
 @SPEC
 def test_a_reply_is_released_once_the_original_vm_process_has_exited(machine):
-    result = attempt()
+    journal = Journal(machine)
+
+    result = attempt(**journal.callbacks())
+
+    # The start is recorded before it is asked for, the end once the VM is gone and before cleanup.
+    assert journal.entries == [("starting", False), ("ended", False, False)]
 
     assert (result.status, result.reply, result.vm) == (0, b"reply", machine.vm())
     assert not alive(result.vm)
     assert "delete" in machine.calls()
+
+
+@MAC
+@pytest.mark.spec("Pilot reservation reconciliation")
+@pytest.mark.parametrize(
+    ("callback", "started"),
+    [pytest.param("starting", False, id="start-refused"), pytest.param("ended", True, id="end")],
+)
+def test_a_journal_that_raises_still_removes_the_container(machine, callback, started):
+    # What the caller's record raises is its own, not a containment error.
+    def unrecorded(*_):
+        raise RuntimeError("unrecorded")
+
+    with pytest.raises(RuntimeError, match="unrecorded"):
+        attempt(**{callback: unrecorded})
+
+    assert ("start" in machine.calls(), "delete" in machine.calls()) == (started, True)
 
 
 @MAC
@@ -206,8 +246,12 @@ def test_a_reply_is_released_once_the_original_vm_process_has_exited(machine):
 )
 def test_a_client_exit_is_no_proof_while_the_original_vm_lives(machine, name):
     machine.configure(vm="survives", name=name)
+    journal = Journal(machine)
 
-    assert "termination-unproven" in refusal()
+    assert "termination-unproven" in refusal(**journal.callbacks())
+
+    # A reused or freed name records no end, so nothing later can release the attempt on it.
+    assert journal.entries == [("starting", False)]
 
     assert alive(machine.vm())
     # What this name now means is not this attempt's to stop or remove.
@@ -346,6 +390,20 @@ def test_without_the_approved_command_nothing_is_created(monkeypatch, tmp_path, 
     assert reason in refusal()
 
     assert not (tmp_path / "ran").exists()
+
+
+@MAC
+@SPEC
+def test_the_boot_is_named_as_the_kernel_names_it():
+    asked = subprocess.run(
+        ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+
+    assert containment.boot_session() == asked.stdout.strip() != ""
 
 
 # Real VMs from here on.

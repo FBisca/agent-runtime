@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 from agent_runtime import managed_controls
 from agent_runtime_harness import cli_with_process_table
-from test_managed_triage import admit
+from test_managed_triage import EVIDENCE, admit
 from tools_harness import FAKE
 
 pytest_plugins = ["test_managed_triage"]
@@ -347,3 +347,45 @@ def test_existing_previews_controls_and_manual_sessions_keep_their_authority(
     status = tree.status()
     assert (status["operator_intent"], status["dispatch_enabled"]) == ("running", False)
     assert status["blocked_reason"] == "pool-disabled"
+
+
+@pytest.mark.spec("Pilot reservation reconciliation")
+def test_the_installed_commands_show_a_hold_and_release_it_only_for_the_operator(
+    installed, daily, tmp_path, monkeypatch
+):
+    with monkeypatch.context() as patch:
+        patch.setattr(managed_controls, "triage_available", lambda: True)
+        permit = admit()
+    hold = permit["reservation_id"]
+    tree = NestedReview(installed, tmp_path)
+
+    shown = tree.operator("status")
+
+    assert shown.returncode == 0, shown.stderr
+    assert f"Hold: {hold} {permit['assignment_id']} claude-code" in shown.stdout, shown.stdout
+    assert EVIDENCE not in shown.stdout, "a hold is named without what it was admitted for"
+    before = managed_controls.state_path().read_bytes()
+    agent = subprocess.run(
+        tree.argv(["agent-dispatcher", "reconcile", hold], ps=tmp_path / "bin" / "ps"),
+        cwd=tmp_path / "implementation",
+        env=tree.env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert agent.returncode == 2 and "plain terminal" in agent.stderr, agent.stderr
+    for assertion in ("--force", "--terminated", "--stopped"):
+        refused = tree.operator("reconcile", hold, assertion)
+        assert refused.returncode == 2 and refused.stdout == "", (assertion, refused.stdout)
+    unknown = tree.operator("reconcile", "0" * 32)
+    assert unknown.returncode == 2 and "agent-dispatcher status" in unknown.stderr, unknown.stderr
+    assert "Traceback" not in unknown.stderr
+    assert managed_controls.state_path().read_bytes() == before
+
+    first = tree.operator("reconcile", hold)
+    again = tree.operator("reconcile", hold, "--json")
+
+    assert first.returncode == again.returncode == 0, first.stderr + again.stderr
+    assert first.stdout == f"Released: {hold} (never-started)\n"
+    assert json.loads(again.stdout)["released"] is False
+    assert tree.status()["slots_held"] == 0

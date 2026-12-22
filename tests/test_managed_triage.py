@@ -17,6 +17,7 @@ from agent_runtime import agent_runtime as runtime
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
 from agent_runtime import managed_triage as triage
+from agent_runtime import triage_containment as containment
 from test_managed_admission import ISSUE, race, request
 
 pytest_plugins = ["test_managed_admission"]
@@ -533,3 +534,283 @@ def test_a_lost_supervisor_leaves_the_reservation_held(authority, pool, launches
     supervisor.join(timeout=10)
     assert supervisor.exitcode == -signal.SIGKILL, "the child took its supervisor away"
     assert_held_without_relaunch(permit, launches)
+
+
+PACKET = b"private evidence packet"
+BOOT = "boot-at-launch"
+
+
+def vm(script, asked=None):
+    """A stand-in for the contained run: `script` is how far the attempt gets, and then what.
+
+    "claimed" is before the VM is asked to start, "started" after, "ended" after the kernel reported
+    the original VM's exit. `dies-` loses the supervisor there, `fails-` refuses the attempt.
+    """
+    how, _, point = script.rpartition("-")
+
+    def stop():
+        if how == "dies":
+            os.kill(os.getpid(), signal.SIGKILL)
+        raise containment.ContainmentError("Triage attempt ended: stand-in-failure.")
+
+    def run(argv, payload, *, timeout, starting, ended):
+        if point == "claimed":
+            stop()
+        starting("triage-stand-in")
+        if asked is not None:
+            asked.append(payload)
+        if point == "started":
+            stop()
+        ended()
+        if how in ("dies", "fails"):
+            stop()
+        return containment.Result(0, b"reply", 4242)
+
+    return run
+
+
+@pytest.fixture
+def boot(monkeypatch):
+    monkeypatch.setattr(containment, "boot_session", lambda: BOOT)
+
+
+def rebooted(monkeypatch):
+    monkeypatch.setattr(containment, "boot_session", lambda: "a-later-boot")
+
+
+def contain(permit, **changes):
+    args = {"evidence": EVIDENCE, "argv": ["worker"], "payload": PACKET, "timeout": 10, **changes}
+    return triage.supervise_contained(permit, **args)
+
+
+def contain_elsewhere(state, permit, script):
+    os.environ["XDG_STATE_HOME"] = str(state)
+    with (
+        mock.patch.object(controls, "triage_available", return_value=True),
+        mock.patch.object(controls, "require_operator"),
+        mock.patch.object(containment, "boot_session", return_value=BOOT),
+        mock.patch.object(containment, "run", vm(script)),
+    ):
+        contain(permit)
+
+
+def lose_supervisor(state, permit, point):
+    """A supervisor in its own process, killed at `point` with no chance to clean up."""
+    supervisor = multiprocessing.get_context("spawn").Process(
+        target=contain_elsewhere, args=(state, permit, "dies-" + point)
+    )
+    supervisor.start()
+    supervisor.join(timeout=10)
+    assert supervisor.exitcode == -signal.SIGKILL, "the supervisor was not lost at " + point
+
+
+def hold(permit):
+    return {
+        "reservation_id": permit["reservation_id"],
+        "assignment_id": permit["assignment_id"],
+        "route": "claude-code",
+    }
+
+
+@pytest.mark.spec("Pilot reservation reconciliation")
+@pytest.mark.parametrize("point", ["admitted", "claimed", "started"])
+def test_an_interrupted_attempt_stays_identifiable_without_its_packet_or_a_replacement(
+    authority, pool, boot, monkeypatch, point
+):
+    permit = admit()
+    if point != "admitted":
+        lose_supervisor(pool, permit, point)
+
+    status = controls.operator_request("status")
+
+    assert status["unresolved_operations"] == [hold(permit)]
+    assert status["active_issue"] == ISSUE
+    assert EVIDENCE not in str(status) and PACKET.decode() not in str(status)
+    assert PACKET not in controls.state_path().read_bytes(), "the packet is never stored"
+    with pytest.raises(admission.AdmissionError, match="logical-attempt-held"):
+        admit()
+    if point != "admitted":
+        asked = []
+        monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
+        with pytest.raises(admission.AdmissionError, match="not an unstarted attempt"):
+            contain(permit)
+        assert asked == []
+    assert held() == [hold(permit)]
+
+
+@pytest.mark.spec("Pilot reservation reconciliation")
+@pytest.mark.parametrize(
+    "point,reboot,state",
+    [
+        ("admitted", False, "never-started"),
+        ("claimed", False, "never-started"),
+        ("started", True, "stopped"),
+        ("ended", False, "stopped"),
+    ],
+    ids=["never-launched", "never-asked-to-start", "rebooted-since-start", "exit-reported"],
+)
+def test_reconciling_twice_releases_only_the_matching_attempt_once(
+    authority, pool, boot, monkeypatch, point, reboot, state
+):
+    occupy("build")
+    permit = admit()
+    if point != "admitted":
+        lose_supervisor(pool, permit, point)
+    if reboot:
+        rebooted(monkeypatch)
+    name = None if point in ("admitted", "claimed") else "triage-stand-in"
+    released = {
+        "reservation_id": permit["reservation_id"],
+        "state": state,
+        "released": True,
+        "container": name,
+    }
+
+    assert triage.reconcile(permit["reservation_id"]) == released
+    assert states() == {"build": "reserved", permit["assignment_id"]: state}
+    later = admit()
+    assert triage.reconcile(permit["reservation_id"]) == {**released, "released": False}
+    assert states() == {
+        "build": "reserved",
+        permit["assignment_id"]: state,
+        later["assignment_id"]: "reserved",
+    }
+
+
+def aged(permit, monkeypatch):
+    later = time.time() + 30 * 86400
+    monkeypatch.setattr(controls.time, "time", lambda: later)
+    return permit["reservation_id"]
+
+
+def from_an_agent(permit, monkeypatch):
+    agent_caller(monkeypatch)
+    return permit["reservation_id"]
+
+
+def boot_unreadable(permit, monkeypatch):
+    def unreadable():
+        raise containment.ContainmentError("boot-unreadable")
+
+    monkeypatch.setattr(containment, "boot_session", unreadable)
+    return permit["reservation_id"]
+
+
+@pytest.mark.spec("Pilot reservation reconciliation")
+@pytest.mark.parametrize(
+    "offer,explanation",
+    [
+        (from_an_agent, "plain terminal"),
+        (aged, "restart this Mac"),
+        (boot_unreadable, "restart this Mac"),
+        (lambda permit, _: permit["assignment_id"], "no triage attempt.*status"),
+        (lambda permit, _: permit["worker_id"], "no triage attempt.*status"),
+    ],
+    ids=["agent", "elapsed-time", "boot-unreadable", "assignment-id", "worker-id"],
+)
+def test_an_unproven_termination_leaves_the_hold_with_an_explanation(
+    authority, pool, boot, monkeypatch, offer, explanation
+):
+    permit = admit()
+    lose_supervisor(pool, permit, "started")
+    offered = offer(permit, monkeypatch)
+    before = states()
+
+    with pytest.raises(controls.ControlError, match=explanation):
+        triage.reconcile(offered)
+
+    assert states() == before == {permit["assignment_id"]: "reserved"}
+
+
+@pytest.mark.spec("Pilot reservation reconciliation")
+def test_nothing_reconciles_a_worker_that_ran_without_a_boundary_or_general_work(
+    authority, launches, boot, monkeypatch
+):
+    monkeypatch.setattr(triage, "QUIESCENCE_SECONDS", 0.2)
+    occupy("build")
+    permit = admit()
+    with pytest.raises(admission.AdmissionError, match="unresolved: interrupted"):
+        supervise(permit, inert("signalled", launches))
+    general = next(row for row in held() if row["assignment_id"] == "build")
+    rebooted(monkeypatch)
+    before = states()
+
+    with pytest.raises(admission.AdmissionError, match="no containment boundary"):
+        triage.reconcile(permit["reservation_id"])
+    with pytest.raises(admission.AdmissionError, match="no triage attempt"):
+        triage.reconcile(general["reservation_id"])
+
+    assert states() == before
+
+
+@pytest.mark.spec("Pilot reservation reconciliation")
+@pytest.mark.parametrize(
+    "script,state",
+    [
+        ("returns-ended", "stopped"),
+        ("fails-claimed", "never-started"),
+        ("fails-ended", "stopped"),
+        ("fails-started", "reserved"),
+    ],
+    ids=["completed", "refused-before-start", "failed-after-exit", "exit-unproven"],
+)
+def test_a_contained_attempt_settles_only_on_what_is_proven(
+    authority, boot, monkeypatch, script, state
+):
+    monkeypatch.setattr(containment, "run", vm(script))
+    permit = admit()
+
+    if script == "returns-ended":
+        assert contain(permit).reply == b"reply"
+    else:
+        with pytest.raises(admission.AdmissionError, match="stand-in-failure") as refused:
+            contain(permit)
+        # A hold that stays says how to end it; a settled one offers nothing to run.
+        way_out = "agent-dispatcher reconcile " + permit["reservation_id"]
+        assert (way_out in str(refused.value)) is (state == "reserved"), refused.value
+
+    assert states() == {permit["assignment_id"]: state}
+
+
+@pytest.mark.spec("Pilot reservation reconciliation")
+def test_an_attempt_reconciled_before_its_vm_is_asked_for_never_starts(
+    authority, boot, monkeypatch
+):
+    asked, permit = [], admit()
+    stand_in = vm("returns-ended", asked)
+
+    def reconciled_first(*args, **kwargs):
+        assert triage.reconcile(permit["reservation_id"])["released"]
+        return stand_in(*args, **kwargs)
+
+    monkeypatch.setattr(containment, "run", reconciled_first)
+
+    with pytest.raises(admission.AdmissionError, match="attempt-settled"):
+        contain(permit)
+
+    assert asked == []
+    assert states() == {permit["assignment_id"]: "never-started"}
+
+
+@pytest.mark.spec("Supervised proposal lifetime")
+def test_a_contained_attempt_no_longer_permitted_is_cancelled_before_any_vm(authority, monkeypatch):
+    asked, permit = [], admit()
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
+
+    with pytest.raises(admission.AdmissionError, match="evidence-changed"):
+        contain(permit, evidence="sha256:" + "f" * 64)
+
+    assert asked == []
+    assert states() == {permit["assignment_id"]: "never-started"}
+
+
+@pytest.mark.spec("Pilot reservation reconciliation")
+def test_reconciling_where_no_pool_exists_creates_none(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(controls, "require_operator", lambda: None)
+
+    with pytest.raises(admission.AdmissionError, match="no triage attempt.*status"):
+        triage.reconcile("0" * 32)
+
+    assert not controls.state_path().exists(), "a refusal must leave the machine as it found it"
+    assert controls.operator_request("status")["operator_intent"] == "stopped"
