@@ -37,19 +37,34 @@ def sampling_pool(pool, monkeypatch):
 
 
 @pytest.mark.spec("Subscription sampling")
-@pytest.mark.parametrize("old_version", [1, 2, 3])
+@pytest.mark.parametrize("old_version", [1, 2, 3, 4])
 def test_sampling_migration_preserves_existing_operator_intent_without_read_side_effects(
     pool, old_version
 ):
     path = managed_controls.state_path()
-    # Seed each shipped schema without copying its table definitions into the test.
+    # Historical fixtures must not inherit tables or columns from newer schemas.
+    # Reuse the private fixture file, but build its old on-disk contract independently.
+    path.write_bytes(b"")
     with closing(sqlite3.connect(path)) as db, db:
-        if old_version == 1:
-            db.execute("DROP TABLE sampling")
-        else:
-            db.execute("ALTER TABLE sampling DROP COLUMN conflict_at")
-        if old_version < 3:
-            db.execute("DROP TABLE quota")
+        db.execute(
+            "CREATE TABLE pool (singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+            "intent TEXT NOT NULL CHECK(intent IN ('paused','draining','running')), "
+            "updated_at REAL NOT NULL)"
+        )
+        db.execute(
+            "INSERT INTO pool VALUES (1, ?, ?)",
+            (pool["operator_intent"], pool["operator_updated_at"]),
+        )
+        if old_version >= 2:
+            conflict_column = ", conflict_at REAL" if old_version >= 4 else ""
+            db.execute(
+                "CREATE TABLE sampling (route TEXT PRIMARY KEY, config TEXT NOT NULL, "
+                "sample TEXT, last_started_at REAL, last_read_reason TEXT" + conflict_column + ")"
+            )
+        if old_version >= 3:
+            db.execute(
+                "CREATE TABLE quota (route TEXT PRIMARY KEY, config TEXT NOT NULL, history TEXT)"
+            )
         db.execute(f"PRAGMA user_version={old_version}")
     before = path.read_bytes()
     assert managed_controls.operator_request("status") == pool
