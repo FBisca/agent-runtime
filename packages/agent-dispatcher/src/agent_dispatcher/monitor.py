@@ -2,6 +2,7 @@
 
 import os
 import plistlib
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -91,16 +92,25 @@ def change(action: str) -> str:
         raise controls.ControlError("Use start or stop.")
     path = job_path()
     domain = f"gui/{os.getuid()}"
+    target = f"{domain}/{LABEL}"
     try:
         job = definition()
         if path.is_symlink() or (path.exists() and path.read_bytes() != job):
+            plist = shlex.quote(str(path))
             raise controls.ControlError(
-                "Different quota service definition found; inspect the LaunchAgent before changing it."
+                f"The quota LaunchAgent at {path} differs from what this Python, XDG_STATE_HOME "
+                f"and release would install, so it was left unchanged. Run `plutil -p {plist}`; "
+                "if it runs agent_dispatcher.monitor, remove it with "
+                f"`{LAUNCHCTL} bootout {target}` after verifying the job with "
+                f"`{LAUNCHCTL} print {target}`, "
+                f"then `rm {plist}`, and run agent-dispatcher start to install it again."
             )
-        loaded = launchctl("print", f"{domain}/{LABEL}")
+        loaded = launchctl("print", target)
         if loaded and not path.exists():
             raise controls.ControlError(
-                "Unrecognized loaded job; inspect the quota LaunchAgent before changing it."
+                f"A job is loaded as {LABEL} with no plist at {path}, so it was left running. "
+                f"Run `{LAUNCHCTL} print {target}`; if it runs agent_dispatcher.monitor, unload "
+                f"it with `{LAUNCHCTL} bootout {target}` and retry."
             )
         if action == "stop":
             if loaded and not launchctl("bootout", domain, str(path)):
@@ -132,10 +142,36 @@ def install(path: Path, domain: str, job: bytes) -> None:
             raise controls.ControlError(
                 "Unable to load the quota monitor; check login permissions and retry."
             )
-    except (OSError, subprocess.SubprocessError, controls.ControlError):
+    except subprocess.TimeoutExpired as error:
+        if created:
+            undo_timeout(path, domain, job)
+        raise controls.ControlError(
+            "Quota monitor startup timed out; inspect status and retry."
+        ) from error
+    except (OSError, controls.ControlError):
         if created:
             path.unlink(missing_ok=True)
         raise
+
+
+def undo_timeout(path: Path, domain: str, job: bytes) -> None:
+    """A timeout can follow acceptance. Undo only our new definition, never a label alone."""
+    target = f"{domain}/{LABEL}"
+    try:
+        if not path.is_symlink() and path.read_bytes() == job:
+            try:
+                if launchctl("bootout", domain, str(path)):
+                    return
+            finally:
+                if not path.is_symlink() and path.read_bytes() == job:
+                    path.unlink()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    raise controls.ControlError(
+        f"Startup timed out. Check {path} and run `{LAUNCHCTL} print {target}`. "
+        f"If the loaded job runs agent_dispatcher.monitor, unload it with "
+        f"`{LAUNCHCTL} bootout {target}` before retrying."
+    )
 
 
 def tick() -> int:

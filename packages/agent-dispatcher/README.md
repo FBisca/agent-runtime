@@ -24,6 +24,13 @@ or state directory. The job uses the installed Python and a fixed tools PATH;
 it doesn't read shell startup scripts. The plist is stored at
 `~/Library/LaunchAgents/local.agent-dispatcher.quota.plist`.
 
+Start and stop change only a job whose plist matches what the current Python,
+`XDG_STATE_HOME` and dispatcher release would install. Otherwise they leave it
+alone and print the `launchctl` commands to inspect and remove it. If startup times out, the dispatcher
+tries to unload the new job and removes its new login definition. If it cannot
+confirm the unload, follow the printed instructions to inspect the loaded job
+before removing it.
+
 ## Local subscription observations
 
 Sampling is explicit and operator-only. From a plain terminal outside an agent

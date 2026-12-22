@@ -18,6 +18,8 @@ NOW = 1797883200.0
 
 @pytest.fixture
 def collectors(tmp_path, monkeypatch):
+    # An in-process status must not find the caller's installed quota monitor.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "/bin/sh"))
     monkeypatch.setattr(managed_controls.time, "time", lambda: NOW)

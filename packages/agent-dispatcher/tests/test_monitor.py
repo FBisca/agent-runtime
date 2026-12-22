@@ -1,6 +1,8 @@
 """Exercise dispatcher commands with fake launchd and private operator state."""
 
+import os
 import plistlib
+import shlex
 
 import pytest
 from agent_dispatcher import cli, monitor
@@ -10,11 +12,7 @@ from agent_runtime import managed_controls
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Operator-started quota monitor")]
 
 
-@pytest.fixture
-def service(monkeypatch, tmp_path):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setattr(runtime, "ps_entry", lambda pid: (1, "/bin/zsh"))
+def configure_routes():
     managed_controls.configure_sampling(
         {
             "claude-code": {
@@ -24,14 +22,25 @@ def service(monkeypatch, tmp_path):
             }
         }
     )
+
+
+@pytest.fixture
+def service(monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(runtime, "ps_entry", lambda pid: (1, "/bin/zsh"))
+    configure_routes()
     managed_controls.operator_request("pause")
     fake = tmp_path / "launchctl"
     fake.write_text("""#!/bin/sh
 echo "$@" >> "$HOME/calls"
 case "$1" in
     print) test -f "$HOME/loaded";;
-    bootstrap) test ! -f "$HOME/refuse" && touch "$HOME/loaded";;
-    bootout) rm "$HOME/loaded";;
+    bootstrap)
+        test -f "$HOME/refuse" && exit 5
+        touch "$HOME/loaded"
+        if test -f "$HOME/hang"; then exec sleep 10; fi;;
+    bootout) test ! -f "$HOME/stuck" && rm "$HOME/loaded";;
     *) exit 1;;
 esac
 """)
@@ -82,6 +91,72 @@ def test_untrusted_or_failed_start_leaves_no_login_job(service, monkeypatch):
     (service / "refuse").touch()
     assert cli.main(["start"]) == 2
     assert not list(folder.glob("*.plist"))
+    assert "bootout " not in (service / "calls").read_text()
+
+
+def time_out_bootstrap(service, monkeypatch):
+    """The fake accepts the job and then never answers, as launchd can."""
+    (service / "hang").touch()
+    run = monitor.subprocess.run
+
+    def shortened(argv, **kwargs):
+        if argv[1] == "bootstrap":
+            kwargs["timeout"] = 1
+        return run(argv, **kwargs)
+
+    monkeypatch.setattr(monitor.subprocess, "run", shortened)
+
+
+def test_a_timed_out_start_unloads_the_job_launchd_already_accepted(service, monkeypatch):
+    time_out_bootstrap(service, monkeypatch)
+    assert cli.main(["start"]) == 2
+    assert not (service / "loaded").exists(), "a timed-out start must not orphan a loaded job"
+    assert not list((service / "Library/LaunchAgents").glob("*.plist"))
+
+
+def test_a_timed_out_start_that_cannot_unload_leaves_no_login_job(service, monkeypatch, capsys):
+    time_out_bootstrap(service, monkeypatch)
+    (service / "stuck").touch()
+    assert cli.main(["start"]) == 2
+    err = capsys.readouterr().err
+    assert "bootout gui/" in err and "print gui/" in err
+    assert (service / "loaded").exists()
+    assert not list((service / "Library/LaunchAgents").glob("*.plist"))
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+def test_a_changed_environment_is_refused_with_the_recovery_commands(
+    service, monkeypatch, capsys, action
+):
+    assert cli.main(["start"]) == 0
+    (plist,) = (service / "Library/LaunchAgents").glob("*.plist")
+    original = plist.read_bytes()
+    state = os.environ["XDG_STATE_HOME"]
+    monkeypatch.setenv("XDG_STATE_HOME", str(service / "moved"))
+    # The new state directory has its own routes, so start reaches the ownership check.
+    configure_routes()
+    capsys.readouterr()
+    assert cli.main([action]) == 2
+    err = capsys.readouterr().err
+    assert f"bootout gui/{os.getuid()}/{monitor.LABEL}" in err
+    assert f"rm {shlex.quote(str(plist))}" in err
+    assert (service / "loaded").exists() and plist.read_bytes() == original
+    assert "bootout " not in (service / "calls").read_text()
+    monkeypatch.setenv("XDG_STATE_HOME", state)
+    assert cli.main(["stop"]) == 0
+
+
+@pytest.mark.parametrize("action", ["start", "stop"])
+def test_a_loaded_job_without_its_plist_is_refused_with_the_recovery_commands(
+    service, capsys, action
+):
+    (service / "loaded").touch()
+    assert cli.main([action]) == 2
+    err = capsys.readouterr().err
+    target = f"gui/{os.getuid()}/{monitor.LABEL}"
+    assert f"print {target}" in err and f"bootout {target}" in err
+    assert (service / "loaded").exists()
+    assert "bootout " not in (service / "calls").read_text()
 
 
 def test_scheduled_command_only_refreshes_quota(monkeypatch):
