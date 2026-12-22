@@ -2,6 +2,8 @@
 
 import json
 import os
+import sqlite3
+from contextlib import closing
 from unittest import mock
 
 import pytest
@@ -64,6 +66,25 @@ def bind(env, **changes):
     args = dict(scope="scope", address="t0", generation=GENERATION, issue=ISSUE)
     args.update(changes)
     return managed_identity.bind_root(env, **args)
+
+
+@pytest.fixture
+def competing_binding(caller):
+    bound = []
+
+    def attempt():
+        if bound:
+            return
+        bound.append(None)
+        try:
+            bind(caller)
+        except managed_identity.IdentityError as error:
+            assert "occupied" in str(error)
+            bound[0] = False
+        else:
+            bound[0] = True
+
+    return bound, attempt
 
 
 @pytest.mark.spec("Runtime managed identity")
@@ -325,28 +346,38 @@ def test_managed_resume_is_closed_without_required_evidence(
         "legacy-launch",
         "binding-before-store",
         "scope-loss-actor-registration",
+        "scope-loss-incomplete-actor-registration",
+        "scope-loss-binding-before-claim",
     ],
 )
-def test_manual_start_and_root_binding_cannot_both_win(caller, terminal, monkeypatch, interleaving):
+def test_manual_start_and_root_binding_cannot_both_win(
+    caller, terminal, monkeypatch, interleaving, competing_binding
+):
     harness, session = terminal
-    bound = []
+    bound, bind_between_checks = competing_binding
 
-    def bind_between_checks():
-        if bound:
-            return
-        bound.append(None)
-        try:
-            bind(caller)
-        except managed_identity.IdentityError as error:
-            assert "occupied" in str(error)
-            bound[0] = False
-        else:
-            bound[0] = True
-
-    if interleaving == "scope-loss-actor-registration":
+    incomplete = interleaving == "scope-loss-incomplete-actor-registration"
+    if interleaving in (
+        "scope-loss-actor-registration",
+        "scope-loss-incomplete-actor-registration",
+        "scope-loss-binding-before-claim",
+    ):
         session.env.pop("HC_SCOPE")
         monkeypatch.setattr(runtime, "cli_generation", lambda **_options: None)
-    if interleaving in ("actor-registration", "scope-loss-actor-registration"):
+    if interleaving == "scope-loss-binding-before-claim":
+        monkeypatch.setattr(runtime, "ancestry", lambda: ([101, 42], True))
+    if incomplete:
+        monkeypatch.setattr(runtime, "ancestry", lambda: ([101], False))
+        monkeypatch.setattr(
+            runtime,
+            "caller_identity",
+            lambda *_: {"verified": False, "kind": "lead", "unread": "ancestry is incomplete"},
+        )
+    if interleaving in (
+        "actor-registration",
+        "scope-loss-actor-registration",
+        "scope-loss-incomplete-actor-registration",
+    ):
         original = Store.actor
 
         def actor(store, *args, **kwargs):
@@ -354,6 +385,14 @@ def test_manual_start_and_root_binding_cannot_both_win(caller, terminal, monkeyp
             return original(store, *args, **kwargs)
 
         monkeypatch.setattr(Store, "actor", actor)
+    elif interleaving == "scope-loss-binding-before-claim":
+        original = managed_identity.claim_manual
+
+        def claim_manual(*args, **kwargs):
+            bind_between_checks()
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(managed_identity, "claim_manual", claim_manual)
     elif interleaving == "legacy-launch":
         session.env["AGENT_RUNTIME_DISPATCH"] = "0"
         original = hc_tools.run
@@ -376,6 +415,11 @@ def test_manual_start_and_root_binding_cannot_both_win(caller, terminal, monkeyp
         "spawn",
         {"kind": "worker", "cli": "codex", "name": "w1", "task": "work", "cwd": caller["HOME"]},
     )
+    if incomplete:
+        assert not harness.runs("run"), "an incomplete first claim must refuse before launch"
+        assert response["isError"] and "ownership" in text.lower(), text
+        assert not bound, "incomplete ownership must refuse before actor registration"
+        return
     assert bound, "the deterministic interleaving must reach the competing bind"
     assert not (bound[0] and harness.runs("run")), (
         "a committed managed binding must fence a prior manual launch decision"
@@ -385,6 +429,69 @@ def test_manual_start_and_root_binding_cannot_both_win(caller, terminal, monkeyp
     else:
         assert not response["isError"], text
         assert len(harness.runs("run")) == 1
+
+
+@pytest.mark.spec("Runtime managed identity")
+@pytest.mark.parametrize("managed_roots", [False, True], ids=["no-roots", "unrelated-root"])
+def test_manual_identity_probes_leave_other_store_writers_available(
+    caller, terminal, monkeypatch, managed_roots
+):
+    if managed_roots:
+        bind(caller)
+    harness, session = terminal
+    session.env["HC_TERMINAL_ID"] = "t2"
+    monkeypatch.setattr(runtime, "cli_generation", lambda **_options: "43:manual-stamp")
+    monkeypatch.setattr(runtime, "ancestry", lambda: ([101, 43], True))
+    monkeypatch.setattr(
+        runtime, "caller_identity", lambda *_: {"verified": True, "terminal": "t2", "kind": "lead"}
+    )
+    monkeypatch.setattr(
+        runtime,
+        "terminal_identity",
+        lambda address: {"address": address, "pid": 43 if address == "t2" else 42, "parent": None},
+    )
+    Store(caller)
+    seen, blocked = set(), []
+
+    def probing(name, original):
+        def probe(*args, **kwargs):
+            seen.add(name)
+            # A zero-wait independent writer deterministically detects lock ownership;
+            # no stalled subprocess, sleep or five-second timeout is needed.
+            with closing(
+                sqlite3.connect(store_path(caller), timeout=0, isolation_level=None)
+            ) as db:
+                try:
+                    db.execute("BEGIN IMMEDIATE")
+                    db.execute("INSERT OR IGNORE INTO manual_callers VALUES ('other-scope','t99')")
+                    db.commit()
+                except sqlite3.OperationalError as error:
+                    if "locked" not in str(error):
+                        raise
+                    blocked.append(name)
+            return original(*args, **kwargs)
+
+        return probe
+
+    for name in (
+        "caller_identity",
+        "ancestry",
+        "cli_generation",
+        "terminal_identity",
+        "process_start_stamp",
+        "ps_entry",
+        "live_terminal_addresses",
+    ):
+        monkeypatch.setattr(runtime, name, probing(name, getattr(runtime, name)))
+    response, text = harness.call(
+        session,
+        "spawn",
+        {"kind": "worker", "cli": "codex", "name": "w1", "task": "work", "cwd": caller["HOME"]},
+    )
+    assert not blocked, "identity probes held the dispatch write lock: " + repr(blocked)
+    assert {"caller_identity", "terminal_identity", "process_start_stamp"} <= seen
+    assert not response["isError"], text
+    assert len(harness.runs("run")) == 1
 
 
 @pytest.mark.spec("Closed managed boundary")

@@ -269,48 +269,78 @@ def lookup(env, scope, address, generation=None):
     return public_scope(row) if row else None
 
 
-def ancestor_bindings(rows):
-    """Plain controllers have process generations too, even without an AI ancestor."""
+def caller_evidence(env):
+    """Collect process/hc observations before taking any dispatch write lock.
+
+    Snapshot every ancestor incarnation, not just already-bound ones: an operator
+    may bind an ancestor while these probes run or before the manual claim commits.
+    """
+    info = runtime.resolve(env)
+    caller = runtime.caller_identity(env, info)
     ancestors, whole = runtime.ancestry()
+    owner = None
+    if caller.get("verified") is True and not caller.get("unread"):
+        terminal = runtime.terminal_identity(caller.get("terminal"))
+        if not terminal or terminal.get("address") != caller.get("terminal"):
+            raise IdentityError(
+                "Caller terminal ownership is unreadable; restore verified terminal evidence before retrying."
+            )
+        owner = process_generation(terminal["pid"])
+    return {
+        "info": info,
+        "caller": caller,
+        "scope": hc_server(env),
+        "addresses": {env.get("HC_TERMINAL_ID"), caller.get("terminal")},
+        "generation": runtime.cli_generation(allow_override=False),
+        "ancestors": {pid: runtime.process_start_stamp(pid) for pid in ancestors},
+        "whole": whole,
+        "owner": owner,
+    }
+
+
+def ancestor_bindings(rows, evidence):
+    """Compare bindings with captured process incarnations, without probing."""
     found = []
     for row in rows:
         match = re.fullmatch(r"([0-9]+):(.+)", row["generation"])
-        if match and int(match[1]) in ancestors:
-            exists, stamp = runtime.process_start_stamp(int(match[1]))
+        if match and int(match[1]) in evidence["ancestors"]:
+            exists, stamp = evidence["ancestors"][int(match[1])]
             if stamp is None:
                 raise IdentityError(
                     "Managed process ancestry is unreadable; restore process evidence before retrying."
                 )
             if exists and stamp == match[2]:
                 found.append(row)
-    return found, whole
+    return found
 
 
-def claim_manual(env, ctx):
-    """The manual decision and a competing operator bind have exactly one winner.
+def claim_manual(env, ctx, evidence):
+    """Commit prior delegation, not a structured team, against current bindings.
 
-    This records prior delegation, not a structured team: legacy callers keep
-    their original worker protocol and capacity rules.
+    Only store reads/comparisons and claim writes belong under the lock. Captured
+    verified ownership fences a competing bind even if the scope hint was lost.
     """
-    if runtime.resolve(env)["runtime"] != "hc" or not env.get("HC_TERMINAL_ID"):
+    if evidence["info"]["runtime"] != "hc" or not env.get("HC_TERMINAL_ID"):
         return
-    scope, address = hc_server(env), env["HC_TERMINAL_ID"]
+    caller = evidence["caller"]
+    if (
+        caller.get("verified") is not True
+        or caller.get("unread")
+        or not evidence["whole"]
+        or not evidence["owner"]
+    ):
+        raise IdentityError(
+            "Caller ownership cannot be resolved; restore verified caller evidence before starting work."
+        )
+    scope, address = evidence["scope"], env["HC_TERMINAL_ID"]
     try:
         store = dispatch_store.Store(env)
         with store.transaction() as db:
-            if managed_caller(env, ctx.session.get("managed")) is not None:
+            if managed_caller(bindings(env), evidence, ctx.session.get("managed")) is not None:
                 raise IdentityError(
                     "Managed ownership changed during the manual claim; retry identity resolution, never reuse the previous launch decision."
                 )
-            caller = runtime.caller_identity(env, runtime.resolve(env))
-            if caller.get("verified") is True and not caller.get("unread"):
-                terminal = runtime.terminal_identity(caller.get("terminal"))
-                if not terminal or terminal.get("address") != caller.get("terminal"):
-                    raise IdentityError(
-                        "Caller terminal ownership is unreadable; restore verified terminal evidence before retrying."
-                    )
-                owner = process_generation(terminal["pid"])
-                db.execute("INSERT OR IGNORE INTO manual_processes VALUES (?)", (owner,))
+            db.execute("INSERT OR IGNORE INTO manual_processes VALUES (?)", (evidence["owner"],))
             db.execute("INSERT OR IGNORE INTO manual_callers VALUES (?,?)", (scope, address))
     except (OSError, sqlite3.Error, dispatch_store.StorageError) as error:
         raise IdentityError(
@@ -318,21 +348,17 @@ def claim_manual(env, ctx):
         ) from error
 
 
-def managed_caller(env, known):
-    """Resolve this caller against current authority, not the scope hint alone."""
-    rows = bindings(env)
+def managed_caller(rows, evidence, known):
+    """Purely resolve this caller against current authority and captured evidence."""
     if not rows:
         if known:
             raise IdentityError(
                 "Managed authority is missing; restore its binding before retrying, never fall back to manual work."
             )
         return None
-    scope = hc_server(env)
-    info = runtime.resolve(env)
-    caller = runtime.caller_identity(env, info)
-    generation = runtime.cli_generation(allow_override=False)
-    addresses = {env.get("HC_TERMINAL_ID"), caller.get("terminal")}
-    inherited, whole = ancestor_bindings(rows)
+    scope, caller = evidence["scope"], evidence["caller"]
+    generation, addresses = evidence["generation"], evidence["addresses"]
+    inherited = ancestor_bindings(rows, evidence)
     row = next(
         (
             row
@@ -344,7 +370,12 @@ def managed_caller(env, known):
         None,
     )
     if row is None:
-        if known or caller.get("verified") is not True or caller.get("unread") or not whole:
+        if (
+            known
+            or caller.get("verified") is not True
+            or caller.get("unread")
+            or not evidence["whole"]
+        ):
             raise IdentityError(
                 "Managed identity cannot be resolved; restore verified caller evidence before retrying."
             )
@@ -360,9 +391,11 @@ def require_launch(arguments, env, ctx):
     A remembered binding is only a fail-closed hint: it never authorizes a start.
     Generation is read afresh, not from task arguments or the manual identity cache.
     """
-    identity = managed_caller(env, ctx.session.get("managed"))
+    rows = bindings(env)
+    evidence = caller_evidence(env)
+    identity = managed_caller(rows, evidence, ctx.session.get("managed"))
     if identity is None:
-        claim_manual(env, ctx)
+        claim_manual(env, ctx, evidence)
         return
     row, caller, generation = identity
     scope = hc_server(env)
