@@ -37,16 +37,19 @@ def sampling_pool(pool, monkeypatch):
 
 
 @pytest.mark.spec("Subscription sampling")
-@pytest.mark.parametrize("old_version", [1, 2])
+@pytest.mark.parametrize("old_version", [1, 2, 3])
 def test_sampling_migration_preserves_existing_operator_intent_without_read_side_effects(
     pool, old_version
 ):
     path = managed_controls.state_path()
-    # Seed the already-shipped operator-only schema, not a second implementation of sampling.
+    # Seed each shipped schema without copying its table definitions into the test.
     with closing(sqlite3.connect(path)) as db, db:
         if old_version == 1:
             db.execute("DROP TABLE sampling")
-        db.execute("DROP TABLE quota")
+        else:
+            db.execute("ALTER TABLE sampling DROP COLUMN conflict_at")
+        if old_version < 3:
+            db.execute("DROP TABLE quota")
         db.execute(f"PRAGMA user_version={old_version}")
     before = path.read_bytes()
     assert managed_controls.operator_request("status") == pool

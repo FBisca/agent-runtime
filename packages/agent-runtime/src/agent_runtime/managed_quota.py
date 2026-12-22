@@ -36,10 +36,17 @@ def configure_quota(routes: dict, *, version: int = 1) -> dict:
             if route not in routes:
                 db.execute("DELETE FROM quota WHERE route=?", (route,))
         for route, policy in configured.items():
+            previous = db.execute("SELECT config FROM quota WHERE route=?", (route,)).fetchone()
+            previous_policy = decode_state(previous[0]) if previous else {}
+            # Reserves are independent restrictions, not part of the daily evidence identity.
+            compatible = all(
+                previous_policy.get(key) == policy.get(key)
+                for key in ("daily_limit_percent", "timezone", "disabled_reason")
+            )
             db.execute(
                 "INSERT INTO quota(route,config) VALUES (?,?) ON CONFLICT(route) DO UPDATE SET "
-                "history=CASE WHEN config=excluded.config THEN history END, config=excluded.config",
-                (route, json.dumps(policy, sort_keys=True)),
+                "history=CASE WHEN ? THEN history END, config=excluded.config",
+                (route, json.dumps(policy, sort_keys=True), compatible),
             )
     return controls.operator_request("status")
 
