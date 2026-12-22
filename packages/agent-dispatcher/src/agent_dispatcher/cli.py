@@ -55,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         "run-once", help="preview issues without changing work", allow_abbrev=False
     )
     once.add_argument("--dry-run", action="store_true", help="required: explicitly preview only")
+    once.add_argument("--step", choices=("triage",), help="select only a candidate for this step")
     once.add_argument("--json", action="store_true", help="print the proposal as JSON")
     for action in ("status", "pause", "drain", "resume"):
         control = commands.add_parser(action, help=f"{action} local automation", allow_abbrev=False)
@@ -94,7 +95,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Quota monitor: {monitor.status()}")
         return 0
     if not args.dry_run:
-        safe = "agent-dispatcher run-once --dry-run" + (" --json" if args.json else "")
+        safe = "agent-dispatcher run-once --dry-run"
+        safe += (f" --step {args.step}" if args.step else "") + (" --json" if args.json else "")
         print(
             f"agent-dispatcher: run-once requires --dry-run; execution is not supported — use {safe}",
             file=sys.stderr,
@@ -103,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     # The safety refusal names the remedy; the full parse still rejects every unknown option.
     parser.parse_args(argv)
     try:
-        result = preview(read_snapshot(Path.cwd()))
+        result = preview(read_snapshot(Path.cwd()), args.step)
     except PreviewError as error:
         print(f"agent-dispatcher: {error}", file=sys.stderr)
         return 2

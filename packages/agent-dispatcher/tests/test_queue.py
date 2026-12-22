@@ -167,6 +167,28 @@ def test_oldest_candidate_wins_then_repository_then_numeric_issue_number():
             ]
 
 
+@pytest.mark.spec("One issue triage selection")
+def test_triage_selection_takes_the_oldest_no_status_issue_without_reordering_the_queue():
+    candidates = [
+        issue("status:verify", number=4, created_at="2025-01-01T00:00:00Z"),
+        issue(number=1, created_at="2026-01-02T00:00:00Z"),
+        issue(repository="acme/z", number=1),
+        issue(number=10),
+        issue(number=2),
+    ]
+    for response in permutations(candidates):
+        general = preview(list(response))
+        triage = preview(list(response), step="triage")
+        assert triage["first_candidate"] == {
+            "repository": "acme/app",
+            "number": 2,
+            "step": "triage",
+            "reason": "no-status",
+        }
+        assert general["first_candidate"]["step"] == "release-verification"
+        assert triage["rows"] == general["rows"]
+
+
 @pytest.mark.spec("Backlog is spare work")
 @pytest.mark.parametrize("kind", ["bug", "debt", "chore"])
 def test_an_eligible_backlog_issue_proposes_reassessment_not_build(kind):

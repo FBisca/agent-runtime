@@ -111,3 +111,18 @@ The dispatcher SHALL propose backlog reassessment only for explicitly eligible t
 #### Scenario: only backlog features, docs, missing types or conflicting types remain
 - WHEN only backlog features, docs, missing types or conflicting types remain
 - THEN the first candidate is null
+
+### Requirement: One issue triage selection
+The dispatcher SHALL select at most one eligible triage issue from a complete workspace snapshot without changing the general queue.
+
+#### Scenario: a triage preview contains verification work and several eligible no-status issues
+- WHEN a triage preview contains verification work and several eligible no-status issues
+- THEN the triage preview selects the oldest eligible issue with repository and number breaking ties while the default preview still prefers verification
+
+#### Scenario: only paused, labelled-status, conflicting or backlog issues remain
+- WHEN only paused, labelled-status, conflicting or backlog issues remain
+- THEN the triage preview returns no candidate without collecting issue content
+
+#### Scenario: any configured repository cannot be read completely
+- WHEN any configured repository cannot be read completely
+- THEN the command refuses a selection rather than reporting an empty queue
