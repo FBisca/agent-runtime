@@ -461,7 +461,13 @@ def require_launch(arguments, env, ctx):
         raise IdentityError(
             "Managed policy authority is unreadable; restore local operator controls before retrying."
         ) from error
-    raise IdentityError(
-        "Managed launch denied: %s; live dispatch is unavailable, use read-only preview."
-        % control["blocked_reason"]
-    )
+    if not managed_controls.dispatch_available():
+        raise IdentityError(
+            "Managed launch denied: %s; live dispatch is unavailable, use read-only preview."
+            % control["blocked_reason"]
+        )
+    if env.get("AGENT_RUNTIME_DISPATCH") != "1":
+        raise IdentityError(
+            "Managed work requires structured dispatch; restore the verified runtime dispatch boundary."
+        )
+    return public_scope(row)

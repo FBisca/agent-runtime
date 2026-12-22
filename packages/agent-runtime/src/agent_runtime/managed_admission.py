@@ -1,0 +1,136 @@
+"""Atomic managed reservations in the local operator pool."""
+
+import uuid
+
+from . import managed_controls as controls
+from .managed_controls import ControlError
+from .managed_identity import issue_identity
+from .managed_samples import provider_status_at
+
+
+class AdmissionError(ControlError):
+    """The current managed request cannot obtain permission to spend."""
+
+
+def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, worker_id):  # noqa: PLR0913
+    """Reserve capacity for verified work against its final resolved subscription."""
+    issue = issue_identity(issue)
+    if any(
+        not isinstance(value, str) or not value.strip() or len(value) > 2048
+        for value in (step, attempt, owner, fingerprint, assignment_id, worker_id)
+    ):
+        raise AdmissionError(
+            "Managed work identity is incomplete; supply a stable step, logical assignment and attempt before retrying."
+        )
+    with controls.control_database(write=True) as db:
+        if not controls.dispatch_available():
+            raise AdmissionError("Managed launch denied: pool-disabled; use read-only preview.")
+        intent = db.execute("SELECT intent FROM pool WHERE singleton=1").fetchone()
+        if intent is None or intent[0] != "running":
+            raise AdmissionError(
+                "Managed launch denied: operator-%s; inspect local operator status before retrying."
+                % (intent[0] if intent else "stopped")
+            )
+        quota = provider_status_at(db, controls.time.time()).get(route, {}).get("quota", {})
+        if not quota.get("available"):
+            raise AdmissionError(
+                "Managed launch denied: %s; %s"
+                % (
+                    quota.get("reason", "route-disabled"),
+                    quota.get(
+                        "remedy",
+                        "Configure a supported subscription and refresh its quota before retrying.",
+                    ),
+                )
+            )
+        active = db.execute(
+            "SELECT host,repository,number FROM reservations WHERE state='reserved' LIMIT 1"
+        ).fetchone()
+        if active and tuple(issue.values()) != tuple(active):
+            raise AdmissionError(
+                "Managed launch denied: issue-slot-held; wait for authoritative completion of the active issue."
+            )
+        if db.execute(
+            "SELECT 1 FROM reservations WHERE host=? AND repository=? AND number=? AND step=? AND attempt=?",
+            (*issue.values(), step, attempt),
+        ).fetchone():
+            raise AdmissionError(
+                "Managed launch denied: logical-attempt-held; reconcile the original reservation, never launch a duplicate."
+            )
+        if (
+            db.execute(
+                "SELECT COUNT(DISTINCT worker_id) FROM reservations WHERE state='reserved' AND worker_id<>?",
+                (worker_id,),
+            ).fetchone()[0]
+            >= 2
+        ):
+            raise AdmissionError(
+                "Managed launch denied: worker-slots-held; wait for authoritative worker completion."
+            )
+        reservation = uuid.uuid4().hex
+        db.execute(
+            "INSERT INTO reservations VALUES (?,?,?,?,?,?,?,?,?,?,?,'reserved',?)",
+            (
+                reservation,
+                *issue.values(),
+                step,
+                attempt,
+                owner,
+                route,
+                fingerprint,
+                assignment_id,
+                worker_id,
+                controls.time.time(),
+            ),
+        )
+    return {"reservation_id": reservation, "assignment_id": assignment_id}
+
+
+def worker_route(worker_id):
+    """Resume only a subscription whose runtime reservation proves the original launch."""
+    with controls.control_database() as db:
+        routes = (
+            []
+            if db is None
+            else db.execute(
+                "SELECT DISTINCT route FROM reservations WHERE worker_id=?", (worker_id,)
+            ).fetchall()
+        )
+    if len(routes) != 1:
+        raise AdmissionError(
+            "Managed worker route is unverified; reconcile its original launch before sending another assignment."
+        )
+    return routes[0][0]
+
+
+def resolved_route(cli, profile, model):
+    """Only supported, explicitly resolved subscription routes may spend."""
+    if profile.get("env"):
+        raise AdmissionError(
+            "Managed route is unverified; use a subscription profile without provider environment overrides."
+        )
+    if cli == "claude":
+        return "claude-code"
+    if cli == "pi" and isinstance(model, str) and model.startswith("openai-codex/"):
+        return "pi-openai"
+    raise AdmissionError(
+        "Managed route is disabled; select Claude Code or an explicit Pi openai-codex/model subscription."
+    )
+
+
+def status():
+    """Read reservations without creating the pool or inferring that uncertain work stopped."""
+    with controls.control_database() as db:
+        if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 5:
+            return {"active_issue": None, "slots_held": 0, "unresolved_operations": []}
+        rows = db.execute(
+            "SELECT id,host,repository,number,assignment_id,route,worker_id FROM reservations "
+            "WHERE state='reserved' ORDER BY created_at,id"
+        ).fetchall()
+    return {
+        "active_issue": dict(zip(("host", "repository", "number"), rows[0][1:4])) if rows else None,
+        "slots_held": len({row[6] for row in rows}),
+        "unresolved_operations": [
+            {"reservation_id": row[0], "assignment_id": row[4], "route": row[5]} for row in rows
+        ],
+    }
