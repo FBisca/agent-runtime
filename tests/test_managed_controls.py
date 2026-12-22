@@ -7,7 +7,8 @@ from copy import deepcopy
 
 import pytest
 from agent_runtime import agent_runtime as runtime
-from agent_runtime import managed_controls, mcp_server
+from agent_runtime import managed_admission, managed_controls, mcp_server
+from test_managed_admission import request
 
 pytestmark = pytest.mark.integration
 
@@ -304,3 +305,44 @@ def test_an_agent_cannot_bypass_tool_refusal_with_the_local_control_api(pool, mo
         else:
             managed_controls.operator_request(action)
     assert managed_controls.operator_request("status") == pool
+
+
+def reserve_while_disabled():
+    managed_admission.reserve(**request("build"))
+
+
+def start_without_a_reservation():
+    permit = {"reservation_id": "x", "assignment_id": "x", "worker_id": "x"}
+    managed_admission.start_once(permit, owner="triage", check=lambda *_: None)
+
+
+def publish_without_a_route():
+    managed_controls.publish_observation(
+        "claude-code", None, started_at=SAMPLE_TIME, reason="collector-timeout"
+    )
+
+
+@pytest.mark.spec("Operator controls")
+@pytest.mark.parametrize(
+    "refused,reason",
+    [
+        (reserve_while_disabled, "pool-disabled"),
+        (start_without_a_reservation, "not an unstarted attempt"),
+        (publish_without_a_route, "not configured"),
+    ],
+    ids=["reserve", "start", "publish"],
+)
+def test_a_first_request_that_is_refused_leaves_status_answering(
+    tmp_path, monkeypatch, refused, reason
+):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(managed_controls, "require_operator", lambda: None)
+
+    with pytest.raises(managed_controls.ControlError, match=reason):
+        refused()
+
+    try:
+        answered = managed_controls.operator_request("status")["operator_intent"]
+    except managed_controls.ControlError as error:
+        answered = str(error)
+    assert answered == "stopped"

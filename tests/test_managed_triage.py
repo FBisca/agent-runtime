@@ -802,3 +802,15 @@ def test_a_contained_attempt_no_longer_permitted_is_cancelled_before_any_vm(auth
 
     assert asked == []
     assert states() == {permit["assignment_id"]: "never-started"}
+
+
+@pytest.mark.spec("Pilot reservation reconciliation")
+def test_reconciling_where_no_pool_exists_creates_none(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setattr(controls, "require_operator", lambda: None)
+
+    with pytest.raises(admission.AdmissionError, match="no triage attempt.*status"):
+        triage.reconcile("0" * 32)
+
+    assert not controls.state_path().exists(), "a refusal must leave the machine as it found it"
+    assert controls.operator_request("status")["operator_intent"] == "stopped"

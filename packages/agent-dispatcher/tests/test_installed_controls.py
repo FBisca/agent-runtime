@@ -382,9 +382,10 @@ def test_the_installed_commands_show_a_hold_and_release_it_only_for_the_operator
     assert "Traceback" not in unknown.stderr
     assert managed_controls.state_path().read_bytes() == before
 
-    first, again = (tree.operator("reconcile", hold, "--json") for _ in range(2))
+    first = tree.operator("reconcile", hold)
+    again = tree.operator("reconcile", hold, "--json")
 
     assert first.returncode == again.returncode == 0, first.stderr + again.stderr
-    released = [json.loads(result.stdout)["released"] for result in (first, again)]
-    assert released == [True, False]
+    assert first.stdout == f"Released: {hold} (never-started)\n"
+    assert json.loads(again.stdout)["released"] is False
     assert tree.status()["slots_held"] == 0

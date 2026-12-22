@@ -218,6 +218,23 @@ def test_a_reply_is_released_once_the_original_vm_process_has_exited(machine):
 
 
 @MAC
+@pytest.mark.spec("Pilot reservation reconciliation")
+@pytest.mark.parametrize(
+    ("callback", "started"),
+    [pytest.param("starting", False, id="start-refused"), pytest.param("ended", True, id="end")],
+)
+def test_a_journal_that_raises_still_removes_the_container(machine, callback, started):
+    # What the caller's record raises is its own, not a containment error.
+    def unrecorded(*_):
+        raise RuntimeError("unrecorded")
+
+    with pytest.raises(RuntimeError, match="unrecorded"):
+        attempt(**{callback: unrecorded})
+
+    assert ("start" in machine.calls(), "delete" in machine.calls()) == (started, True)
+
+
+@MAC
 @SPEC
 @pytest.mark.parametrize(
     "name",

@@ -223,16 +223,21 @@ def settle_proven(reservation_id, *, step, owner, proof):
     `proof` returns the release evidence, or refuses by raising, which leaves the row held. Returns
     the settled state and whether this call released it.
     """
+    unknown = (
+        "Managed reconciliation refused: no %s attempt has this reservation id; copy it from "
+        "agent-dispatcher status. Nothing was released." % step
+    )
+    with controls.control_database() as db:
+        # Opening for write creates the pool, which a request that names nothing must not.
+        if db is None:
+            raise AdmissionError(unknown)
     with controls.control_database(write=True) as db:
         row = db.execute(
             "SELECT owner,state FROM reservations WHERE id=? AND step=? AND owner IN (?,?)",
             (reservation_id, step, owner, owner + ":launched"),
         ).fetchone()
         if row is None:
-            raise AdmissionError(
-                "Managed reconciliation refused: no %s attempt has this reservation id; copy it "
-                "from agent-dispatcher status. Nothing was released." % step
-            )
+            raise AdmissionError(unknown)
         if row[1] != "reserved":
             return row[1], False
         evidence = proof(db, row[0] != owner)

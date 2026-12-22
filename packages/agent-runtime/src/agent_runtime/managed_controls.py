@@ -159,6 +159,12 @@ def _control_database(
         with closing(sqlite3.connect(uri, uri=True)) as db, db:
             if write:
                 db.execute("BEGIN IMMEDIATE")
+                if not db.execute("PRAGMA user_version").fetchone()[0]:
+                    # A new pool keeps its schema even when its first request is refused: rolled
+                    # back to an empty file, it would read as incompatible from then on.
+                    migrate(db)
+                    db.commit()
+                    db.execute("BEGIN IMMEDIATE")
                 migrate(db)
             else:
                 db.execute("BEGIN")
