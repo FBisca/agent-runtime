@@ -78,7 +78,11 @@ def compete(state, barrier, results, args):
                 identity = store.register(
                     team,
                     args["worker_id"],
-                    operation=(args["owner"], "build:implementation:1", args["fingerprint"]),
+                    operation=(
+                        args["owner"],
+                        args.pop("operation_id", "build:implementation:1"),
+                        args["fingerprint"],
+                    ),
                 )
                 store.admit_managed(identity, {"issue": args["issue"]}, args["route"])
             else:
@@ -367,9 +371,16 @@ def test_reviewer_and_implementer_race_for_the_last_worker_slot(pool):
 
 
 @pytest.mark.spec("Global issue and worker slots")
-def test_two_owners_cannot_launch_the_same_logical_attempt(pool):
+@pytest.mark.parametrize("second_attempt", ["1", "2"], ids=["same-attempt", "different-attempt"])
+def test_two_owners_cannot_launch_the_same_logical_attempt(pool, second_attempt):
     outcomes = race(
-        pool, [request("owner-one", registered=True), request("owner-two", registered=True)]
+        pool,
+        [
+            request("owner-one", registered=True),
+            request(
+                "owner-two", registered=True, operation_id="build:implementation:" + second_attempt
+            ),
+        ],
     )
     assert outcomes.count("reserved") == 1, "at most one owner may launch the logical attempt"
     assert sum("logical-attempt-held" in result for result in outcomes) == 1, (

@@ -62,6 +62,15 @@ def operation_owner(env, caller):
     )
 
 
+def same_operation_owner(owner, env, caller):
+    """A stop on a recycled socket is not evidence about the original operation."""
+    try:
+        return owner == operation_owner(env, caller)
+    except OSError:
+        # Missing incarnation evidence is an unknown outcome, never permission to release.
+        return False
+
+
 def operation_fingerprint(verb, **fields):
     """Every argument that changes what a spawn or resume does, normalized; a replay must match it exactly."""
     body = json.dumps(dict(fields, verb=verb), sort_keys=True, separators=(",", ":"))

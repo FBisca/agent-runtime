@@ -1,11 +1,12 @@
 """Atomic managed reservations in the local operator pool."""
 
+import json
 import uuid
 
 from . import managed_controls as controls
 from .managed_controls import ControlError
 from .managed_identity import issue_identity
-from .managed_samples import provider_status_at
+from .managed_samples import decode_state, provider_status_at
 
 
 class AdmissionError(ControlError):
@@ -43,6 +44,18 @@ def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, w
                     ),
                 )
             )
+        mapping = db.execute("SELECT config FROM sampling WHERE route=?", (route,)).fetchone()
+        config = decode_state(mapping[0]) if mapping else {}
+        subscription = json.dumps(
+            {key: config.get(key) for key in ("provider", "account")}, sort_keys=True
+        )
+        previous = db.execute(
+            "SELECT route,subscription FROM reservations WHERE worker_id=?", (worker_id,)
+        ).fetchall()
+        if any(row[0] != route or row[1] != subscription for row in previous):
+            raise AdmissionError(
+                "Managed subscription is changed or unverified; stop and reconcile the original worker before launching on the current account."
+            )
         active = db.execute(
             "SELECT host,repository,number FROM reservations WHERE state='reserved' LIMIT 1"
         ).fetchone()
@@ -50,10 +63,21 @@ def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, w
             raise AdmissionError(
                 "Managed launch denied: issue-slot-held; wait for authoritative completion of the active issue."
             )
-        if db.execute(
-            "SELECT 1 FROM reservations WHERE host=? AND repository=? AND number=? AND step=? AND attempt=?",
-            (*issue.values(), step, attempt),
-        ).fetchone():
+        # The final component is the attempt generation, not a second authority to
+        # run the same assignment. Keep full identities for replay and history.
+        logical = attempt.rpartition(":")[0] or attempt
+        concurrent = db.execute(
+            "SELECT attempt FROM reservations WHERE host=? AND repository=? AND number=? "
+            "AND step=? AND state='reserved'",
+            (*issue.values(), step),
+        ).fetchall()
+        if (
+            any((row[0].rpartition(":")[0] or row[0]) == logical for row in concurrent)
+            or db.execute(
+                "SELECT 1 FROM reservations WHERE host=? AND repository=? AND number=? AND step=? AND attempt=?",
+                (*issue.values(), step, attempt),
+            ).fetchone()
+        ):
             raise AdmissionError(
                 "Managed launch denied: logical-attempt-held; reconcile the original reservation, never launch a duplicate."
             )
@@ -69,7 +93,7 @@ def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, w
             )
         reservation = uuid.uuid4().hex
         db.execute(
-            "INSERT INTO reservations VALUES (?,?,?,?,?,?,?,?,?,?,?,'reserved',?)",
+            "INSERT INTO reservations VALUES (?,?,?,?,?,?,?,?,?,?,?,'reserved',?,?)",
             (
                 reservation,
                 *issue.values(),
@@ -81,9 +105,34 @@ def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, w
                 assignment_id,
                 worker_id,
                 controls.time.time(),
+                subscription,
             ),
         )
     return {"reservation_id": reservation, "assignment_id": assignment_id}
+
+
+def release(assignment_id, worker_id, *, evidence):
+    """Settle exactly one generation on positive evidence, retaining its replay identity."""
+    if evidence not in ("never-started", "stopped"):
+        raise AdmissionError(
+            "Managed release needs confirmed no-effect or terminal-stop evidence; reconcile uncertain work before retrying."
+        )
+    with controls.control_database() as db:
+        if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 5:
+            return False
+        found = db.execute(
+            "SELECT 1 FROM reservations WHERE assignment_id=? AND worker_id=? AND state='reserved'",
+            (assignment_id, worker_id),
+        ).fetchone()
+    if not found:
+        return False
+    with controls.control_database(write=True) as db:
+        return bool(
+            db.execute(
+                "UPDATE reservations SET state=? WHERE assignment_id=? AND worker_id=? AND state='reserved'",
+                (evidence, assignment_id, worker_id),
+            ).rowcount
+        )
 
 
 def worker_route(worker_id):

@@ -73,6 +73,23 @@ class Operations:
             worker_id=identity["worker_id"],
         )
 
+    def managed_stop_snapshot(self, team, name):
+        """Capture generations before a terminal effect; a later generation is never released by it."""
+        with self.transaction() as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations'"
+            ).fetchone():
+                return []
+            return [
+                dict(row)
+                for row in db.execute(
+                    "SELECT a.id AS assignment_id,w.id AS worker_id,w.address,o.owner "
+                    "FROM workers w JOIN assignments a ON a.worker=w.id "
+                    "JOIN operations o ON o.assignment_id=a.id WHERE w.team=? AND w.name=?",
+                    (team, name),
+                )
+            ]
+
     def operation(self, owner, operation_id):
         """What this owner's operation_id stands for, read-only: {state, assignment_id, worker_id, name} with state
         absent, pending, bound, working, blocked, decision, complete, failed or unknown (then `reason` says what
