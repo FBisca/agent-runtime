@@ -11,6 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import triage_evidence
 from .discovery import PreviewError
 from .triage_evidence import (
     SENSITIVE_TEXT,
@@ -312,6 +313,17 @@ def collect(root: Path, repository: str, thread: Thread, scope: Sequence[str]) -
         reasons = ["no-match"]
     gaps = tuple(Gap("code", repository, reason) for reason in dict.fromkeys(reasons))
     return Code(tuple(excerpts), gaps, revision)
+
+
+def investigate(root: Path, repository: str, number: int) -> tuple[triage_evidence.Evidence, Code]:
+    """One issue's evidence and code, confirmed unchanged and still eligible after collection."""
+    evidence = triage_evidence.collect(root, repository, number)
+    # The excerpts stay in this process, so the whole repository is in scope; sensitive files are not.
+    code = collect(root, repository, evidence.thread, (".",))
+    # The issue is checked last, as close to the handoff as possible.
+    revalidate(root, repository, code)
+    triage_evidence.revalidate(root, repository, number, evidence)
+    return evidence, code
 
 
 def revalidate(root: Path, repository: str, code: Code) -> None:
