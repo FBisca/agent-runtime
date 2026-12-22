@@ -447,6 +447,12 @@ def require_launch(arguments, env, ctx):
     info = runtime.resolve(env)
     if not rows and not ctx.session.get("managed") and info["runtime"] != "hc":
         return  # Native worker tools refuse without reaching hc or opening a terminal.
+    from .operations import operation_owner, same_operation_owner
+
+    try:
+        server_owner = operation_owner(env, "")
+    except OSError:
+        server_owner = None
     evidence = caller_evidence(env, info)
     identity = managed_caller(rows, evidence, ctx.session.get("managed"))
     if identity is None:
@@ -487,5 +493,10 @@ def require_launch(arguments, env, ctx):
         raise IdentityError(
             "Managed work requires structured dispatch; restore the verified runtime dispatch boundary."
         )
+    if server_owner is None or not same_operation_owner(server_owner, env, ""):
+        raise IdentityError(
+            "Managed server identity changed or is unverifiable; inspect and reconcile the original operation before using a verified server."
+        )
+    ctx.managed_server = server_owner
     restore_dispatch_binding(env, row)
     return public_scope(row)

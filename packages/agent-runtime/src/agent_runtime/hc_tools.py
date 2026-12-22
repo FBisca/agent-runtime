@@ -649,6 +649,16 @@ def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     key = operation_id(arguments, env, required=bool(getattr(ctx, "managed", None)))
     if dispatch_enabled(env):
         worker_name(name)
+        managed_owner = None
+        if getattr(ctx, "managed", None):
+            if not same_operation_owner(getattr(ctx, "managed_server", None), env, ""):
+                raise ToolError(
+                    "Managed server identity changed or is unverifiable; inspect and reconcile the original operation before using a verified server."
+                )
+            try:
+                managed_owner = operation_owner(env, require_hc(env)[1])
+            except OSError as error:
+                raise ToolError(str(error)) from error
         raw = require_child(name, env, ctx)
         if not raw.get("address"):
             raise ToolError("worker address unavailable")
@@ -656,7 +666,7 @@ def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         keyed = None
         if key:
             keyed = (
-                operation_owner(env, require_hc(env)[1]),
+                managed_owner or operation_owner(env, require_hc(env)[1]),
                 key,
                 operation_fingerprint("resume", name=name, task=task, task_id=task_id),
             )
@@ -683,8 +693,16 @@ def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                 )
             mode = "ended" if row_state(raw) in ("done", "idle") else "working"
             store.mark_resume(assignment, raw.get("turn"), mode, address=raw["address"])
+            # This detects observed replacement, not a reconnect after the final check.
+            if managed_owner is not None and not same_operation_owner(ctx.managed_server, env, ""):
+                raise ToolError(
+                    "Managed server identity changed or is unverifiable; the task was not sent. "
+                    "Reconcile the original operation before using a verified server."
+                )
             effect = "uncertain"
-            out = hc(["send", name, prompt], env, ctx)
+            # A reused name must never redirect managed work to the replacement.
+            target = raw["address"] if managed_owner is not None else name
+            out = hc(["send", target, prompt], env, ctx)
             try:
                 sent = json.loads(out)
             except ValueError:
@@ -936,6 +954,15 @@ def confirmed_stop_addresses(reservations, reason, address, env, ctx):
     return confirmed
 
 
+def stop_destination(managed, address, name):
+    """Managed effects cannot fall back to a name when terminal identity is missing."""
+    if managed and not address:
+        raise ToolError(
+            "Managed stop address is unverified; restore terminal identity before retrying."
+        )
+    return address if managed else name
+
+
 def stop_target(name, caller, sub_lead, reservations, env, ctx):
     """Resolve terminal ownership and the address whose stop could settle a reservation."""
     try:
@@ -966,19 +993,22 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
     store, team = lead_store(env, ctx)
     # hc parents a sub-Lead like a worker: the start edge in the store is what makes it a sub-Lead.
     sub_lead = store.sub_lead(team, name)
-    reservations = [] if sub_lead else store.managed_stop_snapshot(team, name)
+    managed = not sub_lead and store.managed_team(team)
+    reservations = store.managed_stop_snapshot(team, name) if managed else []
     # D1/D13: a terminal that is gone or now belongs to another lead is never touched; our record is still stopped.
     sub_lead, reason, stopped_address = stop_target(name, caller, sub_lead, reservations, env, ctx)
     note = ""
     if reason is None:
+        # A delayed stop belongs to this terminal, not the next holder of its name.
+        target = stop_destination(managed, stopped_address, name)
         try:
-            hc(["kill", name], env, ctx)
+            hc(["kill", target], env, ctx)
         except ToolError as error:
             note = " (kill: %s)" % error  # an exited terminal still needs removing
         try:
-            hc(["rm", name], env, ctx)
+            hc(["rm", target], env, ctx)
         except ToolError as error:
-            if not terminal_gone(error, name):
+            if not terminal_gone(error, target):
                 raise
             note += " (rm: %s)" % error
     else:
@@ -993,9 +1023,7 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
         if sub_lead:
             store.stop_lead(team, name, ctx.ack)
         else:
-            assignments = (
-                [row["assignment_id"] for row in confirmed] if store.managed_team(team) else None
-            )
+            assignments = [row["assignment_id"] for row in confirmed] if managed else None
             store.stopped(team, name, ctx.ack, assignments=assignments)
     except (dispatch.StoreError, sqlite3.Error) as error:
         # Only an outage of the store can be retried. A refusal ("not registered", a foreign receipt) answers

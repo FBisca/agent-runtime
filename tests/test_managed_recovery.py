@@ -6,7 +6,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
-from agent_runtime import hc_tools, usage
+from agent_runtime import hc_boundary, hc_tools, usage
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
 from agent_runtime.dispatch_store import Store, StoreError
@@ -761,22 +761,27 @@ def test_missing_reused_name_checks_each_historical_terminal_independently(
 
 
 @pytest.mark.spec("Safe capacity release")
+@pytest.mark.parametrize("pause", ["lookup", "dispatch-recorded"])
 def test_stopped_continuation_cannot_send_to_a_new_incarnation_after_lookup(
-    managed_start, monkeypatch
+    managed_start, monkeypatch, pause
 ):
     harness, session, arguments = managed_start
     first, text = harness.call(session, "spawn", arguments)
     assert not first["isError"], text
     real_continuation, real_hc = Store.managed_continuation, hc_tools.hc
-    replacement = []
+    real_mark = Store.mark_resume
+    replacement, send_targets, old_assignments = [], [], []
 
     def new_terminal(argv, *args, **kwargs):
         if replacement and argv[:2] == ["get", "w1"]:
             return '{"name":"w1","address":"new-pi-terminal","parent":"t0","status":"idle"}'
+        if argv[0] == "send":
+            send_targets.append(argv[1])
+            if replacement and argv[1] == first["structuredContent"]["address"]:
+                raise hc_tools.ToolError('{"error":{"kind":"not_found"}}')
         return real_hc(argv, *args, **kwargs)
 
-    def replace_after_lookup(store, identity, address):
-        continuation = real_continuation(store, identity, address)
+    def replace_original():
         stopped, text = harness.call(session, "stop", {"name": "w1"})
         assert not stopped["isError"], text
         replacement.append(None)
@@ -792,25 +797,115 @@ def test_stopped_continuation_cannot_send_to_a_new_incarnation_after_lookup(
         )
         assert not fresh["isError"], text
         replacement[0] = fresh["structuredContent"]
+
+    def replace_after_lookup(store, identity, address):
+        continuation = real_continuation(store, identity, address)
+        old_assignments.append(identity["assignment_id"])
+        if pause == "lookup":
+            replace_original()
         return continuation
+
+    def replace_after_dispatch(store, *args, **kwargs):
+        real_mark(store, *args, **kwargs)
+        if pause == "dispatch-recorded":
+            replace_original()
 
     monkeypatch.setattr(hc_tools, "hc", new_terminal)
     monkeypatch.setattr(Store, "managed_continuation", replace_after_lookup)
+    monkeypatch.setattr(Store, "mark_resume", replace_after_dispatch)
     response, text = harness.call(
         session,
         "resume",
         {"name": "w1", "task": "old Claude review", "operation_id": "build:late-review:1"},
     )
-    assert response["isError"], text
     assert not harness.runs("send"), (
         "an already stopped continuation cannot authorize a task for its replacement"
     )
+    assert response["isError"], text
     held = admission.status()
     assert held["slots_held"] == 1
     assert [row["assignment_id"] for row in held["unresolved_operations"]] == [
         replacement[0]["assignment_id"]
     ]
     assert held["unresolved_operations"][0]["route"] == "pi-openai"
+    assert send_targets == (
+        [first["structuredContent"]["address"]] if pause == "dispatch-recorded" else []
+    )
+    store = Store(session.env)
+    store.bind(
+        old_assignments[0], first["structuredContent"]["address"], hc_tools.hc_server(session.env)
+    )
+    with pytest.raises(StoreError, match="stale"):
+        store.publish(
+            hc_tools.hc_server(session.env),
+            first["structuredContent"]["address"],
+            "t0",
+            old_assignments[0],
+            "late completion",
+            "complete",
+        )
+    assert (
+        real_continuation(store, replacement[0], replacement[0]["address"])
+        == replacement[0]["assignment_id"]
+    )
+    assert not admission.release(
+        old_assignments[0], replacement[0]["worker_id"], evidence="stopped"
+    )
+    assert admission.status() == held
+
+
+@pytest.mark.spec("Safe capacity release")
+@pytest.mark.parametrize("observed", ["captured", "unverified"])
+def test_delayed_managed_stop_cannot_kill_a_reused_name(managed_start, monkeypatch, observed):
+    harness, session, arguments = managed_start
+    first, text = harness.call(session, "spawn", arguments)
+    assert not first["isError"], text
+    old_address = first["structuredContent"]["address"]
+    real_hc = hc_tools.hc
+    phase, replacement, touched = ["original"], [], []
+
+    def replaced_during_lookup(argv, *args, **kwargs):
+        if argv[:2] == ["get", "w1"]:
+            if phase[0] == "replacement":
+                return '{"name":"w1","address":"new-stop-terminal","parent":"t0","status":"idle"}'
+            answer = real_hc(argv, *args, **kwargs)
+            if phase[0] == "original":
+                phase[0] = "interleaving"
+                stopped, text = harness.call(session, "stop", {"name": "w1"})
+                assert not stopped["isError"], text
+                phase[0] = "replacement"
+                fresh, text = harness.call(
+                    session, "spawn", dict(arguments, operation_id="build:implementation:2")
+                )
+                assert not fresh["isError"], text
+                replacement.append(fresh["structuredContent"])
+                if observed == "unverified":
+                    return '{"name":"w1","parent":"t0","status":"idle"}'
+            return answer
+        if replacement and argv[0] in ("kill", "rm"):
+            if argv[1] in ("w1", "new-stop-terminal"):
+                touched.append(argv[1])
+            if argv[1] == old_address:
+                raise hc_tools.ToolError('{"error":{"kind":"not_found"}}')
+        return real_hc(argv, *args, **kwargs)
+
+    monkeypatch.setattr(hc_tools, "hc", replaced_during_lookup)
+    stopped, text = harness.call(session, "stop", {"name": "w1"})
+    assert not touched, (
+        "a delayed stop must never resolve its destructive effects through the reused name"
+    )
+    if observed == "unverified":
+        assert stopped["isError"] and "address" in text, text
+    else:
+        assert not stopped["isError"], text
+    held = admission.status()
+    assert [row["assignment_id"] for row in held["unresolved_operations"]] == [
+        replacement[0]["assignment_id"]
+    ]
+    assert (
+        Store(session.env).managed_continuation(replacement[0], replacement[0]["address"])
+        == replacement[0]["assignment_id"]
+    )
 
 
 @pytest.mark.spec("Safe capacity release")
@@ -827,3 +922,51 @@ def test_recreated_dispatch_store_keeps_verified_managed_stop_ownership(managed_
     assert admission.status()["slots_held"] == 0, (
         "either verified durable authority must retain managed stop ownership"
     )
+
+
+@pytest.mark.spec("Idempotent recovery")
+@pytest.mark.parametrize("restart_at", ["worker-lookup", "before-send"])
+def test_managed_resume_refuses_a_detected_server_change_without_resending(
+    managed_start, monkeypatch, restart_at
+):
+    harness, session, arguments = managed_start
+    first, text = harness.call(session, "spawn", arguments)
+    assert not first["isError"], text
+    before = admission.status()
+    real_hc, real_mark = hc_tools.hc, Store.mark_resume
+    changed = []
+    with socket.socket(socket.AF_UNIX) as restarted:
+
+        def replace_socket():
+            Path(session.env["HC_TERMINAL_SOCKET"]).unlink()
+            restarted.bind(session.env["HC_TERMINAL_SOCKET"])
+            changed.append(True)
+
+        def get_from_original(argv, *args, **kwargs):
+            answer = real_hc(argv, *args, **kwargs)
+            if restart_at == "worker-lookup" and not changed and argv[:2] == ["get", "w1"]:
+                replace_socket()
+            return answer
+
+        def mark_then_restart(store, *args, **kwargs):
+            real_mark(store, *args, **kwargs)
+            if restart_at == "before-send" and not changed:
+                replace_socket()
+
+        monkeypatch.setattr(hc_boundary, "hc", get_from_original)
+        monkeypatch.setattr(hc_tools, "hc", get_from_original)
+        monkeypatch.setattr(Store, "mark_resume", mark_then_restart)
+        resume = {"name": "w1", "task": "review", "operation_id": "build:review:1"}
+        response, text = harness.call(session, "resume", resume)
+        assert changed, "the socket replacement must actually occur"
+        assert not harness.runs("send"), (
+            "server replacement cannot inherit the original send destination"
+        )
+        assert response["isError"] and "server" in text, text
+        assert admission.status() == before, "only the new proven-unsent reservation may be settled"
+        replay, text = harness.call(session, "resume", resume)
+        assert replay["isError"], text
+        assert not harness.runs("send"), (
+            "an incarnation mismatch must not turn a retry into a resend"
+        )
+        assert admission.status() == before
