@@ -19,7 +19,7 @@ from pathlib import Path as Path
 
 from . import agent_runtime as lib
 from . import dispatch_store as dispatch
-from . import dispatch_wait, host_policy, pi_mcp, profiles, usage
+from . import dispatch_wait, host_policy, managed_identity, pi_mcp, profiles, usage
 from .dispatch_guards import (
     MUTATING,
     WAIT_NUDGE,
@@ -950,6 +950,21 @@ def call(name, arguments, env, ctx):
 
 
 def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
+    if not dispatch_enabled(env) and name in ("spawn", "resume", "message", "report"):
+        try:
+            # Keep authority checks and the complete effect under one nonpersistent
+            # exclusion: a concurrent binder must not adopt a launching manual caller.
+            with managed_identity.ownership_interlock(env):
+                managed_identity.require_launch(arguments, env, ctx)
+                require_dispatch(env)
+                return HANDLERS[name](arguments, env, ctx)
+        except managed_identity.IdentityError as error:
+            raise ToolError(str(error)) from error
+    if name in ("spawn", "resume"):
+        try:
+            managed_identity.require_launch(arguments, env, ctx)
+        except managed_identity.IdentityError as error:
+            raise ToolError(str(error)) from error
     if not dispatch_enabled(env):
         require_dispatch(env)
         return HANDLERS[name](arguments, env, ctx)

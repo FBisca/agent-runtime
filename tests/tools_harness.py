@@ -151,9 +151,18 @@ def hc_in_process(fake):
 TOML = 'name = "implementer"\ndeveloper_instructions = """\nCODEX IMPLEMENTER RULES\n"""\n'
 
 
-def raw(name, parent, state="idle", app=None):
+def raw(name, parent, state="idle", app=None, *, address=None):
     status = {"app": app, "state": state} if app else state
-    return json.dumps({"address": "t9", "name": name, "parent": parent, "status": status})
+    return json.dumps(
+        {
+            "address": address or ("t0" if parent is None else "t9"),
+            "name": name,
+            "parent": parent,
+            "status": status,
+            # This shell is an ancestor of in-process calls and server subprocesses alike.
+            "pid": os.getppid(),
+        }
+    )
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
@@ -208,7 +217,7 @@ class ToolCase(unittest.TestCase):
     def start(self, replies=None, env=None, new_cli: bool | FakeCli = False, process=False):
         replies = dict(replies or {})
         replies.setdefault("get:t0", {"out": raw("lead", None)})
-        replies.setdefault("get:t1", {"out": raw("worker", "t0")})
+        replies.setdefault("get:t1", {"out": raw("worker", "t0", address="t1")})
         (self.dir / "replies").write_text(json.dumps(replies))
         hc = self.dir / "bin" / "hc"
         hc.write_text(

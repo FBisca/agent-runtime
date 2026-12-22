@@ -23,7 +23,6 @@ STARTER = {
     "parent": None,
     "state": "live",
     "status": "working",
-    "pid": 2**31 - 1,  # no process has it
 }
 SUB = {"name": "sub", "address": "t5", "parent": "t0", "state": "live", "status": "working"}
 
@@ -34,18 +33,26 @@ class PlacementCase(InProcessToolCase):
     def setUp(self):
         super().setUp()
         self.env = {"HC_SCOPE": "sub-lead-placement", "AGENT_RUNTIME_DISPATCH": "1"}
-        sub = dict(SUB, pid=os.getppid())  # the sub-Lead's terminal root is this process's parent
+        self.starter_pid, self.sub_pid = os.getppid(), os.getpid()
+        starter = dict(STARTER, pid=self.starter_pid)
+        sub = dict(SUB, pid=self.sub_pid)
         replies = {
-            "get:t0": {"out": json.dumps(STARTER)},
+            "get:t0": {"out": json.dumps(starter)},
             "get:sub": {"out": json.dumps(sub)},
             "get:t5": {"out": json.dumps(sub)},
-            "ls": {"out": json.dumps({"terminals": [STARTER, sub]})},
+            "ls": {"out": json.dumps({"terminals": [starter, sub]})},
         }
         self.starter = self.start(replies, self.full_env(CODEX_THREAD_ID="starter-session"))
         if self.spawned:
             self.spawn_sub()
 
     spawned = True  # the sub-Lead is started before each test
+
+    def call(self, session, name, arguments):
+        # In-process sessions still need distinct, truthful terminal process ancestry.
+        pid = self.sub_pid if session.env["HC_TERMINAL_ID"] == "t5" else self.starter_pid
+        with mock.patch.object(os, "getppid", lambda: pid):
+            return super().call(session, name, arguments)
 
     def spawn_sub(self):
         result, text = self.call(
@@ -109,6 +116,7 @@ class ALeadDespiteItsParentTests(PlacementCase):
         out = io.StringIO()
         with (
             mock.patch.dict(os.environ, self.sub_env(), clear=True),
+            mock.patch.object(os, "getppid", lambda: self.sub_pid),
             mock.patch.object(lib, "ps_entry", lambda pid, timeout=None: (1, "sh")),
             redirect_stdout(out),
         ):

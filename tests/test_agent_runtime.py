@@ -36,6 +36,11 @@ sys.exit(reply.get("rc", 0))
 """
 
 FAKE_PS = """#!/bin/sh
+if [ "$1 $2" = "-o lstart=" ] && [ "$3" = "-p" ]; then
+    /bin/ps "$@" 2>/dev/null && exit 0
+    awk -v pid="$4" '$1 == pid { found = 1; print "fixture-start-" pid } END { exit !found }' %(table)s
+    exit $?
+fi
 [ "$1 $2" = "-o ppid=,args=" ] && [ "$3" = "-p" ] || exit 1
 awk -v pid="$4" '$1 == pid { found = 1; $1 = ""; sub(/^ /, ""); print } END { exit !found }' %(table)s
 """
@@ -148,6 +153,42 @@ class CallTests(unittest.TestCase):  # noqa: PLR0904
         code, out, err = self.call("stop", "--lead", "L1", "--json", '{"name": "w1"}')
         self.assertEqual(code, 0, err)
         self.assertIn("stopped", json.loads(out)["result"])
+
+    @pytest.mark.spec("Runtime managed identity")
+    def test_manual_spawn_keeps_known_terminal_when_another_terminal_is_silent(self):
+        self.set_replies(
+            {
+                "ls": {
+                    "out": json.dumps(
+                        {
+                            "terminals": [
+                                {"address": "t0", "state": "live"},
+                                {"address": "t2", "state": "live"},
+                            ]
+                        }
+                    )
+                },
+                "get t2": {"rc": 1},
+            }
+        )
+        spawn_args = {"kind": "worker", "name": "w1", "task": "do x", "cwd": str(self.dir)}
+        code, out, err = self.call("spawn", "--lead", "L1", "--json", json.dumps(spawn_args))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("assignment_id", json.loads(out))
+        self.assertTrue(any(call[:2] == ["get", "t2"] for call in self.hc_calls()))
+        self.assertEqual(len([call for call in self.hc_calls() if call[0] == "run"]), 1)
+
+    @pytest.mark.spec("Runtime managed identity")
+    def test_manual_plain_call_keeps_terminal_proof_beyond_discovery_walk(self):
+        self.set_ancestors(
+            [(5000 + index, "/bin/sh") for index in range(app.MAX_ANCESTOR_HOPS + 1)]
+            + [self.SERVER]
+        )
+        spawn_args = {"kind": "worker", "name": "w1", "task": "do x", "cwd": str(self.dir)}
+        code, out, err = self.call("spawn", "--lead", "L1", "--json", json.dumps(spawn_args))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("assignment_id", json.loads(out))
+        self.assertEqual(len([call for call in self.hc_calls() if call[0] == "run"]), 1)
 
     @pytest.mark.spec("Call command")
     def test_S2_unexpected_exception_prints_error_json_not_a_traceback(self):

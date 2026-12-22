@@ -10,6 +10,7 @@ budget, and a move must not edit a test.
 import fcntl
 import functools
 import json
+import os
 import queue
 import sqlite3
 import sys
@@ -112,7 +113,7 @@ class HcCase(ToolCase):
         """Write the fake hc and its replies; return the environment a server (or a call) would run under."""
         replies = dict(replies or {})
         replies.setdefault("get:t0", {"out": raw("lead", None)})
-        replies.setdefault("get:t1", {"out": raw("worker", "t0")})
+        replies.setdefault("get:t1", {"out": raw("worker", "t0", address="t1")})
         (self.dir / "replies").write_text(json.dumps(replies))
         hc = self.dir / "bin" / "hc"
         hc.write_text(
@@ -155,7 +156,13 @@ class EventRig(HcCase):
 
     def prepare(self):
         def terminal(name, address, parent="t0", state="working"):
-            return {"name": name, "address": address, "parent": parent, "status": state}
+            return {
+                "name": name,
+                "address": address,
+                "parent": parent,
+                "status": state,
+                "pid": os.getppid(),
+            }
 
         self.rows = [terminal("w1", "t1"), terminal("w2", "t2"), terminal("child", "t3", "t1")]
         self.replies = {

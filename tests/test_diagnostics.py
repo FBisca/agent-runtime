@@ -1,6 +1,7 @@
 """Diagnostics (status, collect, list) survive store and identity failures; authorization failures stay errors."""
 
 import json
+import os
 import sqlite3
 
 import pytest
@@ -44,7 +45,13 @@ class Rig(InProcessToolCase):
 
     def prepare(self):
         def terminal(name, address, parent="t0", state="working"):
-            return {"name": name, "address": address, "parent": parent, "status": state}
+            return {
+                "name": name,
+                "address": address,
+                "parent": parent,
+                "status": state,
+                "pid": os.getppid(),
+            }
 
         self.rows = [terminal("w1", "t1"), terminal("w2", "t2"), terminal("child", "t3", "t1")]
         self.replies = {
@@ -125,11 +132,9 @@ class DiagnosticTests(Rig):
         env = {
             k: v for k, v in self.env.items() if k not in ("CODEX_THREAD_ID", "CLAUDE_SESSION_ID")
         }
-        env["PATH"] = str(
-            self.dir / "bin"
-        )  # no ps: the CLI ancestry (and so the session generation) is invisible
-        # S13: the process ancestry is the boundary here, so this one keeps the server process
-        session = Session(env)
+        # Process evidence ignores PATH; inject an unavailable table at the test bootstrap.
+        # S13: the process ancestry is the boundary here, so this one keeps the server process.
+        session = Session(env, ps=self.dir / "missing-ps")
         self.addCleanup(session.close)
         session.handshake()
         self.all_three(lambda name, arguments: self.call(session, name, arguments)[0])

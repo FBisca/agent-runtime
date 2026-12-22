@@ -104,3 +104,33 @@ The controller SHALL enforce every configured rule for the resolved subscription
 #### Scenario: an opted-in route lacks any valid rule or resolves outside Claude Code and Pi/OpenAI
 - WHEN an opted-in route lacks any valid rule or resolves outside Claude Code and Pi/OpenAI
 - THEN status reports the route disabled
+
+### Requirement: Runtime managed identity
+The runtime SHALL distinguish trusted managed roots and their descendants from ordinary sessions at the existing dispatch boundary.
+
+#### Scenario: the trusted dispatcher binds an unused dedicated caller generation to a repository-qualified issue
+- WHEN the trusted dispatcher binds an unused dedicated caller generation to a repository-qualified issue
+- THEN runtime status identifies the managed scope without exposing a reusable credential
+
+#### Scenario: a manually started session uses the same repository or model as a paused managed session
+- WHEN a manually started session uses the same repository or model as a paused managed session
+- THEN the manual session follows the original runtime rules
+
+#### Scenario: a managed caller omits or spoofs its scope in task text or tool arguments
+- WHEN a managed caller omits or spoofs its scope in task text or tool arguments
+- THEN it cannot escape the recorded scope
+
+### Requirement: Closed managed boundary
+The runtime SHALL deny unverified managed requests before any AI launch or send.
+
+#### Scenario: a managed caller lacks a valid policy, verified identity or readable authority
+- WHEN a managed caller lacks a valid policy, verified identity or readable authority
+- THEN no launch or resume reaches the terminal
+
+#### Scenario: a managed caller requests a sub-lead on a host without verified inheritance support
+- WHEN a managed caller requests a sub-lead on a host without verified inheritance support
+- THEN the start is refused before a terminal opens
+
+#### Scenario: a caller tries to bind an occupied manual team or reuse a stale binding
+- WHEN a caller tries to bind an occupied manual team or reuse a stale binding
+- THEN the runtime refuses the binding without converting the manual team

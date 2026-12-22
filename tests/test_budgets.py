@@ -14,7 +14,7 @@ from agent_runtime.dispatch_store import (
 )
 from test_mcp_server import TOOLS
 from test_team_limit import team_of
-from tools_harness import ToolCase
+from tools_harness import ToolCase, raw
 
 pytestmark = pytest.mark.integration
 
@@ -34,7 +34,7 @@ class BudgetTests(ToolCase):
             {"name": "w2", "address": "t2", "parent": "t0", "status": "working"},
             {"name": "child", "address": "t3", "parent": "t1", "status": "working"},
         ]
-        lead = {"name": "lead", "address": "t0", "parent": None, "status": "working"}
+        lead = json.loads(raw("lead", None, state="working"))
         self.rows = rows
         self.replies = {
             "get:t0": {"out": json.dumps(lead)},

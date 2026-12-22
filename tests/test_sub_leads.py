@@ -2,6 +2,7 @@
 store keeps the start edge, and the sub-Lead is no work the starter's wait or Stop guard waits on."""
 
 import json
+import os
 import sqlite3
 import sys
 
@@ -19,7 +20,13 @@ from agent_runtime.dispatch_store import Store  # noqa: E402
 pytestmark = pytest.mark.integration
 
 SUB = {"name": "sub", "address": "t5", "parent": None, "status": "working"}
-STARTER = {"name": "lead", "address": "t0", "parent": None, "status": "working"}
+STARTER = {
+    "name": "lead",
+    "address": "t0",
+    "parent": None,
+    "status": "working",
+    "pid": os.getppid(),
+}
 
 
 class SubLeadCase(InProcessToolCase):
