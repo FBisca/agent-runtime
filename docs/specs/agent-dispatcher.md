@@ -261,3 +261,18 @@ The runtime SHALL reconcile only the exact pilot attempt on authoritative eviden
 #### Scenario: an agent, elapsed time, reused identifier or unsupported assertion is offered as proof of termination
 - WHEN an agent, elapsed time, reused identifier or unsupported assertion is offered as proof of termination
 - THEN the held reservation remains unchanged with an actionable explanation
+
+### Requirement: Pilot subscription verification
+The runtime SHALL bind a pilot to the verified Claude subscription and existing managed controls at the last safe handoff.
+
+#### Scenario: the effective login cannot be matched to the observed subscription or another billing route is selected
+- WHEN the effective login cannot be matched to the observed subscription or another billing route is selected
+- THEN handoff is denied without attempting another provider
+
+#### Scenario: the last read failed or freshness, weekly reserve, daily baseline or remaining allowance is insufficient
+- WHEN the last read failed or freshness, weekly reserve, daily baseline or remaining allowance is insufficient
+- THEN no inference starts even when the weekly reset is imminent
+
+#### Scenario: operator intent, capacity, login or authority changes before evidence delivery
+- WHEN operator intent, capacity, login or authority changes before evidence delivery
+- THEN the pending attempt is withheld under the existing exact settlement rules

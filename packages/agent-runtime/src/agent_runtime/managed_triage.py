@@ -19,6 +19,7 @@ from . import managed_admission as admission
 from . import managed_controls as controls
 from . import triage_containment as containment
 from .managed_identity import issue_identity
+from .managed_samples import subscription_login
 
 API_VERSION = 1
 # Declares that a worker inherits no variable, directory or stream of its caller; the dispatcher
@@ -64,6 +65,11 @@ def admit(*, issue, evidence, account, cli="claude", profile=None, model=None, v
     return {"reservation_id": reservation, **permit}
 
 
+def effective_login():
+    """What `claude auth status --json` reports where the worker will run; no build can ask yet."""
+    return None
+
+
 def _require_authority():
     controls.require_operator()
     if not controls.triage_available():
@@ -102,6 +108,14 @@ def _eligible_subscription(db, account):
             "Managed triage denied: daily-allowance-unproven; configure daily_limit_percent for "
             "claude-code and publish local-midnight evidence before retrying."
         )
+    # With no reserve configured nothing else holds a spent window, and spending past it is billed
+    # outside the subscription.
+    observed = provider["observation"]
+    if any(observed.get(name, {}).get("used_percent", 0) >= 100 for name in ("short", "weekly")):
+        raise admission.AdmissionError(
+            "Managed triage denied: allowance-exhausted; wait for the window to reset, then refresh "
+            "claude-code's quota before retrying."
+        )
     return subscription
 
 
@@ -113,6 +127,28 @@ def _require_unchanged(evidence, db, admitted, subscription):
             "new attempt."
         )
     _eligible_subscription(db, json.loads(subscription)["account"])
+
+
+def _require_handoff(reservation_id, evidence):
+    """What admitted this attempt still holds now that its guest is ready for the evidence."""
+    report = effective_login()  # outside the transaction: asking a runner takes time
+    _require_authority()
+    query = "SELECT fingerprint,subscription FROM reservations WHERE id=? AND state='reserved'"
+    with controls.control_database() as db:
+        row = db.execute(query, (reservation_id,)).fetchone() if db else None
+        if row is None:
+            raise admission.AdmissionError(
+                "Managed triage denied: attempt-settled; its reservation is no longer held, so it "
+                "has no capacity to spend. Admit a new attempt."
+            )
+        _require_unchanged(evidence, db, *row)
+    if subscription_login(report) != json.loads(row[1])["account"]:
+        raise admission.AdmissionError(
+            "Managed triage denied: login-unverified; the worker's login is not shown to be the "
+            "admitted Claude account on its own subscription. Sign in to that account where the "
+            "worker runs, with no API key, token or cloud provider selected, and admit a new "
+            "attempt."
+        )
 
 
 def supervise(
@@ -178,8 +214,9 @@ def supervise_contained(permit, *, evidence, argv, payload, timeout):
             timeout=timeout,
             starting=partial(_starting, reservation),
             ended=partial(_ended, reservation),
+            handoff=partial(_require_handoff, reservation, evidence),
         )
-    except containment.ContainmentError as error:
+    except (containment.ContainmentError, controls.ControlError) as error:
         failure = str(error)
     finally:
         try:

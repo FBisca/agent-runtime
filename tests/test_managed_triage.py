@@ -29,15 +29,15 @@ ROUTES = {"claude-code": "claude", "pi-openai": "codex"}
 REQUIRE_OPERATOR = controls.require_operator
 
 
-def publish(route, observed_at):
+def publish(route, observed_at, *, short=10, weekly=10):
     controls.publish_observation(
         route,
         {
             "provider": ROUTES[route],
             "account": "local",
             "observed_at": observed_at,
-            "short": {"used_percent": 10, "window_minutes": 300, "resets_at": observed_at + 300},
-            "weekly": {"used_percent": 10, "window_minutes": 10080, "resets_at": WEEK_ENDS},
+            "short": {"used_percent": short, "window_minutes": 300, "resets_at": observed_at + 300},
+            "weekly": {"used_percent": weekly, "window_minutes": 10080, "resets_at": WEEK_ENDS},
         },
         started_at=observed_at,
     )
@@ -540,11 +540,12 @@ PACKET = b"private evidence packet"
 BOOT = "boot-at-launch"
 
 
-def vm(script, asked=None):
+def vm(script, asked=None, meanwhile=lambda: None):
     """A stand-in for the contained run: `script` is how far the attempt gets, and then what.
 
     "claimed" is before the VM is asked to start, "started" after, "ended" after the kernel reported
     the original VM's exit. `dies-` loses the supervisor there, `fails-` refuses the attempt.
+    `meanwhile` happens while the guest boots, before the packet is handed over.
     """
     how, _, point = script.rpartition("-")
 
@@ -553,10 +554,16 @@ def vm(script, asked=None):
             os.kill(os.getpid(), signal.SIGKILL)
         raise containment.ContainmentError("Triage attempt ended: stand-in-failure.")
 
-    def run(argv, payload, *, timeout, starting, ended):
+    def run(argv, payload, *, timeout, starting, handoff, ended):
         if point == "claimed":
             stop()
         starting("triage-stand-in")
+        meanwhile()
+        try:
+            handoff()
+        except controls.ControlError:
+            ended()  # as the real run does: a withheld guest is shut down and its exit reported
+            raise
         if asked is not None:
             asked.append(payload)
         if point == "started":
@@ -567,6 +574,21 @@ def vm(script, asked=None):
         return containment.Result(0, b"reply", 4242)
 
     return run
+
+
+# The login report of a runner signed in to the admitted account's own subscription.
+LOGIN = {
+    "loggedIn": True,
+    "authMethod": "claude.ai",
+    "apiProvider": "firstParty",
+    "email": "local",
+    "subscriptionType": "max",
+}
+
+
+@pytest.fixture
+def signed_in(monkeypatch):
+    monkeypatch.setattr(triage, "effective_login", lambda: dict(LOGIN))
 
 
 @pytest.fixture
@@ -588,6 +610,7 @@ def contain_elsewhere(state, permit, script):
     with (
         mock.patch.object(controls, "triage_available", return_value=True),
         mock.patch.object(controls, "require_operator"),
+        mock.patch.object(triage, "effective_login", return_value=LOGIN),
         mock.patch.object(containment, "boot_session", return_value=BOOT),
         mock.patch.object(containment, "run", vm(script)),
     ):
@@ -755,7 +778,7 @@ def test_nothing_reconciles_a_worker_that_ran_without_a_boundary_or_general_work
     ids=["completed", "refused-before-start", "failed-after-exit", "exit-unproven"],
 )
 def test_a_contained_attempt_settles_only_on_what_is_proven(
-    authority, boot, monkeypatch, script, state
+    authority, signed_in, boot, monkeypatch, script, state
 ):
     monkeypatch.setattr(containment, "run", vm(script))
     permit = admit()
@@ -814,3 +837,158 @@ def test_reconciling_where_no_pool_exists_creates_none(tmp_path, monkeypatch):
 
     assert not controls.state_path().exists(), "a refusal must leave the machine as it found it"
     assert controls.operator_request("status")["operator_intent"] == "stopped"
+
+
+def login(**changes):
+    return lambda: {**LOGIN, **changes}
+
+
+@pytest.mark.spec("Pilot subscription verification")
+@pytest.mark.parametrize(
+    "report",
+    [
+        None,  # the installed build, which has no runner to ask
+        lambda: "local",
+        login(loggedIn=False),
+        login(email="someone-else"),
+        login(subscriptionType=None),
+        login(apiKeySource="ANTHROPIC_API_KEY"),  # a key is billed beside a signed-in account
+        login(authMethod="oauth_token"),
+        login(apiProvider="bedrock"),
+    ],
+    ids=[
+        "installed-build",
+        "unreadable",
+        "signed-out",
+        "another-account",
+        "no-subscription",
+        "api-key",
+        "token",
+        "cloud-provider",
+    ],
+)
+def test_a_login_that_is_not_the_observed_subscription_receives_nothing(
+    authority, boot, monkeypatch, report
+):
+    if report:
+        monkeypatch.setattr(triage, "effective_login", report)
+    asked, started = [], []
+    monkeypatch.setattr(
+        containment, "run", vm("returns-ended", asked, meanwhile=lambda: started.append(True))
+    )
+    occupy("build")
+    permit = admit()
+
+    with pytest.raises(admission.AdmissionError, match="login-unverified"):
+        contain(permit)
+
+    assert asked == [], "the evidence never reaches a guest on another login or billing route"
+    assert started == [True], "no second guest, route or provider is tried"
+    assert states() == {"build": "reserved", permit["assignment_id"]: "stopped"}
+
+
+def booting(change):
+    """What changes between the launch and the handoff."""
+
+    def arrange(monkeypatch, permit):
+        return lambda: change(monkeypatch, permit)
+
+    return arrange
+
+
+def clock_moved(seconds):
+    def change(monkeypatch, permit):
+        later = time.time() + seconds
+        monkeypatch.setattr(controls.time, "time", lambda: later)
+
+    return booting(change)
+
+
+def used(window, percent):
+    """A newer reading of the same windows with one of them further spent."""
+
+    def change(monkeypatch, permit):
+        publish("claude-code", time.time(), **{window: percent})
+
+    return booting(change)
+
+
+def exhausted_with_no_reserve(monkeypatch, permit):
+    configure(reserve_percent=None)
+    return used("short", 100)(monkeypatch, permit)
+
+
+@pytest.fixture
+def reset_imminent(monkeypatch):
+    """The weekly window resets in ten minutes; request before the readings are published."""
+    monkeypatch.setattr(sys.modules[__name__], "WEEK_ENDS", time.time() + 600)
+
+
+@pytest.mark.spec("Pilot subscription verification")
+@pytest.mark.parametrize(
+    "arrange,refusal",
+    [
+        (booting(lambda *_: failed_read("collector-timeout")), "latest-read-failed"),
+        (clock_moved(122), "sample-stale"),
+        (booting(lambda *_: configure(reserve_percent=95)), "weekly-reserve-reached"),
+        (booting(lambda *_: configure(daily_limit_percent=14)), "daily-baseline-missing"),
+        (used("weekly", 25), "daily-limit-reached"),
+        (exhausted_with_no_reserve, "allowance-exhausted"),
+    ],
+    ids=["failed-read", "stale", "reserve", "daily-baseline", "daily-allowance", "exhausted"],
+)
+def test_insufficient_quota_at_the_handoff_starts_no_inference_before_an_imminent_reset(
+    reset_imminent, authority, signed_in, boot, monkeypatch, arrange, refusal
+):
+    permit = admit()
+    asked = []
+    meanwhile = arrange(monkeypatch, permit)
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked, meanwhile=meanwhile))
+
+    with pytest.raises(admission.AdmissionError, match=refusal):
+        contain(permit)
+
+    assert asked == []
+    assert states() == {permit["assignment_id"]: "stopped"}
+
+
+@pytest.mark.spec("Pilot subscription verification")
+@pytest.mark.parametrize(
+    "arrange,refusal",
+    [
+        (booting(lambda *_: controls.operator_request("pause")), "operator-paused"),
+        (
+            booting(
+                lambda _, permit: admission.release(
+                    permit["assignment_id"], permit["worker_id"], evidence="stopped"
+                )
+            ),
+            "attempt-settled",
+        ),
+        (
+            booting(
+                lambda patch, _: patch.setattr(
+                    triage, "effective_login", login(email="someone-else")
+                )
+            ),
+            "login-unverified",
+        ),
+        (booting(lambda patch, _: another_account_logged_in(patch)), "subscription-mismatched"),
+        (booting(lambda patch, _: no_authority(patch)), "pool-disabled"),
+    ],
+    ids=["paused", "capacity", "login", "observed-login", "authority"],
+)
+def test_a_change_while_the_guest_boots_withholds_the_evidence(
+    authority, signed_in, boot, monkeypatch, arrange, refusal
+):
+    occupy("build")
+    permit = admit()
+    asked = []
+    meanwhile = arrange(monkeypatch, permit)
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked, meanwhile=meanwhile))
+
+    with pytest.raises(admission.AdmissionError, match=refusal):
+        contain(permit)
+
+    assert asked == []
+    assert states() == {"build": "reserved", permit["assignment_id"]: "stopped"}
