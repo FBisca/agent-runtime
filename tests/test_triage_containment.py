@@ -235,6 +235,27 @@ def test_a_journal_that_raises_still_removes_the_container(machine, callback, st
 
 
 @MAC
+@pytest.mark.spec("Pilot subscription verification")
+def test_a_withheld_handoff_sends_nothing_and_ends_the_guest(machine):
+    journal = Journal(machine)
+
+    def withheld():
+        journal.entries.append(("handoff", "start" in machine.calls(), machine.received()))
+        raise RuntimeError("withheld")
+
+    with pytest.raises(RuntimeError, match="withheld"):
+        attempt(handoff=withheld, **journal.callbacks())
+
+    assert machine.received() == b""
+    # Asked once the guest runs, and its end is still proven and recorded.
+    assert journal.entries == [
+        ("starting", False),
+        ("handoff", True, b""),
+        ("ended", False, False),
+    ]
+
+
+@MAC
 @SPEC
 @pytest.mark.parametrize(
     "name",

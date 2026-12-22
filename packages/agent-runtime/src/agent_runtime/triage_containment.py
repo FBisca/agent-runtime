@@ -234,11 +234,20 @@ def boot_session():
     return value.value.decode()
 
 
-def run(argv, payload, *, timeout, starting=lambda name: None, ended=lambda: None):
+def run(
+    argv,
+    payload,
+    *,
+    timeout,
+    starting=lambda name: None,
+    handoff=lambda: None,
+    ended=lambda: None,
+):
     """Run `argv` from the approved image in a VM of its own, with `payload` on its stdin.
 
     `starting(name)` is called before the VM is asked to start, and refuses it by raising;
-    `ended()` once the kernel has reported that the VM exited.
+    `handoff()` once the guest is ready, and withholds `payload` by raising; `ended()` once the
+    kernel has reported that the VM exited.
 
     Nothing of `payload` is sent until the installation and the guest's configuration are the
     approved ones, the VM is identified and the guard has had every restriction refused it.
@@ -283,6 +292,7 @@ def run(argv, payload, *, timeout, starting=lambda name: None, ended=lambda: Non
         if vm is None:
             raise ContainmentError("Triage attempt denied: vm-unidentified.")
         _require_guard(client.stdout)
+        handoff()  # the last moment `payload` can be withheld: the worker starts when it is sent
         try:
             reply, _ = client.communicate(b"\n" + payload, timeout=timeout)
         except subprocess.TimeoutExpired:

@@ -160,6 +160,26 @@ def checked_sample(sample: dict | None, config: dict, now: float) -> dict | None
     return result
 
 
+def subscription_login(report) -> str | None:
+    """The account a Claude login report shows paying from its own subscription, or None.
+
+    An API key, a token or a cloud provider is another billing route, and a report that does not
+    say is no proof of this one.
+    """
+    if (
+        not isinstance(report, dict)
+        or report.get("loggedIn") is not True
+        or report.get("authMethod") != "claude.ai"
+        or report.get("apiProvider") != "firstParty"
+        # Named only for a key, which is billed in place of the signed-in account.
+        or report.get("apiKeySource") is not None
+        or not report.get("subscriptionType")
+        or not isinstance(report.get("email"), str)
+    ):
+        return None
+    return report["email"]
+
+
 def publish_observation(
     route: str,
     sample: dict | None,

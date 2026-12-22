@@ -116,6 +116,17 @@ attempt removes its container; if it can't, or the service can't say whether the
 container is still there, the attempt fails as `cleanup-failed` and names it. A
 held or leftover container keeps that log, so treat it as private.
 
+**The account is checked last**, once the guest is guarded and before the input
+is sent (`agent_runtime.managed_triage.supervise_contained`). The runner's login
+must be the admitted account on its own claude.ai subscription: an API key, a
+token, a cloud provider or a login that can't be read is refused. The operator's
+intent and authority, the held reservation, the latest quota read, the reserves
+and the daily allowance are checked again, and a fully used window is refused
+even with no reserve configured. An imminent weekly reset changes none of this.
+A refused attempt sends nothing and no other provider is tried; its reservation
+is released once the VM is proven gone. No installed build can ask a runner for
+its login, so every build refuses here.
+
 ### Releasing a held attempt
 
 `agent-dispatcher status` lists each held reservation as `Hold: <reservation>
@@ -145,6 +156,8 @@ work is not released here.
 A live route still needs:
 
 - A guest image holding Claude Code. None is approved.
+- A way to ask that runner for `claude auth status --json`, which the account
+  check reads.
 - A provider channel. The guest has no network; a relay over the attach streams
   carried a synthetic request to the one destination the supervisor chose, but
   none is built. A published socket didn't work with a read-only root.
