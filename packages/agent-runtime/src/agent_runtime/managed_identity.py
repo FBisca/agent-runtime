@@ -420,6 +420,23 @@ def managed_caller(rows, evidence, known):
     return row, caller, generation
 
 
+def restore_dispatch_binding(env, row):
+    """Replicate already verified authority before admitting work that stop must reconcile."""
+    keys = ("scope", "address", "generation", "host", "repository", "number")
+    values = tuple(row[key] for key in keys)
+    store = dispatch_store.Store(env)
+    with store.transaction() as db:
+        previous = db.execute(
+            "SELECT generation,host,repository,number FROM managed_roots WHERE scope=? AND address=?",
+            values[:2],
+        ).fetchone()
+        if previous is not None and tuple(previous) != values[2:]:
+            raise IdentityError(
+                "Managed ownership sources disagree; restore authoritative state before retrying."
+            )
+        db.execute("INSERT OR IGNORE INTO managed_roots VALUES (?,?,?,?,?,?)", values)
+
+
 def require_launch(arguments, env, ctx):
     """Resolve recorded ownership before dispatch mode, registration or any effect.
 
@@ -470,4 +487,5 @@ def require_launch(arguments, env, ctx):
         raise IdentityError(
             "Managed work requires structured dispatch; restore the verified runtime dispatch boundary."
         )
+    restore_dispatch_binding(env, row)
     return public_scope(row)

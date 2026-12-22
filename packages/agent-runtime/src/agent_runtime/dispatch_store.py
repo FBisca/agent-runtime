@@ -213,6 +213,9 @@ class Store(
                 "CREATE TABLE IF NOT EXISTS dispatch_turns (assignment TEXT PRIMARY KEY, turn INTEGER, mode TEXT)",
                 # A worker name can be reused; stop evidence belongs to a bound assignment, not that name.
                 "CREATE TABLE IF NOT EXISTS assignment_terminals (assignment TEXT PRIMARY KEY, address TEXT NOT NULL)",
+                # Positive release evidence survives an independent control-store outage.
+                "CREATE TABLE IF NOT EXISTS managed_releases (assignment TEXT PRIMARY KEY, worker TEXT NOT NULL, "
+                "evidence TEXT NOT NULL, settled INTEGER NOT NULL DEFAULT 0)",
                 "CREATE TABLE IF NOT EXISTS last_wait (team TEXT PRIMARY KEY, reason TEXT, attention INTEGER, fingerprint TEXT)",
                 # Stall tracking is additive and keyed by assignment, so `assignments` INSERTs stay untouched.
                 "CREATE TABLE IF NOT EXISTS stall_progress (assignment TEXT PRIMARY KEY, last_progress_ms INTEGER, last_turn INTEGER, stall_reported_for INTEGER)",
@@ -537,7 +540,9 @@ class Store(
         db.execute("UPDATE assignments SET state='working',current=1 WHERE id=?", (assignment,))
         db.execute("INSERT OR REPLACE INTO dispatch_turns VALUES (?,?,?)", (assignment, turn, mode))
 
-    def fail(self, assignment, inactive=False, restore: dict | None = None):
+    def fail(
+        self, assignment, inactive=False, restore: dict | None = None, *, release_evidence=None
+    ):
         """restore: prior link of a task a failed resume moved; it goes back to a still-live earlier assignment.
 
         inactive means the terminal is gone: the assignment then fails in any state but complete (a blocked or
@@ -556,6 +561,8 @@ class Store(
                 "WHERE a.id=?",
                 (assignment,),
             ).fetchone()
+            if prior and release_evidence is not None:
+                self.remember_managed_release(db, assignment, prior["worker"], release_evidence)
             changed = db.execute(
                 "UPDATE assignments SET state='failed' WHERE id=? AND state IN " + states,
                 (assignment,),

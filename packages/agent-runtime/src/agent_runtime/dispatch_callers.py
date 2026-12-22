@@ -126,6 +126,8 @@ class Callers:
             if assignments is None or any(row["current"] for row in selected):
                 db.execute("UPDATE workers SET active=0 WHERE id=?", (worker[0],))
             for row in selected:
+                if assignments is not None:
+                    self.remember_managed_release(db, row["id"], worker[0], "stopped")
                 if row["state"] != "complete":
                     self._release(db, row["id"])
                     db.execute("UPDATE assignments SET state='failed' WHERE id=?", (row["id"],))

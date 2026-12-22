@@ -79,6 +79,7 @@ def operation_fingerprint(verb, **fields):
 
 def replayed(store, identity, name, caller, address=None):
     """The answer to a repeated operation_id: the first call's assignment and where it stands now. Nothing is sent."""
+    store.reconcile_managed_release(identity["assignment_id"])
     view = store.assignment_info(identity["assignment_id"])
     payload: dict = dict(
         identity,

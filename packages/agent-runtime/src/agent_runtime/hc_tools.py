@@ -165,19 +165,30 @@ SUBAGENT_TOOL = {"claude": "Claude's Agent tool", "codex": "Codex's MultiAgent V
 
 def settle_failure(store, identity, reservation=None, **kwargs):
     """Settle local work even when cleanup of a proven unused reservation cannot run."""
+    if reservation is not None:
+        kwargs["release_evidence"] = "never-started"
     stuck = settle(store, identity["assignment_id"], **kwargs)
     if reservation is not None:
         try:
-            managed_admission.release(
-                identity["assignment_id"], identity["worker_id"], evidence="never-started"
-            )
+            if stuck is None:
+                store.reconcile_managed_release(identity["assignment_id"])
+            else:
+                managed_admission.release(
+                    identity["assignment_id"],
+                    identity["worker_id"],
+                    evidence="never-started",
+                    require_authority=True,
+                )
         except managed_admission.ControlError as error:
             local = (
                 "local assignment and task settled"
                 if stuck is None
                 else "local settlement failed (%s)" % stuck
             )
-            raise ToolError("%s; managed reservation retained: %s" % (local, error)) from error
+            raise ToolError(
+                "%s; managed reservation retained: %s; restore controls and retry this operation"
+                % (local, error)
+            ) from error
     return stuck
 
 
@@ -910,6 +921,21 @@ def absent_reserved_address(reservations, env, ctx):
     return None
 
 
+def confirmed_stop_addresses(reservations, reason, address, env, ctx):
+    """An exited incarnation can be settled even when a reused name has older history."""
+    if address:
+        return {address}
+    confirmed = set()
+    if reason == "terminal already gone":
+        for candidate in {row["address"] for row in reservations if row["address"]}:
+            try:
+                hc(["get", candidate, "--json"], env, ctx)
+            except ToolError as error:
+                if terminal_gone(error, candidate):
+                    confirmed.add(candidate)
+    return confirmed
+
+
 def stop_target(name, caller, sub_lead, reservations, env, ctx):
     """Resolve terminal ownership and the address whose stop could settle a reservation."""
     try:
@@ -957,12 +983,11 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
             note += " (rm: %s)" % error
     else:
         note = " (%s; terminal untouched)" % reason
+    addresses = confirmed_stop_addresses(reservations, reason, stopped_address, env, ctx)
     confirmed = [
         reserved
         for reserved in reservations
-        if stopped_address
-        and reserved["address"] == stopped_address
-        and same_operation_owner(reserved["owner"], env, caller)
+        if reserved["address"] in addresses and same_operation_owner(reserved["owner"], env, caller)
     ]
     try:
         if sub_lead:
@@ -999,9 +1024,7 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
             % ("stop %s" % name, effect, error, name)
         ) from error
     for reserved in confirmed:
-        managed_admission.release(
-            reserved["assignment_id"], reserved["worker_id"], evidence="stopped"
-        )
+        store.reconcile_managed_release(reserved["assignment_id"])
     return result("stopped %s%s" % (name, note))
 
 

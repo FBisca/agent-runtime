@@ -2,6 +2,7 @@
 
 import socket
 import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -551,8 +552,32 @@ def test_pool_loss_before_resume_admission_still_settles_the_transferred_claim(
     assert not harness.runs("send")
 
 
+def assert_release_recovers(harness, session, verb, args, effect, arguments):
+    replay, text = harness.call(session, verb, args)
+    assert not replay["isError"], text
+    expected = 1 if effect == "resume-unsent" else 0
+    held = admission.status()
+    assert len(held["unresolved_operations"]) == expected, (
+        "durable no-effect proof must reclaim each generation after storage recovers"
+    )
+    assert held["slots_held"] == expected
+    if effect.startswith("spawn"):
+        fresh, text = harness.call(
+            session, "spawn", dict(arguments, operation_id="build:implementation:2")
+        )
+        assert not fresh["isError"], text
+        before = admission.status()
+        replay, text = harness.call(session, verb, args)
+        assert not replay["isError"], text
+        assert admission.status() == before, (
+            "replayed release proof must not settle the replacement"
+        )
+
+
 @pytest.mark.spec("Safe capacity release")
-@pytest.mark.parametrize("effect", ["spawn-refused", "spawn-missing", "resume-unsent", "stop"])
+@pytest.mark.parametrize(
+    "effect", ["spawn-refused", "spawn-missing", "spawn-authority-missing", "resume-unsent", "stop"]
+)
 def test_release_failure_cannot_skip_local_assignment_and_task_settlement(
     managed_start, monkeypatch, effect
 ):
@@ -561,8 +586,11 @@ def test_release_failure_cannot_skip_local_assignment_and_task_settlement(
         first, text = harness.call(session, "spawn", arguments)
         assert not first["isError"], text
     real_run, real_hc = hc_tools.run, hc_tools.hc
+    original_pool = controls.control_database
 
     def unavailable(*_args, **_kwargs):
+        if effect == "spawn-authority-missing":
+            return nullcontext(None)
         raise controls.ControlError("managed control storage is unavailable; restore its access")
 
     def refuse_spawn(argv, *args, **kwargs):
@@ -601,7 +629,9 @@ def test_release_failure_cannot_skip_local_assignment_and_task_settlement(
         else:
             verb, args, key = "stop", {"name": "w1"}, arguments["operation_id"]
         response, text = harness.call(session, verb, args)
-    assert response["isError"] and "unavailable" in text
+    assert response["isError"], text
+    if effect != "spawn-authority-missing":
+        assert "unavailable" in text
     store = Store(session.env)
     operation = store.operation(hc_tools.operation_owner(session.env, "t0"), key)
     assert operation["state"] == "failed", "release failure must not bypass local settlement"
@@ -611,6 +641,8 @@ def test_release_failure_cannot_skip_local_assignment_and_task_settlement(
         assert task["assignment_id"] == first["structuredContent"]["assignment_id"]
     else:
         assert (task["status"], task["owner"]) == ("pending", None)
+    monkeypatch.setattr(controls, "control_database", original_pool)
+    assert_release_recovers(harness, session, verb, args, effect, arguments)
 
 
 @pytest.mark.spec("Last safe boundary")
@@ -682,3 +714,116 @@ def test_fresh_spawn_cannot_reuse_a_worker_with_unresolved_incarnation(managed_s
     )
     assert len(harness.runs("run")) == 1
     assert admission.status() == before
+
+
+@pytest.mark.spec("Safe capacity release")
+def test_missing_reused_name_checks_each_historical_terminal_independently(
+    managed_start, monkeypatch
+):
+    harness, session, arguments = managed_start
+    first, text = harness.call(session, "spawn", arguments)
+    assert not first["isError"], text
+    stopped, text = harness.call(session, "stop", {"name": "w1"})
+    assert not stopped["isError"], text
+    real_hc = hc_tools.hc
+
+    def replacement_address(argv, *args, **kwargs):
+        if argv[:2] == ["get", "w1"]:
+            return '{"name":"w1","address":"replacement-terminal","parent":"t0","status":"idle"}'
+        return real_hc(argv, *args, **kwargs)
+
+    monkeypatch.setattr(hc_tools, "hc", replacement_address)
+    second, text = harness.call(
+        session, "spawn", dict(arguments, operation_id="build:implementation:2")
+    )
+    assert not second["isError"], text
+    assert second["structuredContent"]["address"] != first["structuredContent"]["address"]
+    probed = []
+
+    def already_gone(argv, *args, **kwargs):
+        if argv[0] == "get" and argv[1] in (
+            "w1",
+            first["structuredContent"]["address"],
+            "replacement-terminal",
+        ):
+            probed.append(argv[1])
+            raise hc_tools.ToolError('{"error":{"kind":"not_found"}}')
+        return real_hc(argv, *args, **kwargs)
+
+    monkeypatch.setattr(hc_tools, "hc", already_gone)
+    stopped, text = harness.call(session, "stop", {"name": "w1"})
+    assert not stopped["isError"], text
+    assert admission.status()["slots_held"] == 0, (
+        "released history must not hide the exited current incarnation"
+    )
+    assert "replacement-terminal" in probed
+    admission.reserve(**request("replacement-issue", issue={**ISSUE, "number": 18}))
+
+
+@pytest.mark.spec("Safe capacity release")
+def test_stopped_continuation_cannot_send_to_a_new_incarnation_after_lookup(
+    managed_start, monkeypatch
+):
+    harness, session, arguments = managed_start
+    first, text = harness.call(session, "spawn", arguments)
+    assert not first["isError"], text
+    real_continuation, real_hc = Store.managed_continuation, hc_tools.hc
+    replacement = []
+
+    def new_terminal(argv, *args, **kwargs):
+        if replacement and argv[:2] == ["get", "w1"]:
+            return '{"name":"w1","address":"new-pi-terminal","parent":"t0","status":"idle"}'
+        return real_hc(argv, *args, **kwargs)
+
+    def replace_after_lookup(store, identity, address):
+        continuation = real_continuation(store, identity, address)
+        stopped, text = harness.call(session, "stop", {"name": "w1"})
+        assert not stopped["isError"], text
+        replacement.append(None)
+        fresh, text = harness.call(
+            session,
+            "spawn",
+            dict(
+                arguments,
+                cli="pi",
+                model="openai-codex/gpt-test",
+                operation_id="build:replacement:1",
+            ),
+        )
+        assert not fresh["isError"], text
+        replacement[0] = fresh["structuredContent"]
+        return continuation
+
+    monkeypatch.setattr(hc_tools, "hc", new_terminal)
+    monkeypatch.setattr(Store, "managed_continuation", replace_after_lookup)
+    response, text = harness.call(
+        session,
+        "resume",
+        {"name": "w1", "task": "old Claude review", "operation_id": "build:late-review:1"},
+    )
+    assert response["isError"], text
+    assert not harness.runs("send"), (
+        "an already stopped continuation cannot authorize a task for its replacement"
+    )
+    held = admission.status()
+    assert held["slots_held"] == 1
+    assert [row["assignment_id"] for row in held["unresolved_operations"]] == [
+        replacement[0]["assignment_id"]
+    ]
+    assert held["unresolved_operations"][0]["route"] == "pi-openai"
+
+
+@pytest.mark.spec("Safe capacity release")
+def test_recreated_dispatch_store_keeps_verified_managed_stop_ownership(managed_start):
+    harness, session, arguments = managed_start
+    Store(session.env).path.unlink()
+    fresh = dict(arguments)
+    fresh.pop("task_id")
+    started, text = harness.call(session, "spawn", fresh)
+    assert not started["isError"], text
+    assert admission.status()["slots_held"] == 1
+    stopped, text = harness.call(session, "stop", {"name": "w1"})
+    assert not stopped["isError"], text
+    assert admission.status()["slots_held"] == 0, (
+        "either verified durable authority must retain managed stop ownership"
+    )

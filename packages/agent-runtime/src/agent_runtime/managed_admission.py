@@ -53,7 +53,7 @@ def reserve(  # noqa: PLR0913
         )
         if continuation is not None:
             previous = db.execute(
-                "SELECT route,subscription FROM reservations WHERE worker_id=? AND assignment_id=?",
+                "SELECT route,subscription FROM reservations WHERE worker_id=? AND assignment_id=? AND state='reserved'",
                 (worker_id, continuation),
             ).fetchall()
             if len(previous) != 1 or previous[0] != (route, subscription):
@@ -122,7 +122,7 @@ def reserve(  # noqa: PLR0913
     return {"reservation_id": reservation, "assignment_id": assignment_id}
 
 
-def release(assignment_id, worker_id, *, evidence):
+def release(assignment_id, worker_id, *, evidence, require_authority=False):
     """Settle exactly one generation on positive evidence, retaining its replay identity."""
     if evidence not in ("never-started", "stopped"):
         raise AdmissionError(
@@ -130,6 +130,10 @@ def release(assignment_id, worker_id, *, evidence):
         )
     with controls.control_database() as db:
         if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 5:
+            if require_authority:
+                raise ControlError(
+                    "Managed reservation authority is unavailable; restore local controls before retrying settlement."
+                )
             return False
         found = db.execute(
             "SELECT 1 FROM reservations WHERE assignment_id=? AND worker_id=? AND state='reserved'",

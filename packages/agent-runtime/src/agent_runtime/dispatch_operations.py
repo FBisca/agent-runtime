@@ -74,6 +74,33 @@ class Operations:
             continuation=continuation,
         )
 
+    @staticmethod
+    def remember_managed_release(db, assignment, worker, evidence):
+        """Keep the proof in the same transaction that settles local work."""
+        if evidence not in ("never-started", "stopped"):
+            raise ValueError("managed release requires positive no-effect or stop evidence")
+        db.execute(
+            "INSERT OR IGNORE INTO managed_releases(assignment,worker,evidence) VALUES (?,?,?)",
+            (assignment, worker, evidence),
+        )
+
+    def reconcile_managed_release(self, assignment):
+        """Retry only durable positive evidence; replay never infers a failed launch."""
+        from . import managed_admission
+
+        with self.reading() as db:
+            proof = db.execute(
+                "SELECT worker,evidence FROM managed_releases WHERE assignment=? AND settled=0",
+                (assignment,),
+            ).fetchone()
+        if proof is None:
+            return
+        managed_admission.release(
+            assignment, proof["worker"], evidence=proof["evidence"], require_authority=True
+        )
+        with self.transaction() as db:
+            db.execute("UPDATE managed_releases SET settled=1 WHERE assignment=?", (assignment,))
+
     def managed_continuation(self, identity, address):
         """The bound generation at the actual resume target, never all history for a reused name."""
         from .managed_admission import AdmissionError
