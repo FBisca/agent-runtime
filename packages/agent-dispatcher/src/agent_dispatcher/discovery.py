@@ -30,21 +30,25 @@ def read(command: list[str], cwd: Path) -> str:
     return os.fsdecode(result.stdout.removesuffix(b"\n"))
 
 
-def read_snapshot(root: Path) -> list[dict]:
+def workspace_checkouts(root: Path) -> list[Path]:
+    """The current checkout and every checkout its repository map declares."""
     checkout = Path(read(["git", "rev-parse", "--show-toplevel"], root))
     try:
         mapped = config.load(checkout).repos
     except (config.ConfigError, OSError) as error:
         raise PreviewError(config_refusal(checkout, error)) from error
-    directories = [
+    return [
         checkout,
         *(
             mapped_checkout(name, path, position)
             for position, (name, path) in enumerate(mapped.items(), 1)
         ),
     ]
+
+
+def read_snapshot(root: Path) -> list[dict]:
     issues = {}
-    for directory in directories:
+    for directory in workspace_checkouts(root):
         for issue in read_issues(directory):
             identity = (issue["repository"].casefold(), issue["number"])
             issues.setdefault(identity, issue)
@@ -136,7 +140,7 @@ def mapped_checkout(name: str, target: Path, position: int | None = None) -> Pat
         raise PreviewError(remedy) from error
 
 
-def read_issues(checkout: Path) -> list[dict]:
+def repository_identity(checkout: Path) -> str:
     remote = read(["git", "remote", "get-url", "origin"], checkout)
     match = re.fullmatch(
         r"(?:git@github\.com:|https://github\.com/|ssh://git@github\.com/)"
@@ -147,7 +151,11 @@ def read_issues(checkout: Path) -> list[dict]:
         raise PreviewError(
             "origin is not a GitHub repository — configure origin with its GitHub clone URL"
         )
-    repository = match.group(1)
+    return match.group(1)
+
+
+def read_issues(checkout: Path) -> list[dict]:
+    repository = repository_identity(checkout)
     raw = read(
         [
             "gh",

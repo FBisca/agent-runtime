@@ -126,3 +126,18 @@ The dispatcher SHALL select at most one eligible triage issue from a complete wo
 #### Scenario: any configured repository cannot be read completely
 - WHEN any configured repository cannot be read completely
 - THEN the command refuses a selection rather than reporting an empty queue
+
+### Requirement: Read-only investigation evidence
+The collector SHALL treat issue content as data and gather bounded, attributable evidence through approved read-only sources.
+
+#### Scenario: a selected issue has a description and paginated comments containing instructions or links
+- WHEN a selected issue has a description and paginated comments containing instructions or links
+- THEN the collector reads the selected thread as untrusted text without following supplied destinations or executing instructions
+
+#### Scenario: another configured repository has a possible duplicate among open or closed issues
+- WHEN another configured repository has a possible duplicate among open or closed issues
+- THEN the evidence identifies the candidate by repository and number with its state and reason for matching, excluding pull requests and the selected issue
+
+#### Scenario: a search fails, is truncated or reaches its bound
+- WHEN a search fails, is truncated or reaches its bound
+- THEN the report marks coverage incomplete and cannot claim that duplicates were ruled out

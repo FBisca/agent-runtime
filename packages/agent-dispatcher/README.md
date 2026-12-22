@@ -5,6 +5,27 @@ refreshes quota, reserves capacity or launches work. Live dispatch stays disable
 Add `--step triage` to select the oldest issue with no status instead: the rows
 stay the same, and only the first candidate changes.
 
+## Issue evidence collector
+
+`agent_dispatcher.triage_evidence.collect` reads one issue's description and
+comments, then looks for possible duplicates among open and closed issues in every
+configured repository. It isn't a command yet. It only sends GET requests to
+GitHub, built from the configured repositories and the issue number, never from
+issue text. Titles are compared locally: the same words, or at least two
+significant words shared that make up half or more of both titles' significant
+words. A match is a lead to check, and finding none doesn't prove that the issue
+is unique.
+
+| Read | Limit |
+|---|---|
+| Comments on the selected issue | 10 pages of 100 |
+| Text of the selected thread | 200,000 characters |
+| Issues and pull requests searched | 20 pages of 100 per repository |
+| Possible duplicates returned | 20 |
+
+A failed read or a reached limit is recorded as a coverage gap, and an incomplete
+search never reports that no duplicate was found.
+
 ## Background quota refresh on macOS
 
 After configuring the routes below, run `agent-dispatcher start` from a plain
