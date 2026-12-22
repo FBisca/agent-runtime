@@ -29,10 +29,16 @@ def reserve(  # noqa: PLR0913
         if not controls.dispatch_available():
             raise AdmissionError("Managed launch denied: pool-disabled; use read-only preview.")
         intent = db.execute("SELECT intent FROM pool WHERE singleton=1").fetchone()
-        if intent is None or intent[0] != "running":
+        mode = intent[0] if intent else "stopped"
+        active = db.execute(
+            "SELECT host,repository,number FROM reservations WHERE state='reserved' LIMIT 1"
+        ).fetchone()
+        # Drain continues only an issue with live work: once quiet, it has finished or parked.
+        draining_active = mode == "draining" and active and tuple(issue.values()) == tuple(active)
+        if mode != "running" and not draining_active:
             raise AdmissionError(
                 "Managed launch denied: operator-%s; inspect local operator status before retrying."
-                % (intent[0] if intent else "stopped")
+                % mode
             )
         quota = provider_status_at(db, controls.time.time()).get(route, {}).get("quota", {})
         if not quota.get("available"):
@@ -71,9 +77,6 @@ def reserve(  # noqa: PLR0913
             raise AdmissionError(
                 "Managed worker-incarnation-held; reconcile and stop its original work before a fresh spawn, or resume its verified assignment."
             )
-        active = db.execute(
-            "SELECT host,repository,number FROM reservations WHERE state='reserved' LIMIT 1"
-        ).fetchone()
         if active and tuple(issue.values()) != tuple(active):
             raise AdmissionError(
                 "Managed launch denied: issue-slot-held; wait for authoritative completion of the active issue."
@@ -199,6 +202,11 @@ def resolved_route(cli, profile, model):
     raise AdmissionError(
         "Managed route is disabled; select Claude Code or an explicit Pi openai-codex/model subscription."
     )
+
+
+def held_assignments():
+    """The assignments whose reservations still occupy the pool."""
+    return {row["assignment_id"] for row in status()["unresolved_operations"]}
 
 
 def status():

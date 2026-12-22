@@ -221,6 +221,42 @@ class Operations:
                 )
             ]
 
+    def managed_assignment(self, assignment):
+        """Whether this assignment was admitted through the shared pool, read without opening it."""
+        with self.transaction() as db:
+            return bool(
+                db.execute(
+                    "SELECT 1 FROM operations o JOIN managed_teams m ON m.team=o.team "
+                    "WHERE o.assignment_id=?",
+                    (assignment,),
+                ).fetchone()
+            )
+
+    def recorded_address(self, assignment):
+        """The terminal a stop can confirm gone for this assignment, or None."""
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT address FROM assignment_terminals WHERE assignment=? "
+                "UNION ALL SELECT address FROM managed_leads WHERE assignment=?",
+                (assignment, assignment),
+            ).fetchone()
+        return row[0] if row else None
+
+    def managed_named(self, team, name):
+        """Everything this team started under `name`, with or without a recorded terminal."""
+        with self.transaction() as db:
+            return [
+                dict(row)
+                for row in db.execute(
+                    "SELECT a.id AS assignment_id,b.address FROM workers w "
+                    "JOIN assignments a ON a.worker=w.id "
+                    "LEFT JOIN assignment_terminals b ON b.assignment=a.id "
+                    "WHERE w.team=? AND w.name=? "
+                    "UNION ALL SELECT assignment,address FROM managed_leads WHERE team=? AND name=?",
+                    (team, name, team, name),
+                )
+            ]
+
     def managed_lead_snapshot(self, team, name):
         """The reservations of the sub-Leads this team started under `name`."""
         with self.transaction() as db:
@@ -249,9 +285,9 @@ class Operations:
                     "SELECT w.assignment_id,w.worker_id,w.address,o.owner FROM managed_teams m "
                     "JOIN teams t ON t.id=m.team JOIN ("
                     "SELECT a.team,a.id AS assignment_id,a.worker AS worker_id,b.address "
-                    "FROM assignments a JOIN assignment_terminals b ON b.assignment=a.id "
-                    "UNION ALL SELECT team,assignment,worker,address FROM managed_leads "
-                    "WHERE address IS NOT NULL) w ON w.team=t.id "
+                    "FROM assignments a LEFT JOIN assignment_terminals b ON b.assignment=a.id "
+                    "UNION ALL SELECT team,assignment,worker,address FROM managed_leads) w "
+                    "ON w.team=t.id "
                     "JOIN operations o ON o.assignment_id=w.assignment_id "
                     "WHERE t.scope=? AND t.lead=?",
                     (scope, lead),

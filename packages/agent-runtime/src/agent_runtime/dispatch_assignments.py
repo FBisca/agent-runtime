@@ -83,20 +83,25 @@ class Assignments:
             (assignment,),
         ).fetchone()
         view = {"assignment_id": assignment}
+        # Positive evidence the managed work never started or has stopped: its address is dead.
+        released = db.execute(
+            "SELECT 1 FROM managed_releases WHERE assignment=?", (assignment,)
+        ).fetchone()
         if not found:
             lead = db.execute(
-                "SELECT worker,name,address,failed FROM managed_leads WHERE assignment=?",
+                "SELECT worker,team,name,address,failed FROM managed_leads WHERE assignment=?",
                 (assignment,),
             ).fetchone()
             if lead:
-                state = "failed" if lead["failed"] else "bound" if lead["address"] else "pending"
-                return dict(
-                    view,
-                    state=state,
-                    worker_id=lead["worker"],
-                    name=lead["name"],
-                    address=lead["address"],
-                )
+                view.update(worker_id=lead["worker"], name=lead["name"])
+                if lead["failed"] or released:
+                    return dict(view, state="failed", address=None)
+                # The start edge is written last: without one the launch never completed.
+                opened = db.execute(
+                    "SELECT 1 FROM sub_leads WHERE starter=? AND name=? AND address=? AND active=1",
+                    (lead["team"], lead["name"], lead["address"]),
+                ).fetchone()
+                return dict(view, state="bound" if opened else "pending", address=lead["address"])
             return dict(
                 view,
                 state="unknown",
@@ -105,6 +110,8 @@ class Assignments:
             )
         view.update(worker_id=found["worker"], name=found["name"])
         state = found["state"]
+        if released and state != "complete":
+            return dict(view, state="failed", address=None)
         if state in ("complete", "failed", "pending"):
             return dict(view, state=state)
         if state in ("working", "blocked", "decision"):

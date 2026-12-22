@@ -9,6 +9,7 @@ import sqlite3
 import stat
 
 from . import dispatch_store as dispatch
+from . import managed_admission
 from .managed_controls import ControlError
 from .team_session import hc_server, require_hc
 from .tool_call import ToolError, dispatch_enabled, result
@@ -78,19 +79,60 @@ def operation_fingerprint(verb, **fields):
     return hashlib.sha256(body.encode()).hexdigest()
 
 
+def held_guidance(name, address):
+    """What to tell a caller about work whose start or stop nothing has confirmed."""
+    if address:
+        way_out = "run stop name=%s to confirm terminal %s gone, which releases the slot" % (
+            name,
+            address,
+        )
+    else:
+        way_out = (
+            "no terminal address is recorded, so neither stop nor a retry can release it: "
+            "check hc ls for %s and report this operation to the operator" % name
+        )
+    return (
+        "%s is not confirmed started or stopped, so its worker slot stays held. "
+        "Do not retry or start replacement work; %s." % (name, way_out)
+    )
+
+
+def while_held(store, view):
+    """A start or send is never reported settled while its managed slot is held."""
+    assignment = view.get("assignment_id")
+    if view["state"] not in ("failed", "pending"):
+        return view
+    # A superseded assignment reads as failed but keeps its working state: it did start.
+    if store.assignment_state(assignment) not in (None, "failed", "pending"):
+        return view
+    if not store.managed_assignment(assignment):
+        return view
+    if assignment not in managed_admission.held_assignments():
+        return view
+    return dict(
+        view,
+        state="unknown" if view["state"] == "failed" else "pending",
+        reason=held_guidance(view["name"], store.recorded_address(assignment)),
+    )
+
+
 def replayed(store, identity, name, caller, address=None):
     """The answer to a repeated operation_id: the first call's assignment and where it stands now. Nothing is sent."""
     try:
         store.reconcile_managed_release(identity["assignment_id"])
+        view = while_held(store, store.assignment_info(identity["assignment_id"]))
     except ControlError as error:
         raise ToolError(str(error)) from error
-    view = store.assignment_info(identity["assignment_id"])
     payload: dict = dict(
         identity,
         name=view.get("name") or name,
+        # A view that names the address, even as None, is not second-guessed by worker name.
         address=address
-        or view.get("address")
-        or store.worker_address(identity["team_id"], view.get("name") or name),
+        or (
+            view["address"]
+            if "address" in view
+            else store.worker_address(identity["team_id"], view.get("name") or name)
+        ),
         parent=caller,
         state=view["state"],
         replayed=True,
@@ -111,8 +153,8 @@ def operation(arguments, env, ctx):
     _, caller = require_hc(env)
     try:
         store = getattr(ctx, "store", None) or dispatch.Store(env)
-        found = store.operation(operation_owner(env, caller), key)
-    except (sqlite3.Error, OSError, dispatch.StoreError) as error:
+        found = while_held(store, store.operation(operation_owner(env, caller), key))
+    except (sqlite3.Error, OSError, ControlError, dispatch.StoreError) as error:
         found = {
             "state": "unknown",
             "assignment_id": None,
