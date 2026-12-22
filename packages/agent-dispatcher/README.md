@@ -45,6 +45,34 @@ like a private key or a credential (the same check as for source files below, wi
 the same limits), the whole thread is left out and recorded as a
 `sensitive-content` gap. Passing this check doesn't show that text is safe to send.
 
+## Proposal rehearsal
+
+`agent_dispatcher.triage.propose` tries the proposal step with a test worker the
+caller supplies. No command reaches it, and an installed build admits no attempt.
+
+The worker reads the model packet as JSON on standard input, each piece of
+evidence under an id. It starts in an empty directory that is also its home, with
+no inherited environment variable. This withholds credentials and configuration;
+it is not a sandbox. The process can still open any file or program your user
+can, so a real worker needs containment first.
+
+It replies with one JSON object with exactly these fields: `outcome` (always
+`proposal`), `labels`, `next_step`, `citations` and `missing_checks`. The result
+is a local proposal; nothing is written to GitHub. A reply is refused, without
+being printed and with no second worker, when it is malformed or oversized, cites
+nothing or an id it wasn't given, reports another outcome, or names no missing
+check although the evidence has gaps.
+
+| Bound | Limit |
+|---|---|
+| Input | 1,000,000 bytes |
+| Reply | 40,000 bytes |
+| Labels | 10 of 50 characters |
+| Next step | one line of 2,000 characters |
+| Missing checks | 20 of 200 characters |
+
+An input over its bound is refused before any attempt is admitted, never cut short.
+
 ## Issue evidence collector
 
 `agent_dispatcher.triage_evidence.collect` reads one issue's description and

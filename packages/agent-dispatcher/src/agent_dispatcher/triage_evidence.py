@@ -2,7 +2,7 @@
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -347,4 +347,36 @@ def report(built: Packet) -> dict:
             for gap in built.gaps
         ],
         "complete": not built.gaps,
+    }
+
+
+def model_input(built: Packet) -> dict:
+    """The packet as a worker reads it: each piece of evidence under the id a proposal cites."""
+    evidence = []
+    if built.thread is not None:
+        evidence.append(
+            {
+                "id": "thread",
+                "title": built.thread.title,
+                "body": built.thread.body,
+                "comments": list(built.thread.comments),
+            }
+        )
+    evidence += [
+        {"id": f"duplicate:{row.repository}#{row.number}", "state": row.state, "reason": row.reason}
+        for row in built.candidates
+    ]
+    evidence += [
+        {
+            "id": f"code:{row.repository}@{row.revision}:{row.path}:"
+            f"{row.first_line}-{row.last_line}",
+            "text": row.text,
+        }
+        for row in built.excerpts
+    ]
+    return {
+        "issue": {"repository": built.repository, "number": built.number},
+        "evidence": evidence,
+        "gaps": [asdict(gap) for gap in built.gaps],
+        "no_duplicate_found": built.no_duplicate_found,
     }

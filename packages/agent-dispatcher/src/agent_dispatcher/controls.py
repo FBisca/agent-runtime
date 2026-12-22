@@ -25,6 +25,22 @@ def runtime_boundary():
     return managed_controls
 
 
+def triage_boundary():
+    """The runtime's triage launcher; only a rehearsal asks for it."""
+    runtime_boundary()
+    remedy = "upgrade agent-runtime and agent-dispatcher together and retry."
+    try:
+        from agent_runtime import managed_triage
+    except ImportError as error:
+        raise ControlError("The installed runtime has no managed triage; " + remedy) from error
+    if getattr(managed_triage, "WORKER_VERSION", None) != 1:
+        raise ControlError(
+            "The installed runtime would hand a triage worker this process's environment and "
+            "directory; " + remedy
+        )
+    return managed_triage
+
+
 def request(action: str) -> dict:
     runtime = runtime_boundary()
     try:
