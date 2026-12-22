@@ -42,6 +42,8 @@ def caller(tmp_path, monkeypatch):
 def terminal(caller, monkeypatch):
     harness = InProcessToolCase(methodName="runTest")
     harness.setUp()
+    monkeypatch.setattr(os, "getppid", lambda: 101)
+    monkeypatch.setattr(runtime, "ps_entry", lambda pid: (42 if pid == 101 else 1, "/bin/sh"))
     monkeypatch.setattr(runtime, "cli_generation", lambda **_options: GENERATION)
     monkeypatch.setattr(
         runtime,
@@ -348,6 +350,7 @@ def test_managed_resume_is_closed_without_required_evidence(
         "scope-loss-actor-registration",
         "scope-loss-incomplete-actor-registration",
         "scope-loss-binding-before-claim",
+        "scope-loss-unread-actor-registration",
     ],
 )
 def test_manual_start_and_root_binding_cannot_both_win(
@@ -361,13 +364,26 @@ def test_manual_start_and_root_binding_cannot_both_win(
         "scope-loss-actor-registration",
         "scope-loss-incomplete-actor-registration",
         "scope-loss-binding-before-claim",
+        "scope-loss-unread-actor-registration",
     ):
         session.env.pop("HC_SCOPE")
         monkeypatch.setattr(runtime, "cli_generation", lambda **_options: None)
-    if interleaving == "scope-loss-binding-before-claim":
+    if interleaving in ("scope-loss-binding-before-claim", "scope-loss-unread-actor-registration"):
         monkeypatch.setattr(runtime, "ancestry", lambda: ([101, 42], True))
+    if interleaving == "scope-loss-unread-actor-registration":
+        monkeypatch.setattr(
+            runtime,
+            "caller_identity",
+            lambda *_: {
+                "verified": True,
+                "terminal": "t0",
+                "kind": "lead",
+                "unread": "t2 is silent",
+            },
+        )
     if incomplete:
         monkeypatch.setattr(runtime, "ancestry", lambda: ([101], False))
+        monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "/bin/sh"))
         monkeypatch.setattr(
             runtime,
             "caller_identity",
@@ -377,6 +393,7 @@ def test_manual_start_and_root_binding_cannot_both_win(
         "actor-registration",
         "scope-loss-actor-registration",
         "scope-loss-incomplete-actor-registration",
+        "scope-loss-unread-actor-registration",
     ):
         original = Store.actor
 

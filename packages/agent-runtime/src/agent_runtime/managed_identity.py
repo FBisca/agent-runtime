@@ -279,13 +279,19 @@ def caller_evidence(env):
     caller = runtime.caller_identity(env, info)
     ancestors, whole = runtime.ancestry()
     owner = None
-    if caller.get("verified") is True and not caller.get("unread"):
-        terminal = runtime.terminal_identity(caller.get("terminal"))
-        if not terminal or terminal.get("address") != caller.get("terminal"):
-            raise IdentityError(
-                "Caller terminal ownership is unreadable; restore verified terminal evidence before retrying."
-            )
-        owner = process_generation(terminal["pid"])
+    address = (
+        caller.get("terminal") if caller.get("verified") is True else env.get("HC_TERMINAL_ID")
+    )
+    terminal = runtime.terminal_identity(address) if address else None
+    if terminal and terminal.get("address") == address:
+        # An unrelated silent terminal does not erase this terminal's process
+        # proof. Plain CLI callers can also prove it beyond the discovery walk.
+        if terminal["pid"] in ancestors or runtime.call_ancestry_refusal(terminal["pid"]) is None:
+            owner = process_generation(terminal["pid"])
+    elif caller.get("verified") is True:
+        raise IdentityError(
+            "Caller terminal ownership is unreadable; restore verified terminal evidence before retrying."
+        )
     return {
         "info": info,
         "caller": caller,
@@ -322,13 +328,7 @@ def claim_manual(env, ctx, evidence):
     """
     if evidence["info"]["runtime"] != "hc" or not env.get("HC_TERMINAL_ID"):
         return
-    caller = evidence["caller"]
-    if (
-        caller.get("verified") is not True
-        or caller.get("unread")
-        or not evidence["whole"]
-        or not evidence["owner"]
-    ):
+    if not evidence["owner"]:
         raise IdentityError(
             "Caller ownership cannot be resolved; restore verified caller evidence before starting work."
         )
