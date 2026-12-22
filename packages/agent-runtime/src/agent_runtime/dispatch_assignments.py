@@ -52,12 +52,26 @@ class Assignments:
 
     def record_launch(self, assignment, address):
         """Keep the terminal a launch reply proved and return the one on record, which an earlier report
-        may have set. An address alone binds nothing and releases nothing."""
+        may have set: that disagreement is kept too. An address alone binds nothing and releases
+        nothing."""
         with self.transaction() as db:
             db.execute(
                 "INSERT OR IGNORE INTO assignment_terminals VALUES (?,?)", (assignment, address)
             )
-            return self.terminal_of(db, assignment)
+            recorded = self.terminal_of(db, assignment)
+            if recorded != address:
+                db.execute(
+                    "INSERT OR IGNORE INTO launch_disputes VALUES (?,?)", (assignment, address)
+                )
+            return recorded
+
+    def launched_elsewhere(self, assignment):
+        """The terminal this launch proved when another one is on record for it, or None."""
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT launched FROM launch_disputes WHERE assignment=?", (assignment,)
+            ).fetchone()
+        return row[0] if row else None
 
     @staticmethod
     def terminal_of(db, assignment):

@@ -215,6 +215,8 @@ class Store(
                 "CREATE TABLE IF NOT EXISTS dispatch_turns (assignment TEXT PRIMARY KEY, turn INTEGER, mode TEXT)",
                 # A worker name can be reused; stop evidence belongs to a bound assignment, not that name.
                 "CREATE TABLE IF NOT EXISTS assignment_terminals (assignment TEXT PRIMARY KEY, address TEXT NOT NULL)",
+                # The terminal a launch reply proved when a report had already recorded another one.
+                "CREATE TABLE IF NOT EXISTS launch_disputes (assignment TEXT PRIMARY KEY, launched TEXT NOT NULL)",
                 # Positive release evidence survives an independent control-store outage.
                 "CREATE TABLE IF NOT EXISTS managed_releases (assignment TEXT PRIMARY KEY, worker TEXT NOT NULL, "
                 "evidence TEXT NOT NULL, settled INTEGER NOT NULL DEFAULT 0)",

@@ -64,18 +64,27 @@ def reserve(  # noqa: PLR0913
             ).fetchall()
             if len(previous) != 1 or previous[0][0] != owner:
                 raise AdmissionError(
-                    "Managed worker server incarnation is changed or unverified; reconcile the original worker and operation before using a new server."
+                    "Managed worker server incarnation is changed or unverified; %s."
+                    % (
+                        "assignment %s stays held and this caller cannot confirm it stopped: ask "
+                        "the operator to inspect it" % continuation
+                        if previous
+                        else "no held reservation proves assignment %s, so ask the operator to "
+                        "inspect it" % continuation
+                    )
                 )
             if previous[0][1:] != (route, subscription):
                 raise AdmissionError(
                     "Managed subscription is changed or unverified; stop and reconcile the original worker before launching on the current account."
                 )
-        elif db.execute(
-            "SELECT 1 FROM reservations WHERE worker_id=? AND state='reserved' LIMIT 1",
+        elif held := db.execute(
+            "SELECT assignment_id FROM reservations WHERE worker_id=? AND state='reserved' LIMIT 1",
             (worker_id,),
         ).fetchone():
             raise AdmissionError(
-                "Managed worker-incarnation-held; reconcile and stop its original work before a fresh spawn, or resume its verified assignment."
+                "Managed worker-incarnation-held: assignment %s still holds this worker. Do not start "
+                "replacement work; resume or stop it only as its original owner with its verified "
+                "terminal, otherwise ask the operator to inspect it." % held[0]
             )
         if active and tuple(issue.values()) != tuple(active):
             raise AdmissionError(

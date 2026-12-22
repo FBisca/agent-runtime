@@ -593,7 +593,7 @@ The PreToolUse hook SHALL deny a subagent `agent-runtime call` and ask before a 
 
 #### Scenario: a replaced hc socket
 - WHEN keys are minted and later the socket at the same path and terminal is replaced (owner includes the socket path, terminal id and device, inode and ctime)
-- THEN restarts on the same socket keep the keys, prior-instance keys return `unknown`, and keyed spawn and resume refuse them without launching; unavailable socket identity fails closed with retry guidance
+- THEN restarts on the same socket keep the keys, prior-instance keys return `unknown`, and keyed spawn and resume refuse them without launching; unavailable socket identity fails closed with retry guidance, except that held managed work follows Truthful managed recovery guidance
 
 ### Requirement: Operation lookup
 `agent-runtime call operation` SHALL report the owner-scoped state of an `operation_id` read-only.
@@ -896,3 +896,14 @@ The runtime SHALL apply exact launch ownership and conservative cleanup to manag
 #### Scenario: a managed sub-lead launch loses its reply, is cancelled before receipt, cannot record proof, or sees an invalid reply, conflicting address or replaced server
 - WHEN a managed sub-lead launch loses its reply, is cancelled before receipt, cannot record proof, or sees an invalid reply, conflicting address or replaced server
 - THEN no name-based cleanup or adoption occurs, no unverified target is touched, and the uncertain slot blocks replacement without changing ordinary sub-lead cleanup
+
+### Requirement: Truthful managed recovery guidance
+The runtime SHALL explain unresolved launches according to the original owner and generation without claiming an unverified stop or release.
+
+#### Scenario: a managed launch, replay or stop leaves a hold without a verified address or with a missing or changed owner
+- WHEN a managed launch, replay or stop leaves a hold without a verified address or with a missing or changed owner
+- THEN the response identifies the unresolved work and reason, directs the caller to operator inspection without promising a retry or release, and does not expose launch arguments
+
+#### Scenario: a caller examines or stops a managed tree with recorded targets and a descendant address reused by another owner or generation
+- WHEN a caller examines or stops a managed tree with recorded targets and a descendant address reused by another owner or generation
+- THEN guidance identifies only the original tree's outstanding holds, recommends stop only for recoverable work by its owner, and leaves unrelated reservations and terminals untouched

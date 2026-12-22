@@ -79,22 +79,80 @@ def operation_fingerprint(verb, **fields):
     return hashlib.sha256(body.encode()).hexdigest()
 
 
-def held_guidance(name, address):
-    """What to tell a caller about work whose start or stop nothing has confirmed."""
-    if address:
+SERVER_CHANGED = "hc server identity changed or is unverifiable"
+ADDRESS_REUSED = "its terminal address was reused by later work"
+
+
+def disputed(store, assignment):
+    """Why the recorded terminal's end would say nothing about this launch, or None."""
+    launched = store.launched_elsewhere(assignment)
+    if launched:
+        return "it was launched on terminal %s but reported from another" % launched
+    return None
+
+
+def recorded_obstacle(store, assignment):
+    """Why the store says a stop cannot be advised for work with a recorded terminal, or None. Every
+    answer that may advise one asks here, so a replay and a stop never disagree."""
+    if store.address_passed_on(assignment):
+        return ADDRESS_REUSED
+    return disputed(store, assignment)
+
+
+def held_guidance(name, assignment, address, obstacle=None):
+    """What to tell a caller about work whose start or stop nothing has confirmed. `obstacle` is why a
+    stop cannot confirm this work gone from its recorded terminal."""
+    if not address:
+        way_out = (
+            "%sno terminal address is recorded, so neither stop nor a retry can release it: "
+            "check hc ls for %s and report this operation to the operator"
+            % (obstacle + " and " if obstacle else "", name)
+        )
+    elif obstacle:
+        way_out = (
+            "%s, so a stop cannot confirm this work gone: ask the operator to inspect this "
+            "operation and terminal %s" % (obstacle, address)
+        )
+    else:
         way_out = "run stop name=%s to confirm terminal %s gone, which releases the slot" % (
             name,
             address,
         )
-    else:
-        way_out = (
-            "no terminal address is recorded, so neither stop nor a retry can release it: "
-            "check hc ls for %s and report this operation to the operator" % name
-        )
     return (
-        "%s is not confirmed started or stopped, so its worker slot stays held. "
-        "Do not retry or start replacement work; %s." % (name, way_out)
+        "%s (assignment %s) is not confirmed started or stopped, so its worker slot stays held. "
+        "Do not retry or start replacement work; %s." % (name, assignment, way_out)
     )
+
+
+def stranded(env, key):
+    """(assignment, guidance) for managed work this terminal started as operation `key` on another hc
+    server incarnation and still holds, or None. No call by the current owner can reach such work."""
+    caller = env.get("HC_TERMINAL_ID")
+    if not caller or not dispatch_enabled(env) or not isinstance(key, str):
+        return None
+    try:
+        current = operation_owner(env, caller)
+    except OSError:
+        current = None
+    try:
+        store = dispatch.Store(env)
+        for assignment, owner in store.terminal_operations(
+            "%s\n%s" % (hc_server(env), caller), key
+        ):
+            if (
+                owner != current
+                and store.managed_assignment(assignment)
+                and assignment in managed_admission.held_assignments()
+            ):
+                return assignment, held_guidance(
+                    store.assignment_info(assignment)["name"],
+                    assignment,
+                    store.recorded_address(assignment),
+                    SERVER_CHANGED,
+                )
+    except (sqlite3.Error, OSError, ControlError, dispatch.StoreError):
+        return None  # the refusal this would have sharpened still reaches the caller
+    return None
 
 
 def while_held(store, view):
@@ -112,7 +170,12 @@ def while_held(store, view):
     return dict(
         view,
         state="unknown" if view["state"] == "failed" else "pending",
-        reason=held_guidance(view["name"], store.recorded_address(assignment)),
+        reason=held_guidance(
+            view["name"],
+            assignment,
+            store.recorded_address(assignment),
+            recorded_obstacle(store, assignment),
+        ),
     )
 
 
@@ -161,4 +224,7 @@ def operation(arguments, env, ctx):
             "reason": "the store could not be read (%s); restore access to the store and retry the lookup"
             % error,
         }
+    left = stranded(env, key) if found["state"] == "unknown" else None
+    if left:
+        found = {"state": "unknown", "assignment_id": left[0], "reason": left[1]}
     return result(dict(found, operation_id=key), structured=True)

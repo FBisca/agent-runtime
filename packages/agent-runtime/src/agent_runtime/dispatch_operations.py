@@ -10,6 +10,21 @@ from .dispatch_errors import StoreError
 from .dispatch_ids import uid
 from .dispatch_limits import HC_RESTARTED
 
+# Every keyed assignment beside the terminal recorded for it. `seq` is the order of registration,
+# which holds across teams and restarts where an address does not: hc gives it to another terminal.
+KEYED_WORK = (
+    "WITH work AS (SELECT o.rowid AS seq,o.owner,t.scope,t.lead,w.* FROM ("
+    "SELECT a.team,a.id AS assignment_id,a.worker AS worker_id,b.address "
+    "FROM assignments a LEFT JOIN assignment_terminals b ON b.assignment=a.id "
+    "UNION ALL SELECT team,assignment,worker,address FROM managed_leads) w "
+    "JOIN operations o ON o.assignment_id=w.assignment_id JOIN teams t ON t.id=w.team) "
+)
+# A later worker recorded on the address `p` holds: the address has passed on from `p`.
+PASSED_ON = (
+    "SELECT 1 FROM work q WHERE q.scope=p.scope AND q.address=p.address "
+    "AND q.worker_id<>p.worker_id AND q.seq>p.seq"
+)
+
 
 class Operations:
     def __getattr__(self, name) -> Any:
@@ -248,14 +263,19 @@ class Operations:
     def managed_named(self, team, name):
         """Everything this team started under `name`, with or without a recorded terminal."""
         with self.transaction() as db:
+            if not self.has_operations(db):
+                return []
             return [
                 dict(row)
                 for row in db.execute(
-                    "SELECT a.id AS assignment_id,b.address FROM workers w "
+                    "SELECT a.id AS assignment_id,b.address,o.owner FROM workers w "
                     "JOIN assignments a ON a.worker=w.id "
                     "LEFT JOIN assignment_terminals b ON b.assignment=a.id "
+                    "LEFT JOIN operations o ON o.assignment_id=a.id "
                     "WHERE w.team=? AND w.name=? "
-                    "UNION ALL SELECT assignment,address FROM managed_leads WHERE team=? AND name=?",
+                    "UNION ALL SELECT l.assignment,l.address,o.owner FROM managed_leads l "
+                    "LEFT JOIN operations o ON o.assignment_id=l.assignment "
+                    "WHERE l.team=? AND l.name=?",
                     (team, name, team, name),
                 )
             ]
@@ -277,23 +297,46 @@ class Operations:
                 else []
             )
 
-    def managed_children(self, scope, lead):
-        """The reservations of everything started by the managed teams led at `lead`."""
+    def managed_children(self, assignment):
+        """The reservations of everything the managed teams led at this assignment's terminal started
+        while the address was still its own."""
         with self.transaction() as db:
             if not self.has_operations(db):
                 return []
             return [
                 dict(row)
                 for row in db.execute(
-                    "SELECT w.assignment_id,w.worker_id,w.address,o.owner FROM managed_teams m "
-                    "JOIN teams t ON t.id=m.team JOIN ("
-                    "SELECT a.team,a.id AS assignment_id,a.worker AS worker_id,b.address "
-                    "FROM assignments a LEFT JOIN assignment_terminals b ON b.assignment=a.id "
-                    "UNION ALL SELECT team,assignment,worker,address FROM managed_leads) w "
-                    "ON w.team=t.id "
-                    "JOIN operations o ON o.assignment_id=w.assignment_id "
-                    "WHERE t.scope=? AND t.lead=?",
-                    (scope, lead),
+                    KEYED_WORK + "SELECT c.assignment_id,c.worker_id,c.address,c.owner FROM work p "
+                    "JOIN work c ON c.scope=p.scope AND c.lead=p.address AND c.seq>p.seq "
+                    "JOIN managed_teams m ON m.team=c.team "
+                    "WHERE p.assignment_id=? AND NOT EXISTS (" + PASSED_ON + " AND q.seq<c.seq)",
+                    (assignment,),
+                )
+            ]
+
+    def address_passed_on(self, assignment):
+        """Whether later work was recorded on this assignment's terminal address."""
+        with self.transaction() as db:
+            return self.has_operations(db) and bool(
+                db.execute(
+                    KEYED_WORK + "SELECT 1 FROM work p "
+                    "WHERE p.assignment_id=? AND EXISTS (" + PASSED_ON + ")",
+                    (assignment,),
+                ).fetchone()
+            )
+
+    def terminal_operations(self, terminal, operation_id):
+        """(assignment, owner) of what `terminal` registered as `operation_id`, on any hc socket."""
+        prefix = terminal + "\nsocket:"
+        with self.transaction() as db:
+            if not self.has_operations(db):
+                return []
+            return [
+                tuple(row)
+                for row in db.execute(
+                    "SELECT assignment_id,owner FROM operations WHERE operation_id=? "
+                    "AND (owner=? OR substr(owner,1,?)=?)",
+                    (operation_id, terminal, len(prefix), prefix),
                 )
             ]
 
