@@ -4,6 +4,7 @@ No installed build has a triage route: the one thing an installed command does h
 attempt's reservation on proof.
 """
 
+import hashlib
 import json
 import os
 import select
@@ -63,6 +64,11 @@ def admit(*, issue, evidence, account, cli="claude", profile=None, model=None, v
             **permit,
         )
     return {"reservation_id": reservation, **permit}
+
+
+def evidence_digest(payload: bytes) -> str:
+    """The identity a contained attempt is admitted for: that of the bytes its guest receives."""
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
 
 
 def effective_login():
@@ -190,14 +196,17 @@ def supervise(
     return process.returncode
 
 
-def supervise_contained(permit, *, evidence, argv, payload, timeout):
+def supervise_contained(permit, *, argv, payload, timeout):
     """Run one attempt in its own VM under an admitted permit; return its containment.Result.
+
+    The permit must have been admitted for evidence_digest(payload), so that the guest can receive
+    no other bytes.
 
     The pool records how far the attempt got, so a supervisor lost at any point leaves what
     reconcile needs. On the way out the reservation is settled only as far as that record proves.
     """
     _require_authority()
-    reservation = permit["reservation_id"]
+    reservation, evidence = permit["reservation_id"], evidence_digest(payload)
 
     def claim(db, admitted, subscription):
         _require_unchanged(evidence, db, admitted, subscription)

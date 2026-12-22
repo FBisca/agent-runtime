@@ -72,7 +72,8 @@ evidence, the revision, the account or the model voids the approval, and no othe
 issue is selected.
 
 **Nothing is sent.** No live route is installed, so the command exits 2 after an
-approval too.
+approval too. The exchange that would send it is described under
+[Pilot exchange](#pilot-exchange).
 
 The mapping names no billing organization, so the review can't show or check one.
 The agent-session check reads process ancestry: it can't tell your typing from a
@@ -117,6 +118,25 @@ An input over its bound is refused before any attempt is admitted, never cut sho
 So is one with nothing to cite: a withheld thread, no possible duplicate and no
 related code. Collecting the same evidence again won't change either refusal, so
 both say to triage the issue by hand.
+
+## Pilot exchange
+
+`agent_dispatcher.triage.exchange` spends one approval on one attempt. It reads
+the issue again as above, admits the attempt for the digest of the reviewed
+bytes, and sends those bytes and no others into a [contained guest](#pilot-containment).
+The guest is asked to run Claude Code in print and safe mode with the reviewed
+model, no tools, no MCP server and no saved session. The runtime refuses bytes
+other than the admitted ones before any VM exists.
+
+The reply is read and refused as the rehearsal's is, against the evidence ids and
+gaps in the reviewed bytes. `agent_dispatcher.triage.render` draws an accepted
+proposal as inert text: labels, next step, citations, missing checks and
+coverage gaps. Neither the packet nor the reply is stored or published. A refused
+or failed attempt is not repeated.
+
+No command reaches the exchange, an installed build admits no attempt, and the
+approved guest image holds no Claude Code. Its tests use a synthetic issue, a
+synthetic pool and a stand-in for the VM; no provider is called.
 
 ## Pilot containment
 

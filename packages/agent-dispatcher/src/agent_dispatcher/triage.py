@@ -1,4 +1,4 @@
-"""Rehearse one proposal with a caller-supplied test worker; nothing is ever published.
+"""Take one proposal from a test worker or an approved pilot attempt; nothing is ever published.
 
 No installed command reaches this module, and an installed build admits no attempt. The worker's
 reply is only data: it is checked against the evidence it was given and never followed.
@@ -9,7 +9,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from . import cli, controls, triage_evidence
+from . import cli, controls, triage_consent, triage_evidence
 from .discovery import PreviewError
 
 # Above a thread and excerpts at their own limits in four-byte characters.
@@ -22,6 +22,18 @@ STEP_CHARS = 2_000
 CHECK_LIMIT = 20
 CHECK_CHARS = 200
 FIELDS = {"outcome", "labels", "next_step", "citations", "missing_checks"}
+# All a pilot asks its guest to run, but for the approved model that ends it: Claude with no tool,
+# server, customization or saved session. No caller supplies any of it.
+PILOT_COMMAND = (
+    "claude",
+    "--print",
+    "--safe-mode",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--no-session-persistence",
+    "--model",
+)
 
 
 class Refused(PreviewError):
@@ -34,9 +46,21 @@ class Refused(PreviewError):
         )
 
 
-def unusable_input(reason: str, built: triage_evidence.Packet) -> Refused:
-    """A refusal of the packet itself, which collecting the same evidence would not change."""
-    return Refused(
+def require_sendable(
+    model: dict, payload: bytes, built: triage_evidence.Packet | triage_consent.Transmission
+) -> None:
+    """Refuse before admission an input no reply to which could be accepted.
+
+    Collecting the same evidence again would not change it, so the way out is a person.
+    """
+    # A proposal has to cite something, so a worker given nothing could only be refused.
+    if not model["evidence"]:
+        reason = "no-citable-evidence"
+    elif len(payload) > INPUT_BYTES:
+        reason = "oversized-input"
+    else:
+        return
+    raise Refused(
         reason,
         "collecting the same evidence again will not help, so triage "
         f"{built.repository}#{built.number} by hand on GitHub",
@@ -102,12 +126,8 @@ def propose(
     admits no attempt or cannot prove the worker ended.
     """
     model = triage_evidence.model_input(built)
-    # A proposal has to cite something, so a worker given nothing could only be refused.
-    if not model["evidence"]:
-        raise unusable_input("no-citable-evidence", built)
     payload = json.dumps(model, ensure_ascii=False).encode("utf-8", "backslashreplace")
-    if len(payload) > INPUT_BYTES:
-        raise unusable_input("oversized-input", built)
+    require_sendable(model, payload, built)
     runtime = controls.triage_boundary()
     digest = "sha256:" + hashlib.sha256(payload).hexdigest()
     issue = {"host": "github.com", "repository": built.repository, "number": built.number}
@@ -124,14 +144,19 @@ def propose(
         answer.seek(0)
         # One byte over tells an oversized reply from one at the limit without reading it all.
         response = answer.read(OUTPUT_BYTES + 1)
+    return proposal(status, response, model, "collect the evidence again to propose anew")
+
+
+def proposal(status: int, response: bytes, model: dict, remedy: str) -> dict:
+    """What a worker that was given `model` proposed, or a refusal that repeats none of its output."""
     if status:
-        raise Refused("worker-failed")
+        raise Refused("worker-failed", remedy)
     if len(response) > OUTPUT_BYTES:
-        raise Refused("oversized")
+        raise Refused("oversized", remedy)
     reply = parsed(response)
     cited_from = {item["id"] for item in model["evidence"]}
     if reason := fault(reply, cited_from, bool(model["gaps"])):
-        raise Refused(reason)
+        raise Refused(reason, remedy)
     return {
         "outcome": "proposal",
         "issue": model["issue"],
@@ -142,6 +167,62 @@ def propose(
         "gaps": model["gaps"],
         "complete": not model["gaps"],
     }
+
+
+def exchange(grant: triage_consent.Grant, root: Path, *, timeout: float) -> dict:
+    """Spend one approval on one confined attempt and return its checked proposal.
+
+    The guest receives the reviewed bytes and no others, and the reply is checked against what
+    those bytes list. Nothing is stored, published or tried again. Raises PreviewError when the
+    approval no longer holds or there is no proposal, and ControlError when the runtime admits no
+    attempt or the attempt does not end cleanly.
+    """
+    runtime = controls.triage_boundary()
+    if not hasattr(runtime, "evidence_digest"):
+        raise controls.ControlError(
+            "The installed runtime would not bind a triage attempt to the bytes it sends; upgrade "
+            "agent-runtime and agent-dispatcher together and retry."
+        )
+    approved = grant.redeem(root)
+    payload = approved.evidence
+    model = json.loads(payload.decode().removeprefix(triage_consent.PROMPT))
+    require_sendable(model, payload, approved)
+    issue = {"host": "github.com", "repository": approved.repository, "number": approved.number}
+    try:
+        permit = runtime.admit(
+            issue=issue,
+            evidence=runtime.evidence_digest(payload),
+            account=approved.recipient["account"],
+            version=1,
+        )
+        result = runtime.supervise_contained(
+            permit, argv=[*PILOT_COMMAND, approved.model], payload=payload, timeout=timeout
+        )
+    except controls.runtime_boundary().ControlError as error:
+        raise controls.ControlError(str(error)) from error
+    return proposal(
+        result.status,
+        result.reply,
+        model,
+        "this attempt is not repeated, so triage "
+        f"{approved.repository}#{approved.number} by hand on GitHub",
+    )
+
+
+def render(result: dict) -> str:
+    """A proposal as the operator reads it; what the worker wrote is drawn as inert text."""
+    issue = result["issue"]
+    lines = [
+        "Proposal only. Nothing was published.",
+        f"Issue: {issue['repository']}#{issue['number']}",
+        f"Labels: {', '.join(result['labels']) or 'none'}",
+        f"Next step: {result['next_step']}",
+        *(f"Cites: {cited}" for cited in result["evidence"]),
+        *(f"Missing check: {check}" for check in result["missing_checks"]),
+        f"Coverage: {'complete' if result['complete'] else 'incomplete'}",
+        *(f"Gap: {gap['source']} {gap['repository']} {gap['reason']}" for gap in result["gaps"]),
+    ]
+    return "\n".join(map(triage_consent.inert, lines))
 
 
 def rehearse(root: Path, *, account: str, argv: list[str], timeout: float) -> dict | None:
