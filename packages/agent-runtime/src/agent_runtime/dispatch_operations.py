@@ -224,13 +224,16 @@ class Operations:
     def managed_assignment(self, assignment):
         """Whether this assignment was admitted through the shared pool, read without opening it."""
         with self.transaction() as db:
-            return bool(
-                db.execute(
-                    "SELECT 1 FROM operations o JOIN managed_teams m ON m.team=o.team "
-                    "WHERE o.assignment_id=?",
-                    (assignment,),
-                ).fetchone()
-            )
+            return self.admitted(db, assignment)
+
+    def admitted(self, db, assignment):
+        return self.has_operations(db) and bool(
+            db.execute(
+                "SELECT 1 FROM operations o JOIN managed_teams m ON m.team=o.team "
+                "WHERE o.assignment_id=?",
+                (assignment,),
+            ).fetchone()
+        )
 
     def recorded_address(self, assignment):
         """The terminal a stop can confirm gone for this assignment, or None."""

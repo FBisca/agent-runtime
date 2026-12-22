@@ -202,8 +202,25 @@ def owned_orphan(name, caller, env, earlier, other):
     )
 
 
-def profile_launch_error(name, env, ctx):
-    """Allow a bounded startup window for a launcher diagnostic, including a delayed exit."""
+# An address on this core. A remote one (`machine/t7`) is another server's terminal.
+LOCAL_ADDRESS = re.compile(r"t[0-9a-z]+")
+
+
+def proven_address(record, name, parent):
+    """The local terminal an `hc run` or `hc get` record proves is `name`'s, started by `parent`; None
+    when the record does not prove it."""
+    if not isinstance(record, dict) or (record.get("name"), record.get("parent")) != (name, parent):
+        return None
+    address = record.get("address")
+    if not isinstance(address, str) or address == parent or not LOCAL_ADDRESS.fullmatch(address):
+        return None
+    return address
+
+
+def profile_launch_error(name, env, ctx, target=None):
+    """Allow a bounded startup window for a launcher diagnostic, including a delayed exit. `target` is
+    the terminal to look at when the name is no proof of it."""
+    target = target or name
     deadline = time.monotonic() + PROFILE_STARTUP_WINDOW_SECONDS
     while time.monotonic() < deadline:
         remaining = deadline - time.monotonic()
@@ -213,14 +230,14 @@ def profile_launch_error(name, env, ctx):
             return ToolError("cancelled")
         exited = False
         try:
-            raw = json.loads(hc(["get", name, "--json"], env, ctx, min(1.0, remaining)))
+            raw = json.loads(hc(["get", target, "--json"], env, ctx, min(1.0, remaining)))
             exited = isinstance(raw, dict) and lib.hc_state(raw) == "exited"
         except (ToolError, ValueError):
             pass
         remaining = deadline - time.monotonic()
         try:
             screen = (
-                hc(["read", name, "--lines", "30"], env, ctx, min(1.0, remaining))
+                hc(["read", target, "--lines", "30"], env, ctx, min(1.0, remaining))
                 if remaining > 0
                 else ""
             )

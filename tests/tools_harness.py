@@ -34,6 +34,25 @@ reply = replies.get(key, {"rc": 0, "out": ""})
 if replies.get("profile_ready_at") and argv[0] == "read":
     if time.monotonic() < replies["profile_ready_at"]:
         reply = {"out": ""}
+# Opt-in launch model (replies["records"]): a successful `hc run` answers with the new terminal's record,
+# taken from its `get:<name>` reply, and `hc get` takes an address as well as a name, as real hc does.
+# A reply's own fields override the record; `raw` sends the reply as written.
+if replies.get("records"):
+    def record(answer):
+        try:
+            body = json.loads(answer.get("out") or "")
+        except ValueError:
+            return None
+        return body if isinstance(body, dict) else None
+    if argv[0] == "run" and not reply.get("rc") and not reply.get("raw"):
+        name, parent = argv[argv.index("--name") + 1], argv[argv.index("--parent") + 1]
+        terminal, own = record(replies.get("get:" + name, {})), record(reply)
+        if terminal and own is not None:
+            reply = dict(reply, out=json.dumps({**terminal, "name": name, "parent": parent, **own}))
+    if argv[0] == "get" and "get:" + argv[1] not in replies:
+        for other, answer in replies.items():
+            if other.startswith("get:") and (record(answer) or {}).get("address") == argv[1]:
+                reply = answer
 # Execute only opt-in test programs, using a simulated login environment. Log no full environment.
 if argv[0] == "run" and replies.get("execute_profile"):
     import hashlib, secrets, subprocess

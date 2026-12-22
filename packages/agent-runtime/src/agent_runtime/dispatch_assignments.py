@@ -50,6 +50,22 @@ class Assignments:
                 (address, assignment, address),
             )
 
+    def record_launch(self, assignment, address):
+        """Keep the terminal a launch reply proved and return the one on record, which an earlier report
+        may have set. An address alone binds nothing and releases nothing."""
+        with self.transaction() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO assignment_terminals VALUES (?,?)", (assignment, address)
+            )
+            return self.terminal_of(db, assignment)
+
+    @staticmethod
+    def terminal_of(db, assignment):
+        row = db.execute(
+            "SELECT address FROM assignment_terminals WHERE assignment=?", (assignment,)
+        ).fetchone()
+        return row[0] if row else None
+
     @staticmethod
     def _release(db, assignment):
         """D9/D12: a dead assignment never keeps an unfinished task."""

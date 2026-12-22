@@ -1,16 +1,19 @@
 """Managed recovery through the durable pool and fake terminal boundary."""
 
+import json
 import socket
 import sqlite3
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
-from agent_runtime import hc_boundary, hc_tools, usage
+from agent_runtime import hc_boundary, hc_tools, usage, worker_launch
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
 from agent_runtime.dispatch_store import Store, StoreError
 from test_managed_admission import ISSUE, invoke, request
+from test_managed_descendants import GONE
+from tools_harness import raw
 
 pytest_plugins = ["test_managed_admission"]
 pytestmark = pytest.mark.integration
@@ -778,26 +781,20 @@ def test_missing_reused_name_checks_each_historical_terminal_independently(
     assert not first["isError"], text
     stopped, text = harness.call(session, "stop", {"name": "w1"})
     assert not stopped["isError"], text
-    real_hc = hc_tools.hc
-
-    def replacement_address(argv, *args, **kwargs):
-        if argv[:2] == ["get", "w1"]:
-            return '{"name":"w1","address":"replacement-terminal","parent":"t0","status":"idle"}'
-        return real_hc(argv, *args, **kwargs)
-
-    monkeypatch.setattr(hc_tools, "hc", replacement_address)
+    show(harness, **{"get:w1": {"out": raw("w1", "t0", address="t12")}})
     second, text = harness.call(
         session, "spawn", dict(arguments, operation_id="build:implementation:2")
     )
     assert not second["isError"], text
     assert second["structuredContent"]["address"] != first["structuredContent"]["address"]
+    real_hc = hc_tools.hc
     probed = []
 
     def already_gone(argv, *args, **kwargs):
         if argv[0] == "get" and argv[1] in (
             "w1",
             first["structuredContent"]["address"],
-            "replacement-terminal",
+            "t12",
         ):
             probed.append(argv[1])
             raise hc_tools.ToolError('{"error":{"kind":"not_found"}}')
@@ -809,7 +806,7 @@ def test_missing_reused_name_checks_each_historical_terminal_independently(
     assert admission.status()["slots_held"] == 0, (
         "released history must not hide the exited current incarnation"
     )
-    assert "replacement-terminal" in probed
+    assert "t12" in probed
     admission.reserve(**request("replacement-issue", issue={**ISSUE, "number": 18}))
 
 
@@ -827,7 +824,7 @@ def test_stopped_continuation_cannot_send_to_a_new_incarnation_after_lookup(
 
     def new_terminal(argv, *args, **kwargs):
         if replacement and argv[:2] == ["get", "w1"]:
-            return '{"name":"w1","address":"new-pi-terminal","parent":"t0","status":"idle"}'
+            return '{"name":"w1","address":"t13","parent":"t0","status":"idle"}'
         if argv[0] == "send":
             send_targets.append(argv[1])
             if replacement and argv[1] == first["structuredContent"]["address"]:
@@ -838,6 +835,7 @@ def test_stopped_continuation_cannot_send_to_a_new_incarnation_after_lookup(
         stopped, text = harness.call(session, "stop", {"name": "w1"})
         assert not stopped["isError"], text
         replacement.append(None)
+        show(harness, **{"get:w1": {"out": raw("w1", "t0", address="t13")}})
         fresh, text = harness.call(
             session,
             "spawn",
@@ -920,13 +918,14 @@ def test_delayed_managed_stop_cannot_kill_a_reused_name(managed_start, monkeypat
     def replaced_during_lookup(argv, *args, **kwargs):
         if argv[:2] == ["get", "w1"]:
             if phase[0] == "replacement":
-                return '{"name":"w1","address":"new-stop-terminal","parent":"t0","status":"idle"}'
+                return '{"name":"w1","address":"t14","parent":"t0","status":"idle"}'
             answer = real_hc(argv, *args, **kwargs)
             if phase[0] == "original":
                 phase[0] = "interleaving"
                 stopped, text = harness.call(session, "stop", {"name": "w1"})
                 assert not stopped["isError"], text
                 phase[0] = "replacement"
+                show(harness, **{"get:w1": {"out": raw("w1", "t0", address="t14")}})
                 fresh, text = harness.call(
                     session, "spawn", dict(arguments, operation_id="build:implementation:2")
                 )
@@ -935,12 +934,10 @@ def test_delayed_managed_stop_cannot_kill_a_reused_name(managed_start, monkeypat
                 if observed == "unverified":
                     return '{"name":"w1","parent":"t0","status":"idle"}'
                 if observed == "replacement":
-                    return (
-                        '{"name":"w1","address":"new-stop-terminal","parent":"t0","status":"idle"}'
-                    )
+                    return '{"name":"w1","address":"t14","parent":"t0","status":"idle"}'
             return answer
         if replacement and argv[0] in ("kill", "rm"):
-            if argv[1] in ("w1", "new-stop-terminal"):
+            if argv[1] in ("w1", "t14"):
                 touched.append(argv[1])
             if argv[1] == old_address:
                 raise hc_tools.ToolError('{"error":{"kind":"not_found"}}')
@@ -1034,3 +1031,372 @@ def test_managed_resume_refuses_a_detected_server_change_without_resending(
             "an incarnation mismatch must not turn a retry into a resend"
         )
         assert admission.status() == before
+
+
+def show(harness, **replies):
+    """Change what the fake hc answers from now on."""
+    path = harness.dir / "replies"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **replies}))
+
+
+def held_assignment():
+    (held,) = admission.status()["unresolved_operations"]
+    return held["assignment_id"]
+
+
+def terminal_effects(harness):
+    return [call for call in harness.runs() if call[0] in ("kill", "rm")]
+
+
+def around_hc_run(monkeypatch, after):
+    """`after(answer, ctx)` once the fake server has handled `hc run`; its return is the client's answer."""
+    real_run = hc_tools.run
+
+    def run(argv, env, ctx, *args, **kwargs):
+        if argv[:2] != ["hc", "run"]:
+            return real_run(argv, env, ctx, *args, **kwargs)
+        return after(real_run(argv, env, ctx, *args, **kwargs), ctx)
+
+    monkeypatch.setattr(hc_tools, "run", run)
+
+
+def on_lookup(monkeypatch, effect):
+    """`effect()` on the first terminal lookup after the launch reply."""
+    real_hc = hc_tools.hc
+    seen = []
+
+    def hc(argv, *args, **kwargs):
+        if argv[0] == "get" and not seen:
+            seen.append(True)
+            effect()
+        return real_hc(argv, *args, **kwargs)
+
+    monkeypatch.setattr(hc_tools, "hc", hc)
+
+
+def publish(session, assignment, address, kind="complete"):
+    return Store(session.env).publish(
+        hc_tools.hc_server(session.env),
+        address,
+        "t0",
+        assignment,
+        "done",
+        kind,
+        message_id="report-1",
+        caller_name="w1",
+    )
+
+
+def reply(**fields):
+    body = {"address": "t9", "name": "w1", "parent": "t0", "first_message": {"sent": True}}
+    return {"raw": True, "out": json.dumps({**body, **fields})}
+
+
+UNPROVEN_REPLIES = {
+    "malformed": {"raw": True, "out": "started w1"},
+    "no-address": reply(address=None),
+    "remote-address": reply(address="builder/t9"),
+    "other-name": reply(name="w2"),
+    "other-parent": reply(parent="t3"),
+}
+
+
+@pytest.mark.spec("Spawn failure cleanup")
+@pytest.mark.parametrize(
+    "failure", ["cancelled-before-reply", "timeout", "transport-loss", *UNPROVEN_REPLIES]
+)
+def test_an_unproven_managed_launch_is_neither_cleaned_up_nor_relaunched(
+    managed_start, monkeypatch, failure
+):
+    harness, session, arguments = managed_start
+    real_run = hc_tools.run
+    if failure in UNPROVEN_REPLIES:
+        show(harness, run=UNPROVEN_REPLIES[failure])
+    else:
+
+        def lose(argv, env, ctx, *args, **kwargs):
+            if argv[:2] != ["hc", "run"]:
+                return real_run(argv, env, ctx, *args, **kwargs)
+            if failure == "cancelled-before-reply":
+                ctx.cancel()  # the client gives up while `hc run` is in flight
+                return real_run(argv, env, ctx, *args, **kwargs)
+            real_run(argv, env, ctx, *args, **kwargs)
+            if failure == "timeout":
+                raise hc_tools.ToolError("hc run timed out after 30s")
+            return 1, "", "connection reset"
+
+        monkeypatch.setattr(hc_tools, "run", lose)
+    response, text = harness.call(session, "spawn", arguments)
+    assert response["isError"], "%s proves no terminal: %s" % (failure, text)
+    assert not terminal_effects(harness), "a name or label is never proof of what to remove"
+    assignment = held_assignment()
+    store = Store(session.env)
+    assert store.assignment_info(assignment)["state"] == "pending", failure
+    assert store.recorded_address(assignment) is None, "nothing proved an address"
+    show(harness, **{"get:w1": GONE, "get:t9": GONE})
+    stopped, text = harness.call(session, "stop", {"name": "w1"})
+    assert not stopped["isError"], text
+    again, text = harness.call(
+        session, "spawn", dict(arguments, operation_id="build:implementation:2")
+    )
+    assert again["isError"], "a vanished name cannot permit a relaunch: " + text
+    assert len(harness.runs("run")) == 1
+    assert held_assignment() == assignment
+
+
+def fail_after_reply(failure, managed_start, monkeypatch):
+    """Spawn w1 so the reply proves its terminal and `failure` follows."""
+    harness, session, arguments = managed_start
+    with monkeypatch.context() as patch:
+        if failure == "cancelled":
+
+            def cancel(answer, ctx):
+                ctx.cancel()
+                return answer
+
+            around_hc_run(patch, cancel)
+        elif failure == "unsent":
+            show(harness, run={"out": '{"first_message":{"sent":false}}'})
+        elif failure == "profile":
+            patch.setattr(worker_launch, "PROFILE_STARTUP_WINDOW_SECONDS", 0.2)
+            config = harness.dir / "profiles.json"
+            config.write_text(
+                json.dumps({"profiles": {"subscription": {"cli": "claude", "env": {}}}})
+            )
+            session.env["AGENT_RUNTIME_PROFILES"] = str(config)
+            arguments = dict(arguments, cli="subscription")
+            show(harness, read={"out": "agent-runtime-profile: missing variable"})
+        elif failure == "lookup":
+            real_hc = hc_tools.hc
+
+            def unreadable(argv, *args, **kwargs):
+                if argv[0] == "get":
+                    raise hc_tools.ToolError("hc get failed")
+                return real_hc(argv, *args, **kwargs)
+
+            patch.setattr(hc_tools, "hc", unreadable)
+        elif failure == "binding":
+
+            def stale(*_args, **_kwargs):
+                raise StoreError("assignment is stale")
+
+            patch.setattr(Store, "bind", stale)
+        else:
+
+            def crash():
+                raise SystemExit("process died after the launch reply")
+
+            on_lookup(patch, crash)
+        if failure == "crash":
+            with pytest.raises(SystemExit):
+                harness.call(session, "spawn", arguments)
+            return arguments, ""
+        response, text = harness.call(session, "spawn", arguments)
+        assert response["isError"], "%s must fail the spawn: %s" % (failure, text)
+        return arguments, text
+
+
+@pytest.mark.spec("Managed worker launch evidence")
+@pytest.mark.parametrize(
+    "failure", ["cancelled", "unsent", "profile", "lookup", "binding", "crash"]
+)
+def test_launch_evidence_lets_the_owner_stop_that_exact_attempt_after_a_restart(
+    managed_start, monkeypatch, failure
+):
+    harness, session, _ = managed_start
+    arguments, text = fail_after_reply(failure, managed_start, monkeypatch)
+    assignment = held_assignment()
+    assert Store(session.env).recorded_address(assignment) == "t9", (
+        "%s must not lose the proven address: %s" % (failure, text)
+    )
+    if failure != "crash":
+        assert terminal_effects(harness) == [["kill", "t9"], ["rm", "t9"]], (
+            "%s cleanup must target the proven address, never the name" % failure
+        )
+        assert "stop name=w1" in text and "t9" in text, text
+        show(harness, **{"get:w1": GONE, "get:t9": GONE})
+    session.state = {}  # a restarted server keeps only what is durable
+    stopped, text = harness.call(session, "stop", {"name": "w1"})
+    assert not stopped["isError"], text
+    assert admission.status()["slots_held"] == 0, (
+        "the original owner must reconcile the %s attempt: %s" % (failure, text)
+    )
+    assert all(call[1] == "t9" for call in terminal_effects(harness)), terminal_effects(harness)
+    replay, text = harness.call(session, "spawn", arguments)
+    assert not replay["isError"] and replay["structuredContent"]["state"] == "failed", text
+    assert len(harness.runs("run")) == 1, "reconciliation must not launch again"
+
+
+def conflict_with_launch(conflict, managed_start, monkeypatch, replace_server, refused):
+    """Arrange for `conflict` to happen during the next spawn."""
+    harness, session, _ = managed_start
+    if conflict == "unsaveable":
+        with closing(sqlite3.connect(Store(session.env).path)) as db:
+            db.execute(
+                "CREATE TRIGGER lost BEFORE INSERT ON assignment_terminals "
+                "BEGIN SELECT RAISE(ABORT, 'disk full'); END"
+            )
+    elif conflict == "owner-changed-before-reply":
+
+        def replaced(answer, _ctx):
+            replace_server()
+            return answer
+
+        around_hc_run(monkeypatch, replaced)
+    elif conflict == "owner-changed-after-evidence":
+        on_lookup(monkeypatch, replace_server)
+    elif conflict == "owner-changed-before-cleanup":
+
+        def replaced_then_unreadable():
+            replace_server()
+            raise hc_tools.ToolError("hc get failed")
+
+        on_lookup(monkeypatch, replaced_then_unreadable)
+    elif conflict == "owner-changed-between-kill-and-remove":
+        show(harness, run={"out": '{"first_message":{"sent":false}}'})
+        real_hc = hc_boundary.hc
+
+        def replaced_after_kill(argv, *args, **kwargs):
+            answer = real_hc(argv, *args, **kwargs)
+            if argv[0] == "kill":
+                replace_server()
+            return answer
+
+        monkeypatch.setattr(hc_boundary, "hc", replaced_after_kill)
+    elif conflict == "lookup-names-another":
+        show(harness, **{"get:t9": {"out": raw("intruder", "t0", address="t9")}})
+    elif conflict == "report-before-evidence":
+
+        def report_elsewhere(answer, _ctx):
+            publish(session, held_assignment(), "t12", "progress")
+            return answer
+
+        around_hc_run(monkeypatch, report_elsewhere)
+    else:
+
+        def report_elsewhere():
+            try:
+                publish(session, held_assignment(), "t12")
+            except StoreError as error:
+                refused.append(str(error))
+
+        on_lookup(monkeypatch, report_elsewhere)
+
+
+@pytest.mark.spec("Managed worker launch evidence")
+@pytest.mark.parametrize(
+    "conflict",
+    [
+        "unsaveable",
+        "owner-changed-before-reply",
+        "owner-changed-after-evidence",
+        "owner-changed-before-cleanup",
+        "owner-changed-between-kill-and-remove",
+        "lookup-names-another",
+        "report-before-evidence",
+        "report-after-evidence",
+    ],
+)
+def test_conflicting_evidence_gains_no_authority_and_keeps_the_slot(
+    managed_start, monkeypatch, conflict
+):
+    harness, session, arguments = managed_start
+    refused = []
+    with socket.socket(socket.AF_UNIX) as restarted:
+
+        def replace_server():
+            Path(session.env["HC_TERMINAL_SOCKET"]).unlink()
+            restarted.bind(session.env["HC_TERMINAL_SOCKET"])
+
+        conflict_with_launch(conflict, managed_start, monkeypatch, replace_server, refused)
+        response, text = harness.call(session, "spawn", arguments)
+    store = Store(session.env)
+    assignment = held_assignment()
+    recorded = store.recorded_address(assignment)
+    state = store.assignment_info(assignment)["state"]
+    if conflict == "report-after-evidence":
+        assert refused, "a report from another terminal must not bind the attempt"
+        assert recorded == "t9"
+        assert not response["isError"], "the original terminal still binds: " + text
+        return
+    assert response["isError"], "%s leaves the launch uncertain: %s" % (conflict, text)
+    if conflict == "unsaveable":
+        assert "disk full" in text, text
+        assert terminal_effects(harness) == [["kill", "t9"], ["rm", "t9"]]
+        assert recorded is None
+        return
+    if conflict == "owner-changed-between-kill-and-remove":
+        assert terminal_effects(harness) == [["kill", "t9"]], "the new server receives no remove"
+        assert recorded == "t9"
+        return
+    assert not terminal_effects(harness), "no replacement is targeted on a detected conflict"
+    expected = {
+        "owner-changed-before-reply": (None, "pending"),
+        "owner-changed-after-evidence": ("t9", "pending"),
+        "owner-changed-before-cleanup": ("t9", "pending"),
+        "lookup-names-another": ("t9", "pending"),
+        "report-before-evidence": ("t12", "working"),
+    }[conflict]
+    assert (recorded, state) == expected, text
+
+
+@pytest.mark.spec("Managed worker launch evidence")
+@pytest.mark.parametrize("report_at", ["before-evidence", "after-evidence", "after-crash"])
+def test_a_matching_report_reconciles_once_and_a_repeated_stop_settles_nothing_more(
+    managed_start, monkeypatch, report_at
+):
+    harness, session, arguments = managed_start
+
+    def report():
+        publish(session, held_assignment(), "t9")
+
+    with monkeypatch.context() as patch:
+        if report_at == "before-evidence":
+
+            def early(answer, _ctx):
+                report()
+                return answer
+
+            around_hc_run(patch, early)
+        elif report_at == "after-evidence":
+            on_lookup(patch, report)
+        else:
+
+            def crash():
+                raise SystemExit("process died after the launch reply")
+
+            on_lookup(patch, crash)
+        if report_at == "after-crash":
+            with pytest.raises(SystemExit):
+                harness.call(session, "spawn", arguments)
+            assignment = held_assignment()
+            store = Store(session.env)
+            assert store.recorded_address(assignment) == "t9", "the reply is durable evidence"
+            assert store.assignment_info(assignment)["state"] == "pending", (
+                "an address alone is no success"
+            )
+            report()
+        else:
+            response, text = harness.call(session, "spawn", arguments)
+            assert not response["isError"], text
+    assignment = held_assignment()
+    report()  # a redelivery of the same report
+    store = Store(session.env)
+    assert store.assignment_info(assignment)["state"] == "complete"
+    with store.transaction() as db:
+        assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
+    assert admission.status()["slots_held"] == 1, "a report is not termination evidence"
+    harness.call(
+        session, "receive_events", {"timeout": 0}
+    )  # a stop waits for the report to be read
+    stopped, text = harness.call(session, "stop", {"name": "w1"})
+    assert not stopped["isError"], text
+    assert admission.status()["slots_held"] == 0, text
+    later = admission.reserve(**request("later"))
+    show(harness, **{"get:w1": GONE, "get:t9": GONE})
+    stopped, text = harness.call(session, "stop", {"name": "w1"})
+    assert not stopped["isError"], text
+    assert held_assignment() == later["assignment_id"], (
+        "a repeated stop settles only its own generation, once"
+    )
+    assert store.assignment_info(assignment)["state"] == "complete"

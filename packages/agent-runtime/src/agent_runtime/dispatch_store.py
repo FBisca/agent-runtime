@@ -492,6 +492,14 @@ class Store(
         ).fetchone()
         if newer_assignment or newer_generation or newer_address:
             raise StoreError("assignment is stale; newer registration or generation owns binding")
+        # Managed capacity is settled by terminal, so another one never takes over the recorded one.
+        if self.terminal_of(db, assignment) not in (None, address) and self.admitted(
+            db, assignment
+        ):
+            raise StoreError(
+                "assignment was launched on another terminal, so this one cannot bind it; "
+                "report this to the Lead, which inspects the original worker"
+            )
         db.execute("INSERT OR IGNORE INTO assignment_terminals VALUES (?,?)", (assignment, address))
         db.execute("UPDATE assignments SET current=0 WHERE worker=?", (row["worker"],))
         # A reused address means the previous terminal is gone: surface its unfinished work once, to its lead.
