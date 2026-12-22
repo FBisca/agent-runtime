@@ -231,3 +231,18 @@ The installed dispatcher SHALL keep real model execution and GitHub mutation una
 #### Scenario: existing preview, status, operator controls or ordinary manual sessions are used
 - WHEN existing preview, status, operator controls or ordinary manual sessions are used
 - THEN their previous authority and compatibility remain unchanged
+
+### Requirement: Verified pilot containment
+The runtime SHALL deny the attended pilot unless it can enforce a fixed, confined Claude route in a dedicated Apple Container Linux VM per attempt independently of worker cooperation, with no fallback.
+
+#### Scenario: an inert probe tries to leave its process group and close inherited descriptors
+- WHEN an inert probe tries to leave its process group and close inherited descriptors
+- THEN only positive proof of termination of the original VM can establish shutdown, never just worker exit or a reused container name
+
+#### Scenario: a probe attempts to reach a prohibited resource
+- WHEN a probe attempts to reach a checkout, unrelated home files, shell, delegation, hooks, plugins, MCP, GitHub or unrelated network destinations
+- THEN isolation prevents every prohibited effect independently of prompt instructions
+
+#### Scenario: a required guarantee, approved executable or platform capability is missing or changed
+- WHEN a required guarantee, approved executable or platform capability is missing or changed
+- THEN the pilot is refused before any private content is released

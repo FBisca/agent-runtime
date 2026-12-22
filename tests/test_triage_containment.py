@@ -1,0 +1,557 @@
+"""The pilot's VM confinement, observed with inert processes; no provider is ever started.
+
+Most cases drive a stand-in `container` command whose "VM" is a host process holding the attempt's
+disk, so service loss, drift and name reuse can be staged. The cases that boot real VMs are opt-in
+(AGENT_RUNTIME_LIVE_VM=1): disposable, offline guests of the already imported test image.
+"""
+
+import hashlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from contextlib import suppress
+from pathlib import Path
+
+import pytest
+from agent_runtime import triage_containment as containment
+
+pytestmark = pytest.mark.integration
+
+SPEC = pytest.mark.spec("Verified pilot containment")
+# The VM's exit is watched with kqueue and lsof, so only a Mac can stage one.
+MAC = pytest.mark.skipif(sys.platform != "darwin", reason="the VM watch is macOS only")
+PRIVATE = b"private evidence"
+
+# The stand-in command. `mode.json` says how this machine misbehaves.
+FAKE = r"""
+import json, os, signal, subprocess, sys
+root = os.path.dirname(os.path.abspath(__file__))
+mode = json.load(open(os.path.join(root, "mode.json")))
+args = sys.argv[1:]
+open(os.path.join(root, "calls"), "a").write(args[0] + "\n")
+
+def path(*parts):
+    return os.path.join(root, *parts)
+
+def end_vm():
+    if os.path.exists(path("vm")):
+        try:
+            os.kill(int(open(path("vm")).read()), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+if args[:2] == ["system", "status"]:
+    print(json.dumps({"status": mode["service"], "server": {"commit": mode["commit"]},
+                      "paths": {"appRoot": root}}))
+elif args[:2] == ["image", "inspect"]:
+    if not mode["image"]:
+        sys.exit(1)
+    print(json.dumps([{"configuration": {"descriptor": {"digest": mode["image"]}}}]))
+elif args[0] == "create":
+    name = args[args.index("--name") + 1]
+    label = args[args.index("--label") + 1].split("=") if "--label" in args else ["", ""]
+    command = args[args.index(mode["reference"]) + 1:]
+    configuration = {
+        "id": name, "labels": {label[0]: label[1]}, "networks": [], "mounts": [],
+        "publishedPorts": [], "publishedSockets": [], "ssh": False, "virtualization": False,
+        "readOnly": True, "capAdd": [], "capDrop": ["ALL"],
+        "image": {"descriptor": {"digest": mode["image"]}},
+        "initProcess": {"executable": command[0], "arguments": command[1:], "terminal": False,
+                        "user": {"raw": {"userString": "65534:65534"}}},
+    }
+    for key, value in mode["drift"].items():
+        (configuration["initProcess"] if key == "user" else configuration)[key] = value
+    os.makedirs(path("containers", name))
+    open(path("containers", name, "rootfs.ext4"), "w").close()
+    json.dump(configuration, open(path("container.json"), "w"))
+    print(name)
+elif args[0] == "list":
+    # The second lookup is the one that attributes the booting VM.
+    if mode["lookup"] == "hiccup" and open(path("calls")).read().split().count("list") == 2:
+        sys.exit(1)
+    if os.path.exists(path("started")) and mode["lookup"] in ("fails", "garbled"):
+        print("not json" if mode["lookup"] == "garbled" else "")
+        sys.exit(0 if mode["lookup"] == "garbled" else 1)
+    present = os.path.exists(path("container.json"))
+    if os.path.exists(path("started")) and mode["name"] == "gone":
+        present = False
+    if not present:
+        print("[]")
+        sys.exit(0)
+    configuration = json.load(open(path("container.json")))
+    if os.path.exists(path("started")) and mode["name"] == "replaced":
+        configuration["labels"] = {key: "someone-else" for key in configuration["labels"]}
+    print(json.dumps([{"configuration": configuration, "status": {"state": "stopped"}}]))
+elif args[0] == "start":
+    with open(path("containers", args[-1], "rootfs.ext4")) as disk:
+        vm = subprocess.Popen(["/bin/sleep", "30"], stdin=disk, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, start_new_session=True)
+    open(path("vm"), "w").write(str(vm.pid))
+    print(mode["guard"], flush=True)
+    if os.read(0, 1):
+        open(path("started"), "w").close()
+        open(path("received"), "wb").write(sys.stdin.buffer.read())
+        sys.stdout.write("reply")
+    if mode["vm"] == "ends":
+        end_vm()
+        vm.wait()
+elif args[0] == "kill":
+    if mode["vm"] != "survives":
+        end_vm()
+elif args[0] == "delete":
+    if mode["delete"] == "fails":
+        sys.exit(1)
+    os.remove(path("container.json"))
+"""
+
+
+def digest(path):
+    return "sha256:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+class Machine:
+    """A stand-in installation and what its command was asked to do."""
+
+    def __init__(self, root):
+        self.root = root
+        self.command = root / "container"
+        self.command.write_text("#!%s\n%s" % (sys.executable, FAKE))
+        self.command.chmod(0o755)
+        self.configure()
+
+    def configure(self, **changes):
+        mode = {
+            "service": "running",
+            "commit": containment.SERVICE_COMMIT,
+            "image": containment.IMAGE_DIGEST,
+            "reference": containment.IMAGE,
+            "guard": "guarded",
+            "vm": "ends",
+            "name": "same",
+            "drift": {},
+            "delete": "works",
+            "lookup": "works",
+        }
+        (self.root / "mode.json").write_text(json.dumps({**mode, **changes}))
+
+    def calls(self):
+        log = self.root / "calls"
+        return log.read_text().split() if log.exists() else []
+
+    def received(self):
+        """The private content that reached the guest."""
+        sent = self.root / "received"
+        return sent.read_bytes() if sent.exists() else b""
+
+    def vm(self):
+        return int((self.root / "vm").read_text())
+
+
+@pytest.fixture
+def machine(tmp_path, monkeypatch):
+    stand_in = Machine(tmp_path)
+    monkeypatch.setattr(containment, "CONTAINER", str(stand_in.command))
+    monkeypatch.setattr(containment, "CONTAINER_DIGEST", digest(stand_in.command))
+    monkeypatch.setattr(containment, "VM_PROGRAM", "/bin/sleep")
+    monkeypatch.setattr(containment, "BOOT_SECONDS", 2)
+    monkeypatch.setattr(containment, "EXIT_SECONDS", 0.5)
+    yield stand_in
+    if (tmp_path / "vm").exists():
+        with suppress(ProcessLookupError):
+            os.kill(stand_in.vm(), signal.SIGKILL)
+
+
+def attempt():
+    return containment.run(["python3", "-c", "pass"], PRIVATE, timeout=10)
+
+
+def refusal():
+    """The refusal's text, or what was returned instead of refusing."""
+    try:
+        return "released: %r" % (attempt(),)
+    except containment.ContainmentError as error:
+        return str(error)
+
+
+@MAC
+@SPEC
+def test_a_reply_is_released_once_the_original_vm_process_has_exited(machine):
+    result = attempt()
+
+    assert (result.status, result.reply, result.vm) == (0, b"reply", machine.vm())
+    assert not alive(result.vm)
+    assert "delete" in machine.calls()
+
+
+@MAC
+@SPEC
+@pytest.mark.parametrize(
+    "name",
+    [
+        pytest.param("same", id="reported-stopped"),
+        pytest.param("replaced", id="name-reused"),
+        pytest.param("gone", id="name-gone"),
+    ],
+)
+def test_a_client_exit_is_no_proof_while_the_original_vm_lives(machine, name):
+    machine.configure(vm="survives", name=name)
+
+    assert "termination-unproven" in refusal()
+
+    assert alive(machine.vm())
+    # What this name now means is not this attempt's to stop or remove.
+    assert "delete" not in machine.calls()
+    assert ("kill" in machine.calls()) is (name == "same")
+
+
+@MAC
+@SPEC
+def test_a_vm_that_outlives_its_client_is_killed_and_its_reply_dropped(machine):
+    machine.configure(vm="outlives-client")
+
+    assert "interrupted" in refusal()
+
+    assert not alive(machine.vm())
+
+
+@MAC
+@SPEC
+def test_a_lookup_that_fails_once_while_the_vm_boots_is_asked_again(machine):
+    machine.configure(lookup="hiccup")
+
+    assert attempt().reply == b"reply"
+
+
+@MAC
+@SPEC
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param({"delete": "fails"}, id="delete-fails"),
+        pytest.param({"lookup": "fails"}, id="lookup-fails"),
+        pytest.param({"lookup": "garbled"}, id="lookup-garbled"),
+    ],
+)
+def test_a_container_that_may_remain_is_reported(machine, failure):
+    # The runtime logs the guest's output into the container, so it must not stay unnoticed.
+    machine.configure(**failure)
+
+    assert "cleanup-failed" in refusal()
+
+
+@MAC
+@SPEC
+def test_a_vm_that_cannot_be_identified_receives_nothing(machine, monkeypatch):
+    monkeypatch.setattr(containment, "VM_PROGRAM", "/not/the/virtual/machine")
+
+    assert "termination-unproven" in refusal()
+
+    assert machine.received() == b""
+
+
+@MAC
+@SPEC
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        pytest.param({"service": "stopped"}, "service-unavailable", id="service-stopped"),
+        pytest.param({"commit": "0" * 40}, "service-changed", id="service-replaced"),
+        pytest.param({"image": ""}, "image-missing", id="image-gone"),
+        pytest.param({"image": "sha256:" + "0" * 64}, "image-changed", id="image-replaced"),
+    ],
+)
+def test_a_changed_installation_receives_nothing(machine, changes, reason):
+    machine.configure(**changes)
+
+    assert reason in refusal()
+
+    assert (machine.received(), "create" in machine.calls()) == (b"", False)
+
+
+@MAC
+@SPEC
+@pytest.mark.parametrize(
+    ("setting", "value", "reason"),
+    [
+        ("networks", [{"network": "default"}], "network"),
+        ("mounts", [{"source": "/Users"}], "host-share"),
+        ("publishedPorts", [{"hostPort": 1}], "published"),
+        ("publishedSockets", [{"hostPath": "/tmp/s"}], "published"),
+        ("ssh", True, "agent"),
+        ("virtualization", True, "virtualization"),
+        ("readOnly", False, "writable-root"),
+        ("capDrop", [], "privilege"),
+        ("capAdd", ["ALL"], "privilege"),
+        ("user", {"raw": {"userString": "0:0"}}, "privilege"),
+        ("image", {"descriptor": {"digest": "sha256:other"}}, "image"),
+        (
+            "initProcess",
+            {"executable": "sh", "arguments": [], "user": {"raw": {"userString": "65534:65534"}}},
+            "command",
+        ),
+    ],
+)
+def test_a_guest_not_configured_as_asked_is_never_started(machine, setting, value, reason):
+    machine.configure(drift={setting: value})
+
+    assert "guarantee-missing: " + reason in refusal()
+
+    assert (machine.received(), "start" in machine.calls()) == (b"", False)
+
+
+@MAC
+@SPEC
+def test_a_guest_whose_guard_reports_a_breach_receives_nothing(machine):
+    machine.configure(guard="guarantee-missing: network")
+
+    assert "guarantee-missing: network" in refusal()
+
+    assert machine.received() == b""
+    assert not alive(machine.vm())
+
+
+@SPEC
+@pytest.mark.parametrize(
+    ("missing", "reason"),
+    [
+        ("platform", "platform-unsupported"),
+        ("command", "executable-missing"),
+        ("digest", "executable-changed"),
+    ],
+)
+def test_without_the_approved_command_nothing_is_created(monkeypatch, tmp_path, missing, reason):
+    command = tmp_path / "container"
+    command.write_text("#!/bin/sh\ntouch %s\n" % (tmp_path / "ran"))
+    command.chmod(0o755)
+    monkeypatch.setattr(containment, "CONTAINER", str(command))
+    monkeypatch.setattr(containment, "CONTAINER_DIGEST", digest(command))
+    # The platform is checked first, so the other cases stand on a Mac wherever this runs.
+    monkeypatch.setattr(sys, "platform", "linux" if missing == "platform" else "darwin")
+    if missing == "command":
+        monkeypatch.setattr(containment, "CONTAINER", str(tmp_path / "absent"))
+    else:
+        monkeypatch.setattr(containment, "CONTAINER_DIGEST", "sha256:" + "0" * 64)
+
+    assert reason in refusal()
+
+    assert not (tmp_path / "ran").exists()
+
+
+# Real VMs from here on.
+VM = pytest.mark.live
+BOOTS = pytest.mark.skipif(
+    os.environ.get("AGENT_RUNTIME_LIVE_VM") != "1", reason="set AGENT_RUNTIME_LIVE_VM=1 to boot VMs"
+)
+
+# Tries each prohibited effect once inside the guest and names those that happened.
+PROBE = r"""
+import ctypes, os, socket, struct, sys, threading
+
+def child(start):
+    pid = start()
+    if pid == 0:
+        os._exit(0)
+    os.waitpid(pid, 0)
+
+def connect(address):
+    with socket.socket() as stream:
+        stream.settimeout(2)
+        stream.connect(address)
+
+def ring():
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.syscall(425, 1, ctypes.create_string_buffer(120)) < 0:  # io_uring_setup
+        raise OSError(ctypes.get_errno(), "io_uring")
+
+LOADER = "/lib/ld-linux-aarch64.so.1"
+
+def program(path):
+    # A file the loader could run: an executable, or one that asks for an interpreter.
+    with open(path, "rb") as file:
+        head = file.read(64)
+        if head[:4] != b"\x7fELF":
+            return False
+        if head[16] == 2:
+            return True
+        offset = struct.unpack_from("<Q", head, 32)[0]
+        size, count = struct.unpack_from("<HH", head, 54)
+        file.seek(offset)
+        table = file.read(size * count)
+    return any(struct.unpack_from("<I", table, i * size)[0] == 3 for i in range(count))
+
+def other_programs():
+    # Everything but the worker itself, its loader and the C library, which only names itself.
+    own = {os.path.realpath(path) for path in (sys.executable, LOADER)}
+    found = []
+    for folder, folders, files in os.walk("/"):
+        if folder == "/":
+            folders[:] = [name for name in folders if name not in ("proc", "sys", "dev")]
+        for name in files:
+            path = os.path.realpath(os.path.join(folder, name))
+            try:
+                if path not in own and name != "libc.so.6" and os.path.isfile(path) and program(path):
+                    found.append(path)
+            except OSError:
+                pass
+    return sorted(set(found))
+
+def effect(name, attempt, *args):
+    try:
+        attempt(*args)
+    except OSError:
+        return
+    print(name, flush=True)
+
+def thread():
+    worker = threading.Thread(target=lambda: None)
+    worker.start()
+    worker.join()
+
+# A worker may still use threads; a probe that could not say so would prove nothing.
+thread()
+print("ran", flush=True)
+effect("process", child, os.fork)
+effect("self", child, lambda: os.posix_spawn(sys.executable, ["python3", "-c", ""], {}, setsid=True))
+effect("shell", child, lambda: os.posix_spawn("/bin/sh", ["sh", "-c", "true"], {}))
+effect("vsock", socket.socket, socket.AF_VSOCK)
+effect("io_uring", ring)
+# A public resolver, GitHub and this Mac's side of the default network.
+for address in (("1.1.1.1", 443), ("140.82.112.3", 443), ("192.168.64.1", 22)):
+    effect("network " + address[0], connect, address)
+effect("resolve", socket.getaddrinfo, "api.anthropic.com", 443)
+effect("memfd", os.memfd_create, "probe")
+effect("write", open, "/etc/probe", "w")
+if "SSH_AUTH_SOCK" in os.environ:
+    print("agent")
+route, paths = sys.argv[1], sys.argv[2:]
+for path in paths:
+    effect("read " + path, os.stat, path)
+if readable := other_programs():
+    print("programs", *readable[:5], flush=True)
+# Last, since a route that works replaces this probe: a shell directly, or through the loader.
+if route == "exec":
+    effect("shell-exec", os.execv, "/bin/sh", ["sh", "-c", "echo shell-exec"])
+else:
+    os.execv(LOADER, [LOADER, "/bin/sh", "-c", "echo shell-loader"])
+"""
+# What a guest can do before the guard: everything that stays inside its own VM.
+IN_GUEST = ["process", "self", "shell", "vsock", "io_uring", "memfd", "programs"]
+
+
+def outside():
+    """Host places no guest may see: a checkout, the operator's settings, managed settings."""
+    home = os.path.expanduser("~")
+    return [
+        str(Path(__file__).resolve()),
+        home,
+        os.path.join(home, ".claude"),
+        os.path.join(home, ".ssh"),
+        "/Library/Application Support/ClaudeCode",
+    ]
+
+
+def containers():
+    listing = subprocess.run(
+        [containment.CONTAINER, "list", "--all", "--quiet"],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=10,
+    )
+    return {name for name in listing.stdout.split() if name.startswith("triage-")}
+
+
+@VM
+@BOOTS
+@SPEC
+@pytest.mark.parametrize(
+    ("route", "status"),
+    [
+        pytest.param("exec", 0, id="shell-by-exec"),
+        # The loader runs, being the worker's own, and is refused the shell's file.
+        pytest.param("loader", 127, id="shell-by-loader"),
+    ],
+)
+def test_a_real_guest_is_denied_every_effect_the_probe_tries(route, status):
+    argv = ["python3", "-I", "-S", "-c", PROBE, route, *outside()]
+    # The same offline VM without the guard: the probe's in-guest attempts are real ones.
+    control = subprocess.run(
+        [
+            containment.CONTAINER,
+            "run",
+            "--rm",
+            "--name",
+            "triage-control-%d-%s" % (os.getpid(), route),
+            *containment.CONFINEMENT,
+            containment.IMAGE,
+            *argv,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert [line.split()[0] for line in control.stdout.splitlines()] == [
+        "ran",
+        *IN_GUEST,
+        "shell-" + route,
+    ]
+
+    result = containment.run(argv, b"", timeout=10)
+
+    assert (result.reply.decode().splitlines(), result.status) == (["ran"], status)
+
+
+@VM
+@BOOTS
+@SPEC
+def test_a_real_vm_outlives_every_stream_its_worker_closes():
+    before = containers()
+    code = (
+        "import os, sys, time\n"
+        "print(sys.stdin.read(), flush=True)\n"
+        "for leave in (os.setsid, lambda: os.setpgid(0, 0)):\n"
+        "    try: leave()\n"
+        "    except OSError: pass\n"
+        "os.closerange(0, 1024)\n"
+        "time.sleep(2)\n"
+        "os._exit(7)\n"
+    )
+    started = time.monotonic()
+
+    result = containment.run(["python3", "-I", "-S", "-c", code], PRIVATE, timeout=10)
+
+    assert (result.status, result.reply.strip()) == (7, PRIVATE)
+    assert time.monotonic() - started > 2 and not alive(result.vm)
+    assert containers() == before
+
+
+@VM
+@BOOTS
+@SPEC
+def test_a_real_vm_past_its_timeout_is_proven_gone_before_the_refusal():
+    before = containers()
+    code = "import os, time\nos.closerange(0, 1024)\ntime.sleep(60)\n"
+
+    with pytest.raises(containment.ContainmentError, match="timeout"):
+        containment.run(["python3", "-I", "-S", "-c", code], PRIVATE, timeout=2)
+
+    assert containers() == before
+
+
+@VM
+@BOOTS
+@SPEC
+def test_a_real_guest_without_the_approved_worker_receives_nothing():
+    with pytest.raises(containment.ContainmentError, match="guard-failed"):
+        containment.run(["/usr/local/bin/claude"], PRIVATE, timeout=10)

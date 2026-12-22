@@ -84,6 +84,52 @@ So is one with nothing to cite: a withheld thread, no possible duplicate and no
 related code. Collecting the same evidence again won't change either refusal, so
 both say to triage the issue by hand.
 
+## Pilot containment
+
+No command runs the attended Claude pilot, and it can't run yet. What exists is
+its confinement, proven with inert processes:
+`agent_runtime.triage_containment.run` gives one attempt its own Apple Container
+Linux VM, and nothing falls back to running a worker on this Mac.
+
+**Before anything is sent**, the command line tool, the running service and the
+guest image must be the approved ones (Apple Container 1.8.0 and one
+`python:3.11-slim` digest), and the service's description of the new container
+must show no network, mounts, published ports or sockets, SSH agent or nested
+virtualization, a read-only root, an unprivileged user and no capabilities. A
+guard inside the guest then denies new processes, `vsock` sockets to this Mac,
+`io_uring`, `ptrace` and files held only in memory. Only the worker and the
+dynamic loader can be executed. Because the loader runs any program it can read,
+the worker can read only those two, shared libraries and Python modules, and no
+library that is also a program except the C library. The guard checks that these
+are refused, including a shell started through the loader, and only then
+receives the input.
+
+**Shutdown is proven** only by the kernel reporting that the VM's own host process
+exited: the `Virtualization.framework` process holding that attempt's disk. The
+attach client exiting, a `stopped` state and a missing or reused name prove
+nothing. Without that report the attempt is refused as `termination-unproven` and
+its container is kept.
+
+The runtime logs what the guest prints into the container on this Mac. A proven
+attempt removes its container; if it can't, or the service can't say whether the
+container is still there, the attempt fails as `cleanup-failed` and names it. A
+held or leftover container keeps that log, so treat it as private.
+
+A live route still needs:
+
+- A guest image holding Claude Code. None is approved.
+- A provider channel. The guest has no network; a relay over the attach streams
+  carried a synthetic request to the one destination the supervisor chose, but
+  none is built. A published socket didn't work with a read-only root.
+- Somewhere for the codeowner's sign-in inside the guest to live, since each
+  attempt gets a new VM and shares nothing with this Mac.
+
+The tests that boot VMs are opt-in, create only offline guests and remove them:
+
+```sh
+AGENT_RUNTIME_LIVE_VM=1 uv run pytest tests/test_triage_containment.py
+```
+
 ## Issue evidence collector
 
 `agent_dispatcher.triage_evidence.collect` reads one issue's description and
