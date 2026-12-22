@@ -8,11 +8,15 @@ import os
 import sqlite3
 import stat
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
+from .managed_samples import configure_sampling as configure_sampling
+from .managed_samples import publish_observation as publish_observation
+from .managed_samples import sampling_routes as sampling_routes
+
 API_VERSION = 1
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 INTENTS = {"pause": "paused", "drain": "draining", "resume": "running"}
 
 
@@ -50,37 +54,72 @@ def read_intent(path: Path) -> tuple[str, float | None]:
     check_private(path, 0o600)
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
         check_schema(db)
+        version = db.execute("PRAGMA user_version").fetchone()[0]
         row = db.execute("SELECT intent, updated_at FROM pool WHERE singleton=1").fetchone()
+    if row is None and version >= 2:
+        return "stopped", None
     if row is None or row[0] not in INTENTS.values():
         raise ControlError("Managed control state is invalid; restore the local control database.")
     return row[0], row[1]
 
 
 def check_schema(db: sqlite3.Connection) -> None:
-    if db.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+    if db.execute("PRAGMA user_version").fetchone()[0] not in (1, SCHEMA_VERSION):
         raise ControlError(
             "Managed control schema is incompatible; upgrade agent-runtime and retry."
         )
 
 
+def migrate(db: sqlite3.Connection) -> None:
+    """Only a writer upgrades existing local state, inside its transaction."""
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 0:
+        db.execute(
+            "CREATE TABLE pool (singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
+            "intent TEXT NOT NULL CHECK(intent IN ('paused','draining','running')), "
+            "updated_at REAL NOT NULL)"
+        )
+    else:
+        check_schema(db)
+    if version < 2:
+        db.execute(
+            "CREATE TABLE sampling (route TEXT PRIMARY KEY, config TEXT NOT NULL, "
+            "sample TEXT, last_started_at REAL, last_read_reason TEXT)"
+        )
+        db.execute("PRAGMA user_version=2")
+
+
+@contextmanager
+def control_database(path: Path | None = None, *, write: bool = False):
+    """Short local transactions only: provider I/O must happen outside this context."""
+    try:
+        path = path or state_path()
+        if not write and not path.exists():
+            yield None
+            return
+        if write:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            check_private(path.parent, 0o700)
+            fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+            os.close(fd)
+        check_private(path.parent, 0o700)
+        check_private(path, 0o600)
+        uri = path.as_uri() + ("?mode=rw" if write else "?mode=ro")
+        with closing(sqlite3.connect(uri, uri=True)) as db, db:
+            if write:
+                db.execute("BEGIN IMMEDIATE")
+                migrate(db)
+            else:
+                check_schema(db)
+            yield db
+    except (OSError, sqlite3.Error) as error:
+        raise ControlError(
+            "Managed control storage is unavailable; check the private local state directory and retry."
+        ) from error
+
+
 def write_intent(path: Path, intent: str) -> tuple[str, float]:
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    check_private(path.parent, 0o700)
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    os.close(fd)
-    check_private(path, 0o600)
-    with closing(sqlite3.connect(path)) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        version = db.execute("PRAGMA user_version").fetchone()[0]
-        if version == 0:
-            db.execute(
-                "CREATE TABLE pool (singleton INTEGER PRIMARY KEY CHECK(singleton=1), "
-                "intent TEXT NOT NULL CHECK(intent IN ('paused','draining','running')), "
-                "updated_at REAL NOT NULL)"
-            )
-            db.execute("PRAGMA user_version=1")
-        else:
-            check_schema(db)
+    with control_database(path, write=True) as db:
         updated_at = time.time()
         db.execute(
             "INSERT INTO pool VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET "
@@ -119,6 +158,8 @@ def require_operator() -> None:
 
 def operator_request(action: str, *, version: int = API_VERSION) -> dict:
     """Read status or change local operator intent; never start work."""
+    from .managed_samples import provider_status
+
     if type(version) is not int or version != API_VERSION:
         raise ControlError(
             "Managed control API is incompatible; upgrade agent-runtime and agent-dispatcher."
@@ -149,5 +190,5 @@ def operator_request(action: str, *, version: int = API_VERSION) -> dict:
         "active_issue": None,
         "slots_held": 0,
         "unresolved_operations": [],
-        "providers": {},
+        "providers": provider_status(),
     }
