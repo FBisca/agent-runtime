@@ -5,6 +5,8 @@ import json
 import os
 import sqlite3
 import sys
+from contextlib import nullcontext
+from unittest import mock
 
 import pytest
 from test_mcp_server import InProcessSession
@@ -14,7 +16,7 @@ sys.path.insert(0, str(RUNTIME_SRC))
 sys.path.insert(0, str(RUNTIME_SRC.parents[2] / "hooks"))
 import hook_lib  # noqa: E402
 from agent_runtime import agent_runtime as lib  # noqa: E402
-from agent_runtime import rhythm  # noqa: E402
+from agent_runtime import hc_tools, rhythm  # noqa: E402
 from agent_runtime.dispatch_store import Store  # noqa: E402
 
 pytestmark = pytest.mark.integration
@@ -131,6 +133,42 @@ class SubLeadStartTests(SubLeadCase):
         self.show(dict(SUB, state="exited"))
         self.assertEqual(self.wait(30)["reason"], "attention")
         self.assertEqual(self.wait(30)["reason"], "empty")
+
+
+class OrdinarySubLeadCleanupTests(SubLeadCase):
+    @pytest.mark.spec("Managed sub-lead launch evidence")
+    def test_a_manual_sub_lead_whose_launch_fails_is_still_removed_by_name(self):
+        def lost(argv, *args, **kwargs):
+            answer = real_run(argv, *args, **kwargs)
+            if argv[:2] == ["hc", "run"]:
+                raise hc_tools.ToolError("hc run timed out after 30s")
+            return answer
+
+        def unsent():
+            replies = json.loads((self.dir / "replies").read_text())
+            replies["run"] = {"out": json.dumps({"first_message": {"sent": False}})}
+            (self.dir / "replies").write_text(json.dumps(replies))
+            return nullcontext()
+
+        real_run = hc_tools.run
+        for failure, arrange in (
+            ("timed out", lambda: mock.patch.object(hc_tools, "run", lost)),
+            ("task was not sent", unsent),
+        ):
+            with self.subTest(failure), arrange():
+                before = len(self.runs())
+                result, text = self.call(
+                    self.starter,
+                    "spawn",
+                    {"kind": "lead", "name": "sub", "task": "continue", "cwd": "/tmp"},
+                )
+                self.assertTrue(result["isError"], text)
+                self.assertIn(failure, text)
+                self.assertIn("its terminal was removed; spawn it again", text)
+                self.assertEqual(
+                    [c for c in self.runs()[before:] if c[0] in ("kill", "rm")],
+                    [["kill", "sub"], ["rm", "sub"]],
+                )
 
 
 class SubLeadEventTests(SubLeadCase):

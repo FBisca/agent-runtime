@@ -2,11 +2,13 @@
 
 import json
 import os
+import socket
 import sqlite3
+from pathlib import Path
 
 import pytest
 from agent_runtime import agent_runtime as runtime
-from agent_runtime import hc_tools
+from agent_runtime import hc_boundary, hc_tools, worker_launch
 from agent_runtime import managed_admission as admission
 from agent_runtime.dispatch_store import Store
 from test_managed_admission import ISSUE
@@ -63,6 +65,14 @@ class Tree:
         replies["run"] = overrides.get("run", {"out": '{"first_message":{"sent":true}}'})
         path.write_text(json.dumps(replies))
 
+    def answer(self, **replies):
+        """Change single replies, leaving what the other lookups answer."""
+        path = self.harness.dir / "replies"
+        path.write_text(json.dumps({**json.loads(path.read_text()), **replies}))
+
+    def effects(self):
+        return [argv for argv in self.harness.runs() if argv[0] in ("kill", "rm")]
+
     def become(self, name):
         """The next calls come from the CLI session inside `name`'s terminal."""
         address, pid, _parent = TERMINALS[name]
@@ -88,14 +98,14 @@ class Tree:
             arguments["assignment_id"] = self.assignments.pop(self.current)
         return self.harness.call(self.session, tool, arguments)
 
-    def start(self, name, *, kind="worker", step=None):
+    def start(self, name, *, kind="worker", step=None, attempt=1, cli="claude"):
         arguments = dict(
             kind=kind,
-            cli="claude",
+            cli=cli,
             name=name,
             task="work on " + name,
             cwd=self.arguments["cwd"],
-            operation_id="build:%s:1" % (step or name),
+            operation_id="build:%s:%s" % (step or name, attempt),
         )
         response, text = self.call("spawn", **arguments)
         if not response["isError"] and kind == "worker":
@@ -284,6 +294,198 @@ def test_a_sub_lead_the_store_cannot_record_leaves_no_unreleasable_terminal(
     response, text = tree.start("sub", kind="lead")
     assert response["isError"], text
     assert len(tree.launched()) == launches
-    removed = ["rm", "sub"] in tree.harness.runs("rm")
+    removed = ["rm", "t5"] in tree.harness.runs("rm")
     assert removed == bool(launches), "an opened terminal the store cannot record is removed"
     assert admission.status()["slots_held"] == held, "only work that never started is released"
+
+
+def around_launch(monkeypatch, client):
+    """`client(launch, ctx)` answers the client for `hc run`; `launch()` lets the fake server handle it."""
+    real_run = hc_tools.run
+
+    def run(argv, env, ctx, *args, **kwargs):
+        if argv[:2] != ["hc", "run"]:
+            return real_run(argv, env, ctx, *args, **kwargs)
+        return client(lambda: real_run(argv, env, ctx, *args, **kwargs), ctx)
+
+    monkeypatch.setattr(hc_tools, "run", run)
+
+
+def launched_assignment():
+    (held,) = admission.status()["unresolved_operations"]
+    return held["assignment_id"]
+
+
+def held_sub_lead(tree):
+    """(recorded terminal, assignment view) of the one reservation the failed sub-lead launch holds."""
+    store, assignment = Store(tree.session.env), launched_assignment()
+    return store.recorded_address(assignment), store.assignment_info(assignment)
+
+
+@pytest.mark.spec("Managed sub-lead launch evidence")
+@pytest.mark.parametrize("failure", ["cancelled", "unsent", "profile", "registration"])
+def test_a_failed_sub_lead_launch_is_cleaned_up_and_stopped_only_at_its_proven_terminal(
+    tree, monkeypatch, failure
+):
+    cli = "claude"
+    with monkeypatch.context() as patch:
+        if failure == "cancelled":
+
+            def cancel(launch, ctx):
+                answer = launch()
+                ctx.cancel()
+                return answer
+
+            around_launch(patch, cancel)
+        elif failure == "unsent":
+            tree.show(run={"out": '{"first_message":{"sent":false}}'})
+        elif failure == "profile":
+            patch.setattr(worker_launch, "PROFILE_STARTUP_WINDOW_SECONDS", 0.2)
+            config = tree.harness.dir / "profiles.json"
+            config.write_text(
+                json.dumps({"profiles": {"subscription": {"cli": "claude", "env": {}}}})
+            )
+            tree.session.env["AGENT_RUNTIME_PROFILES"] = str(config)
+            tree.answer(read={"out": "agent-runtime-profile: missing variable"})
+            cli = "subscription"
+        else:
+
+            def locked(*_args, **_kwargs):
+                raise sqlite3.OperationalError("database is locked")
+
+            patch.setattr(Store, "start_lead", locked)
+        response, text = tree.start("sub", kind="lead", cli=cli)
+    assert response["isError"], text
+    assert tree.effects() == [["kill", "t5"], ["rm", "t5"]], (
+        "%s cleanup must target the proven terminal, never the name" % failure
+    )
+    assert "stop name=sub" in text and "t5" in text, text
+    tree.session.state.clear()  # a restarted server keeps only what is durable
+    recorded, found = held_sub_lead(tree)
+    assert (recorded, found["state"]) == ("t5", "pending"), found
+    # Another terminal takes the name: it is not the one to clean up.
+    tree.answer(**{"get:sub": {"out": raw("sub", "t0", address="t14")}, "get:t5": GONE})
+    response, text = tree.call("stop", name="sub")
+    assert response["isError"] and len(tree.effects()) == 2, text
+    assert admission.status()["slots_held"] == 1, text
+    tree.answer(**{"get:sub": GONE})
+    response, text = tree.call("stop", name="sub")
+    assert not response["isError"], text
+    assert admission.status()["slots_held"] == 0, "the proven terminal is confirmed gone: " + text
+    assert ended_or_live(tree, "t0", "build:sub:1")["state"] == "failed"
+
+
+def sub_reply(**fields):
+    """An `hc run` reply about `sub`, sent as written."""
+    body = {"address": "t5", "name": "sub", "parent": "t0", "first_message": {"sent": True}}
+    return {"raw": True, "out": json.dumps({**body, **fields})}
+
+
+UNPROVEN_SUB_REPLIES = {
+    "malformed": {"raw": True, "out": "started sub"},
+    "no-address": sub_reply(address=None),
+    "remote-address": sub_reply(address="builder/t5"),
+    "other-name": sub_reply(name="w2"),
+    "other-parent": sub_reply(parent="t3"),
+}
+BOTH = [["kill", "t5"], ["rm", "t5"]]
+
+
+def break_sub_lead_launch(failure, tree, patch, replace_server):
+    """Arrange for `failure` to happen during the next sub-lead launch."""
+    if failure in UNPROVEN_SUB_REPLIES:
+        tree.show(run=UNPROVEN_SUB_REPLIES[failure])
+    elif failure in ("lost-reply", "cancelled-before-receipt"):
+
+        def lose(launch, ctx):
+            if failure == "cancelled-before-receipt":
+                ctx.cancel()  # the client gives up while `hc run` is in flight
+                return launch()
+            launch()
+            raise hc_tools.ToolError("hc run timed out after 30s")
+
+        around_launch(patch, lose)
+    elif failure == "unrecordable":
+
+        def full(*_args, **_kwargs):
+            raise sqlite3.OperationalError("disk I/O error")
+
+        patch.setattr(Store, "lead_opened", full)
+    elif failure == "conflicting-address":
+        tree.answer(**{"get:t5": {"out": raw("intruder", "t0", address="t5")}})
+    elif failure == "server-replaced-before-reply":
+
+        def replaced(launch, _ctx):
+            answer = launch()
+            replace_server()
+            return answer
+
+        around_launch(patch, replaced)
+    elif failure == "server-replaced-after-record":
+        real_hc, replaced_once = hc_tools.hc, []
+
+        def replaced_during_lookup(argv, *args, **kwargs):
+            if argv[0] == "get" and argv[1] in ("sub", "t5") and not replaced_once:
+                if Store(tree.session.env).recorded_address(launched_assignment()):
+                    replaced_once.append(replace_server())
+            return real_hc(argv, *args, **kwargs)
+
+        patch.setattr(hc_tools, "hc", replaced_during_lookup)
+    else:
+        tree.show(run={"out": '{"first_message":{"sent":false}}'})
+        real_discard_hc = hc_boundary.hc
+
+        def replaced_after_kill(argv, *args, **kwargs):
+            answer = real_discard_hc(argv, *args, **kwargs)
+            if argv[0] == "kill":
+                replace_server()
+            return answer
+
+        patch.setattr(hc_boundary, "hc", replaced_after_kill)
+
+
+@pytest.mark.spec("Managed sub-lead launch evidence")
+@pytest.mark.parametrize(
+    "failure,effects,recorded",
+    [(failure, [], None) for failure in UNPROVEN_SUB_REPLIES]
+    + [
+        ("lost-reply", [], None),
+        ("cancelled-before-receipt", [], None),
+        ("unrecordable", BOTH, None),
+        ("conflicting-address", [], "t5"),
+        ("server-replaced-before-reply", [], None),
+        ("server-replaced-after-record", [], "t5"),
+        ("server-replaced-between-kill-and-remove", [["kill", "t5"]], "t5"),
+    ],
+)
+def test_an_unproven_or_conflicting_sub_lead_launch_stays_held_and_untouched(
+    tree, monkeypatch, failure, effects, recorded
+):
+    with socket.socket(socket.AF_UNIX) as restarted:
+
+        def replace_server():
+            Path(tree.session.env["HC_TERMINAL_SOCKET"]).unlink()
+            restarted.bind(tree.session.env["HC_TERMINAL_SOCKET"])
+
+        with monkeypatch.context() as patch:
+            break_sub_lead_launch(failure, tree, patch, replace_server)
+            response, text = tree.start("sub", kind="lead")
+        assert response["isError"], "%s leaves the launch uncertain: %s" % (failure, text)
+        assert tree.effects() == effects, "%s: only a proven terminal is touched" % failure
+        assert "stays held" in text and "Do not retry" in text, text
+        address, found = held_sub_lead(tree)
+        assert address == recorded, "%s: %s" % (failure, text)
+        assert found["state"] == "pending", "nothing adopts the sub-lead: %r" % found
+        response, text = tree.start("sub", kind="lead", attempt=2)
+        assert response["isError"] and len(tree.launched()) == 1, (
+            "the uncertain slot blocks a replacement: " + text
+        )
+        # The name still resolves, to a terminal this launch gives no authority over.
+        holder = "t5" if recorded is None or failure.startswith("server") else "t14"
+        tree.answer(**{"get:sub": {"out": raw("sub", "t0", address=holder)}})
+        response, text = tree.call("stop", name="sub")
+        assert response["isError"] and tree.effects() == effects, text
+        tree.answer(**{"get:sub": GONE})
+        tree.call("stop", name="sub")
+        assert tree.effects() == effects, "a vanished name targets nothing"
+        assert admission.status()["slots_held"] == 1, "a vanished name confirms nothing"
