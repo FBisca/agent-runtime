@@ -239,3 +239,18 @@ The runtime SHALL recheck every remaining restriction when a hold clears.
 #### Scenario: quota was the sole hold and a fresh sample clears it
 - WHEN quota was the sole hold and a fresh sample clears it
 - THEN a new admission evaluation is eligible without manual resume
+
+### Requirement: Managed execution compatibility
+The installed dispatcher and runtime SHALL expose the same bounded control outcome without enabling any live workflow.
+
+#### Scenario: the installed dispatcher is paired with an older runtime lacking managed admission
+- WHEN the installed dispatcher is paired with an older runtime lacking managed admission
+- THEN the operator sees a refusal with an upgrade remedy
+
+#### Scenario: a synthetic nested review is attempted after a pause from another checkout
+- WHEN a synthetic nested review is attempted after a pause from another checkout
+- THEN the installed runtime refuses it with the same pause reason shown by dispatcher status
+
+#### Scenario: the isolated runtime wheel serves an ordinary session without the dispatcher installed
+- WHEN the isolated runtime wheel serves an ordinary session without the dispatcher installed
+- THEN the original manual dispatch path remains available
