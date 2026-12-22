@@ -5,15 +5,13 @@ atomically, so operational state loss cannot turn a managed caller into a manual
 one. No task, environment opt-in or model tool can create or replace a binding.
 """
 
-import fcntl
 import os
 import re
 import sqlite3
 from contextlib import closing, contextmanager
-from pathlib import Path
 
 from . import agent_runtime as runtime
-from . import dispatch_store, managed_controls
+from . import dispatch_store, managed_controls, managed_exclusion
 from .managed_controls import ControlError
 from .team_session import hc_server
 
@@ -141,36 +139,23 @@ def attach_authority(db, path):
 
 
 @contextmanager
-def ownership_interlock(env, *, binding=False):
-    """Exclude binding from legacy effects without creating any persistent state.
-
-    The existing home directory is stable across server scopes and state-directory
-    creation. Shared launch locks allow independent manual sessions to run together;
-    a binder must win exclusive ownership before probing live child occupancy.
-    """
-    try:
-        descriptor = os.open(
-            Path(env.get("HOME") or Path.home()).resolve(strict=True),
-            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-        )
-    except OSError as error:
-        raise IdentityError(
-            "Ownership exclusion is unreadable; restore the caller's existing home directory before retrying."
-        ) from error
-    try:
-        try:
-            fcntl.flock(descriptor, (fcntl.LOCK_EX if binding else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-        except BlockingIOError as error:
+def ownership_interlock(env, *, binding=False, owner=None):
+    """Exclude only the independently proven terminal process incarnation."""
+    if owner is None:
+        info = runtime.resolve(env)
+        if info["runtime"] != "hc" and not bindings(env):
+            yield  # Native worker tools refuse without terminal effects.
+            return
+        owner = caller_evidence(env, info)["owner"]
+        if owner is None:
             raise IdentityError(
-                "Caller ownership is occupied by a launch or binding in progress; wait for it to finish, then retry with a fresh dedicated caller."
-            ) from error
-        except OSError as error:
-            raise IdentityError(
-                "Ownership exclusion is unavailable; restore advisory locking on the caller's home directory before retrying."
-            ) from error
-        yield
-    finally:
-        os.close(descriptor)
+                "Managed caller ownership cannot be resolved; restore verified terminal process evidence before starting work."
+            )
+    try:
+        with managed_exclusion.hold(owner, binding=binding):
+            yield
+    except managed_exclusion.ExclusionError as error:
+        raise IdentityError(str(error)) from error
 
 
 def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
@@ -194,13 +179,17 @@ def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
         raise IdentityError(
             "Managed server scope does not match the runtime; use the dedicated terminal's actual server scope."
         )
-    with ownership_interlock(env, binding=True):
-        return bind_unused(env, scope, address, generation, issue)
-
-
-def bind_unused(env, scope, address, generation, issue):
-    """Probe live ownership under exclusion, before taking the SQLite write lock."""
     owner = verify_generation(address, generation)
+    with ownership_interlock(env, binding=True, owner=owner):
+        return bind_unused(env, scope, address, generation, issue, owner=owner)
+
+
+def bind_unused(env, scope, address, generation, issue, *, owner):
+    """Recheck live ownership under exclusion, before the SQLite write lock."""
+    if verify_generation(address, generation) != owner:
+        raise IdentityError(
+            "Managed terminal incarnation changed; retry with a fresh dedicated caller."
+        )
     require_unused_terminal(address)
     try:
         store = dispatch_store.Store(env)

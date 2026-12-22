@@ -9,7 +9,7 @@ from unittest import mock
 
 import pytest
 from agent_runtime import agent_runtime as runtime
-from agent_runtime import hc_tools, managed_controls, managed_identity
+from agent_runtime import hc_tools, managed_controls, managed_exclusion, managed_identity
 from agent_runtime.dispatch_store import Store, store_path
 from tools_harness import InProcessToolCase, hc_in_process, raw
 
@@ -29,6 +29,7 @@ def caller(tmp_path, monkeypatch):
         "AGENT_RUNTIME_DISPATCH": "1",
     }
     (tmp_path / "home").mkdir()
+    monkeypatch.setattr(managed_exclusion, "ROOT", tmp_path)
     monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "/bin/sh"))
     monkeypatch.setattr(runtime, "live_terminal_addresses", lambda: ["t0"])
     monkeypatch.setattr(runtime, "process_start_stamp", lambda _pid: (True, "root-stamp"))
@@ -450,19 +451,24 @@ def test_manual_start_and_root_binding_cannot_both_win(
         assert len(harness.runs("run")) == 1
 
 
-def bind_from_process(env, connection, pause):
-    def terminal_identity(address):
+def bind_from_process(env, connection, pause, lock_root):
+    def live_terminal_addresses():
         if pause:
             connection.send("probing")
             connection.recv()
-        return {"address": address, "pid": 42, "parent": None}
+        return ["t0"]
 
     # The binding authority is real; only the external hc/process evidence is faked.
     with (
+        mock.patch.object(managed_exclusion, "ROOT", lock_root),
         mock.patch.object(runtime, "ps_entry", lambda _pid: (1, "/bin/sh")),
         mock.patch.object(runtime, "process_start_stamp", lambda _pid: (True, "root-stamp")),
-        mock.patch.object(runtime, "live_terminal_addresses", lambda: ["t0"]),
-        mock.patch.object(runtime, "terminal_identity", terminal_identity),
+        mock.patch.object(runtime, "live_terminal_addresses", live_terminal_addresses),
+        mock.patch.object(
+            runtime,
+            "terminal_identity",
+            lambda address: {"address": address, "pid": 42, "parent": None},
+        ),
     ):
         try:
             bind(env)
@@ -474,13 +480,13 @@ def bind_from_process(env, connection, pause):
 
 
 @pytest.fixture
-def binding_process(caller):
+def binding_process(caller, tmp_path):
     processes = []
     context = multiprocessing.get_context("spawn")
 
     def start(pause=False):
         parent, child = context.Pipe()
-        process = context.Process(target=bind_from_process, args=(caller, child, pause))
+        process = context.Process(target=bind_from_process, args=(caller, child, pause, tmp_path))
         process.start()
         child.close()
         processes.append((process, parent))
@@ -497,11 +503,16 @@ def binding_process(caller):
 
 @pytest.mark.spec("Runtime managed identity")
 @pytest.mark.spec("Closed managed boundary")
+@pytest.mark.parametrize("home_override", [False, True], ids=["same-home", "different-home"])
 def test_legacy_launch_excludes_a_cross_process_binding_without_persistent_state(
-    caller, terminal, monkeypatch, binding_process
+    caller, terminal, monkeypatch, binding_process, tmp_path, home_override
 ):
     harness, session = terminal
     session.env.update(AGENT_RUNTIME_DISPATCH="0", HC_SCOPE="different-scope-hint")
+    if home_override:
+        home = tmp_path / "other-home"
+        home.mkdir()
+        session.env["HOME"] = str(home)
     original = hc_tools.run
     attempts = []
 
@@ -549,6 +560,106 @@ def test_an_inflight_binding_excludes_legacy_effects_before_its_commit(
     response, text = harness.call(session, "spawn", arguments)
     assert response["isError"] and "managed" in text.lower(), text
     assert not harness.runs("run"), "the committed binding must keep the legacy caller closed"
+
+
+def exclusion_objects(root):
+    return list(root.glob("agent-runtime-owner-*"))
+
+
+@pytest.mark.spec("Runtime managed identity")
+@pytest.mark.parametrize("failure", [False, True], ids=["normal", "launch-error"])
+def test_legacy_exclusion_cleans_up_without_runtime_state(
+    caller, terminal, monkeypatch, tmp_path, failure
+):
+    harness, session = terminal
+    session.env["AGENT_RUNTIME_DISPATCH"] = "0"
+    original = hc_tools.run
+
+    def run(argv, *args, **kwargs):
+        if argv[:2] == ["hc", "run"]:
+            assert len(exclusion_objects(tmp_path)) == 1, "launch needs live transient exclusion"
+            if failure:
+                raise hc_tools.ToolError("simulated launch failure")
+        return original(argv, *args, **kwargs)
+
+    monkeypatch.setattr(hc_tools, "run", run)
+    response, text = harness.call(
+        session, "spawn", {"kind": "worker", "name": "w1", "task": "work", "cwd": caller["HOME"]}
+    )
+    assert response["isError"] is failure, text
+    if failure:
+        assert "simulated launch failure" in text
+    assert not exclusion_objects(tmp_path), "normal and exceptional exits must retire exclusion"
+    assert not store_path(caller).parent.exists(), "legacy exclusion must create no runtime state"
+
+
+@pytest.mark.spec("Closed managed boundary")
+def test_abrupt_binding_death_reuses_the_exclusion_without_split_ownership(
+    caller, monkeypatch, binding_process, tmp_path
+):
+    process, result = binding_process(pause=True)
+    assert result.poll(5), "binding did not acquire its exclusion"
+    assert result.recv() == "probing"
+    (path,) = exclusion_objects(tmp_path)
+    inode = path.stat().st_ino
+    with pytest.raises(managed_identity.IdentityError, match="occupied"):
+        bind(caller)
+    assert path.stat().st_ino == inode, "a contender must not unlink the holder's object"
+    process.kill()
+    process.join(timeout=5)
+    assert not process.is_alive()
+    original = runtime.live_terminal_addresses
+
+    def probe():
+        assert path.stat().st_ino == inode, "recover the dead owner's inode, never split ownership"
+        return original()
+
+    monkeypatch.setattr(runtime, "live_terminal_addresses", probe)
+    assert bind(caller)["issue"] == ISSUE
+    assert not exclusion_objects(tmp_path), "recovery must retire the orphaned transient object"
+
+
+@pytest.mark.spec("Runtime managed identity")
+def test_only_the_last_shared_holder_retires_transient_exclusion(caller, tmp_path):
+    with managed_exclusion.hold(GENERATION):
+        (path,) = exclusion_objects(tmp_path)
+        inode = path.stat().st_ino
+        with managed_exclusion.hold(GENERATION):
+            assert path.stat().st_ino == inode
+        assert path.stat().st_ino == inode, "another shared holder still owns this exclusion"
+        with pytest.raises(managed_exclusion.ExclusionError, match="occupied"):
+            with managed_exclusion.hold(GENERATION, binding=True):
+                pytest.fail("a binder entered a shared launch exclusion")
+    assert not exclusion_objects(tmp_path)
+
+
+@pytest.mark.spec("Closed managed boundary")
+@pytest.mark.parametrize("interference", ["symlink", "permissions", "replacement"])
+def test_transient_exclusion_never_follows_or_removes_another_object(
+    caller, tmp_path, interference
+):
+    with managed_exclusion.hold(GENERATION):
+        (path,) = exclusion_objects(tmp_path)
+    target = tmp_path / "other-object"
+    target.mkdir(mode=0o700)
+    sentinel = target / "keep"
+    sentinel.write_text("untouched")
+    if interference == "replacement":
+        with pytest.raises(managed_exclusion.ExclusionError, match="replaced"):
+            with managed_exclusion.hold(GENERATION):
+                path.rename(tmp_path / "held-object")
+                target.rename(path)
+        sentinel = path / "keep"
+    else:
+        if interference == "symlink":
+            path.symlink_to(target, target_is_directory=True)
+        else:
+            path.mkdir(mode=0o755)
+        with pytest.raises(managed_exclusion.ExclusionError):
+            with managed_exclusion.hold(GENERATION):
+                pytest.fail("unsafe preexisting exclusion was accepted")
+        assert path.exists(), "never remove an unsafe preexisting object"
+    assert sentinel.read_text() == "untouched"
 
 
 @pytest.mark.spec("Runtime managed identity")
@@ -665,7 +776,7 @@ def test_managed_sublead_requires_verified_inheritance_before_opening_a_terminal
 @pytest.mark.parametrize("dispatch", ["1", "0"])
 @pytest.mark.parametrize("binding_time", ["before-start", "during-start"])
 def test_manual_session_sharing_repository_and_model_keeps_original_rules(
-    caller, terminal, monkeypatch, dispatch, binding_time
+    caller, terminal, monkeypatch, binding_process, dispatch, binding_time
 ):
     if binding_time == "before-start":
         bind(caller)
@@ -688,11 +799,16 @@ def test_manual_session_sharing_repository_and_model_keeps_original_rules(
     monkeypatch.setattr(
         runtime, "caller_identity", lambda *_: {"verified": True, "terminal": "t2", "kind": "lead"}
     )
-    if binding_time == "during-start":
+    bound, pending = [], None
+    if binding_time == "during-start" and dispatch == "0":
+        process, pending = binding_process(pause=True)
+        assert pending.poll(5), "unrelated binding did not reach its live occupancy probe"
+        assert pending.recv() == "probing"
+    elif binding_time == "during-start":
         original = managed_identity.claim_manual
 
         def claim_manual(*args, **kwargs):
-            bind(caller)
+            bound.append(bind(caller))
             return original(*args, **kwargs)
 
         monkeypatch.setattr(managed_identity, "claim_manual", claim_manual)
@@ -708,6 +824,15 @@ def test_manual_session_sharing_repository_and_model_keeps_original_rules(
             "cwd": caller["HOME"],
         },
     )
+    if pending is not None:
+        pending.send("continue")
+        assert pending.poll(5), "unrelated binding did not finish"
+        completed, error = pending.recv()
+        process.join(timeout=5)
+        assert completed, error
+        bound.append(completed)
+    if binding_time == "during-start":
+        assert bound, "the unrelated binding must actually run"
     assert not response["isError"], "manual caller must keep its original runtime rules: " + text
     assert len(harness.runs("run")) == 1, "paused managed scope must not block a manual launch"
     assert managed_controls.operator_request("status")["operator_intent"] == "paused"
