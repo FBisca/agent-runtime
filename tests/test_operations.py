@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+from agent_runtime_harness import cli_with_process_table
 from test_mcp_server import RUNTIME_SRC
 from test_team_limit import seed_workers, team_of
 from tools_harness import FAKE, ToolCase, raw
@@ -749,17 +750,16 @@ class OperationOutcomeTests(FakeHc):
 
     def run_call(self, tool, arguments, lead="L1"):
         done = subprocess.run(
-            [
-                sys.executable,
-                "-B",
-                str(CLI),
+            cli_with_process_table(
+                CLI,
                 "call",
                 tool,
                 "--lead",
                 lead,
                 "--json",
                 json.dumps(arguments),
-            ],
+                ps=self.dir / "bin" / "ps",
+            ),
             env=self.cli_env(),
             capture_output=True,
             text=True,
