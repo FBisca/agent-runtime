@@ -58,6 +58,13 @@ def render_text(status: dict) -> str:
             *[
                 f"{route}: {provider['reason']} (observation age: {provider['age_seconds']}s; "
                 f"last read: {provider['last_read_reason'] or 'none'})"
+                + (
+                    f"; quota: {provider['quota']['state']} ({provider['quota']['reason']}); "
+                    f"daily use: {provider['quota']['daily_used_percent']}; "
+                    f"{provider['quota']['remedy']}"
+                    if "quota" in provider
+                    else ""
+                )
                 for route, provider in status["providers"].items()
             ],
         ]

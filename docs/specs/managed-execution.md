@@ -59,3 +59,48 @@ The controller SHALL accept only time-bounded samples for the configured account
 #### Scenario: the latest read fails before the last valid sample expires
 - WHEN the latest read fails before the last valid sample expires
 - THEN the failure does not extend the last valid observation’s lifetime
+
+### Requirement: All-use daily allowance
+The controller SHALL limit total observed consumption since local midnight in percentage points of weekly capacity when a daily rule is configured.
+
+#### Scenario: weekly consumption rises from 20 to 35 percent entirely through manual sessions under a 15 point daily limit
+- WHEN weekly consumption rises from 20 to 35 percent entirely through manual sessions under a 15 point daily limit
+- THEN the route is held at the limit
+
+#### Scenario: a restart on the same local date follows an earlier observation
+- WHEN a restart on the same local date follows an earlier observation
+- THEN the previous daily usage is retained
+
+#### Scenario: the local day rolls over across a daylight saving transition with a proven boundary reading
+- WHEN the local day rolls over across a daylight saving transition with a proven boundary reading
+- THEN the new day uses that baseline rather than a rolling 24-hour total
+
+### Requirement: Uncertain consumption
+The controller SHALL withhold daily permission where a defensible upper bound on usage is unavailable.
+
+#### Scenario: a daily limit is active with no trustworthy opening observation
+- WHEN a daily limit is active with no trustworthy opening observation
+- THEN the result is unknown rather than a zero spend assumption
+
+#### Scenario: the weekly window resets during the local day without evidence covering both sides
+- WHEN the weekly window resets during the local day without evidence covering both sides
+- THEN the route stays unavailable rather than gaining a new daily allowance
+
+#### Scenario: a fresh pre-midnight reading bounds consumption across midnight in the same weekly window
+- WHEN a fresh pre-midnight reading bounds consumption across midnight in the same weekly window
+- THEN the estimate includes all consumption since that reading
+
+### Requirement: Independent provider limits
+The controller SHALL enforce every configured rule for the resolved subscription without substituting another route.
+
+#### Scenario: either the weekly or short window is at or below the configured reserve
+- WHEN either the weekly or short window is at or below the configured reserve
+- THEN that route is held even with daily capacity left
+
+#### Scenario: only a reserve is configured with fresh remaining balances above it
+- WHEN only a reserve is configured with fresh remaining balances above it
+- THEN a missing midnight baseline does not bar that route
+
+#### Scenario: an opted-in route lacks any valid rule or resolves outside Claude Code and Pi/OpenAI
+- WHEN an opted-in route lacks any valid rule or resolves outside Claude Code and Pi/OpenAI
+- THEN status reports the route disabled

@@ -83,10 +83,13 @@ def configure_sampling(routes: dict, *, version: int = 1) -> dict:
     configured = checked_routes(routes)
     with controls.control_database(write=True) as db:
         for route in ROUTES:
+            config = json.dumps(configured[route], sort_keys=True) if route in configured else None
+            previous = db.execute("SELECT config FROM sampling WHERE route=?", (route,)).fetchone()
+            if previous is None or previous[0] != config:
+                db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
             if route not in configured:
                 db.execute("DELETE FROM sampling WHERE route=?", (route,))
                 continue
-            config = json.dumps(configured[route], sort_keys=True)
             # A changed binding cannot inherit evidence from a different account.
             db.execute(
                 "INSERT INTO sampling(route,config) VALUES (?,?) ON CONFLICT(route) DO UPDATE SET "
@@ -173,6 +176,9 @@ def publish_observation(
             previous_sample is None or normalized["observed_at"] > previous_sample["observed_at"]
         )
         if newer:
+            from .managed_quota import record_observation
+
+            record_observation(db, route, normalized, decode_state(config))
             db.execute(
                 "UPDATE sampling SET sample=? WHERE route=?", (json.dumps(normalized), route)
             )
@@ -245,20 +251,23 @@ def observation_status(
 
 def provider_status() -> dict:
     from . import managed_controls as controls
+    from .managed_quota import quota_status
 
     with controls.control_database() as db:
         if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 2:
             return {}
-        return {
+        now = controls.time.time()
+        providers = {
             route: observation_status(
                 route,
                 decode_state(config),
                 decode_state(sample) if sample else None,
                 started,
                 reason,
-                controls.time.time(),
+                now,
             )
             for route, config, sample, started, reason in db.execute(
                 "SELECT * FROM sampling ORDER BY route"
             )
         }
+        return quota_status(db, providers, now)

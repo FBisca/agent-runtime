@@ -1,0 +1,267 @@
+"""Subscription-wide rules through the public durable control boundary."""
+
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+import pytest
+from agent_runtime import agent_runtime as runtime
+from agent_runtime import managed_controls as controls
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+def quota_pool(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "/bin/sh"))
+    clock = [instant("2026-03-08T00:00:00")]
+    monkeypatch.setattr(controls.time, "time", lambda: clock[0])
+    controls.configure_sampling(
+        {
+            "pi-openai": {
+                "provider": "codex",
+                "account": "operator@example.invalid",
+                "max_age_seconds": 120,
+            }
+        }
+    )
+    return clock
+
+
+def instant(value, zone="UTC"):
+    return datetime.fromisoformat(value).replace(tzinfo=ZoneInfo(zone)).timestamp()
+
+
+def publish(clock, at, used, *, reset=None, short_used=20):
+    clock[0] = at
+    return controls.publish_observation(
+        "pi-openai",
+        {
+            "provider": "codex",
+            "account": "operator@example.invalid",
+            "observed_at": at,
+            "short": {"used_percent": short_used, "window_minutes": 300, "resets_at": at + 300},
+            "weekly": {
+                "used_percent": used,
+                "window_minutes": 10080,
+                "resets_at": reset or instant("2026-03-10T00:00:00"),
+            },
+        },
+        started_at=at,
+    )
+
+
+def decision():
+    return controls.operator_request("status")["providers"]["pi-openai"]["quota"]
+
+
+@pytest.mark.spec("All-use daily allowance")
+def test_manual_subscription_use_holds_the_route_at_the_daily_limit(quota_pool):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    publish(quota_pool, instant("2026-03-08T00:00:00"), 20)
+    publish(quota_pool, instant("2026-03-08T12:00:00"), 35)
+    quota = decision()
+    assert quota.get("state") == "held", "manual use must consume the entire 15 point daily limit"
+    assert quota["reason"] == "daily-limit-reached"
+    assert quota["daily_used_percent"] == 15
+    assert quota["available"] is False
+
+
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.parametrize(
+    "opening,boundary,reading,day_hours",
+    [
+        ("2026-03-08T00:00:00", "2026-03-09T00:00:00", "2026-03-09T03:00:00", 23),
+        ("2026-11-01T00:00:00", "2026-11-02T00:00:00", "2026-11-02T03:00:00", 25),
+    ],
+    ids=["spring-forward", "fall-back"],
+)
+def test_local_midnight_not_elapsed_hours_resets_the_daily_baseline(
+    quota_pool, opening, boundary, reading, day_hours
+):
+    zone = "America/New_York"
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": zone}})
+    start, midnight, current = [instant(value, zone) for value in (opening, boundary, reading)]
+    assert midnight - start == day_hours * 3600
+    reset = midnight + 3 * 86400
+    publish(quota_pool, start, 20, reset=reset)
+    publish(quota_pool, midnight, 60, reset=reset)
+    publish(quota_pool, current, 65, reset=reset)
+    quota = decision()
+    assert quota.get("daily_used_percent") == 5, "the new local day must use its proven opening"
+    assert quota["state"] == "eligible"
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("discontinuity", ["weekly-reset", "unexplained-decrease"])
+def test_a_midday_discontinuity_cannot_restore_daily_allowance(quota_pool, discontinuity):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    publish(quota_pool, instant("2026-03-08T00:00:00"), 20)
+    publish(quota_pool, instant("2026-03-08T01:00:00"), 35)
+    reset = instant("2026-03-11T00:00:00") if discontinuity == "weekly-reset" else None
+    publish(quota_pool, instant("2026-03-08T12:00:00"), 1, reset=reset)
+    quota = decision()
+    assert quota.get("state") == "unknown", (
+        "a reset or unexplained decrease must not grant capacity"
+    )
+    assert quota["daily_used_percent"] is None
+    publish(quota_pool, instant("2026-03-08T13:00:00"), 25, reset=reset)
+    assert decision()["state"] == "unknown", "later growth cannot repair missing reset evidence"
+
+
+@pytest.mark.spec("Uncertain consumption")
+def test_a_fresh_pre_midnight_reading_charges_the_entire_crossing_interval(quota_pool):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    publish(quota_pool, instant("2026-03-07T23:59:00"), 20)
+    publish(quota_pool, instant("2026-03-08T00:01:00"), 35)
+    quota = decision()
+    assert quota.get("daily_used_percent") == 15, "charge every point since the pre-midnight bound"
+    assert quota["state"] == "held"
+    publish(quota_pool, instant("2026-03-08T00:01:00"), 35)
+    assert decision() == quota, "the same observation must not be charged twice"
+    publish(quota_pool, instant("2026-03-08T00:02:00"), 36)
+    assert decision()["daily_used_percent"] == 16
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("binding_change", ["new-account", "remove-and-readd"])
+def test_rebinding_sampling_cannot_reuse_an_old_daily_baseline(quota_pool, binding_change):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    publish(quota_pool, instant("2026-03-08T00:00:00"), 20)
+    config = controls.sampling_routes()
+    if binding_change == "new-account":
+        config["pi-openai"]["account"] = "replacement@example.invalid"
+    else:
+        controls.configure_sampling({})
+    controls.configure_sampling(config)
+    at = instant("2026-03-08T12:00:00")
+    quota_pool[0] = at
+    controls.publish_observation(
+        "pi-openai",
+        {
+            "provider": "codex",
+            "account": config["pi-openai"]["account"],
+            "observed_at": at,
+            "short": {"used_percent": 20, "window_minutes": 300, "resets_at": at + 300},
+            "weekly": {
+                "used_percent": 25,
+                "window_minutes": 10080,
+                "resets_at": instant("2026-03-10T00:00:00"),
+            },
+        },
+        started_at=at,
+    )
+    assert decision()["state"] == "unknown", (
+        "a rebound subscription must not inherit daily permission"
+    )
+
+
+@pytest.mark.spec("Independent provider limits")
+@pytest.mark.parametrize(
+    "window,reserve,at_reserve",
+    [
+        ("weekly", 20, 80),
+        ("short", 20, 80),
+        ("weekly", 19.9, 80.1),
+        ("short", 19.9, 80.1),
+    ],
+    ids=["weekly", "short", "weekly-fractional", "short-fractional"],
+)
+def test_either_reserve_holds_even_with_daily_capacity_left(
+    quota_pool, window, reserve, at_reserve
+):
+    controls.configure_quota(
+        {
+            "pi-openai": {
+                "daily_limit_percent": 15,
+                "timezone": "UTC",
+                "reserve_percent": reserve,
+            }
+        }
+    )
+    opening = at_reserve - 5 if window == "weekly" else 20
+    publish(quota_pool, instant("2026-03-08T00:00:00"), opening)
+    publish(
+        quota_pool,
+        instant("2026-03-08T01:00:00"),
+        opening + 5,
+        short_used=at_reserve if window == "short" else 20,
+    )
+    quota = decision()
+    assert quota.get("state") == "held", "reaching either remaining reserve must hold the route"
+    assert quota["reason"] == f"{window}-reserve-reached"
+    assert quota["daily_used_percent"] == 5
+    assert quota["available"] is False
+
+
+@pytest.mark.spec("Independent provider limits")
+def test_reserve_only_rules_need_no_midnight_history(quota_pool):
+    controls.configure_quota({"pi-openai": {"reserve_percent": 20}})
+    publish(quota_pool, instant("2026-03-08T12:00:00"), 30)
+    quota = decision()
+    assert quota.get("state") == "eligible", "reserve-only routes must not require daily history"
+    assert quota["available"] is True
+    assert quota["daily_used_percent"] is None
+    quota_pool[0] += 120
+    expired = decision()
+    assert expired["available"] is False, "reserve permission must expire with its observation"
+    assert expired["reason"] == "sample-stale"
+
+
+@pytest.mark.spec("Independent provider limits")
+@pytest.mark.parametrize(
+    "route,policy",
+    [
+        ("pi-openai", {}),
+        ("pi-other", {"reserve_percent": 20}),
+        ("pi-openai", {"reserve_percent": -1}),
+        ("pi-openai", {"enabled": False, "reserve_percent": 20}),
+        ("pi-openai", {"daily_limit_percent": True, "timezone": "UTC"}),
+        ("pi-openai", {"reserve_percent": float("inf")}),
+        ("pi-openai", {"daily_limit_percent": 15, "timezone": "not/a/timezone"}),
+        ("pi-openai", {"reserve_percent": 20, "daily_limit_percent": -1, "timezone": "UTC"}),
+    ],
+    ids=[
+        "no-rules",
+        "unsupported-route",
+        "invalid-reserve",
+        "opted-out",
+        "boolean-limit",
+        "nonfinite-limit",
+        "invalid-timezone",
+        "one-invalid-rule",
+    ],
+)
+def test_routes_without_valid_opted_in_rules_are_disabled(quota_pool, route, policy):
+    publish(quota_pool, instant("2026-03-08T12:00:00"), 30)
+    status = controls.configure_quota({route: policy})
+    quota = status["providers"].get(route, {}).get("quota", {})
+    assert quota.get("state") == "disabled", (
+        "unsupported or unconfigured routes cannot grant permission"
+    )
+    assert quota["available"] is False
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("problem", ["expired-bound", "reset-crossing", "decreasing-crossing"])
+def test_an_untrustworthy_midnight_crossing_cannot_create_daily_permission(quota_pool, problem):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    midnight = instant("2026-03-08T00:00:00")
+    publish(quota_pool, midnight - (120 if problem == "expired-bound" else 60), 20)
+    publish(
+        quota_pool,
+        midnight + 60,
+        19 if problem == "decreasing-crossing" else 25,
+        reset=instant("2026-03-11T00:00:00") if problem == "reset-crossing" else None,
+    )
+    assert decision()["state"] == "unknown", "only fresh, continuous bounds can open a local day"
+
+
+@pytest.mark.spec("Uncertain consumption")
+def test_a_daily_limit_without_an_opening_observation_is_unknown(quota_pool):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    publish(quota_pool, instant("2026-03-08T12:00:00"), 20)
+    quota = decision()
+    assert quota.get("state") == "unknown", "a first midday reading cannot assume zero daily spend"
+    assert quota["daily_used_percent"] is None
+    assert quota["available"] is False
