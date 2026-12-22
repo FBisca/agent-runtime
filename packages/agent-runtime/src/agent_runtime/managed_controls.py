@@ -8,6 +8,7 @@ import os
 import sqlite3
 import stat
 import time
+from collections.abc import Generator
 from contextlib import AbstractContextManager, closing, contextmanager
 from pathlib import Path
 from typing import Literal, overload
@@ -118,9 +119,17 @@ def control_database(
 ) -> AbstractContextManager[sqlite3.Connection | None]: ...
 
 
-@contextmanager
-def control_database(path: Path | None = None, *, write: bool = False):
+def control_database(
+    path: Path | None = None, *, write: bool = False
+) -> AbstractContextManager[sqlite3.Connection | None]:
     """Short local transactions only: provider I/O must happen outside this context."""
+    return _control_database(path, write=write)
+
+
+@contextmanager
+def _control_database(
+    path: Path | None = None, *, write: bool = False
+) -> Generator[sqlite3.Connection | None, None, None]:
     try:
         path = path or state_path()
         if not write and not path.exists():
