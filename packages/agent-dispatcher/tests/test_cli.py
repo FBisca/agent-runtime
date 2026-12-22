@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from agent_runtime_harness import cli_with_process_table
 
 pytestmark = pytest.mark.integration
 
@@ -69,12 +70,17 @@ else:
         "REQUESTS": str(requests),
         "SNAPSHOT": str(snapshot),
     }
-    command = Path(sys.executable).parent / "agent-dispatcher"
+    executable = Path(sys.executable).parent / "agent-dispatcher"
 
-    def invoke(issues, *options):
+    def invoke(issues, *options, command="run-once"):
         snapshot.write_text(json.dumps(issues), encoding="utf-8")
+        argv = (
+            [str(executable), command, *options]
+            if command == "run-once"
+            else cli_with_process_table(executable, command, *options)
+        )
         result = subprocess.run(
-            [str(command), "run-once", *options],
+            argv,
             cwd=repo,
             env=env,
             capture_output=True,
@@ -96,8 +102,13 @@ def test_installed_preview_of_an_empty_repository_has_no_candidate(workspace):
 
 
 @pytest.mark.spec("Read-only issue preview")
+@pytest.mark.spec("Preview separation")
 def test_installed_command_refuses_execution_before_external_reads(workspace):
     _, _, requests, invoke = workspace
+    resumed = invoke([], "--json", command="resume")
+    assert resumed.returncode == 0, resumed.stderr
+    assert json.loads(resumed.stdout)["operator_intent"] == "running"
+    requests.unlink(missing_ok=True)
     result = invoke([], "--json")
     assert result.returncode == 2
     assert result.stdout == ""
@@ -115,8 +126,15 @@ def tree(root):
 @pytest.mark.spec("Read-only issue preview")
 @pytest.mark.spec("Reproducible queue order")
 @pytest.mark.spec("Backlog is spare work")
-def test_a_candidate_preview_only_reads_repositories_and_github(workspace):
+@pytest.mark.spec("Preview separation")
+@pytest.mark.parametrize("pool_state", ["untouched", "paused"])
+def test_a_candidate_preview_only_reads_repositories_and_github(workspace, pool_state):
     repo, home, requests, invoke = workspace
+    if pool_state == "paused":
+        paused = invoke([], "--json", command="pause")
+        assert paused.returncode == 0, paused.stderr
+        assert json.loads(paused.stdout)["operator_intent"] == "paused"
+        requests.unlink(missing_ok=True)
     before = tree(repo), tree(home)
     result = invoke(
         [

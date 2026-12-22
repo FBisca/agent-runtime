@@ -250,6 +250,7 @@ class SharedGenerationTests(unittest.TestCase):
                 with (
                     patch.dict(os.environ, dict(loc, PATH="%s:%s" % (tmp, os.environ["PATH"]))),
                     patch.object(app, "PS_TIMEOUT_SECONDS", 10),
+                    patch.object(app, "PS_EXECUTABLE", str(ps)),
                 ):
                     stamps.add(app.lstart(os.getpid()))
         self.assertEqual(stamps, {"Wed Nov  4 10:00:00 2026"})
