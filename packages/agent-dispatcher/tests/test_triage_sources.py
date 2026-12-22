@@ -26,6 +26,30 @@ CREDENTIALS = {
     "src/leaks/url.py": "postgres://admin:" + "hunter2@db.internal/app",
     "src/leaks/assigned.py": "DB_PASSWORD = " + '"s3cretvalue"',
 }
+# The forms a configuration file or another language gives the same assignment.
+ASSIGNMENTS = {
+    "src/leaks/database.yml": "password: " + "s3cretvalue1",
+    "src/leaks/app.properties": "db.password=" + "s3cretvalue1",
+    "src/leaks/Dockerfile": "ENV API_TOKEN=" + "s3cretvalue1",
+    "src/leaks/hyphenated.yml": "secret-key: " + "s3cretvalue1",
+    "src/leaks/declared.go": "password := " + '"s3cretvalue1"',
+}
+# Excluded by name alone, so their text has no credential shape that could exclude them instead.
+SECRET_NAMES = (
+    "src/.envrc",
+    "src/.env-production",
+    "src/.env_local",
+    "src/main.tfstate.backup",
+    "src/prod.tfvars.json",
+)
+# Handles credentials without holding one, so it stays evidence.
+HANDLER = (
+    "def refresh_session_token(request):\n"
+    "    token = read_token_v2(request)\n"
+    '    secret = vault.secrets_v2["session"]\n'
+    '    config = "token_limit = 524288\\n"\n'
+    "    return token\n"
+)
 
 
 def git(checkout, *args):
@@ -62,7 +86,12 @@ def checkout(tmp_path_factory):
             "src/server.pem": LEAK,
             ".env": LEAK,
             "docs/notes.py": LEAK,
-            **{name: f"# PRIVATE-CONTENT\n{shape}\n" for name, shape in CREDENTIALS.items()},
+            "src/session.py": HANDLER,
+            **dict.fromkeys(SECRET_NAMES, LEAK),
+            **{
+                name: f"# PRIVATE-CONTENT\n{shape}\n"
+                for name, shape in (CREDENTIALS | ASSIGNMENTS).items()
+            },
         },
     )
     (repo / "src/link.py").symlink_to(base / "outside.txt")
@@ -156,6 +185,8 @@ def test_a_relevant_match_is_named_by_repository_revision_path_and_lines(checkou
         "src/link.py",
         "src/vendored/lib.py",
         "src/blob.bin",
+        *SECRET_NAMES,
+        *ASSIGNMENTS,
     ],
     ids=[
         "outside-the-checkout",
@@ -167,6 +198,8 @@ def test_a_relevant_match_is_named_by_repository_revision_path_and_lines(checkou
         "link",
         "submodule",
         "binary",
+        *(name.removeprefix("src/") for name in SECRET_NAMES),
+        *(name.removeprefix("src/leaks/") for name in ASSIGNMENTS),
     ],
 )
 def test_a_requested_source_that_is_not_permitted_is_omitted(checkout, github, requested):
@@ -177,6 +210,13 @@ def test_a_requested_source_that_is_not_permitted_is_omitted(checkout, github, r
     assert github.objects_read, "the permitted blobs are read by object id"
     for path, identity in checkout.objects.items():
         assert identity not in github.objects_read, f"{path} must not be read"
+
+
+@pytest.mark.spec("Restricted source evidence")
+def test_code_that_handles_a_credential_without_holding_one_is_excerpted(checkout, github):
+    code = collect(checkout, "`refresh_session_token` logs people out.")
+    assert code.excerpts == (excerpt(checkout, "src/session.py", 1, 5, HANDLER.rstrip("\n")),)
+    assert code.gaps == ()
 
 
 @pytest.mark.spec("Restricted source evidence")

@@ -41,10 +41,14 @@ only supplies things to look up: code names (backticked, called, `snake_case` or
 - paths outside the approved ones, symlinks, submodules and binary or non-UTF-8 files
 - names that usually hold secrets, such as `.env*`, keys, certificates, or
   anything containing `secret`, `credential` or `password`
-- files with text shaped like a private key, a token or a hard-coded password
+- files with text shaped like a private key or a token, or that assign 8 or more
+  characters with both letters and digits, quoted or not, to a name containing
+  `password`, `passwd`, `secret`, `token` or `api key`
 
 The last check recognises common shapes only; it can't show that a file holds no
-secret. Each excerpt is a line with up to five lines on either side.
+secret. It misses, among others, values without a digit, `ENV NAME value` with a
+space, XML elements, type-annotated assignments and names such as `private_key`.
+Each excerpt is a line with up to five lines on either side.
 
 | Read | Limit |
 |---|---|

@@ -29,9 +29,9 @@ QUOTED_NAME = re.compile(r"`([A-Za-z_]\w{2,})(?:\(\))?`|\b([A-Za-z_]\w{2,})\(\)"
 WORD = re.compile(r"\b[A-Za-z_]\w{3,}\b")
 SENSITIVE_DIRECTORIES = {".aws", ".gnupg", ".kube", ".ssh"}
 SENSITIVE_NAMES = re.compile(
-    r"\.env(\..*)?|.*\.env|\.git-credentials|\.htpasswd|\.netrc|\.npmrc|\.pypirc"
-    r"|id_(dsa|ecdsa|ed25519|rsa)|.*\.(jks|key|keystore|p12|pem|pfx|ppk|tfstate|tfvars)"
-    r"|.*(credential|passwd|password|secret).*"
+    r"\.env.*|.*\.env|\.git-credentials|\.htpasswd|\.netrc|\.npmrc|\.pypirc"
+    r"|id_(dsa|ecdsa|ed25519|rsa)|.*\.(jks|key|keystore|p12|pem|pfx|ppk)"
+    r"|.*\.(tfstate|tfvars)(\..*)?|.*(credential|passwd|password|secret).*"
 )
 # A heuristic: it recognises common credential shapes and cannot show that a file holds none.
 SENSITIVE_TEXT = re.compile(
@@ -40,8 +40,13 @@ SENSITIVE_TEXT = re.compile(
     r"|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_\w{30,}"
     r"|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bsk-[A-Za-z0-9_-]{20,}"
     r"|://[^/\s:@'\"]+:[^/\s@'\"{}$]+@"
-    r"|(?i:password|passwd|secret|token|api_?key)\w*[\"']?\s*[:=]\s*"
-    r"[\"'](?=[^\"'\s]*[0-9])(?=[^\"'\s]*[A-Za-z])[^\"'\s]{8,}[\"']"
+    # A literal of letters and digits assigned to a credential's name. Bare values count, as
+    # configuration files write them, but not ones that open as a call or an index in code.
+    # The repeats are bounded so that a long unbroken line cannot make the scan quadratic.
+    r"|(?i:password|passwd|secret|token|api[_-]?key)[\w-]{0,64}[\"']?\s*(?::=|=>|[:=])"
+    r"(?:\s*[\"'](?=[^\"'\s]*[0-9])(?=[^\"'\s]*[A-Za-z])[^\"'\s]{8,}[\"']"
+    r"|[^\S\n]*(?![\w.]*[(\[{<])(?=[^\"'\s]{0,256}?[0-9])(?=[^\"'\s\\]{0,256}?[A-Za-z])"
+    r"[^\"'\s]{8})"
 )
 
 
