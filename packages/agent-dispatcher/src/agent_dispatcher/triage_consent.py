@@ -180,6 +180,21 @@ class Grant:
         return approved
 
 
+def typed(phrase: str, prompt: str) -> bool:
+    """Whether the operator answers `prompt` with `phrase`, typed after it was shown.
+
+    The caller has already proven that the terminal is theirs.
+    """
+    try:
+        # Keys pressed before the prompt was shown are no answer to it.
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+        answer = input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return answer.strip() == phrase
+
+
 def ask(
     prepared: Callable[[], Transmission | None], again: Callable[[], Transmission] | None = None
 ) -> Grant | None:
@@ -194,17 +209,11 @@ def ask(
         return None
     print(render(built))
     phrase = f"send {built.repository}#{built.number}"
-    try:
-        # Keys pressed before the review was shown are no answer to it.
-        termios.tcflush(sys.stdin, termios.TCIFLUSH)
-        answer = input(
-            f"Type `{phrase}` to approve that text, once, for Claude account "
-            f"{inert(built.recipient['account'])}; anything else cancels: "
-        )
-    except (EOFError, KeyboardInterrupt):
-        print()
-        answer = ""
-    if answer.strip() != phrase:
+    if not typed(
+        phrase,
+        f"Type `{phrase}` to approve that text, once, for Claude account "
+        f"{inert(built.recipient['account'])}; anything else cancels: ",
+    ):
         raise Refused(
             "the transmission was not approved, so nothing was sent and no approval is kept — "
             f"{REVIEW_AGAIN}"

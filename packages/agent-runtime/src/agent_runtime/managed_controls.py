@@ -124,6 +124,16 @@ def migrate(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS billing (route TEXT PRIMARY KEY, organization TEXT, "
         "since REAL NOT NULL, latest REAL NOT NULL)"
     )
+    # Each contained attempt's claim: what it ran, for whom, and how far a readiness check got.
+    # The index is what allows one private pilot for good. Additive, like the tables above.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS pilot (reservation_id TEXT PRIMARY KEY, "
+        "private INTEGER NOT NULL, binding TEXT NOT NULL, "
+        "state TEXT NOT NULL CHECK(state IN ('claimed','succeeded','verified')))"
+    )
+    db.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS one_private_pilot ON pilot(private) WHERE private"
+    )
     db.execute("PRAGMA user_version=6")
 
 

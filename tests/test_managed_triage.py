@@ -8,7 +8,7 @@ import sqlite3
 import subprocess
 import sys
 import time
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime
 from functools import partial
 from unittest import mock
@@ -28,19 +28,22 @@ pytestmark = pytest.mark.integration
 PACKET = b"private evidence packet"
 EVIDENCE = "sha256:" + hashlib.sha256(PACKET).hexdigest()
 ROUTES = {"claude-code": "claude", "pi-openai": "codex"}
-# The billing organization the synthetic Claude readings and login name.
+# The billing organization the synthetic Claude readings and login name, and its unique id.
 ORG = "Synthetic Organization"
+ORG_ID = "synthetic-org-id"
+IDENTITY = f"{ORG} (id {ORG_ID})"
 # Captured before any fixture stands in for the operator's terminal.
 REQUIRE_OPERATOR = controls.require_operator
 
 
-def publish(route, observed_at, *, short=10, weekly=10, organization=ORG):
+def publish(route, observed_at, *, short=10, weekly=10, organization=ORG, organization_id=ORG_ID):
     controls.publish_observation(
         route,
         {
             "provider": ROUTES[route],
             "account": "local",
             "organization": organization,
+            "organization_id": organization_id,
             "observed_at": observed_at,
             "short": {"used_percent": short, "window_minutes": 300, "resets_at": observed_at + 300},
             "weekly": {"used_percent": weekly, "window_minutes": 10080, "resets_at": WEEK_ENDS},
@@ -307,7 +310,7 @@ def test_the_reservation_binds_the_exact_issue_evidence_and_account(authority):
             "triage",
             EVIDENCE,
             "claude-code",
-            '{"account": "local", "organization": "%s", "provider": "claude"}' % ORG,
+            '{"account": "local", "organization": "%s", "provider": "claude"}' % IDENTITY,
         )
     ]
     # A later invocation may select the same issue again, once this attempt is proven over.
@@ -590,6 +593,7 @@ LOGIN = {
     "apiProvider": "firstParty",
     "email": "local",
     "orgName": ORG,
+    "orgId": ORG_ID,
     "subscriptionType": "max",
 }
 
@@ -613,16 +617,52 @@ def contain(permit, **changes):
     return triage.supervise_contained(permit, **args)
 
 
-def contain_elsewhere(state, permit, script):
+@contextmanager
+def elsewhere(state, script, asked=None):
+    """The stand-ins a supervisor in another process runs under."""
     os.environ["XDG_STATE_HOME"] = str(state)
     with (
         mock.patch.object(controls, "triage_available", return_value=True),
         mock.patch.object(controls, "require_operator"),
         mock.patch.object(triage, "effective_login", return_value=LOGIN),
         mock.patch.object(containment, "boot_session", return_value=BOOT),
-        mock.patch.object(containment, "run", vm(script)),
+        mock.patch.object(containment, "run", vm(script, asked)),
     ):
+        yield
+
+
+def contain_elsewhere(state, permit, script):
+    with elsewhere(state, script):
         contain(permit)
+
+
+# The one issue a readiness check names: its input is a fixed synthetic example.
+SYNTHETIC = {"host": "github.com", "repository": "synthetic-example/readiness-check", "number": 1}
+
+
+def check(script="returns-ended", *, argv=("worker",), status=0):
+    """A readiness check through the stand-in VM, and its permit; nothing is verified."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(triage, "effective_login", lambda: dict(LOGIN))
+        patch.setattr(containment, "boot_session", lambda: BOOT)
+        patch.setattr(containment, "run", vm(script, status=status))
+        permit = admit(issue=SYNTHETIC)
+        with suppress(admission.AdmissionError):
+            contain(permit, argv=list(argv))
+    return permit
+
+
+def prove(argv=("worker",)):
+    """A verified readiness check of `argv`, leaving no reservation behind in this pool."""
+    permit = check(argv=argv)
+    triage.verify_readiness(permit["reservation_id"])
+    with controls.control_database(write=True) as db:
+        db.execute("DELETE FROM reservations WHERE id=?", (permit["reservation_id"],))
+
+
+@pytest.fixture
+def proven(authority):
+    prove()
 
 
 def lose_supervisor(state, permit, point):
@@ -646,7 +686,7 @@ def hold(permit):
 @pytest.mark.spec("Pilot reservation reconciliation")
 @pytest.mark.parametrize("point", ["admitted", "claimed", "started"])
 def test_an_interrupted_attempt_stays_identifiable_without_its_packet_or_a_replacement(
-    authority, pool, boot, monkeypatch, point
+    authority, pool, boot, proven, monkeypatch, point
 ):
     permit = admit()
     if point != "admitted":
@@ -681,7 +721,7 @@ def test_an_interrupted_attempt_stays_identifiable_without_its_packet_or_a_repla
     ids=["never-launched", "never-asked-to-start", "rebooted-since-start", "exit-reported"],
 )
 def test_reconciling_twice_releases_only_the_matching_attempt_once(
-    authority, pool, boot, monkeypatch, point, reboot, state
+    pool, boot, proven, monkeypatch, point, reboot, state
 ):
     occupy("build")
     permit = admit()
@@ -740,7 +780,7 @@ def boot_unreadable(permit, monkeypatch):
     ids=["agent", "elapsed-time", "boot-unreadable", "assignment-id", "worker-id"],
 )
 def test_an_unproven_termination_leaves_the_hold_with_an_explanation(
-    authority, pool, boot, monkeypatch, offer, explanation
+    authority, pool, boot, proven, monkeypatch, offer, explanation
 ):
     permit = admit()
     lose_supervisor(pool, permit, "started")
@@ -786,7 +826,7 @@ def test_nothing_reconciles_a_worker_that_ran_without_a_boundary_or_general_work
     ids=["completed", "refused-before-start", "failed-after-exit", "exit-unproven"],
 )
 def test_a_contained_attempt_settles_only_on_what_is_proven(
-    authority, signed_in, boot, monkeypatch, script, state
+    authority, signed_in, boot, proven, monkeypatch, script, state
 ):
     monkeypatch.setattr(containment, "run", vm(script))
     permit = admit()
@@ -805,7 +845,7 @@ def test_a_contained_attempt_settles_only_on_what_is_proven(
 
 @pytest.mark.spec("Pilot reservation reconciliation")
 def test_an_attempt_reconciled_before_its_vm_is_asked_for_never_starts(
-    authority, boot, monkeypatch
+    authority, boot, proven, monkeypatch
 ):
     asked, permit = [], admit()
     stand_in = vm("returns-ended", asked)
@@ -869,6 +909,8 @@ def login(**changes):
         login(orgName="Another Organization"),  # one email signs in to both
         login(orgName=None),
         login(orgName=[ORG, "Another Organization"]),
+        login(orgId="another-org-id"),  # two organizations can share a name
+        login(orgId=None),
     ],
     ids=[
         "installed-build",
@@ -882,10 +924,12 @@ def login(**changes):
         "same-email-another-organization",
         "no-organization",
         "several-organizations",
+        "same-name-another-organization",
+        "name-without-id",
     ],
 )
 def test_a_login_that_is_not_the_observed_subscription_receives_nothing(
-    authority, boot, monkeypatch, report
+    authority, boot, proven, monkeypatch, report
 ):
     if report:
         monkeypatch.setattr(triage, "effective_login", report)
@@ -970,7 +1014,7 @@ def reset_imminent(monkeypatch):
     ],
 )
 def test_insufficient_quota_at_the_handoff_starts_no_inference_before_an_imminent_reset(
-    reset_imminent, authority, signed_in, boot, monkeypatch, arrange, refusal
+    reset_imminent, signed_in, boot, proven, monkeypatch, arrange, refusal
 ):
     permit = admit()
     asked = []
@@ -1011,7 +1055,7 @@ def test_insufficient_quota_at_the_handoff_starts_no_inference_before_an_imminen
     ids=["paused", "capacity", "login", "observed-login", "authority"],
 )
 def test_a_change_while_the_guest_boots_withholds_the_evidence(
-    authority, signed_in, boot, monkeypatch, arrange, refusal
+    authority, signed_in, boot, proven, monkeypatch, arrange, refusal
 ):
     occupy("build")
     permit = admit()
@@ -1026,8 +1070,8 @@ def test_a_change_while_the_guest_boots_withholds_the_evidence(
     assert states() == {"build": "reserved", permit["assignment_id"]: "stopped"}
 
 
-def reopen_day(opening=ORG, **rules):
-    """The day's history anew: a midnight reading naming `opening`, then a current one naming ORG."""
+def reopen_day(opening=ORG, current=ORG, **rules):
+    """The day's history anew: a midnight reading naming `opening`, a current one `current`."""
     configure(**{"daily_limit_percent": 16, **rules})  # a changed daily rule discards the history
     now = time.time()
     midnight = datetime.fromtimestamp(now, ZoneInfo(ZONE)).replace(
@@ -1038,15 +1082,20 @@ def reopen_day(opening=ORG, **rules):
         {"claude-code": {"provider": "claude", "account": "local", "max_age_seconds": 121}}
     )
     publish("claude-code", midnight.timestamp(), organization=opening)
-    publish("claude-code", now)
+    publish("claude-code", now, organization=current)
 
 
-def read(*organizations):
+def read(*organizations, organization_id=ORG_ID):
     """Later readings, naming each of `organizations` in turn."""
 
     def arrange():
         for organization in organizations:
-            publish("claude-code", time.time(), organization=organization)
+            publish(
+                "claude-code",
+                time.time(),
+                organization=organization,
+                organization_id=organization_id,
+            )
 
     return arrange
 
@@ -1069,6 +1118,8 @@ def contradicted():
         contradicted,
         partial(reopen_day, "Another Organization"),
         partial(reopen_day, None),
+        read(ORG, organization_id="another-org-id"),
+        read(ORG, organization_id=None),
     ],
     ids=[
         "current-names-none",
@@ -1078,6 +1129,8 @@ def contradicted():
         "late-contradiction",
         "baseline-names-another",
         "baseline-names-none",
+        "current-shares-the-name-only",
+        "current-names-no-id",
     ],
 )
 def test_a_reading_or_baseline_of_no_single_organization_denies_only_the_pilot(
@@ -1093,6 +1146,177 @@ def test_a_reading_or_baseline_of_no_single_organization_denies_only_the_pilot(
         contain(permit)
 
     assert asked == []
-    assert states() == {permit["assignment_id"]: "stopped"}
+    assert states() == {permit["assignment_id"]: "never-started"}
     assert monitored["quota"]["state"] == "eligible", "ordinary monitoring is unaffected"
     assert "Organization" not in str(monitored), "status prints no organization name"
+
+
+PILOT = pytest.mark.spec("Inactive live triage boundary")
+
+
+def private_attempt(monkeypatch, script="returns-ended", **changes):
+    """One private attempt through the stand-in VM: its permit, and what reached the guest."""
+    asked = []
+    monkeypatch.setattr(containment, "run", vm(script, asked))
+    permit = admit()
+    contain(permit, **changes)
+    return permit, asked
+
+
+def assert_no_private_attempt_starts(monkeypatch, refusal, **changes):
+    before = states()
+    asked = []
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
+    permit = admit()
+    with pytest.raises(admission.AdmissionError, match=refusal):
+        contain(permit, **changes)
+    assert asked == [], "no VM is asked for and nothing is sent"
+    assert states() == {**before, permit["assignment_id"]: "never-started"}
+
+
+def unverified(monkeypatch, tmp_path):
+    check()
+
+
+def another_command(monkeypatch, tmp_path):
+    prove(argv=("worker", "--model", "another"))
+
+
+def another_build(monkeypatch, tmp_path):
+    """The check ran on this code, which then changed."""
+    source = tmp_path / "installed_build" / "__init__.py"
+    source.parent.mkdir()
+    source.write_text("VERSION = 1")
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.setattr(triage, "PACKAGES", ("installed_build",))
+    prove()
+    source.write_text("VERSION = 2")
+
+
+def another_organization_billed(monkeypatch, tmp_path):
+    prove()
+    reopen_day("Another Organization", "Another Organization")
+    monkeypatch.setattr(triage, "effective_login", login(orgName="Another Organization"))
+
+
+@PILOT
+@pytest.mark.parametrize(
+    "arrange",
+    [
+        lambda monkeypatch, tmp_path: None,
+        unverified,
+        another_command,
+        another_build,
+        another_organization_billed,
+    ],
+    ids=["no-check", "not-verified", "another-command", "another-build", "another-organization"],
+)
+def test_a_private_attempt_needs_a_verified_check_of_exactly_what_it_would_run(
+    authority, signed_in, boot, monkeypatch, tmp_path, arrange
+):
+    arrange(monkeypatch, tmp_path)
+
+    assert_no_private_attempt_starts(monkeypatch, "readiness-unverified.*--check-pilot")
+
+
+@PILOT
+@pytest.mark.parametrize(
+    "script,status",
+    [("returns-ended", 1), ("fails-ended", 0), ("fails-started", 0), ("fails-claimed", 0)],
+    ids=["worker-failed", "refused-after-exit", "exit-unproven", "never-started"],
+)
+def test_only_a_check_that_succeeded_and_was_released_can_be_verified(authority, script, status):
+    permit = check(script, status=status)
+
+    with pytest.raises(admission.AdmissionError, match="readiness-unproven"):
+        triage.verify_readiness(permit["reservation_id"])
+
+
+@PILOT
+def test_a_private_attempt_is_no_proof_of_readiness(
+    authority, signed_in, boot, proven, monkeypatch
+):
+    permit, _ = private_attempt(monkeypatch)
+
+    with pytest.raises(admission.AdmissionError, match="readiness-unproven"):
+        triage.verify_readiness(permit["reservation_id"])
+
+
+@PILOT
+@pytest.mark.parametrize(
+    "first",
+    ["returns-ended", "fails-ended", "dies-claimed", "dies-started"],
+    ids=["completed", "failed", "supervisor-lost-before-start", "supervisor-lost-after-start"],
+)
+def test_the_one_private_attempt_is_never_repeated(
+    authority, pool, signed_in, boot, proven, monkeypatch, first
+):
+    if first.startswith("dies-"):
+        permit = admit()
+        lose_supervisor(pool, permit, first.removeprefix("dies-"))
+        rebooted(monkeypatch)
+        triage.reconcile(permit["reservation_id"])
+    else:
+        with suppress(admission.AdmissionError):
+            private_attempt(monkeypatch, first)
+    assert held() == [], "capacity is free again, so only the spent pilot can refuse"
+    mapping = {"account": "local", "organization": IDENTITY, "provider": "claude"}
+
+    assert_no_private_attempt_starts(monkeypatch, "pilot-spent.*by hand")
+    with pytest.raises(admission.AdmissionError, match="pilot-spent"):
+        triage.require_pilot(mapping, ["worker"])
+    check()  # the synthetic check spends nothing private, so it stays available
+    assert_no_private_attempt_starts(monkeypatch, "pilot-spent")
+
+
+def compete_for_the_pilot(state, barrier, results):
+    """One operator's whole private attempt, waiting for the slot while the other holds it."""
+    asked = []
+    with elsewhere(state, "returns-ended", asked):
+        barrier.wait(timeout=10)
+        while True:
+            try:
+                contain(admit())
+            except admission.AdmissionError as error:
+                if "logical-attempt-held" in str(error):
+                    time.sleep(0.01)
+                    continue
+                results.put((len(asked), str(error)))
+            else:
+                results.put((len(asked), "sent"))
+            return
+
+
+@PILOT
+def test_concurrent_private_attempts_start_only_once(authority, pool, boot, proven):
+    ctx = multiprocessing.get_context("spawn")
+    barrier, results = ctx.Barrier(2), ctx.Queue()
+    rivals = [
+        ctx.Process(target=compete_for_the_pilot, args=(pool, barrier, results)) for _ in range(2)
+    ]
+    try:
+        for rival in rivals:
+            rival.start()
+        outcomes = sorted(results.get(timeout=15) for _ in rivals)
+        for rival in rivals:
+            rival.join(timeout=10)
+    finally:
+        for rival in rivals:
+            if rival.is_alive():
+                rival.kill()
+                rival.join()
+        results.close()
+
+    assert [sent for sent, _ in outcomes] == [0, 1], outcomes
+    assert "pilot-spent" in outcomes[0][1], outcomes
+
+
+@PILOT
+def test_a_rehearsal_neither_needs_nor_spends_the_private_pilot(
+    authority, signed_in, boot, monkeypatch, launches
+):
+    assert supervise(admit(), inert("exit-0", launches)) == 0, "no readiness check is needed"
+    prove()
+    private_attempt(monkeypatch)
+
+    assert supervise(admit(), inert("exit-0", launches)) == 0, "a spent pilot stops no rehearsal"

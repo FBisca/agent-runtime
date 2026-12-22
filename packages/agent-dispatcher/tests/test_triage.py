@@ -9,6 +9,7 @@ import time
 import traceback
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from agent_dispatcher import (
@@ -22,7 +23,7 @@ from agent_dispatcher import (
 from agent_dispatcher.discovery import PreviewError
 from agent_runtime import managed_controls, managed_triage, triage_containment
 from test_cli import tree
-from test_managed_triage import LOGIN, ORG, publish, states, vm
+from test_managed_triage import IDENTITY, LOGIN, prove, publish, states, vm
 from test_triage_containment import MAC
 
 pytest_plugins = ["test_managed_triage", "test_cli", "test_triage_containment"]
@@ -372,10 +373,21 @@ RULE = "-" * 40
 
 @pytest.fixture
 def keyboard(monkeypatch):
-    """A synthetic terminal whose operator types exactly the phrase each review asks for."""
+    """A synthetic terminal whose operator types the phrase each prompt asks for.
+
+    `asked` holds those phrases in order; `says` what the operator types instead of one.
+    """
+    keys = SimpleNamespace(asked=[], says={})
+
+    def typed(prompt):
+        phrase = prompt.split("`")[1]
+        keys.asked.append(phrase)
+        return keys.says.get(phrase, phrase)
+
     monkeypatch.setattr(triage_consent, "require_private_terminal", lambda: None)
     monkeypatch.setattr(triage_consent.termios, "tcflush", lambda *_: None)
-    monkeypatch.setattr("builtins.input", lambda prompt: prompt.split("`")[1])
+    monkeypatch.setattr("builtins.input", typed)
+    return keys
 
 
 @pytest.fixture
@@ -393,6 +405,12 @@ def exchange(grant, sources):
     return triage.exchange(grant, sources.repo, timeout=10)
 
 
+@pytest.fixture
+def pilot_proven(authority):
+    """A verified readiness check of the very command a pilot runs."""
+    prove(argv=(*triage.PILOT_COMMAND, triage_consent.MODEL))
+
+
 # A synthetic pool that admits, a runner signed in to its account and a boot with a name.
 ADMITTED = pytest.mark.usefixtures("authority", "signed_in", "boot")
 
@@ -400,7 +418,9 @@ ADMITTED = pytest.mark.usefixtures("authority", "signed_in", "boot")
 @EXCHANGE
 @ADMITTED
 @MAC
-def test_the_test_receiver_observes_the_reviewed_packet_exactly_once(approve, sources, machine):
+def test_the_test_receiver_observes_the_reviewed_packet_exactly_once(
+    pilot_proven, approve, sources, machine
+):
     machine.configure(reply=json.dumps({**GOOD, "citations": ["thread"]}))
     grant, reviewed = approve()
 
@@ -450,6 +470,7 @@ PILOT_REFUSALS = {
 }
 
 
+@pytest.mark.usefixtures("pilot_proven")
 @EXCHANGE
 @ADMITTED
 @pytest.mark.parametrize("answer,status,reason", PILOT_REFUSALS.values(), ids=PILOT_REFUSALS)
@@ -475,7 +496,7 @@ def test_an_unacceptable_pilot_reply_is_refused_without_echo_or_replacement(
 
 @EXCHANGE
 @ADMITTED
-def test_a_transport_that_fails_is_not_retried(approve, sources, monkeypatch):
+def test_a_transport_that_fails_is_not_retried(pilot_proven, approve, sources, monkeypatch):
     asked = []
     monkeypatch.setattr(triage_containment, "run", vm("fails-started", asked))
     grant, reviewed = approve()
@@ -499,6 +520,10 @@ def runtime_that_binds_no_organization(monkeypatch):
     monkeypatch.delattr(managed_triage, "require_route")
 
 
+def runtime_with_no_pilot_gate(monkeypatch):
+    monkeypatch.delattr(managed_triage, "require_pilot")
+
+
 def empty_evidence(monkeypatch):
     empty = {"issue": {"repository": "acme/app", "number": 7}, "evidence": [], "gaps": []}
     monkeypatch.setattr(triage_evidence, "model_input", lambda _built: empty)
@@ -512,9 +537,16 @@ def empty_evidence(monkeypatch):
         (no_live_route, "pool-disabled"),
         (runtime_that_takes_the_digest_on_trust, "upgrade agent-runtime"),
         (runtime_that_binds_no_organization, "upgrade agent-runtime"),
+        (runtime_with_no_pilot_gate, "upgrade agent-runtime"),
         (empty_evidence, r"\(no-citable-evidence\)" + BY_HAND),
     ],
-    ids=["installed-build", "older-runtime", "no-organization-binding", "empty-evidence"],
+    ids=[
+        "installed-build",
+        "older-runtime",
+        "no-organization-binding",
+        "no-pilot-gate",
+        "empty-evidence",
+    ],
 )
 def test_an_approval_that_cannot_be_admitted_sends_nothing(
     approve, sources, monkeypatch, arrange, refusal
@@ -534,7 +566,7 @@ def test_an_approval_that_cannot_be_admitted_sends_nothing(
 @EXCHANGE
 @ADMITTED
 def test_a_cited_reply_to_the_approved_evidence_is_shown_as_a_local_proposal(
-    pool, approve, sources, monkeypatch
+    pool, pilot_proven, approve, sources, monkeypatch
 ):
     code = f"code:acme/app@{sources.revision}:src/export.py:1-3"
     # Printable to Python, and right-to-left: shown as an escape so it cannot reorder the line.
@@ -577,7 +609,7 @@ def test_a_cited_reply_to_the_approved_evidence_is_shown_as_a_local_proposal(
     stored = managed_controls.state_path().read_bytes()
     for raw in (b"Synthetic body", b"PRIVATE-", b"Reproduce the export"):
         assert raw not in stored, "neither the packet nor the reply is stored"
-    kept = {"reservations": [], "containment": []}
+    kept = {"reservations": [], "containment": [], "pilot": []}
     assert {**rows(), **kept} == {**before, **kept}
     assert list(states().values()) == ["stopped"]
 
@@ -609,6 +641,7 @@ def test_a_readiness_check_sends_only_the_fixed_example_and_unlocks_nothing(
     monkeypatch.chdir(sources.repo)
     reply = {**GOOD, "citations": ["thread"], "missing_checks": []}
     machine.configure(reply=json.dumps(reply))
+    keyboard.says["verified"] = "no"  # the operator does not vouch for what was shown
     before = rows()
 
     status = cli.main(["triage-one", "--check-pilot"])
@@ -619,16 +652,73 @@ def test_a_readiness_check_sends_only_the_fixed_example_and_unlocks_nothing(
     reviewed = out.split(f"\n{RULE}\n")[1]
     assert machine.received() == reviewed.encode(), "the guest receives what was shown, no more"
     assert reviewed == triage_consent.PROMPT + json.dumps(EXAMPLE, indent=2)
-    assert f"account local, organization {ORG}\n" in out
+    assert f"account local, organization {IDENTITY}\n" in out
     assert "Next step: Reproduce the export with two rows." in out
     assert not Path(sources.env["REQUESTS"]).exists(), "nothing of GitHub is read"
     assert not {"git", "gh"} & set(started), "nothing of the checkout is read"
-    kept = {"reservations": [], "containment": []}
-    assert {**rows(), **kept} == {**before, **kept}, "no proof, grant or permission is stored"
+    kept = {"reservations": [], "containment": [], "pilot": []}
+    assert {**rows(), **kept} == {**before, **kept}, "no grant or permission is stored"
+    assert "Nothing was recorded" in out
     assert list(states().values()) == ["stopped"]
+    keyboard.asked.clear()
     assert cli.main(["triage-one", "--pilot"]) == 2
-    assert "nothing was sent" in capsys.readouterr().err
+    assert "readiness-unverified" in capsys.readouterr().err
+    assert keyboard.asked == [], "no approval is asked for what cannot be sent"
     assert machine.calls().count("create") == 1, "the private route stays closed"
+
+
+PILOT = pytest.mark.spec("Inactive live triage boundary")
+
+
+@PILOT
+@ADMITTED
+@MAC
+def test_the_private_command_makes_one_attempt_only_after_a_verified_check(
+    sources, keyboard, machine, monkeypatch, capsys
+):
+    monkeypatch.chdir(sources.repo)
+    machine.configure(reply=json.dumps({**GOOD, "citations": ["thread"]}))
+
+    assert cli.main(["triage-one", "--check-pilot"]) == 0
+    assert "Readiness recorded" in capsys.readouterr().out
+    status = cli.main(["triage-one", "--pilot"])
+
+    out, err = capsys.readouterr()
+    assert status == 0, err
+    assert machine.received() == out.split(f"\n{RULE}\n")[1].encode(), "what was shown, no more"
+    assert "Proposal only. Nothing was published.\nIssue: acme/app#7\n" in out
+    assert "The one private pilot is spent" in out
+    keyboard.asked.clear()
+    assert cli.main(["triage-one", "--pilot"]) == 2
+    assert "pilot-spent" in capsys.readouterr().err
+    assert keyboard.asked == [], "no approval is asked for a second attempt"
+    assert machine.calls().count("create") == 2, "the check and the one private attempt"
+    assert list(states().values()) == ["stopped", "stopped"]
+
+
+def no_organization_reading(monkeypatch):
+    publish("claude-code", time.time(), organization_id=None)
+
+
+@PILOT
+@ADMITTED
+@pytest.mark.parametrize(
+    "arrange,refusal",
+    [(empty_evidence, "no-citable-evidence"), (no_organization_reading, "organization-unverified")],
+    ids=["unsendable-evidence", "organization-named-only"],
+)
+def test_the_private_command_asks_no_approval_for_what_could_not_be_sent(
+    pilot_proven, sources, keyboard, monkeypatch, capsys, arrange, refusal
+):
+    monkeypatch.chdir(sources.repo)
+    asked = []
+    monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked))
+    arrange(monkeypatch)
+
+    assert cli.main(["triage-one", "--pilot"]) == 2
+
+    assert refusal in capsys.readouterr().err
+    assert keyboard.asked == [] and asked == [] and states() == {}
 
 
 def unapproved_image(machine, monkeypatch):
@@ -660,6 +750,7 @@ def organization_unreported(machine, monkeypatch):
     publish("claude-code", time.time(), organization=None)
 
 
+@pytest.mark.usefixtures("pilot_proven")
 @READINESS
 @ADMITTED
 @MAC
@@ -705,7 +796,7 @@ def test_what_cannot_be_established_leaves_readiness_unproven_and_private_eviden
 @ADMITTED
 @MAC
 def test_a_refused_handoff_still_reports_the_cleanup_it_could_not_finish(
-    approve, sources, machine, monkeypatch
+    pilot_proven, approve, sources, machine, monkeypatch
 ):
     machine.configure(delete="fails")
     login_unreadable(machine, monkeypatch)

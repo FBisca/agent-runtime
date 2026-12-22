@@ -1,8 +1,8 @@
 """Take one proposal from a test worker or an approved pilot attempt; nothing is ever published.
 
-The one installed command that reaches this module is the readiness check, and an installed build
-admits no attempt. The worker's reply is only data: it is checked against the evidence it was given
-and never followed.
+The installed commands that reach a pilot are the readiness check and the private pilot, and an
+installed build admits no attempt. The worker's reply is only data: it is checked against the
+evidence it was given and never followed.
 """
 
 import hashlib
@@ -195,20 +195,36 @@ def exchange(grant: triage_consent.Grant, root: Path, *, timeout: float) -> dict
     """
     runtime = controls.pilot_boundary()
     approved = grant.redeem(root)
-    return _attempt(
+    result, _ = _attempt(
         runtime,
         approved,
         timeout,
         "this attempt is not repeated, so triage "
         f"{approved.repository}#{approved.number} by hand on GitHub",
     )
+    return result
+
+
+def require_private_route(built: triage_consent.Transmission) -> None:
+    """Refuse, before the operator is asked to approve it, what the private pilot could not send.
+
+    Raises Refused for an input no reply to which could be accepted, and ControlError while the
+    route, the organization or a verified readiness check is missing, or the pilot is spent.
+    """
+    runtime = controls.pilot_boundary()
+    require_sendable(_model_input(built), built.evidence, built)
+    try:
+        runtime.require_pilot(built.recipient, _command(built))
+    except controls.runtime_boundary().ControlError as error:
+        raise controls.ControlError(str(error)) from error
 
 
 def check_readiness(*, timeout: float) -> dict:
     """Try the whole private route once on the fixed example, after the operator approves it.
 
-    It takes no evidence and keeps no proof, so it unlocks nothing. Returns the checked proposal
-    with its recipient and model; raises as exchange does while readiness is unproven.
+    It takes no evidence and alone unlocks nothing: see verify_readiness. Returns the checked
+    proposal with its recipient, model and reservation; raises as exchange does while readiness is
+    unproven.
     """
     runtime = controls.pilot_boundary()
 
@@ -228,16 +244,51 @@ def check_readiness(*, timeout: float) -> dict:
     grant = triage_consent.ask(shown, again=example)
     assert grant is not None, "there is always an example to show"
     approved = grant.redeem()
-    result = _attempt(
+    result, reservation = _attempt(
         runtime, approved, timeout, "nothing private was sent; the check is not repeated"
     )
-    return {**result, "recipient": approved.recipient, "model": approved.model}
+    return {
+        **result,
+        "recipient": approved.recipient,
+        "model": approved.model,
+        "reservation": reservation,
+    }
 
 
-def _attempt(runtime, approved: triage_consent.Transmission, timeout: float, remedy: str) -> dict:
-    """One confined attempt on exactly the approved bytes, under every control a pilot has."""
+def verify_readiness(reservation: str) -> bool:
+    """Record a readiness check the operator says was right; False when they do not say so.
+
+    Only the operator's own terminal answers, right after check_readiness showed the result there.
+    """
+    if not triage_consent.typed(
+        "verified",
+        "Type `verified` only if the proposal, account and organization above are right, nothing "
+        "prohibited happened and agent-dispatcher status shows no hold; anything else records "
+        "nothing: ",
+    ):
+        return False
+    runtime = controls.pilot_boundary()
+    try:
+        runtime.verify_readiness(reservation)
+    except controls.runtime_boundary().ControlError as error:
+        raise controls.ControlError(str(error)) from error
+    return True
+
+
+def _model_input(approved: triage_consent.Transmission) -> dict:
+    return json.loads(approved.evidence.decode().removeprefix(triage_consent.PROMPT))
+
+
+def _command(approved: triage_consent.Transmission) -> list[str]:
+    return [*PILOT_COMMAND, approved.model]
+
+
+def _attempt(
+    runtime, approved: triage_consent.Transmission, timeout: float, remedy: str
+) -> tuple[dict, str]:
+    """One confined attempt on exactly the approved bytes: its proposal and its reservation."""
     payload = approved.evidence
-    model = json.loads(payload.decode().removeprefix(triage_consent.PROMPT))
+    model = _model_input(approved)
     require_sendable(model, payload, approved)
     issue = {"host": "github.com", "repository": approved.repository, "number": approved.number}
     try:
@@ -250,11 +301,11 @@ def _attempt(runtime, approved: triage_consent.Transmission, timeout: float, rem
             version=1,
         )
         result = runtime.supervise_contained(
-            permit, argv=[*PILOT_COMMAND, approved.model], payload=payload, timeout=timeout
+            permit, argv=_command(approved), payload=payload, timeout=timeout
         )
     except controls.runtime_boundary().ControlError as error:
         raise controls.ControlError(str(error)) from error
-    return proposal(result.status, result.reply, model, remedy)
+    return proposal(result.status, result.reply, model, remedy), permit["reservation_id"]
 
 
 def render(result: dict) -> str:

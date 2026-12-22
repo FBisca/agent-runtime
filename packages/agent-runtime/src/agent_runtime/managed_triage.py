@@ -2,9 +2,14 @@
 
 No installed build has a triage route: the one thing an installed command does here is release an
 attempt's reservation on proof.
+
+A contained attempt for any issue but the readiness check's synthetic one is the private pilot. A
+pool allows one, and only after the operator verified a readiness check of the same installed code,
+guest command, account and billing organization.
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import select
@@ -15,12 +20,13 @@ import time
 import uuid
 from contextlib import ExitStack, suppress
 from functools import partial
+from pathlib import Path
 
 from . import managed_admission as admission
 from . import managed_controls as controls
 from . import triage_containment as containment
 from .managed_identity import issue_identity
-from .managed_samples import billed_organization_at, subscription_login
+from .managed_samples import billed_organization_at, organization_identity, subscription_login
 
 API_VERSION = 1
 # Declares that a worker inherits no variable, directory or stream of its caller; the dispatcher
@@ -30,6 +36,10 @@ WORKER_VERSION = 1
 ROUTE = "claude-code"
 # How long the descendants of an exited child get to disappear before one counts as surviving.
 QUIESCENCE_SECONDS = 1.0
+# The one issue a readiness check names: its input is a fixed example, not anything of GitHub.
+READINESS_ISSUE = ("github.com", "synthetic-example/readiness-check", 1)
+# The code a readiness check vouches for; any change to it is another build.
+PACKAGES = ("agent_runtime", "agent_dispatcher")
 
 
 def admit(  # noqa: PLR0913
@@ -99,12 +109,82 @@ def require_route(recipient):
         _refuse_organization()
 
 
+def require_pilot(recipient, argv):
+    """Refuse, before an operator is asked to approve private evidence, what no attempt could send.
+
+    `argv` is the guest command the attempt would run. It starts, reserves and spends nothing, and
+    the claim of an attempt decides again.
+    """
+    require_route(recipient)
+    binding = _binding(argv, recipient)
+    with controls.control_database() as db:
+        _require_unspent(db, binding)
+
+
+def verify_readiness(reservation_id):
+    """Record that the operator checked what a readiness attempt did and found it right.
+
+    Only an attempt that succeeded and whose worker is confirmed ended can be vouched for.
+    """
+    _require_authority()
+    with controls.control_database(write=True) as db:
+        verified = db.execute(
+            "UPDATE pilot SET state='verified' WHERE reservation_id=? AND NOT private AND "
+            "state='succeeded' AND EXISTS (SELECT 1 FROM reservations WHERE id=? AND "
+            "state='stopped')",
+            (reservation_id, reservation_id),
+        ).rowcount
+    if not verified:
+        raise admission.AdmissionError(
+            "Managed triage denied: readiness-unproven; only a readiness check that succeeded and "
+            "whose worker is confirmed ended can be verified. Run agent-dispatcher triage-one "
+            "--check-pilot again."
+        )
+
+
+def build_identity():
+    """A digest of every Python source of PACKAGES as installed here."""
+    digest = hashlib.sha256()
+    for package in PACKAGES:
+        spec = importlib.util.find_spec(package)
+        folders = spec.submodule_search_locations if spec else None
+        for folder in folders or ():  # a runtime installed without the dispatcher has one package
+            for path in sorted(Path(folder).rglob("*.py")):
+                name = "%s/%s" % (package, path.relative_to(folder))
+                digest.update(name.encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def _binding(argv, subscription):
+    """What a readiness check proves, so that a change to any part of it voids the proof."""
+    proven = [build_identity(), list(argv), subscription["account"], subscription["organization"]]
+    return "sha256:" + hashlib.sha256(json.dumps(proven).encode()).hexdigest()
+
+
+def _require_unspent(db, binding):
+    """The pool's one private pilot is unspent and a verified readiness check covers `binding`."""
+    found = db and db.execute("SELECT 1 FROM sqlite_master WHERE name='pilot'").fetchone()
+    if found and db.execute("SELECT 1 FROM pilot WHERE private").fetchone():
+        raise admission.AdmissionError(
+            "Managed triage denied: pilot-spent; the one private pilot was already attempted and "
+            "is not repeated, however it ended. Triage the issue by hand on GitHub."
+        )
+    query = "SELECT 1 FROM pilot WHERE NOT private AND state='verified' AND binding=?"
+    if not found or not db.execute(query, (binding,)).fetchone():
+        raise admission.AdmissionError(
+            "Managed triage denied: readiness-unverified; no readiness check verified on this "
+            "installation covers this guest command, account and billing organization. Run "
+            "agent-dispatcher triage-one --check-pilot and verify its result first."
+        )
+
+
 def _refuse_organization():
     raise admission.AdmissionError(
-        "Managed triage denied: organization-unverified; the current quota reading and today's "
-        "opening one must both name the same billing organization. Run agent-dispatcher quota "
-        "refresh --provider claude-code; if the opening reading named none or another, only a new "
-        "local day's readings can prove it."
+        "Managed triage denied: organization-unverified; two organizations can share a name, so "
+        "the current quota reading and today's opening one must both identify the same billing "
+        "organization by name and id. Run agent-dispatcher quota refresh --provider claude-code; "
+        "a reading with no id cannot prove it, and if the opening one identified none or another, "
+        "only a new local day's readings can."
     )
 
 
@@ -190,7 +270,10 @@ def _require_handoff(reservation_id, evidence):
     organization = admitted.get("organization")
     if organization is None or organization != billed:
         _refuse_organization()
-    if subscription_login(report) != admitted["account"] or report.get("orgName") != organization:
+    if (
+        subscription_login(report) != admitted["account"]
+        or organization_identity(report.get("orgName"), report.get("orgId")) != organization
+    ):
         raise admission.AdmissionError(
             "Managed triage denied: login-unverified; the worker's login is not shown to be the "
             "admitted Claude account and billing organization on its own subscription. Sign in to "
@@ -246,12 +329,27 @@ def supervise_contained(permit, *, argv, payload, timeout):
 
     The pool records how far the attempt got, so a supervisor lost at any point leaves what
     reconcile needs. On the way out the reservation is settled only as far as that record proves.
+
+    An attempt for anything but the synthetic readiness issue spends the private pilot as it is
+    claimed, in the same transaction, so no other attempt, process or restart can spend it again.
     """
     _require_authority()
     reservation, evidence = permit["reservation_id"], evidence_digest(payload)
 
     def claim(db, admitted, subscription):
         _require_unchanged(evidence, db, admitted, subscription)
+        spending = json.loads(subscription)
+        if spending.get("organization") is None:
+            _refuse_organization()
+        query = "SELECT host,repository,number FROM reservations WHERE id=?"
+        private = tuple(db.execute(query, (reservation,)).fetchone()) != READINESS_ISSUE
+        binding = _binding(argv, spending)
+        if private:
+            _require_unspent(db, binding)
+        db.execute(
+            "INSERT INTO pilot (reservation_id,private,binding,state) VALUES (?,?,?,'claimed')",
+            (reservation, private, binding),
+        )
         db.execute(
             "INSERT INTO containment (reservation_id,state) VALUES (?,'unstarted')", (reservation,)
         )
@@ -259,7 +357,7 @@ def supervise_contained(permit, *, argv, payload, timeout):
     admission.start_once(permit, owner="triage", check=claim)
     held = ""
     try:
-        return containment.run(
+        result = containment.run(
             argv,
             payload,
             timeout=timeout,
@@ -267,6 +365,9 @@ def supervise_contained(permit, *, argv, payload, timeout):
             ended=partial(_ended, reservation),
             handoff=partial(_require_handoff, reservation, evidence),
         )
+        if result.status == 0:
+            _succeeded(reservation)
+        return result
     except (containment.ContainmentError, controls.ControlError) as error:
         failure = str(error)
         # A shutdown or cleanup failure replaces the refusal it interrupted; say both.
@@ -358,6 +459,11 @@ def _ended(reservation_id):
     """Keep the kernel's report that the original VM exited; only its watcher receives it."""
     with controls.control_database(write=True) as db:
         db.execute("UPDATE containment SET state='empty' WHERE reservation_id=?", (reservation_id,))
+
+
+def _succeeded(reservation_id):
+    with controls.control_database(write=True) as db:
+        db.execute("UPDATE pilot SET state='succeeded' WHERE reservation_id=?", (reservation_id,))
 
 
 def _start(argv, home, stdin, stdout):

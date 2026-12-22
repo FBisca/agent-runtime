@@ -42,12 +42,14 @@ def triage_boundary():
 
 
 def pilot_boundary():
-    """A triage launcher that binds what it sends to the bytes and the billing organization."""
+    """A triage launcher that binds what it sends, to whom, and allows one private attempt."""
     runtime = triage_boundary()
-    if not (hasattr(runtime, "evidence_digest") and hasattr(runtime, "require_route")):
+    needed = ("evidence_digest", "require_route", "require_pilot")
+    if not all(hasattr(runtime, name) for name in needed):
         raise ControlError(
             "The installed runtime would not bind a triage attempt to the bytes it sends and the "
-            "organization billed; upgrade agent-runtime and agent-dispatcher together and retry."
+            "organization billed, or hold the private pilot to one verified attempt; upgrade "
+            "agent-runtime and agent-dispatcher together and retry."
         )
     return runtime
 
