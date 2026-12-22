@@ -120,6 +120,28 @@ def record_observation(db, route: str, sample: dict, sampling: dict) -> None:
     db.execute("UPDATE quota SET history=? WHERE route=?", (json.dumps(history), route))
 
 
+def invalidate_conflicting_opening(db, route: str, sample: dict) -> bool:
+    """Late weekly evidence must agree with the retained daily interval's bounds."""
+    row = db.execute("SELECT history FROM quota WHERE route=?", (route,)).fetchone()
+    if row is None or row[0] is None:
+        return False
+    history = decode_state(row[0])
+    opening_at = history.get("baseline_at")
+    if opening_at is None or sample["observed_at"] < opening_at:
+        return False
+    latest_weekly = history["latest"]["weekly"]
+    maximum = (
+        history["baseline"]
+        if sample["observed_at"] == opening_at
+        else latest_weekly["used_percent"]
+    )
+    same_window = sample["weekly"]["resets_at"] == latest_weekly["resets_at"]
+    if same_window and history["baseline"] <= sample["weekly"]["used_percent"] <= maximum:
+        return False
+    db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
+    return True
+
+
 def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> dict:
     result: dict = {
         "state": "unknown",

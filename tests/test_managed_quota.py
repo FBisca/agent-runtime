@@ -32,8 +32,8 @@ def instant(value, zone="UTC"):
     return datetime.fromisoformat(value).replace(tzinfo=ZoneInfo(zone)).timestamp()
 
 
-def publish(clock, at, used, *, reset=None, short_used=20):
-    clock[0] = at
+def publish(clock, at, used, *, reset=None, short_used=20, received_at=None):
+    clock[0] = at if received_at is None else received_at
     return controls.publish_observation(
         "pi-openai",
         {
@@ -53,6 +53,56 @@ def publish(clock, at, used, *, reset=None, short_used=20):
 
 def decision():
     return controls.operator_request("status")["providers"]["pi-openai"]["quota"]
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize(
+    "opening_offset,reply_order,evidence_offset,contradictory_used",
+    [
+        (0, "before-latest", 0, 10),
+        (0, "after-latest", 0, 10),
+        (-60, "before-latest", 0, 10),
+        (-60, "after-latest", 0, 10),
+        (0, "after-latest", 2, 10),
+        (0, "after-latest", 2, 30),
+    ],
+    ids=[
+        "midnight-before-latest",
+        "midnight-after-latest",
+        "pre-midnight-before-latest",
+        "pre-midnight-after-latest",
+        "intermediate-below-opening",
+        "intermediate-above-latest",
+    ],
+)
+def test_a_contradictory_retained_opening_withholds_daily_permission(
+    quota_pool, opening_offset, reply_order, evidence_offset, contradictory_used
+):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    midnight = instant("2026-03-08T00:00:00")
+    opening = midnight + opening_offset
+    evidence_at = opening + evidence_offset
+    publish(quota_pool, opening, 20)
+    if reply_order == "before-latest":
+        publish(quota_pool, evidence_at, contradictory_used, received_at=opening + 1)
+    latest = publish(quota_pool, midnight + 5, 25)["observation"]
+    if reply_order == "after-latest":
+        publish(quota_pool, evidence_at, 20, received_at=midnight + 6)
+        assert decision()["state"] == "eligible", "identical late weekly evidence is not a conflict"
+        assert decision()["daily_used_percent"] == 5
+        publish(quota_pool, evidence_at, contradictory_used, received_at=midnight + 7)
+    quota = decision()
+    assert quota["state"] == "unknown", (
+        "arrival order cannot make a contradictory opening trustworthy"
+    )
+    assert quota["daily_used_percent"] is None
+    provider = controls.operator_request("status")["providers"]["pi-openai"]
+    assert provider["observation"] == latest, (
+        "late opening evidence must not replace the newer sample"
+    )
+    assert provider["available"] is True
+    publish(quota_pool, midnight + 10, 26)
+    assert decision()["state"] == "unknown", "later growth cannot reconstruct the opening"
 
 
 @pytest.mark.spec("Fresh quota evidence")

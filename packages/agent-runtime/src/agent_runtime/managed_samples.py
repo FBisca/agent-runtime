@@ -209,7 +209,7 @@ def publish_observation(
 
 
 def accept_observation(db, route: str, sample: dict, previous: dict | None, config: dict) -> str:
-    """Quarantine conflicting peers until a strictly newer observation supersedes them."""
+    """Keep the newest sample without trusting contradictory peer or opening evidence."""
     if previous is None or sample["observed_at"] > previous["observed_at"]:
         from .managed_quota import record_observation
 
@@ -226,6 +226,11 @@ def accept_observation(db, route: str, sample: dict, previous: dict | None, conf
             # A later sample cannot reconstruct usage hidden by a contradictory weekly reading.
             db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
         return "conflicting-observation"
+    elif sample["observed_at"] < previous["observed_at"]:
+        from .managed_quota import invalidate_conflicting_opening
+
+        if invalidate_conflicting_opening(db, route, sample):
+            return "conflicting-observation"
     return "ok"
 
 
