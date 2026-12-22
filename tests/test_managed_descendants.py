@@ -214,6 +214,23 @@ def test_stopping_a_sub_lead_releases_only_the_work_confirmed_gone(tree, survivo
     response, text = tree.call("stop", name="sub")
     assert not response["isError"], "a retried stop reconciles: " + text
     assert admission.status()["slots_held"] == int(survivor)
+    unconfirmed = [row["assignment_id"] for row in admission.status()["unresolved_operations"]]
+    assert all(assignment in text for assignment in unconfirmed), "name the held work: " + text
+    assert ("stop name=sub" in text) is survivor, "say how to recheck: " + text
+    found = ended_or_live(tree, "t0", "build:sub:1")
+    assert found["state"] == "failed", "a confirmed stop ends the sub-lead: %r" % found
+    nested = ended_or_live(tree, "t5", "build:rev:1")
+    assert nested["state"] == ("bound" if survivor else "failed"), nested
+    if not survivor:
+        replay, text = tree.start("sub", kind="lead")
+        assert not replay["isError"], text
+        assert replay["structuredContent"]["state"] == "failed", text
+        assert not replay["structuredContent"]["address"], "a stopped address is dead: " + text
+
+
+def ended_or_live(tree, caller, operation_id):
+    owner = hc_tools.operation_owner(tree.session.env, caller)
+    return Store(tree.session.env).operation(owner, operation_id)
 
 
 @pytest.mark.spec("Safe capacity release")

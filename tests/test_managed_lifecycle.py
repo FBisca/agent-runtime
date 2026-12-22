@@ -1,9 +1,11 @@
 """Operator intent and cleared holds at the managed delegation boundary."""
 
 import pytest
+from agent_runtime import hc_tools
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
-from test_managed_admission import ISSUE, request
+from test_managed_admission import ISSUE, invoke, request
+from test_managed_descendants import GONE
 
 pytest_plugins = ["test_managed_descendants"]
 pytestmark = pytest.mark.integration
@@ -150,3 +152,92 @@ def test_a_returning_issue_waits_while_another_holds_the_slot(pool, monkeypatch)
     admission.release(other["assignment_id"], "other", evidence="stopped")
     admission.reserve(**request("returning"))
     assert admission.status()["active_issue"] == ISSUE
+
+
+def lookup(tree, capsys, operation_id):
+    arguments = {"operation_id": operation_id}
+    response, text = invoke(tree.harness, tree.session, "operation", arguments, "cli", capsys)
+    assert not response["isError"], text
+    return response["structuredContent"]
+
+
+def lose_launch_reply(monkeypatch, error):
+    """The fake server receives `hc run`; the client never learns what came of it."""
+    real_run = hc_tools.run
+
+    def run(argv, *args, **kwargs):
+        answer = real_run(argv, *args, **kwargs)
+        if argv[:2] == ["hc", "run"]:
+            raise hc_tools.ToolError(error)
+        return answer
+
+    monkeypatch.setattr(hc_tools, "run", run)
+
+
+def assert_held_guidance(text, name, *, recorded):
+    assert "stays held" in text and "Do not retry" in text, text
+    for claim in ("was removed", "spawn it again", "new operation_id"):
+        assert claim not in text, text
+    assert ("stop name=%s" % name in text) is recorded, text
+    assert ("operator" in text) is not recorded, text
+
+
+@pytest.mark.spec("Idempotent recovery")
+@pytest.mark.parametrize(
+    "kind,failure,recorded",
+    [
+        ("lead", "hc run timed out after 30s", False),
+        ("lead", "cancelled", False),
+        ("lead", "not-sent", True),
+        ("worker", "hc run timed out after 30s", False),
+        ("worker", "not-sent", False),
+    ],
+    ids=["lead-timeout", "lead-cancelled", "lead-unsent", "worker-timeout", "worker-unsent"],
+)
+def test_an_unconfirmed_launch_stays_held_and_never_advises_a_retry(
+    tree, monkeypatch, capsys, kind, failure, recorded
+):
+    name = "sub" if kind == "lead" else "w1"
+    if failure == "not-sent":
+        tree.show(run={"out": '{"first_message":{"sent":false}}'})
+    else:
+        lose_launch_reply(monkeypatch, failure)
+    response, text = tree.start(name, kind=kind)
+    assert response["isError"], text
+    assert_held_guidance(text, name, recorded=recorded)
+    assert admission.status()["slots_held"] == 1
+    found = lookup(tree, capsys, "build:%s:1" % name)
+    assert found["state"] in ("pending", "unknown"), "the launch is not settled: %r" % found
+    assert_held_guidance(found.get("reason", ""), name, recorded=recorded)
+    launched = tree.launched()
+    response, text = tree.start(name, kind=kind)
+    assert not response["isError"], text
+    replay = response["structuredContent"]
+    assert replay["state"] == found["state"] and replay["reason"] == found["reason"], replay
+    assert tree.launched() == launched
+
+
+@pytest.mark.spec("Safe capacity release")
+@pytest.mark.parametrize("recorded", [True, False], ids=["address-recorded", "address-unknown"])
+def test_stopping_an_unconfirmed_sub_lead_names_the_slot_it_cannot_confirm(
+    tree, monkeypatch, capsys, recorded
+):
+    if recorded:
+        tree.show(run={"out": '{"first_message":{"sent":false}}'})
+    else:
+        lose_launch_reply(monkeypatch, "hc run timed out after 30s")
+    response, text = tree.start("sub", kind="lead")
+    assert response["isError"], text
+    assignment = admission.status()["unresolved_operations"][0]["assignment_id"]
+    tree.show(sub=GONE)
+    response, text = tree.call("stop", name="sub")
+    assert not response["isError"], text
+    if recorded:
+        assert admission.status()["slots_held"] == 0 and assignment not in text, text
+        found = lookup(tree, capsys, "build:sub:1")
+        assert found["state"] == "failed" and not found.get("address"), found
+    else:
+        assert admission.status()["slots_held"] == 1
+        assert assignment in text and "no recorded address" in text, (
+            "stop must not read as settled while the slot is held: " + text
+        )

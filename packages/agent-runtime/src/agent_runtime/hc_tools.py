@@ -67,6 +67,7 @@ from .operations import (
     OPERATION_ID as OPERATION_ID,
 )
 from .operations import (
+    held_guidance,
     linked_task,
     operation,
     operation_fingerprint,
@@ -161,6 +162,50 @@ CLIS = profiles.BUILTINS
 
 
 SUBAGENT_TOOL = {"claude": "Claude's Agent tool", "codex": "Codex's MultiAgent V2 spawn tool"}
+
+
+def unconfirmed_launch(store, identity, name, cause):
+    """A managed launch that may have started: no claim of removal, no invitation to retry."""
+    try:
+        address = store.recorded_address(identity["assignment_id"])
+    except (dispatch.StoreError, sqlite3.Error) as error:
+        # The guidance must still reach the caller; without the address it promises less.
+        address, cause = None, "%s; store failure (%s) reading its terminal" % (cause, error)
+    return ToolError("%s; launch outcome is uncertain: %s" % (cause, held_guidance(name, address)))
+
+
+def unconfirmed_slots(store, team, name, env):
+    """What a stop of `name` leaves held, here or beneath it, and how to look again."""
+    held = managed_admission.held_assignments()
+    pending, walked, left = store.managed_named(team, name), set(), {}
+    while pending:
+        row = pending.pop()
+        if row["assignment_id"] in held:
+            left[row["assignment_id"]] = row["address"]
+        address = row["address"]
+        if address and address not in walked:
+            walked.add(address)
+            pending += store.managed_children(hc_server(env), address)
+    if not left:
+        return ""
+    listed = ", ".join(
+        "%s (%s)" % (assignment, "terminal " + address if address else "no recorded address")
+        for assignment, address in sorted(left.items())
+    )
+    advice = []
+    if any(left.values()):
+        advice.append(
+            "run stop name=%s to recheck: a slot is released once hc reports its terminal gone"
+            % name
+        )
+    if not all(left.values()):
+        advice.append(
+            "stop cannot confirm work with no recorded address, so report it to the operator"
+        )
+    return "; still held and unconfirmed: %s. Do not start replacement work; %s" % (
+        listed,
+        "; ".join(advice),
+    )
 
 
 def settle_failure(store, identity, reservation=None, **kwargs):
@@ -439,6 +484,10 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         ):  # cancel killed hc run mid-flight: not an hc refusal
             raise ToolError("cancelled")
     except ToolError as error:
+        if reservation is not None and not isinstance(error, CommandNotStarted):
+            # Left pending, as for a lost reply: a report from the worker still binds it.
+            record()
+            raise unconfirmed_launch(store, identity, name, error) from error
         # Cancel/timeout may leave a terminal behind; a missing binary cannot.
         if store:
             mine = identity["assignment_id"]
@@ -478,10 +527,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         refusal = err.strip() or out.strip() or "hc run failed"
         if getattr(ctx, "managed", None):
             if not launch_refused(code, out, err):
-                raise ToolError(
-                    "%s; launch outcome is uncertain; reservation and pending assignment retained; "
-                    "reconcile the original operation before starting replacement work." % refusal
-                )
+                raise unconfirmed_launch(store, identity, name, refusal)
         if store:
             stuck = settle_failure(store, identity, reservation)
             if stuck:
@@ -496,6 +542,11 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         """Every failure after a successful hc run ends the terminal, fails the assignment, leaves the worker inactive."""
         stuck = settle(store, identity["assignment_id"], inactive=True) if store else None
         discard(name, env)  # even when the store cannot fail the assignment
+        if reservation is not None:
+            cause = error
+            if stuck:
+                cause = "%s; store failure (%s) left the assignment pending" % (error, stuck)
+            raise unconfirmed_launch(store, identity, name, cause) from error
         removed = "worker %s's terminal was removed" % name
         if stuck:
             raise ToolError(
@@ -533,11 +584,10 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                 "worker %s started but its task was not sent: hc read %s; no blind resend"
                 % (name, name)
             )
-        undo(
-            ToolError(
-                "worker %s started but its task was not sent and was removed; spawn it again" % name
-            )
-        )
+        unsent = "worker %s started but its task was not sent" % name
+        if reservation is None:
+            unsent += " and was removed; spawn it again"
+        undo(ToolError(unsent))
     info = {"name": name, "address": None, "parent": caller}
     turn, mode = None, "fresh"
     try:
@@ -593,16 +643,12 @@ def start_managed_lead(  # noqa: PLR0913
             ctx,
             opened=lambda address: store.lead_opened(assignment, address),
         )
-    except LaunchUncertain as error:
-        raise ToolError(
-            "%s; launch outcome is uncertain; reservation retained; reconcile the original "
-            "operation before starting replacement work." % error
-        ) from error
     except (ToolError, dispatch.StoreError, sqlite3.Error) as error:
         # start_lead answers for every store failure after `hc run` with a ToolError, so a bare one
         # came before any terminal was opened.
-        unused = isinstance(error, (CommandNotStarted, dispatch.StoreError, sqlite3.Error))
-        store.lead_failed(assignment, release_evidence="never-started" if unused else None)
+        if not isinstance(error, (CommandNotStarted, dispatch.StoreError, sqlite3.Error)):
+            raise unconfirmed_launch(store, identity, name, error) from error
+        store.lead_failed(assignment, release_evidence="never-started")
         try:
             store.reconcile_managed_release(assignment)
         except managed_admission.ControlError as stuck:
@@ -631,8 +677,8 @@ def start_lead(name, cwd, program, profile, caller, env, ctx, *, opened=None):  
         except (dispatch.StoreError, sqlite3.Error) as error:
             discard(name, env)
             raise ToolError(
-                "store failure (%s) while recording sub-Lead %s; its terminal was removed; spawn it "
-                "again" % (error, name)
+                "store failure (%s) while recording sub-Lead %s%s"
+                % (error, name, "" if opened else REMOVED)
             ) from error
     except BaseException as error:
         try:
@@ -649,7 +695,8 @@ def start_lead(name, cwd, program, profile, caller, env, ctx, *, opened=None):  
 def launched_address(name, cwd, program, profile, caller, env, ctx, opened=None):  # noqa: PLR0913
     """Launch the sub-Lead and return its terminal's address; a launch that failed after `hc run`
     removes the terminal."""
-    sent = launch_lead(name, cwd, program, caller, env, ctx)
+    removed = "" if opened else REMOVED
+    sent = launch_lead(name, cwd, program, caller, env, ctx, removed)
     recorded = record_address(name, env, ctx, opened) if opened else None
     if profile:
         error = profile_launch_error(name, env, ctx)
@@ -667,7 +714,7 @@ def launched_address(name, cwd, program, profile, caller, env, ctx, opened=None)
         failure = None if address else "sub-Lead %s started but its address is unavailable" % name
     if failure:
         discard(name, env)
-        raise ToolError("%s; its terminal was removed; spawn it again" % failure)
+        raise ToolError(failure + removed)
     return address
 
 
@@ -678,14 +725,14 @@ def record_address(name, env, ctx, opened):
         opened(address)
     except (dispatch.StoreError, sqlite3.Error) as error:
         discard(name, env)
-        raise ToolError(
-            "store failure (%s) while recording sub-Lead %s; its terminal was removed"
-            % (error, name)
-        ) from error
+        raise ToolError("store failure (%s) while recording sub-Lead %s" % (error, name)) from error
     return address
 
 
-def launch_lead(name, cwd, program, caller, env, ctx):
+REMOVED = "; its terminal was removed; spawn it again"
+
+
+def launch_lead(name, cwd, program, caller, env, ctx, removed):  # noqa: PLR0913
     """`hc run` under the caller's terminal, ending with it; whether hc sent the first message (None
     when it did not say). An unparented terminal has no Herdr location, so Herdr would not show it."""
     argv = ["hc", "run", "--bg", "--name", name, "--cwd", cwd, "--parent", caller]
@@ -696,10 +743,10 @@ def launch_lead(name, cwd, program, caller, env, ctx):
         if isinstance(error, CommandNotStarted):
             raise  # nothing was started
         discard(name, env)  # a timeout or a cancel may have left the terminal behind
-        raise ToolError("%s; its terminal was removed; spawn it again" % error)
+        raise ToolError("%s%s" % (error, removed))
     if code != 0 and ctx.cancelled.is_set():  # cancel killed hc run mid-flight: not an hc refusal
         discard(name, env)
-        raise ToolError("cancelled; its terminal was removed; spawn it again")
+        raise ToolError("cancelled" + removed)
     if code != 0:  # hc refused (name_taken, ...): nothing was started, so nothing is removed
         refused = CommandNotStarted if launch_refused(code, out, err) else LaunchUncertain
         raise refused(err.strip() or out.strip() or "hc run failed")
@@ -1181,7 +1228,8 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
             % ("stop %s" % name, effect, error, name)
         ) from error
     release_stopped(store, confirmed, env, ctx)
-    return result("stopped %s%s" % (name, note))
+    left = unconfirmed_slots(store, team, name, env) if managed else ""
+    return result("stopped %s%s%s" % (name, note, left))
 
 
 HANDLERS = {

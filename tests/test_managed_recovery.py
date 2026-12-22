@@ -421,6 +421,15 @@ def test_ambiguous_resume_retains_capacity_until_positive_reconciliation(
     )
     with pytest.raises(admission.AdmissionError, match="logical-attempt-held"):
         admission.reserve(**request("replacement", attempt="review:2"))
+    replay, text = harness.call(
+        session, "resume", {"name": "w1", "task": "review", "operation_id": "build:review:1"}
+    )
+    assert not replay["isError"], text
+    found = replay["structuredContent"]
+    assert found["state"] in ("pending", "unknown"), "a held send is not settled: %r" % found
+    assert "stays held" in found["reason"] and "stop name=w1" in found["reason"], found
+    assert "new operation_id" not in found["reason"], found
+    assert len(harness.runs("send")) == 1
 
 
 @pytest.mark.spec("Idempotent recovery")

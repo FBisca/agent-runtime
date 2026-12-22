@@ -204,6 +204,11 @@ def resolved_route(cli, profile, model):
     )
 
 
+def held_assignments():
+    """The assignments whose reservations still occupy the pool."""
+    return {row["assignment_id"] for row in status()["unresolved_operations"]}
+
+
 def status():
     """Read reservations without creating the pool or inferring that uncertain work stopped."""
     with controls.control_database() as db:
