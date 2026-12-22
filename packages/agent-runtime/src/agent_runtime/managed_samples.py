@@ -73,6 +73,21 @@ def checked_routes(routes: dict) -> dict:
                 "finite max_age_seconds in the local operator policy."
             )
         result[route] = {key: config[key] for key in ("provider", "account", "max_age_seconds")}
+        source = config.get("source", "oauth")
+        windows = config.get("windows", ["short", "weekly"])
+        if source not in ("oauth", "cli") or windows not in (
+            ["weekly"],
+            ["short"],
+            ["short", "weekly"],
+            ["weekly", "short"],
+        ):
+            raise ControlError(
+                "Select oauth or cli and a nonempty list of unique short or weekly windows."
+            )
+        if source == "cli":
+            result[route]["source"] = source
+        if len(windows) == 1:
+            result[route]["windows"] = windows
     return result
 
 
@@ -121,11 +136,15 @@ def checked_sample(sample: dict | None, config: dict, now: float) -> dict | None
         return None
     if sample.get("provider") != config["provider"] or sample.get("account") != config["account"]:
         return None
+    if sample.get("source", "oauth") != config.get("source", "oauth"):
+        return None
     observed = sample.get("observed_at")
     if not number(observed) or not 0 < observed <= now:
         return None
     result = {"provider": config["provider"], "observed_at": observed}
     for name, duration in (("short", 300), ("weekly", 10080)):
+        if name not in config.get("windows", ("weekly", "short")):
+            continue
         window = sample.get(name)
         if (
             not isinstance(window, dict)
@@ -222,14 +241,14 @@ def accept_observation(db, route: str, sample: dict, previous: dict | None, conf
         db.execute(
             "UPDATE sampling SET conflict_at=? WHERE route=?", (sample["observed_at"], route)
         )
-        if sample["weekly"] != previous["weekly"]:
+        if sample.get("weekly") != previous.get("weekly"):
             # A later sample cannot reconstruct usage hidden by a contradictory weekly reading.
             db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
         return "conflicting-observation"
     elif sample["observed_at"] < previous["observed_at"]:
         from .managed_quota import invalidate_conflicting_opening
 
-        if invalidate_conflicting_opening(db, route, sample):
+        if "weekly" in sample and invalidate_conflicting_opening(db, route, sample):
             return "conflicting-observation"
     return "ok"
 
@@ -250,9 +269,11 @@ def observation_status(
     elif conflict_at is not None:
         reason = "conflicting-observation"
     elif sample is not None and age is not None:
-        if sample["weekly"]["resets_at"] <= now:
+        if not all(name in sample for name in config.get("windows", ("weekly", "short"))):
+            reason = "invalid-sample"
+        elif "weekly" in sample and sample["weekly"]["resets_at"] <= now:
             reason = "weekly-window-expired"
-        elif sample["short"]["resets_at"] <= now:
+        elif "short" in sample and sample["short"]["resets_at"] <= now:
             reason = "short-window-expired"
         elif age < 0:
             reason = "clock-ambiguity"

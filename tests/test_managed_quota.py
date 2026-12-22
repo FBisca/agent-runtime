@@ -55,6 +55,29 @@ def decision():
     return controls.operator_request("status")["providers"]["pi-openai"]["quota"]
 
 
+@pytest.mark.spec("Explicit quota sources and windows")
+@pytest.mark.parametrize("window", ["short", "weekly"])
+def test_selected_reserve_never_invents_daily_evidence(quota_pool, window):
+    routes = controls.sampling_routes()
+    routes["pi-openai"]["windows"] = [window]
+    controls.configure_sampling(routes)
+    controls.configure_quota({"pi-openai": {"reserve_percent": 30}})
+    publish(
+        quota_pool,
+        quota_pool[0],
+        10 if window == "weekly" else 90,
+        short_used=10 if window == "short" else 90,
+    )
+    assert decision()["available"] is True
+    publish(quota_pool, quota_pool[0] + 1, 70, short_used=70)
+    assert decision()["reason"] == f"{window}-reserve-reached"
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    publish(quota_pool, quota_pool[0] + 1, 71)
+    assert decision()["available"] is False
+    if window == "short":
+        assert decision()["reason"] == "weekly-window-required"
+
+
 @pytest.mark.spec("Uncertain consumption")
 @pytest.mark.parametrize(
     "opening_offset,reply_order,evidence_offset,contradictory_used",

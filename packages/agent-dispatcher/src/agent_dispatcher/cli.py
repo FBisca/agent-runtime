@@ -6,7 +6,7 @@ import subprocess as subprocess
 import sys
 from pathlib import Path
 
-from . import controls, quota
+from . import controls, monitor, quota
 from .discovery import PreviewError, read_snapshot
 from .discovery import read as read
 from .queue import preview as preview
@@ -59,6 +59,10 @@ def main(argv: list[str] | None = None) -> int:
     for action in ("status", "pause", "drain", "resume"):
         control = commands.add_parser(action, help=f"{action} local automation", allow_abbrev=False)
         control.add_argument("--json", action="store_true", help="print status as JSON")
+    for action in ("start", "stop"):
+        commands.add_parser(
+            action, help=f"{action} background quota refresh only (macOS)", allow_abbrev=False
+        )
     quota_parser = commands.add_parser(
         "quota", help="configure or refresh local observations", allow_abbrev=False
     )
@@ -78,11 +82,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.command != "run-once":
         parser.parse_args(argv)
         try:
+            if args.command in ("start", "stop"):
+                print(monitor.change(args.command))
+                return 0
             result = controls.request(args.command)
         except controls.ControlError as error:
             print(f"agent-dispatcher: {error}", file=sys.stderr)
             return 2
         print(json.dumps(result) if args.json else controls.render_text(result))
+        if args.command == "status" and not args.json and sys.platform == "darwin":
+            print(f"Quota monitor: {monitor.status()}")
         return 0
     if not args.dry_run:
         safe = "agent-dispatcher run-once --dry-run" + (" --json" if args.json else "")
@@ -100,3 +109,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     print(json.dumps(result) if args.json else render_text(result))
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -50,6 +50,18 @@ def sampling_request(action: str, *args, **kwargs) -> dict:
         raise ControlError(str(error)) from error
 
 
+def observation_text(provider: dict) -> str:
+    age = provider["age_seconds"]
+    age_text = "unknown" if age is None else f"{age:.0f}s"
+    text = f"observation age: {age_text}; last read: {provider['last_read_reason'] or 'none'}"
+    if provider.get("available"):
+        sample = provider["observation"]
+        for window in ("short", "weekly"):
+            if window in sample:
+                text += f"; {window}: {100 - sample[window]['used_percent']:g}% remaining"
+    return text
+
+
 def render_text(status: dict) -> str:
     return "\n".join(
         [
@@ -61,8 +73,7 @@ def render_text(status: dict) -> str:
             f"Unresolved operations: {len(status['unresolved_operations'])}",
             status["remedy"],
             *[
-                f"{route}: {provider['reason']} (observation age: {provider['age_seconds']}s; "
-                f"last read: {provider['last_read_reason'] or 'none'})"
+                f"{route}: {provider['reason']} ({observation_text(provider)})"
                 + (
                     f"; quota: {provider['quota']['state']} ({provider['quota']['reason']}); "
                     f"daily use: {provider['quota']['daily_used_percent']}; "

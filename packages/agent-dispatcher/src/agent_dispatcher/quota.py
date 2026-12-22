@@ -57,12 +57,21 @@ def parse_reply(raw: bytes, config: dict) -> tuple[dict | None, str]:
             or usage.get("accountEmail", config["account"]) != config["account"]
         ):
             return None, "identity-mismatch"
+        source = config.get("source", "oauth")
+        if source == "cli" and row.get("source") not in (
+            "cli",
+            {"claude": "claude", "codex": "codex-cli"}[config["provider"]],
+        ):
+            return None, "invalid-response"
         sample = {
+            "source": source,
             "provider": row["provider"],
             "account": identity["accountEmail"],
             "observed_at": timestamp(usage["updatedAt"]),
         }
         for name, key in (("short", "primary"), ("weekly", "secondary")):
+            if name not in config.get("windows", ("weekly", "short")):
+                continue
             window = usage[key]
             sample[name] = {
                 "used_percent": window["usedPercent"],
@@ -70,11 +79,21 @@ def parse_reply(raw: bytes, config: dict) -> tuple[dict | None, str]:
                 "resets_at": timestamp(window["resetsAt"]),
             }
         return sample, "ok"
-    except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+    except (
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+        OverflowError,
+        RecursionError,
+        OSError,
+    ):
         return None, "invalid-response"
 
 
 def collect(config: dict) -> tuple[dict | None, str]:
+    source = config.get("source", "oauth")
+    selection = [] if source == "cli" else ["--account", config["account"]]
     try:
         reply = subprocess.run(
             [
@@ -82,16 +101,15 @@ def collect(config: dict) -> tuple[dict | None, str]:
                 "usage",
                 "--provider",
                 config["provider"],
-                "--account",
-                config["account"],
+                *selection,
                 "--source",
-                "oauth",
+                source,
                 "--format",
                 "json",
                 "--json-only",
             ],
             capture_output=True,
-            timeout=COLLECTOR_TIMEOUT_SECONDS,
+            timeout=60 if source == "cli" else COLLECTOR_TIMEOUT_SECONDS,
             check=False,
         )
     except subprocess.TimeoutExpired:

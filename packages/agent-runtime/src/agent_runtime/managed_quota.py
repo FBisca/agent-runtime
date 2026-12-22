@@ -91,7 +91,7 @@ def record_observation(db, route: str, sample: dict, sampling: dict) -> None:
     if row is None:
         return
     policy = decode_state(row[0])
-    if "daily_limit_percent" not in policy:
+    if "daily_limit_percent" not in policy or "weekly" not in sample:
         return
     local = datetime.fromtimestamp(sample["observed_at"], ZoneInfo(policy["timezone"]))
     date = local.date().isoformat()
@@ -160,6 +160,12 @@ def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> d
     if not provider["available"]:
         result.update(reason=provider["reason"], remedy=provider["remedy"])
         return result
+    if "daily_limit_percent" in policy and "weekly" not in provider["observation"]:
+        result.update(
+            reason="weekly-window-required",
+            remedy="Select the weekly window and refresh before applying a daily allowance.",
+        )
+        return result
     result["reason"] = history.get("reason", result["reason"])
     today = (
         datetime.fromtimestamp(now, ZoneInfo(policy["timezone"])).date().isoformat()
@@ -183,13 +189,15 @@ def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> d
         result.update(state="eligible", available=True, reason="ok")
     if "reserve_percent" in policy:
         for window in ("weekly", "short"):
+            if window not in provider["observation"]:
+                continue
             remaining = Decimal(100) - Decimal(str(provider["observation"][window]["used_percent"]))
             if remaining <= Decimal(str(policy["reserve_percent"])):
                 result.update(
                     state="held",
                     available=False,
                     reason=f"{window}-reserve-reached",
-                    remedy="Wait for both remaining balances above the reserve and refresh this route.",
+                    remedy="Wait for all selected balances above the reserve and refresh this route.",
                 )
                 break
     if result["available"]:
