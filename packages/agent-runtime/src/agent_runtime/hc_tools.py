@@ -65,7 +65,9 @@ from .observation import (
     status_progress,
 )
 from .operations import (
-    ADDRESS_REUSED,
+    OPERATION_ID as OPERATION_ID,
+)
+from .operations import (
     SERVER_CHANGED,
     disputed,
     held_guidance,
@@ -74,12 +76,10 @@ from .operations import (
     operation_fingerprint,
     operation_id,
     operation_owner,
+    recorded_obstacle,
     replayed,
     same_operation_owner,
     stranded,
-)
-from .operations import (
-    OPERATION_ID as OPERATION_ID,
 )
 from .reports import legacy_report as legacy_report
 from .reports import report, task
@@ -191,9 +191,7 @@ def stop_obstacle(store, row, env, lead):
         return "no recorded address"
     if not same_operation_owner(row["owner"], env, lead):
         return SERVER_CHANGED
-    if store.address_passed_on(row["assignment_id"]):
-        return ADDRESS_REUSED
-    return disputed(store, row["assignment_id"])
+    return recorded_obstacle(store, row["assignment_id"])
 
 
 def confirmable(store, row, env, lead):

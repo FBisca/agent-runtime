@@ -91,6 +91,14 @@ def disputed(store, assignment):
     return None
 
 
+def recorded_obstacle(store, assignment):
+    """Why the store says a stop cannot be advised for work with a recorded terminal, or None. Every
+    answer that may advise one asks here, so a replay and a stop never disagree."""
+    if store.address_passed_on(assignment):
+        return ADDRESS_REUSED
+    return disputed(store, assignment)
+
+
 def held_guidance(name, assignment, address, obstacle=None):
     """What to tell a caller about work whose start or stop nothing has confirmed. `obstacle` is why a
     stop cannot confirm this work gone from its recorded terminal."""
@@ -166,7 +174,7 @@ def while_held(store, view):
             view["name"],
             assignment,
             store.recorded_address(assignment),
-            ADDRESS_REUSED if store.address_passed_on(assignment) else None,
+            recorded_obstacle(store, assignment),
         ),
     )
 

@@ -1422,7 +1422,7 @@ def test_a_matching_report_reconciles_once_and_a_repeated_stop_settles_nothing_m
 @pytest.mark.spec("Truthful managed recovery guidance")
 @pytest.mark.parametrize("name_at", ["launched", "reporter", "gone"])
 def test_a_report_from_another_terminal_before_the_launch_reply_lets_no_stop_settle_it(
-    managed_start, monkeypatch, name_at
+    managed_start, monkeypatch, capsys, name_at
 ):
     harness, session, arguments = managed_start
 
@@ -1447,3 +1447,18 @@ def test_a_report_from_another_terminal_before_the_launch_reply_lets_no_stop_set
     assert assignment in text and "operator" in text and "stop name=" not in text, text
     expected = [["kill", "t12"], ["rm", "t12"]] if name_at == "reporter" else []
     assert terminal_effects(harness) == expected
+    # The reporter's exit is observed: replay and lookup must answer as stop did.
+    show(harness, ls={"out": '{"terminals":[]}'})
+    waited, text = harness.call(session, "receive_events", {"timeout": 0})
+    assert not waited["isError"], text
+    assert Store(session.env).assignment_info(assignment)["state"] == "failed", text
+    operation = {"operation_id": arguments["operation_id"]}
+    found, text = invoke(harness, session, "operation", operation, "cli", capsys)
+    replay, text = harness.call(session, "spawn", arguments)
+    assert not replay["isError"], text
+    for answer in (found["structuredContent"], replay["structuredContent"]):
+        reason = answer["reason"]
+        assert answer["state"] == "unknown" and assignment in reason, answer
+        assert "t9" in reason and "operator" in reason, "say why it stays held: " + reason
+        assert "stop name=" not in reason, "stop settles no launch here: " + reason
+    assert held_assignment() == assignment and len(harness.runs("run")) == 1
