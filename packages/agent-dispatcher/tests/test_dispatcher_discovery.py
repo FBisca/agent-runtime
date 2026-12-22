@@ -78,7 +78,7 @@ def workspace(tmp_path):
     }
     command = Path(sys.executable).parent / "agent-dispatcher"
 
-    def invoke():
+    def invoke(*options):
         state.write_text(
             json.dumps(
                 {
@@ -93,7 +93,7 @@ def workspace(tmp_path):
             encoding="utf-8",
         )
         return subprocess.run(
-            [str(command), "run-once", "--dry-run", "--json"],
+            [str(command), "run-once", "--dry-run", *options, "--json"],
             cwd=plans,
             env=env,
             capture_output=True,
@@ -260,13 +260,15 @@ def test_repository_map_refusals_never_disclose_credentials(workspace, source):
 
 
 @pytest.mark.spec("Incomplete discovery is not an empty queue")
-def test_a_last_page_failure_withholds_the_entire_preview(workspace):
+@pytest.mark.spec("One issue triage selection")
+@pytest.mark.parametrize("selection", [[], ["--step", "triage"]], ids=["general", "triage"])
+def test_a_last_page_failure_withholds_the_entire_preview(workspace, selection):
     workspace.failures["acme/other"] = {
         "stdout": json.dumps([[{"number": 7}]]),
         "stderr": "last page failed: service unavailable",
         "returncode": 1,
     }
-    result = workspace.invoke()
+    result = workspace.invoke(*selection)
     assert result.returncode == 2, "incomplete discovery must fail, not propose a partial queue"
     assert result.stdout == ""
     assert "gh read failed" in result.stderr

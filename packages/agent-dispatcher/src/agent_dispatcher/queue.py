@@ -41,7 +41,7 @@ def route(labels: set[str]) -> tuple[str, str]:
     return "triage", "no-status"
 
 
-def preview(issues: list[dict]) -> dict:
+def preview(issues: list[dict], step: str | None = None) -> dict:
     rows = []
     for issue in sorted(
         issues,
@@ -51,17 +51,19 @@ def preview(issues: list[dict]) -> dict:
             issue["number"],
         ),
     ):
-        step, reason = route({label["name"] for label in issue.get("labels", [])})
+        routed, reason = route({label["name"] for label in issue.get("labels", [])})
         rows.append(
             {
                 "repository": issue["repository"],
                 "number": issue["number"],
-                "step": step,
+                "step": routed,
                 "reason": reason,
             }
         )
+    # A step narrows only the selection: the rows stay the general queue, still oldest first.
+    eligible = CANDIDATE_ORDER if step is None else {step}
     first = min(
-        (row for row in rows if row["step"] in CANDIDATE_ORDER),
+        (row for row in rows if row["step"] in eligible),
         key=lambda row: CANDIDATE_ORDER[row["step"]],
         default=None,
     )

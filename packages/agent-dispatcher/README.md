@@ -2,6 +2,8 @@
 
 Issue previews remain read-only: `agent-dispatcher run-once --dry-run` never
 refreshes quota, reserves capacity or launches work. Live dispatch stays disabled.
+Add `--step triage` to select the oldest issue with no status instead: the rows
+stay the same, and only the first candidate changes.
 
 ## Background quota refresh on macOS
 

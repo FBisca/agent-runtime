@@ -35,15 +35,64 @@ def github(monkeypatch):
 @pytest.mark.parametrize(
     "safety_options", [[], ["--d"], ["--dry-r"]], ids=["missing", "short", "truncated"]
 )
-def test_missing_dry_run_refuses_before_any_external_request(github, capsys, safety_options):
+@pytest.mark.parametrize("selection", [[], ["--step", "triage"]], ids=["general", "triage"])
+def test_missing_dry_run_refuses_before_any_external_request(
+    github, capsys, safety_options, selection
+):
     _, calls = github
-    code = cli.main(["run-once", *safety_options, "--json"])
+    code = cli.main(["run-once", *safety_options, *selection, "--json"])
     out, err = capsys.readouterr()
     assert calls == [], "an unsafe invocation must refuse before repository or GitHub reads"
     assert code == 2
     assert out == ""
     assert "requires --dry-run" in err
-    assert "agent-dispatcher run-once --dry-run --json" in err
+    safe = " ".join(["agent-dispatcher run-once --dry-run", *selection, "--json"])
+    assert safe in err
+
+
+@pytest.mark.spec("One issue triage selection")
+def test_triage_selection_with_no_eligible_issue_reads_nothing_beyond_the_issue_list(
+    github, capsys
+):
+    issues, calls = github
+    ineligible = [
+        ["blocked"],
+        ["needs-decision"],
+        ["status:verify"],
+        ["status:ready-to-plan"],
+        ["status:ready-to-build"],
+        ["status:building"],
+        ["status:plan-review"],
+        ["status:ready-to-review"],
+        ["status:unknown"],
+        ["status:verify", "status:building"],
+        ["status:backlog", "bug"],
+        ["status:backlog", "feature"],
+        ["status:backlog"],
+    ]
+    issues.extend(
+        {"number": number, "comments": 3, "labels": [{"name": name} for name in names]}
+        for number, names in enumerate(ineligible, 1)
+    )
+    assert cli.main(["run-once", "--dry-run", "--step", "triage", "--json"]) == 0
+    out, err = capsys.readouterr()
+    assert err == ""
+    assert json.loads(out)["first_candidate"] is None
+    assert [command for command, _ in calls] == [
+        ["git", "rev-parse", "--show-toplevel"],
+        ["git", "remote", "get-url", "origin"],
+        [
+            "gh",
+            "api",
+            "--method",
+            "GET",
+            "--hostname",
+            "github.com",
+            "--paginate",
+            "--slurp",
+            "repos/acme/app/issues?state=open&per_page=100",
+        ],
+    ]
 
 
 @pytest.mark.spec("Read-only issue preview")
