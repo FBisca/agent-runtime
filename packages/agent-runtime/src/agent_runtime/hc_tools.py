@@ -954,11 +954,19 @@ def confirmed_stop_addresses(reservations, reason, address, env, ctx):
     return confirmed
 
 
-def stop_destination(managed, address, name):
-    """Managed effects cannot fall back to a name when terminal identity is missing."""
+def stop_destination(managed, address, name, *, reservations=(), env=None, caller=None):
+    """Every destructive effect must still target its captured assignment and server."""
     if managed and not address:
         raise ToolError(
             "Managed stop address is unverified; restore terminal identity before retrying."
+        )
+    if managed and not any(
+        row["address"] == address and same_operation_owner(row["owner"], env, caller)
+        for row in reservations
+    ):
+        raise ToolError(
+            "Managed stop target does not match a captured assignment and server incarnation; "
+            "reconcile the original operation before retrying the stop."
         )
     return address if managed else name
 
@@ -1000,13 +1008,29 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
     note = ""
     if reason is None:
         # A delayed stop belongs to this terminal, not the next holder of its name.
-        target = stop_destination(managed, stopped_address, name)
+        target = stop_destination(
+            managed, stopped_address, name, reservations=reservations, env=env, caller=caller
+        )
         try:
             hc(["kill", target], env, ctx)
         except ToolError as error:
             note = " (kill: %s)" % error  # an exited terminal still needs removing
         try:
-            hc(["rm", target], env, ctx)
+            hc(
+                [
+                    "rm",
+                    stop_destination(
+                        managed,
+                        stopped_address,
+                        name,
+                        reservations=reservations,
+                        env=env,
+                        caller=caller,
+                    ),
+                ],
+                env,
+                ctx,
+            )
         except ToolError as error:
             if not terminal_gone(error, target):
                 raise

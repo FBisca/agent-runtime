@@ -424,17 +424,36 @@ def test_ambiguous_resume_retains_capacity_until_positive_reconciliation(
 
 
 @pytest.mark.spec("Idempotent recovery")
-def test_stop_on_a_restarted_socket_cannot_settle_the_original_incarnation(managed_start):
+@pytest.mark.parametrize("restart_at", ["before-request", "after-kill"])
+def test_stop_on_a_restarted_socket_cannot_settle_the_original_incarnation(
+    managed_start, monkeypatch, restart_at
+):
     harness, session, arguments = managed_start
     response, text = harness.call(session, "spawn", arguments)
     assert not response["isError"], text
     before = admission.status()
     socket_path = session.env["HC_TERMINAL_SOCKET"]
-    Path(socket_path).unlink()
+    real_hc = hc_tools.hc
     with socket.socket(socket.AF_UNIX) as restarted:
-        restarted.bind(socket_path)
+
+        def replace_socket():
+            Path(socket_path).unlink()
+            restarted.bind(socket_path)
+
+        def restart_after_kill(argv, *args, **kwargs):
+            answer = real_hc(argv, *args, **kwargs)
+            if argv[0] == "kill":
+                replace_socket()
+            return answer
+
+        if restart_at == "before-request":
+            replace_socket()
+        else:
+            monkeypatch.setattr(hc_tools, "hc", restart_after_kill)
         response, text = harness.call(session, "stop", {"name": "w1"})
-        assert not response["isError"], text
+        assert not harness.runs("rm"), "an unrelated server incarnation must never receive remove"
+        assert len(harness.runs("kill")) == (1 if restart_at == "after-kill" else 0)
+        assert response["isError"], text
     assert admission.status() == before, (
         "a recycled terminal on another hc incarnation cannot prove the original work stopped"
     )
@@ -552,6 +571,18 @@ def test_pool_loss_before_resume_admission_still_settles_the_transferred_claim(
     assert not harness.runs("send")
 
 
+def replay_with_recreated_pool(harness, session, verb, args):
+    path = controls.state_path()
+    saved = path.with_name(path.name + ".original")
+    path.rename(saved)
+    try:
+        controls.operator_request("resume")
+        return harness.call(session, verb, args)
+    finally:
+        path.unlink(missing_ok=True)
+        saved.rename(path)
+
+
 def assert_release_recovers(harness, session, verb, args, effect, arguments):
     replay, text = harness.call(session, verb, args)
     assert not replay["isError"], text
@@ -642,7 +673,20 @@ def test_release_failure_cannot_skip_local_assignment_and_task_settlement(
     else:
         assert (task["status"], task["owner"]) == ("pending", None)
     monkeypatch.setattr(controls, "control_database", original_pool)
+    missing = (
+        replay_with_recreated_pool(harness, session, verb, args)
+        if effect == "spawn-authority-missing"
+        else None
+    )
     assert_release_recovers(harness, session, verb, args, effect, arguments)
+    if missing is not None:
+        assert missing[0]["isError"] and "reservation" in missing[1], missing[1]
+    assert not admission.release(
+        operation["assignment_id"],
+        operation["worker_id"],
+        evidence="stopped" if effect == "stop" else "never-started",
+        require_authority=True,
+    ), "a proven prior settlement remains idempotent"
 
 
 @pytest.mark.spec("Last safe boundary")
@@ -855,7 +899,7 @@ def test_stopped_continuation_cannot_send_to_a_new_incarnation_after_lookup(
 
 
 @pytest.mark.spec("Safe capacity release")
-@pytest.mark.parametrize("observed", ["captured", "unverified"])
+@pytest.mark.parametrize("observed", ["captured", "unverified", "replacement"])
 def test_delayed_managed_stop_cannot_kill_a_reused_name(managed_start, monkeypatch, observed):
     harness, session, arguments = managed_start
     first, text = harness.call(session, "spawn", arguments)
@@ -881,6 +925,10 @@ def test_delayed_managed_stop_cannot_kill_a_reused_name(managed_start, monkeypat
                 replacement.append(fresh["structuredContent"])
                 if observed == "unverified":
                     return '{"name":"w1","parent":"t0","status":"idle"}'
+                if observed == "replacement":
+                    return (
+                        '{"name":"w1","address":"new-stop-terminal","parent":"t0","status":"idle"}'
+                    )
             return answer
         if replacement and argv[0] in ("kill", "rm"):
             if argv[1] in ("w1", "new-stop-terminal"):
@@ -896,6 +944,8 @@ def test_delayed_managed_stop_cannot_kill_a_reused_name(managed_start, monkeypat
     )
     if observed == "unverified":
         assert stopped["isError"] and "address" in text, text
+    elif observed == "replacement":
+        assert stopped["isError"] and "captured" in text, text
     else:
         assert not stopped["isError"], text
     held = admission.status()
@@ -925,7 +975,7 @@ def test_recreated_dispatch_store_keeps_verified_managed_stop_ownership(managed_
 
 
 @pytest.mark.spec("Idempotent recovery")
-@pytest.mark.parametrize("restart_at", ["worker-lookup", "before-send"])
+@pytest.mark.parametrize("restart_at", ["before-request", "worker-lookup", "before-send"])
 def test_managed_resume_refuses_a_detected_server_change_without_resending(
     managed_start, monkeypatch, restart_at
 ):
@@ -957,6 +1007,8 @@ def test_managed_resume_refuses_a_detected_server_change_without_resending(
         monkeypatch.setattr(hc_tools, "hc", get_from_original)
         monkeypatch.setattr(Store, "mark_resume", mark_then_restart)
         resume = {"name": "w1", "task": "review", "operation_id": "build:review:1"}
+        if restart_at == "before-request":
+            replace_socket()
         response, text = harness.call(session, "resume", resume)
         assert changed, "the socket replacement must actually occur"
         assert not harness.runs("send"), (
@@ -965,7 +1017,10 @@ def test_managed_resume_refuses_a_detected_server_change_without_resending(
         assert response["isError"] and "server" in text, text
         assert admission.status() == before, "only the new proven-unsent reservation may be settled"
         replay, text = harness.call(session, "resume", resume)
-        assert replay["isError"], text
+        if restart_at == "before-request":
+            assert not replay["isError"] and replay["structuredContent"]["state"] == "failed", text
+        else:
+            assert replay["isError"], text
         assert not harness.runs("send"), (
             "an incarnation mismatch must not turn a retry into a resend"
         )

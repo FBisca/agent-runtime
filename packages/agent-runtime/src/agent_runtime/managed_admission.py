@@ -53,10 +53,14 @@ def reserve(  # noqa: PLR0913
         )
         if continuation is not None:
             previous = db.execute(
-                "SELECT route,subscription FROM reservations WHERE worker_id=? AND assignment_id=? AND state='reserved'",
+                "SELECT owner,route,subscription FROM reservations WHERE worker_id=? AND assignment_id=? AND state='reserved'",
                 (worker_id, continuation),
             ).fetchall()
-            if len(previous) != 1 or previous[0] != (route, subscription):
+            if len(previous) != 1 or previous[0][0] != owner:
+                raise AdmissionError(
+                    "Managed worker server incarnation is changed or unverified; reconcile the original worker and operation before using a new server."
+                )
+            if previous[0][1:] != (route, subscription):
                 raise AdmissionError(
                     "Managed subscription is changed or unverified; stop and reconcile the original worker before launching on the current account."
                 )
@@ -123,7 +127,11 @@ def reserve(  # noqa: PLR0913
 
 
 def release(assignment_id, worker_id, *, evidence, require_authority=False):
-    """Settle exactly one generation on positive evidence, retaining its replay identity."""
+    """Settle exactly one generation on positive evidence, retaining its replay identity.
+
+    With required authority, False proves the exact row was already settled; a missing
+    row is unknown authority, not successful reconciliation.
+    """
     if evidence not in ("never-started", "stopped"):
         raise AdmissionError(
             "Managed release needs confirmed no-effect or terminal-stop evidence; reconcile uncertain work before retrying."
@@ -139,15 +147,24 @@ def release(assignment_id, worker_id, *, evidence, require_authority=False):
             "SELECT 1 FROM reservations WHERE assignment_id=? AND worker_id=? AND state='reserved'",
             (assignment_id, worker_id),
         ).fetchone()
-    if not found:
+    if not found and not require_authority:
         return False
     with controls.control_database(write=True) as db:
-        return bool(
-            db.execute(
-                "UPDATE reservations SET state=? WHERE assignment_id=? AND worker_id=? AND state='reserved'",
-                (evidence, assignment_id, worker_id),
-            ).rowcount
-        )
+        changed = db.execute(
+            "UPDATE reservations SET state=? WHERE assignment_id=? AND worker_id=? AND state='reserved'",
+            (evidence, assignment_id, worker_id),
+        ).rowcount
+        if not changed and require_authority:
+            prior = db.execute(
+                "SELECT state FROM reservations WHERE assignment_id=? AND worker_id=?",
+                (assignment_id, worker_id),
+            ).fetchone()
+            if prior is None or prior[0] not in ("never-started", "stopped"):
+                raise ControlError(
+                    "Managed reservation authority is absent or unverified for this exact assignment; "
+                    "restore the original control store and retry settlement."
+                )
+        return bool(changed)
 
 
 def worker_route(worker_id, *, assignment_id=None):

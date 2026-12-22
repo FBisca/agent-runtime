@@ -9,6 +9,7 @@ import sqlite3
 import stat
 
 from . import dispatch_store as dispatch
+from .managed_controls import ControlError
 from .team_session import hc_server, require_hc
 from .tool_call import ToolError, dispatch_enabled, result
 
@@ -79,7 +80,10 @@ def operation_fingerprint(verb, **fields):
 
 def replayed(store, identity, name, caller, address=None):
     """The answer to a repeated operation_id: the first call's assignment and where it stands now. Nothing is sent."""
-    store.reconcile_managed_release(identity["assignment_id"])
+    try:
+        store.reconcile_managed_release(identity["assignment_id"])
+    except ControlError as error:
+        raise ToolError(str(error)) from error
     view = store.assignment_info(identity["assignment_id"])
     payload: dict = dict(
         identity,
