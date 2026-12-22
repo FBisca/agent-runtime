@@ -17,8 +17,10 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-def operator_environment(tmp_path):
+def operator_environment(tmp_path, monkeypatch):
     home = tmp_path / "home"
+    # An in-process status must not find the caller's installed quota monitor.
+    monkeypatch.setenv("HOME", str(home))
     binaries = tmp_path / "bin"
     binaries.mkdir()
     env = {

@@ -254,3 +254,33 @@ The installed dispatcher and runtime SHALL expose the same bounded control outco
 #### Scenario: the isolated runtime wheel serves an ordinary session without the dispatcher installed
 - WHEN the isolated runtime wheel serves an ordinary session without the dispatcher installed
 - THEN the original manual dispatch path remains available
+
+### Requirement: Explicit quota sources and windows
+The dispatcher SHALL honor the operator's per-route source and required window selection without guessing missing evidence.
+
+#### Scenario: an operator selects CLI and weekly only for a matching Claude or Codex account
+- WHEN an operator selects CLI and weekly only for a matching Claude or Codex account
+- THEN refresh publishes the verified weekly balance without inventing a short window or enabling work
+
+#### Scenario: the CLI reports a different account or the required window is absent
+- WHEN the CLI reports a different account or the required window is absent
+- THEN the attempt supplies no usable new evidence
+
+#### Scenario: windows are selected independently
+- WHEN windows are selected independently
+- THEN reserve checks use selected observations only and daily allowance always requires weekly evidence
+
+### Requirement: Operator-started quota monitor
+The dispatcher SHALL let the local operator start and stop one persistent macOS quota refresh job without enabling issue work.
+
+#### Scenario: the operator starts the monitor twice with configured routes
+- WHEN the operator starts the monitor twice with configured routes
+- THEN one user job refreshes quota at load and every three minutes without saving account details or changing operator intent
+
+#### Scenario: the operator stops the monitor
+- WHEN the operator stops the monitor
+- THEN only the owned job is removed and the quota rules and readings remain intact
+
+#### Scenario: a caller lacks operator authority or installation fails
+- WHEN a caller lacks operator authority or installation fails
+- THEN no new job is left configured for login

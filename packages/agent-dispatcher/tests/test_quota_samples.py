@@ -18,6 +18,8 @@ NOW = 1797883200.0
 
 @pytest.fixture
 def collectors(tmp_path, monkeypatch):
+    # An in-process status must not find the caller's installed quota monitor.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "/bin/sh"))
     monkeypatch.setattr(managed_controls.time, "time", lambda: NOW)
@@ -246,6 +248,41 @@ def test_unmapped_or_incomplete_replies_produce_no_usable_reading(collectors, in
     assert (
         managed_controls.operator_request("status")["providers"]["pi-openai"]["available"] is False
     )
+
+
+@pytest.mark.spec("Explicit quota sources and windows")
+@pytest.mark.parametrize("route,source", [("claude-code", "claude"), ("pi-openai", "codex-cli")])
+def test_verified_cli_reports_only_the_selected_weekly_balance(
+    collectors, monkeypatch, route, source, capsys
+):
+    routes = managed_controls.sampling_routes()
+    routes[route].update(source="cli", windows=["weekly"])
+    managed_controls.configure_sampling(routes)
+    row = collectors[0]
+    row["source"] = source
+    row["provider"] = row["usage"]["identity"]["providerID"] = routes[route]["provider"]
+    row["usage"]["primary"] = None
+    calls = []
+
+    def read(command, **kwargs):
+        calls.append(command)
+        return SimpleNamespace(returncode=0, stdout=json.dumps(collectors).encode())
+
+    monkeypatch.setattr("subprocess.run", read)
+    (result,) = quota.refresh(route)
+    assert result["attempt_reason"] == "ok"
+    assert result["observation"]["weekly"]["used_percent"] == 30
+    assert "short" not in result["observation"]
+    assert calls[0][calls[0].index("--source") + 1] == "cli"
+    assert "--account" not in calls[0]
+    assert not managed_controls.operator_request("status")["dispatch_enabled"]
+    assert cli.main(["status"]) == 0
+    assert "weekly: 70% remaining" in capsys.readouterr().out
+    row["usage"]["identity"]["accountEmail"] = "other@example.invalid"
+    assert next(quota.refresh(route))["attempt_reason"] == "identity-mismatch"
+    row["usage"]["identity"]["accountEmail"] = routes[route]["account"]
+    row["usage"]["secondary"] = None
+    assert next(quota.refresh(route))["attempt_reason"] == "invalid-response"
 
 
 @pytest.mark.spec("Subscription sampling")

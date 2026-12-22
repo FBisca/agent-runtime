@@ -3,6 +3,34 @@
 Issue previews remain read-only: `agent-dispatcher run-once --dry-run` never
 refreshes quota, reserves capacity or launches work. Live dispatch stays disabled.
 
+## Background quota refresh on macOS
+
+After configuring the routes below, run `agent-dispatcher start` from a plain
+terminal to install one LaunchAgent for the logged-in user. It runs the bounded
+`quota refresh --provider all` command on load, at login and every 180 seconds
+while awake. Repeating start does not add another job. Stop any previous
+foreground polling loop first. Quota collection can invoke the provider CLI
+when a route explicitly selects it. No issue work, dispatch activation or
+operator intent changes are part of start or stop.
+
+`agent-dispatcher status` shows whether the job is loaded on macOS. Check each
+route's last read and observation age separately: a loaded job doesn't prove a
+successful read. After sleep or a missed midnight sample, stale and missing
+evidence still block the affected route. Pause and drain don't stop sampling.
+
+`agent-dispatcher stop` unloads the job and removes its login entry without
+deleting the policy or samples. Stop it before changing the Python environment
+or state directory. The job uses the installed Python and a fixed tools PATH;
+it doesn't read shell startup scripts. The plist is stored at
+`~/Library/LaunchAgents/local.agent-dispatcher.quota.plist`.
+
+Start and stop change only a job whose plist matches what the current Python,
+`XDG_STATE_HOME` and dispatcher release would install. Otherwise they leave it
+alone and print the `launchctl` commands to inspect and remove it. If startup times out, the dispatcher
+tries to unload the new job and removes its new login definition. If it cannot
+confirm the unload, follow the printed instructions to inspect the loaded job
+before removing it.
+
 ## Local subscription observations
 
 Sampling is explicit and operator-only. From a plain terminal outside an agent
@@ -41,8 +69,10 @@ agent-dispatcher status --json
 ```
 
 Install CodexBar separately. Each refresh runs an independent `codexbar usage`
-command, restricted to the configured provider/account and the OAuth source (no
-provider CLI fallback). Each command has a 30-second collection timeout. With
+command, using OAuth with an account selector by default (30 seconds). There is no
+implicit fallback. With explicit `"source": "cli"` the command queries the active
+provider CLI instead (60 seconds), without treating an email as a token-account
+label. Returned account and provider must match the configured identity. With
 `all`, each route is committed and printed as it completes, even while the other
 route is stalled. JSON refresh output is one sanitized object per completed
 route. Its `attempt_reason` describes that invocation's read/publication outcome;
@@ -50,8 +80,7 @@ exit code 2 reports any failed attempt, even if a newer overlapping refresh
 succeeded. Text output shows the attempt outcome separately from retained evidence
 and includes a remedy on failure. If a route's publication is refused (for example,
 its mapping was removed during collection), that route reports `publication-refused`
-without discarding another route's result. No refresh happens on status, previews,
-admission or a timer.
+without discarding another route's result. No refresh happens on status, previews or admission. A timer runs only after explicit start.
 
 Status shows observation age, freshness limit, window reset times and bounded
 reasons for missing, stale or expired evidence. A failed poll retains an existing
@@ -70,6 +99,30 @@ is not stored: status's `last_read_reason` still describes the newest invocation
 not whichever result arrived last. These are local operator APIs, not model tools.
 The runtime has no dependency on the dispatcher or CodexBar.
 
+### Explicit CLI and window selection
+
+For a weekly-only subscription, a route inside `routes` can look like:
+
+```json
+{
+  "claude-code": {
+    "provider": "claude",
+    "source": "cli",
+    "account": "operator@example.invalid",
+    "windows": ["weekly"],
+    "max_age_seconds": 300
+  }
+}
+```
+
+CodexBar 0.87.0 reports the CLI sources as `claude` and `codex-cli`.
+With no `windows` setting both `short` (300 minutes) and `weekly` (10080 minutes)
+are required. Select either or both explicitly. A missing selected window or
+reset time invalidates the reading. Reserves apply to the selected windows
+only; omitting a window removes its protection. A daily rule always needs
+weekly evidence. Changing the source or window set clears previous readings
+and daily history. Use matching dispatcher and runtime builds for these options.
+
 ## Fixture provenance
 
 `tests/fixtures/codexbar-0.60.5.json` is synthesized from the usage JSON fields
@@ -79,4 +132,4 @@ Its single-provider array follows `UsageCommandOutput.payload` in that release's
 are synthetic. Acceptance tests use only fake collectors and clocks; they never
 read real subscription data or credentials. Both primary (300-minute) and
 secondary (10080-minute) windows, reset times and nested provider/account identity
-must be present and valid before a sample is usable.
+must be present and valid for the default configuration.
