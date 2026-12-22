@@ -306,3 +306,14 @@ The dispatcher SHALL require a private, interactive, one-use approval of the exa
 #### Scenario: something changes after review or an approval is replayed
 - WHEN the issue, eligibility, revision, evidence, recipient or model changes after review, or approval is replayed
 - THEN the grant cannot authorize a transmission or select a substitute issue
+
+### Requirement: Pilot readiness check
+The installed dispatcher SHALL permit an attended synthetic readiness check only under the same confinement, account and spending controls required for private triage.
+
+#### Scenario: the codeowner requests the readiness check from a plain terminal
+- WHEN the codeowner requests the readiness check from a plain terminal
+- THEN the only permitted readiness input is a fixed synthetic example, never repository or issue contents, and no private route is unlocked by requesting it
+
+#### Scenario: a required fact cannot be established
+- WHEN the exact build, identity, containment or effective tool restrictions cannot be established
+- THEN readiness remains unproven and private handoff is denied

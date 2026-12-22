@@ -11,6 +11,9 @@ from .discovery import PreviewError, read_snapshot
 from .discovery import read as read
 from .queue import preview as preview
 
+# How long a readiness check's worker may run.
+CHECK_SECONDS = 120
+
 
 def render_text(proposal: dict) -> str:
     lines = ["REPOSITORY NUMBER STEP REASON"]
@@ -123,6 +126,40 @@ def pilot_command(args: argparse.Namespace) -> int:
     return 2
 
 
+def check_command(args: argparse.Namespace) -> int:
+    """Try the pilot's route once on a synthetic example. It takes no input and unlocks nothing."""
+    if args.json:
+        print(
+            "agent-dispatcher: --check-pilot shows its review on your terminal and has no JSON "
+            "output — drop --json",
+            file=sys.stderr,
+        )
+        return 2
+    from . import triage  # which imports this module
+
+    try:
+        result = triage.check_readiness(timeout=CHECK_SECONDS)
+    except (PreviewError, controls.ControlError) as error:
+        print(
+            f"agent-dispatcher: readiness unproven, so no private evidence may be sent: {error}",
+            file=sys.stderr,
+        )
+        return 2
+    recipient = result["recipient"]
+    print(triage.render(result))
+    print(
+        triage_consent.inert(
+            f"Synthetic attempt completed on account {recipient['account']}, organization "
+            f"{recipient['organization']}, model {result['model']}."
+        )
+    )
+    print(
+        "Confirm that agent-dispatcher status shows no hold. This stores no proof and unlocks "
+        "nothing."
+    )
+    return 0
+
+
 def reconcile_command(args: argparse.Namespace) -> int:
     try:
         result = controls.reconcile(args.reservation)
@@ -163,6 +200,11 @@ def command_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="review on your terminal what Claude would receive and approve it once",
     )
+    mode.add_argument(
+        "--check-pilot",
+        action="store_true",
+        help="approve and try one attempt on a fixed synthetic example",
+    )
     triage.add_argument("--json", action="store_true", help="print the report as JSON")
     for action in ("status", "pause", "drain", "resume"):
         control = commands.add_parser(action, help=f"{action} local automation", allow_abbrev=False)
@@ -202,9 +244,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "reconcile":
         parser.parse_args(argv)
         return reconcile_command(args)
-    if args.command == "triage-one" and args.pilot:
+    if args.command == "triage-one" and (args.pilot or args.check_pilot):
         parser.parse_args(argv)
-        return pilot_command(args)
+        return pilot_command(args) if args.pilot else check_command(args)
     if args.command not in ("run-once", "triage-one"):
         parser.parse_args(argv)
         try:

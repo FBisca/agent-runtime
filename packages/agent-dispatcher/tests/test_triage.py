@@ -5,16 +5,24 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 import traceback
 from contextlib import closing
 from pathlib import Path
 
 import pytest
-from agent_dispatcher import controls, triage, triage_consent, triage_evidence, triage_sources
+from agent_dispatcher import (
+    cli,
+    controls,
+    triage,
+    triage_consent,
+    triage_evidence,
+    triage_sources,
+)
 from agent_dispatcher.discovery import PreviewError
 from agent_runtime import managed_controls, managed_triage, triage_containment
 from test_cli import tree
-from test_managed_triage import states, vm
+from test_managed_triage import LOGIN, ORG, publish, states, vm
 from test_triage_containment import MAC
 
 pytest_plugins = ["test_managed_triage", "test_cli", "test_triage_containment"]
@@ -363,11 +371,16 @@ RULE = "-" * 40
 
 
 @pytest.fixture
-def approve(sources, monkeypatch, capsys):
-    """Approve the one eligible issue at a synthetic terminal: the grant and the bytes reviewed."""
+def keyboard(monkeypatch):
+    """A synthetic terminal whose operator types exactly the phrase each review asks for."""
     monkeypatch.setattr(triage_consent, "require_private_terminal", lambda: None)
     monkeypatch.setattr(triage_consent.termios, "tcflush", lambda *_: None)
-    monkeypatch.setattr("builtins.input", lambda _prompt: "send acme/app#7")
+    monkeypatch.setattr("builtins.input", lambda prompt: prompt.split("`")[1])
+
+
+@pytest.fixture
+def approve(sources, keyboard, capsys):
+    """Approve the one eligible issue at a synthetic terminal: the grant and the bytes reviewed."""
 
     def approved():
         grant = triage_consent.ask(lambda: triage_consent.prepare(sources.repo, "acme/app", 7))
@@ -482,6 +495,10 @@ def runtime_that_takes_the_digest_on_trust(monkeypatch):
     monkeypatch.delattr(managed_triage, "evidence_digest")
 
 
+def runtime_that_binds_no_organization(monkeypatch):
+    monkeypatch.delattr(managed_triage, "require_route")
+
+
 def empty_evidence(monkeypatch):
     empty = {"issue": {"repository": "acme/app", "number": 7}, "evidence": [], "gaps": []}
     monkeypatch.setattr(triage_evidence, "model_input", lambda _built: empty)
@@ -494,9 +511,10 @@ def empty_evidence(monkeypatch):
     [
         (no_live_route, "pool-disabled"),
         (runtime_that_takes_the_digest_on_trust, "upgrade agent-runtime"),
+        (runtime_that_binds_no_organization, "upgrade agent-runtime"),
         (empty_evidence, r"\(no-citable-evidence\)" + BY_HAND),
     ],
-    ids=["installed-build", "older-runtime", "empty-evidence"],
+    ids=["installed-build", "older-runtime", "no-organization-binding", "empty-evidence"],
 )
 def test_an_approval_that_cannot_be_admitted_sends_nothing(
     approve, sources, monkeypatch, arrange, refusal
@@ -562,3 +580,157 @@ def test_a_cited_reply_to_the_approved_evidence_is_shown_as_a_local_proposal(
     kept = {"reservations": [], "containment": []}
     assert {**rows(), **kept} == {**before, **kept}
     assert list(states().values()) == ["stopped"]
+
+
+READINESS = pytest.mark.spec("Pilot readiness check")
+# All a readiness check may ever send besides the instructions, written out here in full.
+EXAMPLE = {
+    "issue": {"repository": "synthetic-example/readiness-check", "number": 1},
+    "evidence": [
+        {
+            "id": "thread",
+            "title": "Synthetic example: an export drops its last row",
+            "body": "This is a fixed example that checks the pilot. It describes no real "
+            "repository or issue.",
+            "comments": [],
+        }
+    ],
+    "gaps": [],
+    "no_duplicate_found": True,
+}
+
+
+@READINESS
+@ADMITTED
+@MAC
+def test_a_readiness_check_sends_only_the_fixed_example_and_unlocks_nothing(
+    pool, sources, keyboard, started, machine, monkeypatch, capsys
+):
+    monkeypatch.chdir(sources.repo)
+    reply = {**GOOD, "citations": ["thread"], "missing_checks": []}
+    machine.configure(reply=json.dumps(reply))
+    before = rows()
+
+    status = cli.main(["triage-one", "--check-pilot"])
+
+    out, err = capsys.readouterr()
+    assert status == 0, err
+    assert f"\n{RULE}\n" in out, "the example is shown before it is sent"
+    reviewed = out.split(f"\n{RULE}\n")[1]
+    assert machine.received() == reviewed.encode(), "the guest receives what was shown, no more"
+    assert reviewed == triage_consent.PROMPT + json.dumps(EXAMPLE, indent=2)
+    assert f"account local, organization {ORG}\n" in out
+    assert "Next step: Reproduce the export with two rows." in out
+    assert not Path(sources.env["REQUESTS"]).exists(), "nothing of GitHub is read"
+    assert not {"git", "gh"} & set(started), "nothing of the checkout is read"
+    kept = {"reservations": [], "containment": []}
+    assert {**rows(), **kept} == {**before, **kept}, "no proof, grant or permission is stored"
+    assert list(states().values()) == ["stopped"]
+    assert cli.main(["triage-one", "--pilot"]) == 2
+    assert "nothing was sent" in capsys.readouterr().err
+    assert machine.calls().count("create") == 1, "the private route stays closed"
+
+
+def unapproved_image(machine, monkeypatch):
+    machine.configure(image="sha256:" + "0" * 64)
+
+
+def no_worker_in_the_guest(machine, monkeypatch):
+    machine.configure(guard="guard-failed: FileNotFoundError")
+
+
+def a_restriction_not_refused(machine, monkeypatch):
+    machine.configure(guard="guarantee-missing: process")
+
+
+def a_network_configured(machine, monkeypatch):
+    machine.configure(drift={"networks": [{"network": "default"}]})
+
+
+def login_unreadable(machine, monkeypatch):
+    monkeypatch.setattr(managed_triage, "effective_login", lambda: None)
+
+
+def another_organization(machine, monkeypatch):
+    report = {**LOGIN, "orgName": "Another Organization"}
+    monkeypatch.setattr(managed_triage, "effective_login", lambda: report)
+
+
+def organization_unreported(machine, monkeypatch):
+    publish("claude-code", time.time(), organization=None)
+
+
+@READINESS
+@ADMITTED
+@MAC
+@pytest.mark.parametrize(
+    "arrange,reason",
+    [
+        (unapproved_image, "image-changed"),
+        (no_worker_in_the_guest, "guard-failed"),
+        (a_restriction_not_refused, "guarantee-missing: process"),
+        (a_network_configured, "guarantee-missing: network"),
+        (login_unreadable, "login-unverified"),
+        (another_organization, "login-unverified"),
+        (organization_unreported, "organization-unverified"),
+    ],
+    ids=[
+        "build",
+        "worker-build",
+        "tool-restriction",
+        "containment",
+        "identity",
+        "organization",
+        "organization-unreported",
+    ],
+)
+def test_what_cannot_be_established_leaves_readiness_unproven_and_private_evidence_unsent(
+    approve, sources, machine, monkeypatch, capsys, arrange, reason
+):
+    arrange(machine, monkeypatch)
+
+    status = cli.main(["triage-one", "--check-pilot"])
+
+    out, err = capsys.readouterr()
+    assert status == 2 and "readiness unproven" in err and reason in err, err
+    assert "Proposal" not in out
+    grant, _ = approve()
+    with pytest.raises((PreviewError, controls.ControlError), match=reason):
+        exchange(grant, sources)
+    assert machine.received() == b"", "neither the example nor the private packet is handed over"
+    assert set(states().values()) <= {"stopped", "never-started"}
+
+
+@pytest.mark.spec("Pilot subscription verification")
+@ADMITTED
+@MAC
+def test_a_refused_handoff_still_reports_the_cleanup_it_could_not_finish(
+    approve, sources, machine, monkeypatch
+):
+    machine.configure(delete="fails")
+    login_unreadable(machine, monkeypatch)
+    grant, _ = approve()
+
+    with pytest.raises(
+        controls.ControlError,
+        match=r"login-unverified.*cleanup-failed.*container delete triage-",
+    ):
+        exchange(grant, sources)
+
+    assert machine.received() == b""
+
+
+@pytest.mark.spec("Attended evidence consent")
+@ADMITTED
+def test_a_billing_organization_that_changes_after_the_review_voids_the_approval(
+    approve, sources, monkeypatch
+):
+    asked = []
+    monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked))
+    grant, _ = approve()
+    publish("claude-code", time.time(), organization="Another Organization")
+
+    with pytest.raises(PreviewError, match="recipient changed"):
+        exchange(grant, sources)
+
+    assert asked == [] and states() == {}

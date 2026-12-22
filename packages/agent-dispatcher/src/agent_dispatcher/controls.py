@@ -41,6 +41,17 @@ def triage_boundary():
     return managed_triage
 
 
+def pilot_boundary():
+    """A triage launcher that binds what it sends to the bytes and the billing organization."""
+    runtime = triage_boundary()
+    if not (hasattr(runtime, "evidence_digest") and hasattr(runtime, "require_route")):
+        raise ControlError(
+            "The installed runtime would not bind a triage attempt to the bytes it sends and the "
+            "organization billed; upgrade agent-runtime and agent-dispatcher together and retry."
+        )
+    return runtime
+
+
 def request(action: str) -> dict:
     runtime = runtime_boundary()
     try:
@@ -63,13 +74,17 @@ def reconcile(reservation: str) -> dict:
         raise ControlError(str(error)) from error
 
 
-def sampling_request(action: str, *args, **kwargs) -> dict:
+SAMPLING_ACTIONS = (
+    "configure_sampling",
+    "sampling_routes",
+    "publish_observation",
+    "billed_organization",
+)
+
+
+def sampling_request(action: str, *args, **kwargs):
     runtime = runtime_boundary()
-    method = (
-        getattr(runtime, action, None)
-        if action in ("configure_sampling", "sampling_routes", "publish_observation")
-        else None
-    )
+    method = getattr(runtime, action, None) if action in SAMPLING_ACTIONS else None
     if not callable(method):
         raise ControlError(
             "Managed sampling requires a newer runtime; upgrade agent-runtime and retry."

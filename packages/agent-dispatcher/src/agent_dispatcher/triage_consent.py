@@ -28,7 +28,7 @@ evidence lists gaps).
 RULE = "-" * 40
 # The first combining mark: the review draws nothing from here up.
 DRAWN_BELOW = "\u0300"
-REVIEW_AGAIN = "run agent-dispatcher triage-one --pilot to review again"
+REVIEW_AGAIN = "run that agent-dispatcher triage-one command again to review anew"
 
 
 class Refused(PreviewError):
@@ -45,7 +45,8 @@ class Transmission:
     # The exact outbound bytes. Content stays out of reprs, so a traceback cannot carry it.
     evidence: bytes = field(repr=False)
     revision: str | None
-    # The operator's whole mapping of the subscription, so that no part of it can change unnoticed.
+    # The operator's whole mapping of the subscription and the organization its readings name, so
+    # that no part of it can change unnoticed.
     recipient: dict = field(repr=False)
     model: str
     # Already inside `evidence`; kept apart only to be listed in the review.
@@ -57,21 +58,38 @@ def prepare(root: Path, repository: str, number: int) -> Transmission:
 
     Raises PreviewError when the issue cannot be confirmed eligible or no subscription is mapped.
     """
+    recipient = destination()
+    evidence, code = triage_sources.investigate(root, repository, number)
+    built = triage_evidence.packet(repository, number, evidence, code)
+    return transmission(built, evidence.stamp, code.revision, recipient)
+
+
+def destination() -> dict:
+    """Who would receive it: the mapped Claude subscription and the organization it bills."""
     recipient = controls.sampling_request("sampling_routes").get(ROUTE)
     if recipient is None:
         raise Refused(
             "no Claude subscription is mapped, so there is no account to send to — map "
             f"{ROUTE} with agent-dispatcher quota configure --file, then {REVIEW_AGAIN}"
         )
-    evidence, code = triage_sources.investigate(root, repository, number)
-    built = triage_evidence.packet(repository, number, evidence, code)
+    organization = controls.sampling_request("billed_organization", ROUTE)
+    return {**recipient, "organization": organization}
+
+
+def transmission(
+    built: triage_evidence.Packet,
+    issue: triage_evidence.Stamp,
+    revision: str | None,
+    recipient: dict,
+) -> Transmission:
+    """The bytes that would send this packet, and everything an approval of them holds to."""
     outbound = PROMPT + json.dumps(triage_evidence.model_input(built), ensure_ascii=False, indent=2)
     return Transmission(
-        repository,
-        number,
-        evidence.stamp,
+        built.repository,
+        built.number,
+        issue,
         outbound.encode("utf-8", "backslashreplace"),
-        code.revision,
+        revision,
         recipient,
         MODEL,
         built.gaps,
@@ -100,7 +118,8 @@ def render(built: Transmission) -> str:
         "Private review. Nothing has been sent.",
         f"Issue: {built.repository}#{built.number}, last updated {updated}",
         f"Code revision: {revision}",
-        f"Destination: Claude, model {built.model}, account {built.recipient['account']}",
+        f"Destination: Claude, model {built.model}, account {built.recipient['account']}, "
+        f"organization {built.recipient['organization'] or 'unverified'}",
         *(omitted or ["Omitted: nothing recorded"]),
         "Outbound text, exactly as it would be sent, between the two rules:",
         RULE,
@@ -114,7 +133,7 @@ def render(built: Transmission) -> str:
 def require_private_terminal() -> None:
     """Refuse unless the operator's own terminal is where the review shows and the answer comes."""
     remedy = (
-        "run agent-dispatcher triage-one --pilot yourself, from a plain terminal outside an "
+        "run that agent-dispatcher triage-one command yourself, from a plain terminal outside an "
         "agent session"
     )
     runtime = controls.runtime_boundary()
@@ -131,17 +150,23 @@ def require_private_terminal() -> None:
 class Grant:
     """One approval of one transmission. Its first use spends it, whatever that use finds."""
 
-    def __init__(self, approved: Transmission):
+    def __init__(self, approved: Transmission, again: Callable[[], Transmission] | None = None):
         self._approved: Transmission | None = approved
+        # How to build it anew when it came from no issue; an issue is read again by its number.
+        self._again = again
 
-    def redeem(self, root: Path) -> Transmission:
-        """What was approved, if reading the same issue again would send exactly that."""
+    def redeem(self, root: Path | None = None) -> Transmission:
+        """What was approved, if building it again would send exactly that."""
         approved, self._approved = self._approved, None
         if approved is None:
             raise Refused(
                 f"this approval was already used; it authorizes one transmission — {REVIEW_AGAIN}"
             )
-        current = prepare(root, approved.repository, approved.number)
+        if self._again is not None:
+            current = self._again()
+        else:
+            assert root is not None, "an approved issue is read again from its checkout"
+            current = prepare(root, approved.repository, approved.number)
         changed = [
             one.name
             for one in fields(approved)
@@ -155,7 +180,9 @@ class Grant:
         return approved
 
 
-def ask(prepared: Callable[[], Transmission | None]) -> Grant | None:
+def ask(
+    prepared: Callable[[], Transmission | None], again: Callable[[], Transmission] | None = None
+) -> Grant | None:
     """Show the operator what would be sent and take one approval from their keyboard.
 
     Nothing is read or shown before the terminal is proven theirs. Returns None when `prepared`
@@ -182,4 +209,4 @@ def ask(prepared: Callable[[], Transmission | None]) -> Grant | None:
             "the transmission was not approved, so nothing was sent and no approval is kept — "
             f"{REVIEW_AGAIN}"
         )
-    return Grant(built)
+    return Grant(built, again)

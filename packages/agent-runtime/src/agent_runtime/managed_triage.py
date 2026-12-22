@@ -20,7 +20,7 @@ from . import managed_admission as admission
 from . import managed_controls as controls
 from . import triage_containment as containment
 from .managed_identity import issue_identity
-from .managed_samples import subscription_login
+from .managed_samples import billed_organization_at, subscription_login
 
 API_VERSION = 1
 # Declares that a worker inherits no variable, directory or stream of its caller; the dispatcher
@@ -32,9 +32,20 @@ ROUTE = "claude-code"
 QUIESCENCE_SECONDS = 1.0
 
 
-def admit(*, issue, evidence, account, cli="claude", profile=None, model=None, version=API_VERSION):
+def admit(  # noqa: PLR0913
+    *,
+    issue,
+    evidence,
+    account,
+    cli="claude",
+    profile=None,
+    model=None,
+    organization=None,
+    version=API_VERSION,
+):
     """Reserve shared capacity for this exact issue, evidence and account, or refuse.
 
+    `organization` is the billing organization the operator approved, when one was shown.
     The caller settles the returned reservation with managed_admission.release.
     """
     if type(version) is not int or version != API_VERSION:
@@ -51,6 +62,13 @@ def admit(*, issue, evidence, account, cli="claude", profile=None, model=None, v
     permit = {"assignment_id": "triage-" + uuid.uuid4().hex, "worker_id": uuid.uuid4().hex}
     with controls.control_database(write=True) as db:
         subscription = _eligible_subscription(db, account)
+        # Recorded for the handoff of a contained attempt, which needs one.
+        subscription["organization"] = billed_organization_at(db, ROUTE)
+        if organization is not None and organization != subscription["organization"]:
+            raise admission.AdmissionError(
+                "Managed triage denied: organization-mismatched; the approved billing organization "
+                "is not the one the quota readings name now. Review the transmission again."
+            )
         reservation = admission.claim_slots(
             db,
             issue=issue,
@@ -69,6 +87,25 @@ def admit(*, issue, evidence, account, cli="claude", profile=None, model=None, v
 def evidence_digest(payload: bytes) -> str:
     """The identity a contained attempt is admitted for: that of the bytes its guest receives."""
     return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def require_route(recipient):
+    """Refuse, before an operator is asked to approve anything, what no attempt could send.
+
+    It starts, reserves and spends nothing, and passing it proves nothing about an attempt.
+    """
+    _require_authority()
+    if not recipient.get("organization"):
+        _refuse_organization()
+
+
+def _refuse_organization():
+    raise admission.AdmissionError(
+        "Managed triage denied: organization-unverified; the current quota reading and today's "
+        "opening one must both name the same billing organization. Run agent-dispatcher quota "
+        "refresh --provider claude-code; if the opening reading named none or another, only a new "
+        "local day's readings can prove it."
+    )
 
 
 def effective_login():
@@ -148,12 +185,17 @@ def _require_handoff(reservation_id, evidence):
                 "has no capacity to spend. Admit a new attempt."
             )
         _require_unchanged(evidence, db, *row)
-    if subscription_login(report) != json.loads(row[1])["account"]:
+        billed = billed_organization_at(db, ROUTE)
+    admitted = json.loads(row[1])
+    organization = admitted.get("organization")
+    if organization is None or organization != billed:
+        _refuse_organization()
+    if subscription_login(report) != admitted["account"] or report.get("orgName") != organization:
         raise admission.AdmissionError(
             "Managed triage denied: login-unverified; the worker's login is not shown to be the "
-            "admitted Claude account on its own subscription. Sign in to that account where the "
-            "worker runs, with no API key, token or cloud provider selected, and admit a new "
-            "attempt."
+            "admitted Claude account and billing organization on its own subscription. Sign in to "
+            "that account and organization where the worker runs, with no API key, token or cloud "
+            "provider selected, and admit a new attempt."
         )
 
 
@@ -227,6 +269,10 @@ def supervise_contained(permit, *, argv, payload, timeout):
         )
     except (containment.ContainmentError, controls.ControlError) as error:
         failure = str(error)
+        # A shutdown or cleanup failure replaces the refusal it interrupted; say both.
+        refusal = error.__context__
+        if isinstance(refusal, (containment.ContainmentError, controls.ControlError)):
+            failure = "%s %s" % (refusal, failure)
     finally:
         try:
             _settle_proven(reservation)

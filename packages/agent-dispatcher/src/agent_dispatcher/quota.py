@@ -69,6 +69,11 @@ def parse_reply(raw: bytes, config: dict) -> tuple[dict | None, str]:
             "account": identity["accountEmail"],
             "observed_at": timestamp(usage["updatedAt"]),
         }
+        # Only a pilot needs the billing organization: a reading that names none, or two, stays
+        # usable and carries none.
+        organization = identity.get("accountOrganization")
+        if organization and usage.get("accountOrganization", organization) == organization:
+            sample["organization"] = organization
         for name, key in (("short", "primary"), ("weekly", "secondary")):
             if name not in config.get("windows", ("weekly", "short")):
                 continue

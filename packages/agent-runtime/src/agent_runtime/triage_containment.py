@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import select
+import selectors
 import subprocess
 import sys
 import time
@@ -46,6 +47,9 @@ CONFINEMENT = (
 )
 # Marks a container as one attempt's own, so a name used again is told apart.
 LABEL = "local.agent-runtime.triage-attempt"
+# The most a worker may print: above any reply a caller accepts, and enforced as it arrives, so
+# that a guest cannot fill this host.
+REPLY_BYTES = 100_000
 CLI_SECONDS = 20
 BOOT_SECONDS = 30
 EXIT_SECONDS = 10
@@ -294,7 +298,7 @@ def run(
         _require_guard(client.stdout)
         handoff()  # the last moment `payload` can be withheld: the worker starts when it is sent
         try:
-            reply, _ = client.communicate(b"\n" + payload, timeout=timeout)
+            reply = _converse(client, b"\n" + payload, timeout)
         except subprocess.TimeoutExpired:
             raise ContainmentError(
                 "Triage attempt ended: timeout; the worker ran past %s seconds." % timeout
@@ -307,6 +311,41 @@ def run(
     finally:
         _shut_down(name, nonce, client, vm, ended)
     return Result(client.returncode, reply, vm.pid)
+
+
+def _converse(client, data, timeout):
+    """Send `data` to the guest and return all it printed, reading no more than REPLY_BYTES."""
+    deadline = time.monotonic() + timeout
+    pending, reply = memoryview(data), bytearray()
+    with selectors.DefaultSelector() as pipes:
+        pipes.register(client.stdin, selectors.EVENT_WRITE)
+        pipes.register(client.stdout, selectors.EVENT_READ)
+        while pipes.get_map():
+            left = deadline - time.monotonic()
+            ready = pipes.select(left) if left > 0 else []
+            if not ready:
+                raise subprocess.TimeoutExpired(client.args, timeout)
+            for key, _ in ready:
+                if key.fileobj is client.stdin:
+                    try:  # no more than a writable pipe takes without blocking
+                        pending = pending[os.write(key.fd, pending[: select.PIPE_BUF]) :]
+                    except BrokenPipeError:
+                        pending = pending[:0]
+                    if not pending:
+                        pipes.unregister(client.stdin)
+                        client.stdin.close()
+                    continue
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    pipes.unregister(client.stdout)
+                reply += chunk
+                if len(reply) > REPLY_BYTES:
+                    raise ContainmentError(
+                        "Triage attempt ended: oversized-reply; the worker printed more than %d "
+                        "bytes, so its reply is dropped." % REPLY_BYTES
+                    )
+    client.wait(max(0, deadline - time.monotonic()))
+    return bytes(reply)
 
 
 def _shut_down(name, nonce, client, vm, ended):

@@ -1,7 +1,8 @@
 """Take one proposal from a test worker or an approved pilot attempt; nothing is ever published.
 
-No installed command reaches this module, and an installed build admits no attempt. The worker's
-reply is only data: it is checked against the evidence it was given and never followed.
+The one installed command that reaches this module is the readiness check, and an installed build
+admits no attempt. The worker's reply is only data: it is checked against the evidence it was given
+and never followed.
 """
 
 import hashlib
@@ -33,6 +34,21 @@ PILOT_COMMAND = (
     "--strict-mcp-config",
     "--no-session-persistence",
     "--model",
+)
+# A readiness check's whole input. No caller supplies any of it, and nothing of a repository or an
+# issue can join it. The repository only names the pool's slot.
+EXAMPLE = triage_evidence.Packet(
+    "synthetic-example/readiness-check",
+    1,
+    triage_evidence.Thread(
+        "Synthetic example: an export drops its last row",
+        "This is a fixed example that checks the pilot. It describes no real repository or issue.",
+        (),
+    ),
+    (),
+    True,
+    (),
+    (),
 )
 
 
@@ -177,22 +193,60 @@ def exchange(grant: triage_consent.Grant, root: Path, *, timeout: float) -> dict
     approval no longer holds or there is no proposal, and ControlError when the runtime admits no
     attempt or the attempt does not end cleanly.
     """
-    runtime = controls.triage_boundary()
-    if not hasattr(runtime, "evidence_digest"):
-        raise controls.ControlError(
-            "The installed runtime would not bind a triage attempt to the bytes it sends; upgrade "
-            "agent-runtime and agent-dispatcher together and retry."
-        )
+    runtime = controls.pilot_boundary()
     approved = grant.redeem(root)
+    return _attempt(
+        runtime,
+        approved,
+        timeout,
+        "this attempt is not repeated, so triage "
+        f"{approved.repository}#{approved.number} by hand on GitHub",
+    )
+
+
+def check_readiness(*, timeout: float) -> dict:
+    """Try the whole private route once on the fixed example, after the operator approves it.
+
+    It takes no evidence and keeps no proof, so it unlocks nothing. Returns the checked proposal
+    with its recipient and model; raises as exchange does while readiness is unproven.
+    """
+    runtime = controls.pilot_boundary()
+
+    def example() -> triage_consent.Transmission:
+        stamp = triage_evidence.Stamp("open", (), None)
+        return triage_consent.transmission(EXAMPLE, stamp, None, triage_consent.destination())
+
+    def shown() -> triage_consent.Transmission:
+        built = example()
+        try:  # no approval is asked for what could not be sent
+            runtime.require_route(built.recipient)
+        except controls.runtime_boundary().ControlError as error:
+            raise controls.ControlError(str(error)) from error
+        print("Readiness check: a fixed synthetic example; no repository or issue is read.")
+        return built
+
+    grant = triage_consent.ask(shown, again=example)
+    assert grant is not None, "there is always an example to show"
+    approved = grant.redeem()
+    result = _attempt(
+        runtime, approved, timeout, "nothing private was sent; the check is not repeated"
+    )
+    return {**result, "recipient": approved.recipient, "model": approved.model}
+
+
+def _attempt(runtime, approved: triage_consent.Transmission, timeout: float, remedy: str) -> dict:
+    """One confined attempt on exactly the approved bytes, under every control a pilot has."""
     payload = approved.evidence
     model = json.loads(payload.decode().removeprefix(triage_consent.PROMPT))
     require_sendable(model, payload, approved)
     issue = {"host": "github.com", "repository": approved.repository, "number": approved.number}
     try:
+        runtime.require_route(approved.recipient)
         permit = runtime.admit(
             issue=issue,
             evidence=runtime.evidence_digest(payload),
             account=approved.recipient["account"],
+            organization=approved.recipient["organization"],
             version=1,
         )
         result = runtime.supervise_contained(
@@ -200,13 +254,7 @@ def exchange(grant: triage_consent.Grant, root: Path, *, timeout: float) -> dict
         )
     except controls.runtime_boundary().ControlError as error:
         raise controls.ControlError(str(error)) from error
-    return proposal(
-        result.status,
-        result.reply,
-        model,
-        "this attempt is not repeated, so triage "
-        f"{approved.repository}#{approved.number} by hand on GitHub",
-    )
+    return proposal(result.status, result.reply, model, remedy)
 
 
 def render(result: dict) -> str:
