@@ -209,3 +209,33 @@ The runtime SHALL propagate verified issue ownership to nested work without bypa
 #### Scenario: a child cannot establish inherited ownership before running
 - WHEN a child cannot establish inherited ownership before running
 - THEN the parent receives a refusal rather than an unmanaged launch
+
+### Requirement: Pause and drain semantics
+The runtime SHALL apply operator intent at every safe delegation boundary without killing work in flight.
+
+#### Scenario: pause is acknowledged while an implementer is finishing
+- WHEN pause is acknowledged while an implementer is finishing
+- THEN a subsequent review start is withheld without interrupting the implementer
+
+#### Scenario: drain is requested with an admitted issue
+- WHEN drain is requested with an admitted issue
+- THEN only continuations of that active issue remain eligible subject to normal checks
+
+#### Scenario: the drained issue finishes or parks with no live reservations
+- WHEN the drained issue finishes or parks with no live reservations
+- THEN the pool stays stopped until explicit operator resume
+
+### Requirement: Safe return to work
+The runtime SHALL recheck every remaining restriction when a hold clears.
+
+#### Scenario: fresh quota recovers during an operator pause
+- WHEN fresh quota recovers during an operator pause
+- THEN the manual pause persists
+
+#### Scenario: a waiting issue returns after a different issue acquired the slot
+- WHEN a waiting issue returns after a different issue acquired the slot
+- THEN its resume is denied until capacity is available
+
+#### Scenario: quota was the sole hold and a fresh sample clears it
+- WHEN quota was the sole hold and a fresh sample clears it
+- THEN a new admission evaluation is eligible without manual resume
