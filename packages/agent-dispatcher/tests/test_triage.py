@@ -35,8 +35,10 @@ for descriptor in range(3, 256):
     except OSError:
         continue
     handles += 1
-seen = {"stdin": received.decode(), "env": dict(os.environ), "cwd": os.getcwd(),
-        "files": os.listdir("."), "home": os.path.expanduser("~"), "handles": handles}
+# Names only: were isolation to break, the values would be the operator's own credentials.
+seen = {"stdin": received.decode(), "names": sorted(os.environ), "cwd": os.getcwd(),
+        "files": os.listdir("."), "home": os.path.expanduser("~"), "handles": handles,
+        "own": {name: os.environ.get(name) for name in ("HOME", "TMPDIR", "PATH")}}
 with open(log, "a") as out:
     out.write(json.dumps(seen) + "\\n")
 with open(reply, "rb") as answer:
@@ -110,10 +112,10 @@ def test_one_bounded_input_reaches_a_worker_that_inherits_nothing(
         "no_duplicate_found": False,
     }
     # The interpreter and macOS may add their own locale variables.
-    inherited = set(seen["env"]) - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+    inherited = set(seen["names"]) - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
     assert inherited == {"HOME", "TMPDIR", "PATH"}, "no credential, terminal or agent variable"
-    assert seen["env"]["PATH"] == "", "no command, HC or MCP program resolves by name"
-    assert seen["home"] == seen["env"]["TMPDIR"] == seen["env"]["HOME"]
+    assert seen["own"]["PATH"] == "", "no command, HC or MCP program resolves by name"
+    assert seen["home"] == seen["own"]["TMPDIR"] == seen["own"]["HOME"]
     assert seen["files"] == [], "an empty directory, not the checkout"
     assert not seen["cwd"].startswith(str(checkout.resolve()))
     assert seen["handles"] == 1, "only the lifetime pipe besides its input and output"
