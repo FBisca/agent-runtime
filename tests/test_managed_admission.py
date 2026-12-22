@@ -13,6 +13,7 @@ from agent_runtime import agent_runtime as runtime
 from agent_runtime import hc_tools, profiles, usage, worker_launch
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
+from agent_runtime import managed_triage as triage
 from agent_runtime.dispatch_store import Store
 from test_managed_identity import bind, prove_unrelated_terminal
 
@@ -69,9 +70,14 @@ def request(name, **changes):
 def compete(state, barrier, results, args):
     os.environ["XDG_STATE_HOME"] = str(state)
     barrier.wait(timeout=10)
+    scoped = args.pop("triage", False)
+    # Installed execution remains disabled; synthetic authority never comes from request arguments.
+    switch = "triage_available" if scoped else "dispatch_available"
     try:
-        # Installed dispatch remains disabled; synthetic authority never comes from request arguments.
-        with mock.patch.object(controls, "dispatch_available", return_value=True):
+        with (
+            mock.patch.object(controls, switch, return_value=True),
+            mock.patch.object(controls, "require_operator"),
+        ):
             if args.pop("registered", False):
                 store = Store({"XDG_STATE_HOME": str(state)})
                 team = store.team("scope", args["owner"], "generation")
@@ -85,6 +91,8 @@ def compete(state, barrier, results, args):
                     ),
                 )
                 store.admit_managed(identity, {"issue": args["issue"]}, args["route"])
+            elif scoped:
+                triage.admit(**args)
             else:
                 admission.reserve(**args)
     except (controls.ControlError, sqlite3.Error) as error:
