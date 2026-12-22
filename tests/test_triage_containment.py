@@ -311,9 +311,9 @@ def test_without_the_approved_command_nothing_is_created(monkeypatch, tmp_path, 
     command.chmod(0o755)
     monkeypatch.setattr(containment, "CONTAINER", str(command))
     monkeypatch.setattr(containment, "CONTAINER_DIGEST", digest(command))
-    if missing == "platform":
-        monkeypatch.setattr(sys, "platform", "linux")
-    elif missing == "command":
+    # The platform is checked first, so the other cases stand on a Mac wherever this runs.
+    monkeypatch.setattr(sys, "platform", "linux" if missing == "platform" else "darwin")
+    if missing == "command":
         monkeypatch.setattr(containment, "CONTAINER", str(tmp_path / "absent"))
     else:
         monkeypatch.setattr(containment, "CONTAINER_DIGEST", "sha256:" + "0" * 64)
