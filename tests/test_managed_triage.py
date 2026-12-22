@@ -1,6 +1,7 @@
 """Scoped triage admission and supervision in the shared pool, under synthetic test authority only."""
 
 import hashlib
+import importlib.util
 import multiprocessing
 import os
 import signal
@@ -11,6 +12,7 @@ import time
 from contextlib import closing, contextmanager, suppress
 from datetime import datetime
 from functools import partial
+from pathlib import Path
 from unittest import mock
 from zoneinfo import ZoneInfo
 
@@ -36,12 +38,21 @@ IDENTITY = f"{ORG} (id {ORG_ID})"
 REQUIRE_OPERATOR = controls.require_operator
 
 
-def publish(route, observed_at, *, short=10, weekly=10, organization=ORG, organization_id=ORG_ID):
+def publish(
+    route,
+    observed_at,
+    *,
+    short=10,
+    weekly=10,
+    organization=ORG,
+    organization_id=ORG_ID,
+    account="local",
+):
     controls.publish_observation(
         route,
         {
             "provider": ROUTES[route],
-            "account": "local",
+            "account": account,
             "organization": organization,
             "organization_id": organization_id,
             "observed_at": observed_at,
@@ -1051,8 +1062,14 @@ def test_insufficient_quota_at_the_handoff_starts_no_inference_before_an_imminen
         ),
         (booting(lambda patch, _: another_account_logged_in(patch)), "subscription-mismatched"),
         (booting(lambda patch, _: no_authority(patch)), "pool-disabled"),
+        (
+            booting(
+                lambda *_: publish("claude-code", time.time(), organization="Another Organization")
+            ),
+            "organization-unverified",
+        ),
     ],
-    ids=["paused", "capacity", "login", "observed-login", "authority"],
+    ids=["paused", "capacity", "login", "observed-login", "authority", "billed-organization"],
 )
 def test_a_change_while_the_guest_boots_withholds_the_evidence(
     authority, signed_in, boot, proven, monkeypatch, arrange, refusal
@@ -1070,7 +1087,7 @@ def test_a_change_while_the_guest_boots_withholds_the_evidence(
     assert states() == {"build": "reserved", permit["assignment_id"]: "stopped"}
 
 
-def reopen_day(opening=ORG, current=ORG, **rules):
+def reopen_day(opening=ORG, current=ORG, account="local", **rules):
     """The day's history anew: a midnight reading naming `opening`, a current one `current`."""
     configure(**{"daily_limit_percent": 16, **rules})  # a changed daily rule discards the history
     now = time.time()
@@ -1079,10 +1096,10 @@ def reopen_day(opening=ORG, current=ORG, **rules):
     )
     controls.configure_sampling({})
     controls.configure_sampling(
-        {"claude-code": {"provider": "claude", "account": "local", "max_age_seconds": 121}}
+        {"claude-code": {"provider": "claude", "account": account, "max_age_seconds": 121}}
     )
-    publish("claude-code", midnight.timestamp(), organization=opening)
-    publish("claude-code", now, organization=current)
+    publish("claude-code", midnight.timestamp(), organization=opening, account=account)
+    publish("claude-code", now, organization=current, account=account)
 
 
 def read(*organizations, organization_id=ORG_ID):
@@ -1163,60 +1180,80 @@ def private_attempt(monkeypatch, script="returns-ended", **changes):
     return permit, asked
 
 
-def assert_no_private_attempt_starts(monkeypatch, refusal, **changes):
+def assert_no_private_attempt_starts(monkeypatch, refusal, **admitted):
     before = states()
     asked = []
     monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
-    permit = admit()
+    permit = admit(**admitted)
     with pytest.raises(admission.AdmissionError, match=refusal):
-        contain(permit, **changes)
+        contain(permit)
     assert asked == [], "no VM is asked for and nothing is sent"
     assert states() == {**before, permit["assignment_id"]: "never-started"}
 
 
-def unverified(monkeypatch, tmp_path):
+def unverified(monkeypatch):
     check()
 
 
-def another_command(monkeypatch, tmp_path):
+def another_command(monkeypatch):
     prove(argv=("worker", "--model", "another"))
 
 
-def another_build(monkeypatch, tmp_path):
-    """The check ran on this code, which then changed."""
-    source = tmp_path / "installed_build" / "__init__.py"
-    source.parent.mkdir()
-    source.write_text("VERSION = 1")
-    monkeypatch.syspath_prepend(tmp_path)
-    monkeypatch.setattr(triage, "PACKAGES", ("installed_build",))
-    prove()
-    source.write_text("VERSION = 2")
+def another_build_of(package):
+    """The check ran on this installation, and then a source of `package` changed."""
+
+    def arrange(monkeypatch):
+        prove()
+        source = Path(importlib.util.find_spec(package).origin)
+        read = Path.read_bytes
+        monkeypatch.setattr(
+            Path, "read_bytes", lambda path: read(path) + (b"#" if path == source else b"")
+        )
+
+    return arrange
 
 
-def another_organization_billed(monkeypatch, tmp_path):
+def another_organization_billed(monkeypatch):
     prove()
     reopen_day("Another Organization", "Another Organization")
     monkeypatch.setattr(triage, "effective_login", login(orgName="Another Organization"))
+
+
+def another_account_of_the_organization(monkeypatch):
+    prove()
+    reopen_day(account="another")
+    monkeypatch.setattr(triage, "effective_login", login(email="another"))
+    return {"account": "another"}
 
 
 @PILOT
 @pytest.mark.parametrize(
     "arrange",
     [
-        lambda monkeypatch, tmp_path: None,
+        lambda monkeypatch: None,
         unverified,
         another_command,
-        another_build,
+        another_build_of("agent_runtime"),
+        another_build_of("agent_dispatcher"),
         another_organization_billed,
+        another_account_of_the_organization,
     ],
-    ids=["no-check", "not-verified", "another-command", "another-build", "another-organization"],
+    ids=[
+        "no-check",
+        "not-verified",
+        "another-command",
+        "another-runtime-build",
+        "another-dispatcher-build",
+        "another-organization",
+        "another-account",
+    ],
 )
 def test_a_private_attempt_needs_a_verified_check_of_exactly_what_it_would_run(
-    authority, signed_in, boot, monkeypatch, tmp_path, arrange
+    authority, signed_in, boot, monkeypatch, arrange
 ):
-    arrange(monkeypatch, tmp_path)
+    admitted = arrange(monkeypatch) or {}
 
-    assert_no_private_attempt_starts(monkeypatch, "readiness-unverified.*--check-pilot")
+    assert_no_private_attempt_starts(monkeypatch, "readiness-unverified.*--check-pilot", **admitted)
 
 
 @PILOT
@@ -1227,6 +1264,20 @@ def test_a_private_attempt_needs_a_verified_check_of_exactly_what_it_would_run(
 )
 def test_only_a_check_that_succeeded_and_was_released_can_be_verified(authority, script, status):
     permit = check(script, status=status)
+
+    with pytest.raises(admission.AdmissionError, match="readiness-unproven"):
+        triage.verify_readiness(permit["reservation_id"])
+
+
+@PILOT
+def test_a_check_whose_release_was_not_recorded_cannot_be_verified(authority, monkeypatch):
+    def unrecorded(*_, **__):
+        raise admission.AdmissionError("the pool could not settle it")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(admission, "settle_proven", unrecorded)
+        permit = check()
+    assert states() == {permit["assignment_id"]: "reserved"}, "it succeeded and stays held"
 
     with pytest.raises(admission.AdmissionError, match="readiness-unproven"):
         triage.verify_readiness(permit["reservation_id"])
