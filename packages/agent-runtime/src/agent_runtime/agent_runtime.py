@@ -152,11 +152,12 @@ def lstart(pid):
     return process_start_stamp(pid)[1]
 
 
-def cli_generation():
+def cli_generation(*, allow_override=True):
     """`<pid>:<lstart>` of the nearest codex/claude/pi ancestor, else None. Shared by the MCP server and
     hooks; session IDs are deliberately ignored so /clear and /new stay on one team. Read-only.
-    `agent-runtime call --lead` sets FORCED_GENERATION for its own process, which pins the generation."""
-    if FORCED_GENERATION:
+    `agent-runtime call --lead` sets FORCED_GENERATION for its own process, which pins the generation.
+    Managed authority passes allow_override=False: a manual CLI option cannot prove ancestry."""
+    if allow_override and FORCED_GENERATION:
         return FORCED_GENERATION
     deadline = time.monotonic() + ANCESTRY_BUDGET_SECONDS
     pid = os.getppid()
@@ -723,7 +724,18 @@ def status(runtime, name, env, session=None):
     """One contract record for one agent. Never raises on runtime failures."""
     try:
         if runtime == "hc":
-            return hc_record(name, json.loads(run_command(["hc", "get", name, "--json"])))
+            from . import managed_identity
+            from .team_session import hc_server
+
+            raw = json.loads(run_command(["hc", "get", name, "--json"]))
+            found = hc_record(name, raw)
+            try:
+                managed = managed_identity.lookup(env, hc_server(env), raw.get("address"))
+                if managed:
+                    found["managed"] = managed
+            except managed_identity.IdentityError as error:
+                found["managed_error"] = str(error)
+            return found
         if runtime == "herdmates":
             snap = herdr_snapshot(name, session or env.get("HERDR_SESSION"), env)
             herdr = find_key(snap["snapshot"], "agent_status")

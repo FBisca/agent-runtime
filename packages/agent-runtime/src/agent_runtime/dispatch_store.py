@@ -201,6 +201,10 @@ class Store(
                 "CREATE INDEX IF NOT EXISTS inbox ON messages(team,recipient,acked,seq)",
                 "CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, team TEXT, recipient TEXT, ids TEXT)",
                 "CREATE TABLE IF NOT EXISTS callers (scope TEXT,address TEXT,generation TEXT,team TEXT,PRIMARY KEY(scope,address,generation))",
+                # Additive managed ownership; positional inserts and older schema versions stay valid.
+                "CREATE TABLE IF NOT EXISTS managed_roots (scope TEXT, address TEXT, generation TEXT, "
+                "host TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL, "
+                "PRIMARY KEY(scope,address))",
                 # Side table (not columns) keeps 0.2.0 servers' INSERT INTO assignments working on a shared store.
                 "CREATE TABLE IF NOT EXISTS dispatch_turns (assignment TEXT PRIMARY KEY, turn INTEGER, mode TEXT)",
                 "CREATE TABLE IF NOT EXISTS last_wait (team TEXT PRIMARY KEY, reason TEXT, attention INTEGER, fingerprint TEXT)",
