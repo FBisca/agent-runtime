@@ -204,6 +204,7 @@ SEARCH = "repos/acme/app/issues?state=all&sort=created&direction=desc&per_page=1
 def investigation(tmp_path):
     """A real checkout and git; only GitHub is a fake, which can change its answer between reads."""
     git = shutil.which("git")
+    assert git, "this test needs git on PATH"
     repo, home, binaries = tmp_path / "app", tmp_path / "home", tmp_path / "bin"
     for directory in (repo / "src", home, binaries):
         directory.mkdir(parents=True)
