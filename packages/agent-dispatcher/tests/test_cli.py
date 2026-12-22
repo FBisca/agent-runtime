@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from agent_runtime_harness import cli_with_process_table
 
 pytestmark = pytest.mark.integration
 
@@ -34,9 +35,7 @@ tool = Path(sys.argv[0]).name
 args = sys.argv[1:]
 with open(os.environ["REQUESTS"], "a", encoding="utf-8") as log:
     log.write(json.dumps([tool, *args]) + "\\n")
-if tool == "ps":
-    print("1 /bin/sh")
-elif tool == "git" and args == ["rev-parse", "--show-toplevel"]:
+if tool == "git" and args == ["rev-parse", "--show-toplevel"]:
     print(os.environ["CHECKOUT"])
 elif tool == "git" and args == ["remote", "get-url", "origin"]:
     print(
@@ -57,7 +56,7 @@ elif tool == "gh" and args == [
 else:
     sys.exit("unexpected external request")
 """
-    for name in ("git", "gh", "ps", "agent-runtime", "agent-orchestrator", "claude", "pi", "codex"):
+    for name in ("git", "gh", "agent-runtime", "agent-orchestrator", "claude", "pi", "codex"):
         executable = binaries / name
         executable.write_text(fake, encoding="utf-8")
         executable.chmod(0o755)
@@ -75,8 +74,13 @@ else:
 
     def invoke(issues, *options, command="run-once"):
         snapshot.write_text(json.dumps(issues), encoding="utf-8")
+        argv = (
+            [str(executable), command, *options]
+            if command == "run-once"
+            else cli_with_process_table(executable, command, *options)
+        )
         result = subprocess.run(
-            [str(executable), command, *options],
+            argv,
             cwd=repo,
             env=env,
             capture_output=True,
@@ -104,7 +108,7 @@ def test_installed_command_refuses_execution_before_external_reads(workspace):
     resumed = invoke([], "--json", command="resume")
     assert resumed.returncode == 0, resumed.stderr
     assert json.loads(resumed.stdout)["operator_intent"] == "running"
-    requests.unlink()
+    requests.unlink(missing_ok=True)
     result = invoke([], "--json")
     assert result.returncode == 2
     assert result.stdout == ""
@@ -123,12 +127,14 @@ def tree(root):
 @pytest.mark.spec("Reproducible queue order")
 @pytest.mark.spec("Backlog is spare work")
 @pytest.mark.spec("Preview separation")
-def test_a_candidate_preview_only_reads_repositories_and_github(workspace):
+@pytest.mark.parametrize("pool_state", ["untouched", "paused"])
+def test_a_candidate_preview_only_reads_repositories_and_github(workspace, pool_state):
     repo, home, requests, invoke = workspace
-    paused = invoke([], "--json", command="pause")
-    assert paused.returncode == 0, paused.stderr
-    assert json.loads(paused.stdout)["operator_intent"] == "paused"
-    requests.unlink()
+    if pool_state == "paused":
+        paused = invoke([], "--json", command="pause")
+        assert paused.returncode == 0, paused.stderr
+        assert json.loads(paused.stdout)["operator_intent"] == "paused"
+        requests.unlink(missing_ok=True)
     before = tree(repo), tree(home)
     result = invoke(
         [

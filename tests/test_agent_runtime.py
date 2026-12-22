@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from agent_runtime_harness import BIN, DEAD_GENERATION
+from agent_runtime_harness import BIN, DEAD_GENERATION, cli_with_process_table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "agent-runtime" / "src"))
 from agent_runtime import agent_runtime as app  # noqa: E402
@@ -113,14 +113,15 @@ class CallTests(unittest.TestCase):  # noqa: PLR0904
                 patch.object(sys, "stdin", io.StringIO("")),
                 # the CLI's parent is the test runner, the first row of the fake process table
                 patch.object(os, "getppid", return_value=os.getpid()),
-                patch.object(app, "ps_entry", app.real_ps_entry),  # this table is the fake `ps`
+                patch.object(app, "ps_entry", app.real_ps_entry),
+                patch.object(app, "PS_EXECUTABLE", str(self.bin / "ps")),
                 redirect_stdout(out),
                 redirect_stderr(err),
             ):
                 code = app.main(["call", *args])
             return code, out.getvalue(), err.getvalue()
         done = subprocess.run(
-            [sys.executable, "-B", str(BIN), "call", *args],
+            cli_with_process_table(BIN, "call", *args, ps=self.bin / "ps"),
             env=env,
             capture_output=True,
             text=True,

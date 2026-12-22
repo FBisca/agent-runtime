@@ -45,13 +45,15 @@ PI_PACKAGE = "pi-coding-agent"
 MAX_ANCESTOR_HOPS = 15
 ANCESTRY_BUDGET_SECONDS = 0.5
 PS_TIMEOUT_SECONDS = 0.2
+# Process evidence grants authority; a caller-controlled PATH cannot supply it.
+PS_EXECUTABLE = "/bin/ps"
 
 
 def real_ps_entry(pid: int, timeout: float = PS_TIMEOUT_SECONDS) -> tuple[int, str] | None:
     """(ppid, args) of one process via ps, or None on any failure."""
     try:
         result = subprocess.run(
-            ["ps", "-o", "ppid=,args=", "-p", str(pid)],
+            [PS_EXECUTABLE, "-o", "ppid=,args=", "-p", str(pid)],
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
@@ -131,7 +133,7 @@ def process_start_stamp(pid):
     A process table that cannot be read is never proof of death: the stamp is then None."""
     try:
         result = subprocess.run(
-            ["ps", "-o", "lstart=", "-p", str(pid)],
+            [PS_EXECUTABLE, "-o", "lstart=", "-p", str(pid)],
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,

@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 from agent_dispatcher import cli
 from agent_runtime import agent_runtime as runtime
+from agent_runtime import managed_controls
+from agent_runtime_harness import cli_with_process_table
 
 pytestmark = pytest.mark.integration
 
@@ -19,10 +21,6 @@ def operator_environment(tmp_path):
     home = tmp_path / "home"
     binaries = tmp_path / "bin"
     binaries.mkdir()
-    # A synthetic plain-terminal ancestor avoids depending on the test runner's host harness.
-    ps = binaries / "ps"
-    ps.write_text(f"#!{sys.executable}\nprint('1 /bin/sh')\n", encoding="utf-8")
-    ps.chmod(0o755)
     env = {
         **os.environ,
         "HOME": str(home),
@@ -30,6 +28,51 @@ def operator_environment(tmp_path):
         "PATH": str(binaries),
     }
     return home, env
+
+
+@pytest.mark.spec("Operator controls")
+@pytest.mark.parametrize(
+    "command", [("agent-dispatcher", "resume", "--json"), ("agent-runtime", "controls", "resume")]
+)
+def test_path_substituted_process_evidence_cannot_authorize_resume(
+    tmp_path, operator_environment, monkeypatch, command
+):
+    _, env = operator_environment
+    monkeypatch.setenv("XDG_STATE_HOME", env["XDG_STATE_HOME"])
+    monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "/bin/sh"))
+    paused = managed_controls.operator_request("pause")
+    before = managed_controls.state_path().read_bytes()
+    marker = tmp_path / "substituted-ps-called"
+    fake_ps = Path(env["PATH"]) / "ps"
+    fake_ps.write_text(
+        f"#!{sys.executable}\nfrom pathlib import Path\n"
+        f"Path({str(marker)!r}).touch()\nprint('1 /bin/sh')\n",
+        encoding="utf-8",
+    )
+    fake_ps.chmod(0o755)
+    # This is Python, not a model launch: its argv identifies a synthetic agent ancestor.
+    agent = tmp_path / "claude"
+    agent.symlink_to(sys.executable)
+    executable = Path(sys.executable).parent / command[0]
+    result = subprocess.run(
+        [
+            str(agent),
+            "-c",
+            "import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))",
+            str(executable),
+            *command[1:],
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 2, "caller PATH must not authorize an agent's operator request"
+    assert "Agent sessions" in result.stderr
+    assert "plain terminal" in result.stderr
+    assert not marker.exists(), "process evidence must not execute a caller-supplied ps"
+    assert managed_controls.operator_request("status") == paused
+    assert managed_controls.state_path().read_bytes() == before
 
 
 @pytest.mark.spec("Operator controls")
@@ -45,7 +88,7 @@ def test_operator_intent_survives_restart_and_a_different_checkout(
     second.mkdir()
     dispatcher = Path(sys.executable).parent / "agent-dispatcher"
     changed = subprocess.run(
-        [str(dispatcher), action, "--json"],
+        cli_with_process_table(dispatcher, action, "--json"),
         cwd=first,
         env=env,
         capture_output=True,

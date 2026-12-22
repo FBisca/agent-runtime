@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from agent_runtime_harness import BIN
+from agent_runtime_harness import BIN, cli_with_process_table
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "agent-runtime" / "src"))
 from agent_runtime import agent_runtime as app  # noqa: E402
@@ -242,7 +242,7 @@ class CliTests(unittest.TestCase):
             self.assertEqual(code, 0)
             return out.strip()
         done = subprocess.run(
-            [sys.executable, "-B", str(BIN), *args],
+            cli_with_process_table(BIN, *args, ps=self.bindir / "ps"),
             env=full,
             capture_output=True,
             text=True,
