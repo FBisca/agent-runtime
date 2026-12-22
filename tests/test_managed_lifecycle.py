@@ -1,12 +1,14 @@
 """Operator intent and cleared holds at the managed delegation boundary."""
 
 import socket
+import sqlite3
 from pathlib import Path
 
 import pytest
 from agent_runtime import hc_tools
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
+from agent_runtime.dispatch_store import Store
 from test_managed_admission import ISSUE, invoke, request
 from test_managed_descendants import GONE
 
@@ -204,6 +206,7 @@ def assert_held_guidance(text, name, *, recorded):
         ("worker", "not-sent", True),
         ("lead", "echoed-command", False),
         ("worker", "echoed-command", False),
+        ("lead", "echoed-command-unended", False),
     ],
     ids=[
         "lead-timeout",
@@ -213,6 +216,7 @@ def assert_held_guidance(text, name, *, recorded):
         "worker-unsent",
         "lead-echoed-command",
         "worker-echoed-command",
+        "lead-echoed-command-unended",
     ],
 )
 def test_an_unconfirmed_launch_stays_held_and_never_advises_a_retry(
@@ -221,13 +225,21 @@ def test_an_unconfirmed_launch_stays_held_and_never_advises_a_retry(
     name = "sub" if kind == "lead" else "w1"
     if failure == "not-sent":
         tree.show(run={"out": '{"first_message":{"sent":false}}'})
-    elif failure == "echoed-command":
+    elif failure.startswith("echoed-command"):
         tree.show(run={"rc": 1, "err": "connection lost running: claude work on " + name})
+        if failure.endswith("unended"):
+
+            def full(*_args, **_kwargs):
+                raise sqlite3.OperationalError("disk I/O error")
+
+            monkeypatch.setattr(Store, "end_launch", full)
     else:
         lose_launch_reply(monkeypatch, failure)
     response, text = tree.start(name, kind=kind)
     assert response["isError"], text
     assert_held_guidance(text, name, recorded=recorded)
+    if failure.endswith("unended"):
+        assert "disk I/O error" in text, "the store failure stays diagnosable: " + text
     assert admission.status()["slots_held"] == 1
     found = lookup(tree, capsys, "build:%s:1" % name)
     assert found["state"] in ("pending", "unknown"), "the launch is not settled: %r" % found

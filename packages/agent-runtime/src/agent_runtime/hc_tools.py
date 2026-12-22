@@ -778,9 +778,11 @@ def start_lead(name, cwd, program, profile, caller, env, ctx, *, managed=None): 
         try:
             store.end_launch(team, name)
         except (dispatch.StoreError, sqlite3.Error) as stuck:
+            # This wrapper drops the class that tells start_managed_lead to withhold hc's words.
+            cause = UNPROVEN_EXIT if managed and isinstance(error, LaunchUncertain) else error
             raise ToolError(
                 "%s; store failure (%s) left the launch of sub-Lead %s recorded"
-                % (error, stuck, name)
+                % (cause, stuck, name)
             ) from error
         raise
     return result({"name": name, "address": address}, structured=True)
