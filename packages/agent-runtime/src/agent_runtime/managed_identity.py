@@ -307,6 +307,11 @@ def caller_evidence(env, info=None):
     """
     info = runtime.resolve(env) if info is None else info
     caller = runtime.caller_identity(env, info)
+    # The lock's verified caller must also be the parent used by terminal effects.
+    if caller.get("verified") is True and caller.get("terminal") != env.get("HC_TERMINAL_ID"):
+        raise IdentityError(
+            "Caller terminal does not match HC_TERMINAL_ID; managed ownership cannot be verified. Restore the verified terminal's environment before retrying."
+        )
     ancestors, whole = runtime.ancestry()
     owner = None
     address = (

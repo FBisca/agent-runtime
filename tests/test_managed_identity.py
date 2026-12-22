@@ -67,6 +67,24 @@ def terminal(caller, monkeypatch):
         harness.doCleanups()
 
 
+def prove_unrelated_terminal(monkeypatch):
+    monkeypatch.setattr(runtime, "cli_generation", lambda **_options: "43:manual-stamp")
+    monkeypatch.setattr(runtime, "ancestry", lambda: ([101, 43], True))
+    monkeypatch.setattr(
+        runtime,
+        "process_start_stamp",
+        lambda pid: (True, "manual-stamp" if pid == 43 else "root-stamp"),
+    )
+    monkeypatch.setattr(
+        runtime,
+        "terminal_identity",
+        lambda address: {"address": address, "pid": 43 if address == "t2" else 42, "parent": None},
+    )
+    monkeypatch.setattr(
+        runtime, "caller_identity", lambda *_: {"verified": True, "terminal": "t2", "kind": "lead"}
+    )
+
+
 def bind(env, **changes):
     args = dict(scope="scope", address="t0", generation=GENERATION, issue=ISSUE)
     args.update(changes)
@@ -539,6 +557,37 @@ def test_legacy_launch_excludes_a_cross_process_binding_without_persistent_state
 
 @pytest.mark.spec("Runtime managed identity")
 @pytest.mark.spec("Closed managed boundary")
+def test_inherited_parent_mismatch_is_refused_before_a_racing_binding(
+    caller, terminal, monkeypatch, binding_process
+):
+    harness, session = terminal
+    session.env["AGENT_RUNTIME_DISPATCH"] = "0"
+    prove_unrelated_terminal(monkeypatch)  # Proven t2, but the inherited effect parent is t0.
+    original = hc_tools.run
+    attempts = []
+
+    def run(argv, *args, **kwargs):
+        if argv[:2] == ["hc", "run"]:
+            process, result = binding_process()
+            assert result.poll(5), "binding did not finish during the mismatched launch"
+            attempts.append(result.recv())
+            process.join(timeout=5)
+        return original(argv, *args, **kwargs)
+
+    monkeypatch.setattr(hc_tools, "run", run)
+    response, text = harness.call(
+        session, "spawn", {"kind": "worker", "name": "w1", "task": "work", "cwd": caller["HOME"]}
+    )
+    assert not harness.runs("run"), (
+        "verified t2 must not launch under inherited t0; competing binding: %r" % attempts
+    )
+    assert response["isError"] and "terminal" in text.lower(), text
+    assert not attempts, "reject conflicting identity before the launch-first race hook"
+    assert not store_path(caller).parent.exists(), "refusal must create no legacy runtime state"
+
+
+@pytest.mark.spec("Runtime managed identity")
+@pytest.mark.spec("Closed managed boundary")
 def test_an_inflight_binding_excludes_legacy_effects_before_its_commit(
     caller, terminal, binding_process
 ):
@@ -784,21 +833,7 @@ def test_manual_session_sharing_repository_and_model_keeps_original_rules(
     managed_controls.operator_request("pause")
     harness, session = terminal
     session.env.update(HC_TERMINAL_ID="t2", AGENT_RUNTIME_DISPATCH=dispatch)
-    monkeypatch.setattr(runtime, "cli_generation", lambda **_options: "43:manual-stamp")
-    monkeypatch.setattr(runtime, "ancestry", lambda: ([101, 43], True))
-    monkeypatch.setattr(
-        runtime,
-        "process_start_stamp",
-        lambda pid: (True, "manual-stamp" if pid == 43 else "root-stamp"),
-    )
-    monkeypatch.setattr(
-        runtime,
-        "terminal_identity",
-        lambda address: {"address": address, "pid": 43 if address == "t2" else 42, "parent": None},
-    )
-    monkeypatch.setattr(
-        runtime, "caller_identity", lambda *_: {"verified": True, "terminal": "t2", "kind": "lead"}
-    )
+    prove_unrelated_terminal(monkeypatch)
     bound, pending = [], None
     if binding_time == "during-start" and dispatch == "0":
         process, pending = binding_process(pause=True)
