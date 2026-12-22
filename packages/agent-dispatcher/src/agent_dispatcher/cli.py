@@ -34,10 +34,14 @@ def quota_command(args: argparse.Namespace) -> int:
         failed = False
         for result in quota.refresh(args.provider):
             print(
-                json.dumps(result) if args.json else f"{result['route']}: {result['reason']}",
+                json.dumps(result)
+                if args.json
+                else f"{result['route']}: {result['attempt_reason']} (evidence: {result['reason']})",
                 flush=True,
             )
-            failed = failed or result["last_read_reason"] != "ok"
+            if not args.json and result["attempt_reason"] != "ok":
+                print(result["remedy"], flush=True)
+            failed = failed or result["attempt_reason"] != "ok"
         return 2 if failed else 0
     except controls.ControlError as error:
         print(f"agent-dispatcher: {error}", file=sys.stderr)

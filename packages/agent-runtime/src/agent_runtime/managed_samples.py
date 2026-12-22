@@ -185,10 +185,11 @@ def publish_observation(
                 else "collector-failed"
             )
         )
+        attempt_reason = "ok" if normalized else failure
         if last_started is None or started_at > last_started:
             db.execute(
                 "UPDATE sampling SET last_started_at=?, last_read_reason=? WHERE route=?",
-                (started_at, "ok" if normalized else failure, route),
+                (started_at, attempt_reason, route),
             )
         stored = db.execute(
             "SELECT config,sample,last_started_at,last_read_reason FROM sampling WHERE route=?",
@@ -202,7 +203,7 @@ def publish_observation(
             stored[3],
             now,
         )
-    return status
+    return {**status, "attempt_reason": attempt_reason}
 
 
 def observation_status(

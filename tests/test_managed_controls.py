@@ -86,6 +86,37 @@ def test_invalid_normalized_observations_cannot_supply_fresh_evidence(sampling_p
     assert result["last_read_reason"] == "invalid-sample"
 
 
+@pytest.mark.spec("Subscription sampling")
+def test_rebinding_a_route_rejects_an_in_flight_observation_from_the_old_account(
+    sampling_pool, monkeypatch
+):
+    managed_controls.publish_observation("pi-openai", sampling_pool, started_at=SAMPLE_TIME)
+    monkeypatch.setattr(managed_controls.time, "time", lambda: SAMPLE_TIME + 1)
+    managed_controls.configure_sampling(
+        {
+            "pi-openai": {
+                "provider": "codex",
+                "account": "replacement@example.invalid",
+                "max_age_seconds": 60,
+            }
+        }
+    )
+    result = managed_controls.publish_observation(
+        "pi-openai", sampling_pool, started_at=SAMPLE_TIME
+    )
+    assert result["available"] is False, (
+        "a reply collected for the old account must not authorize its replacement"
+    )
+    assert result["observation"] is None
+    assert result["attempt_reason"] == "invalid-sample"
+    durable = managed_controls.operator_request("status")["providers"]["pi-openai"]
+    assert durable["observation"] is None
+    assert durable["last_read_reason"] == "invalid-sample"
+    assert (
+        managed_controls.sampling_routes()["pi-openai"]["account"] == "replacement@example.invalid"
+    )
+
+
 @pytest.mark.spec("Fresh quota evidence")
 @pytest.mark.parametrize(
     "elapsed,reason",
@@ -159,8 +190,13 @@ def test_a_failed_refresh_does_not_extend_the_last_valid_samples_lifetime(
 
 
 @pytest.mark.spec("Subscription sampling")
+@pytest.mark.parametrize(
+    "has_sample,expected_reason",
+    [(True, "invalid-sample"), (False, "collector-failed")],
+    ids=["malformed-sample", "failed-collector"],
+)
 def test_private_fields_and_unbounded_failure_reasons_never_enter_observation_state(
-    sampling_pool, monkeypatch
+    sampling_pool, monkeypatch, has_sample, expected_reason
 ):
     private = "PRIVATE-COLLECTOR-TOKEN-" * 1000
     sample = deepcopy(sampling_pool)
@@ -168,12 +204,16 @@ def test_private_fields_and_unbounded_failure_reasons_never_enter_observation_st
     sample["short"]["debug"] = private
     managed_controls.publish_observation("pi-openai", sample, started_at=SAMPLE_TIME)
     monkeypatch.setattr(managed_controls.time, "time", lambda: SAMPLE_TIME + 1)
-    managed_controls.publish_observation(
+    published = managed_controls.publish_observation(
         "pi-openai",
-        {"error": private, "credentials": private},
+        {"error": private, "credentials": private} if has_sample else None,
         started_at=SAMPLE_TIME + 1,
         reason=private,
     )
+    assert private not in json.dumps(published), (
+        "per-attempt outcomes must never echo private reasons"
+    )
+    assert published["attempt_reason"] == expected_reason
     status = managed_controls.operator_request("status")
     route = status["providers"]["pi-openai"]
     assert private not in json.dumps(status), (
@@ -184,7 +224,7 @@ def test_private_fields_and_unbounded_failure_reasons_never_enter_observation_st
     )
     assert set(route["observation"]) == {"provider", "observed_at", "short", "weekly"}
     assert set(route["observation"]["short"]) == {"used_percent", "window_minutes", "resets_at"}
-    assert route["last_read_reason"] == "invalid-sample"
+    assert route["last_read_reason"] == expected_reason
     assert len(json.dumps(route)) < 2000, (
         "stored observations must stay bounded independent of collector diagnostics"
     )

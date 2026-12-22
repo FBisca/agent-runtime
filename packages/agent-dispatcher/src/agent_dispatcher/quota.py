@@ -120,11 +120,20 @@ def refresh(provider: str):
         for future in as_completed(pending):
             route, started_at = pending[future]
             sample, reason = future.result()
-            status = controls.sampling_request(
-                "publish_observation",
-                route,
-                sample,
-                started_at=started_at,
-                reason=reason,
-            )
+            try:
+                status = controls.sampling_request(
+                    "publish_observation",
+                    route,
+                    sample,
+                    started_at=started_at,
+                    reason=reason,
+                )
+            except controls.ControlError:
+                # A changed policy or unavailable store must not discard another route's reply.
+                status = {
+                    "attempt_reason": "publication-refused",
+                    "reason": "publication-refused",
+                    "available": False,
+                    "remedy": "Run agent-dispatcher status; check the local mapping and private storage before refreshing this route.",
+                }
             yield {"route": route, **status}

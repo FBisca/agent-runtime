@@ -45,8 +45,13 @@ command, restricted to the configured provider/account and the OAuth source (no
 provider CLI fallback). Each command has a 30-second collection timeout. With
 `all`, each route is committed and printed as it completes, even while the other
 route is stalled. JSON refresh output is one sanitized object per completed
-route; exit code 2 reports a failed read or control request. No refresh happens
-on status, previews, admission or a timer.
+route. Its `attempt_reason` describes that invocation's read/publication outcome;
+exit code 2 reports any failed attempt, even if a newer overlapping refresh
+succeeded. Text output shows the attempt outcome separately from retained evidence
+and includes a remedy on failure. If a route's publication is refused (for example,
+its mapping was removed during collection), that route reports `publication-refused`
+without discarding another route's result. No refresh happens on status, previews,
+admission or a timer.
 
 Status shows observation age, freshness limit, window reset times and bounded
 reasons for missing, stale or expired evidence. A failed poll retains an existing
@@ -59,8 +64,11 @@ in the private local-user control store so subsequent refreshes can verify it.
 
 The additive runtime API is version 1: `configure_sampling(routes)`,
 `sampling_routes()` and `publish_observation(route, sample, started_at=...,
-reason=...)` on `agent_runtime.managed_controls`. These are local operator APIs,
-not model tools. The runtime has no dependency on the dispatcher or CodexBar.
+reason=...)` on `agent_runtime.managed_controls`. Publication returns the bounded
+`attempt_reason` alongside durable observation status. This per-attempt outcome
+is not stored: status's `last_read_reason` still describes the newest invocation,
+not whichever result arrived last. These are local operator APIs, not model tools.
+The runtime has no dependency on the dispatcher or CodexBar.
 
 ## Fixture provenance
 

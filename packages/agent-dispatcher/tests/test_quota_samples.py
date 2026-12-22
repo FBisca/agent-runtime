@@ -95,6 +95,135 @@ def test_explicit_cli_refresh_reports_only_bounded_failures(collectors, monkeypa
 
 
 @pytest.mark.spec("Subscription sampling")
+def test_removing_one_mapping_does_not_discard_the_other_routes_completed_refresh(
+    collectors, monkeypatch, capsys
+):
+    import subprocess
+
+    release_pi = Event()
+    configured = managed_controls.sampling_routes()
+    publish = managed_controls.publish_observation
+
+    def observe_publication(route, *args, **kwargs):
+        try:
+            return publish(route, *args, **kwargs)
+        finally:
+            # The fake Pi response follows Claude's real public publication refusal.
+            if route == "claude-code":
+                release_pi.set()
+
+    def read(command, **kwargs):
+        provider = command[command.index("--provider") + 1]
+        if provider == "claude":
+            managed_controls.configure_sampling({"pi-openai": configured["pi-openai"]})
+            row = deepcopy(collectors[0])
+            row["provider"] = "claude"
+            row["usage"]["identity"]["providerID"] = "claude"
+            return SimpleNamespace(returncode=0, stdout=json.dumps([row]).encode(), stderr=b"")
+        assert release_pi.wait(5), "the removed route must finish publication before Pi replies"
+        return SimpleNamespace(returncode=0, stdout=json.dumps(collectors).encode(), stderr=b"")
+
+    monkeypatch.setattr(managed_controls, "publish_observation", observe_publication)
+    monkeypatch.setattr(subprocess, "run", read)
+    try:
+        code = cli.main(["quota", "refresh", "--provider", "all", "--json"])
+    finally:
+        release_pi.set()
+    out, err = capsys.readouterr()
+    results = {row["route"]: row for row in map(json.loads, out.splitlines())}
+    assert "pi-openai" in results, (
+        "one publication refusal must not discard an independent route's result"
+    )
+    assert code == 2
+    assert results["pi-openai"]["attempt_reason"] == "ok"
+    assert results["pi-openai"]["available"] is True
+    assert results["claude-code"]["attempt_reason"] == "publication-refused"
+    assert "status" in results["claude-code"]["remedy"]
+    assert err == ""
+    durable = managed_controls.operator_request("status")["providers"]
+    assert set(durable) == {"pi-openai"}
+    assert durable["pi-openai"]["available"] is True
+
+
+@pytest.mark.spec("Fresh quota evidence")
+def test_text_refresh_shows_the_failed_attempt_separately_from_fresh_evidence(
+    collectors, monkeypatch, capsys
+):
+    import subprocess
+
+    sample, _ = quota.parse_reply(
+        json.dumps(collectors).encode(), managed_controls.sampling_routes()["pi-openai"]
+    )
+    managed_controls.publish_observation("pi-openai", sample, started_at=NOW)
+    monkeypatch.setattr(managed_controls.time, "time", lambda: NOW + 1)
+
+    def read(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", read)
+    assert cli.main(["quota", "refresh", "--provider", "pi-openai"]) == 2
+    out, err = capsys.readouterr()
+    assert "collector-timeout" in out, (
+        "text refresh must disclose a failed read even with fresh retained evidence"
+    )
+    assert "evidence: ok" in out
+    assert err == ""
+    durable = managed_controls.operator_request("status")["providers"]["pi-openai"]
+    assert durable["available"] is True
+    assert durable["observation"]["observed_at"] == NOW
+
+
+@pytest.mark.spec("Fresh quota evidence")
+@pytest.mark.parametrize("older_fails", [True, False], ids=["older-fails", "newer-fails"])
+def test_an_overlapping_refresh_reports_its_own_outcome_not_the_newer_reads_outcome(
+    collectors, monkeypatch, capsys, older_fails
+):
+    import subprocess
+
+    sample, _ = quota.parse_reply(
+        json.dumps(collectors).encode(), managed_controls.sampling_routes()["pi-openai"]
+    )
+    assert sample is not None
+    sample["observed_at"] = NOW + 1
+    clock = [NOW]
+    monkeypatch.setattr(managed_controls.time, "time", lambda: clock[0])
+
+    def read(command, **kwargs):
+        # A newer independent invocation finishes before the opposite older outcome arrives.
+        clock[0] = NOW + 1
+        managed_controls.publish_observation(
+            "pi-openai",
+            sample if older_fails else None,
+            started_at=NOW + 1,
+            reason="collector-failed",
+        )
+        clock[0] = NOW + 2
+        if older_fails:
+            raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+        return SimpleNamespace(returncode=0, stdout=json.dumps(collectors).encode(), stderr=b"")
+
+    monkeypatch.setattr(subprocess, "run", read)
+    code = cli.main(["quota", "refresh", "--provider", "pi-openai", "--json"])
+    out, err = capsys.readouterr()
+    assert code == (2 if older_fails else 0), (
+        "overlapping refreshes must not inherit another invocation's outcome"
+    )
+    result = json.loads(out)
+    assert result.get("attempt_reason") == ("collector-timeout" if older_fails else "ok")
+    latest_reason = "ok" if older_fails else "collector-failed"
+    assert result["last_read_reason"] == latest_reason
+    assert result["last_started_at"] == NOW + 1
+    assert result["available"] is True
+    assert result["observation"]["observed_at"] == (NOW + 1 if older_fails else NOW)
+    assert err == ""
+    durable = managed_controls.operator_request("status")["providers"]["pi-openai"]
+    assert durable["last_read_reason"] == latest_reason
+    assert "attempt_reason" not in durable, (
+        "per-invocation outcomes must not overwrite latest-read metadata"
+    )
+
+
+@pytest.mark.spec("Subscription sampling")
 @pytest.mark.parametrize(
     "invalid", ["unknown-account", "wrong-provider", "wrong-identity-provider", "incomplete-window"]
 )
