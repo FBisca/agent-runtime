@@ -1,5 +1,6 @@
 """Local CLI profiles; credentials are resolved only by the worker-side launcher."""
 
+import hashlib
 import json
 import os
 import re
@@ -174,8 +175,18 @@ def login_shell(env, argv):
     return [shell, "-lc", " ".join(shlex.quote(part) for part in argv)]
 
 
+def profile_fingerprint(profile):
+    """Pin the selected configuration without copying provider settings into launch arguments."""
+    body = json.dumps(profile, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
 def launch(argv, env):
     """Resolve references here, immediately before exec; never pass values through argv."""
+    expected = None
+    if len(argv) >= 5 and argv[2] == "--expect-profile":
+        expected = argv[3]
+        argv = [*argv[:2], *argv[4:]]
     if len(argv) < 4 or argv[2] != "--":
         raise ProfileError(
             "usage: agent-runtime-profile <profile> <config-path> -- <program> <args...>"
@@ -184,6 +195,10 @@ def launch(argv, env):
     configured = load(env, argv[1])
     if name not in configured:
         raise ProfileError("unknown CLI profile %r" % name)
+    if expected is not None and profile_fingerprint(configured[name]) != expected:
+        raise ProfileError(
+            "managed profile-changed; select the current subscription and obtain a new admission before launching"
+        )
     family = configured[name]["cli"]
     if family not in BUILTINS:
         raise ProfileError("profile %r has unsupported CLI family %r" % (name, family))

@@ -134,3 +134,33 @@ The runtime SHALL deny unverified managed requests before any AI launch or send.
 #### Scenario: a caller tries to bind an occupied manual team or reuse a stale binding
 - WHEN a caller tries to bind an occupied manual team or reuse a stale binding
 - THEN the runtime refuses the binding without converting the manual team
+
+### Requirement: Global issue and worker slots
+The runtime SHALL reserve at most one active managed issue and two concurrent managed AI workers per local pool across repositories.
+
+#### Scenario: two processes race to admit different repository identities with the same issue number
+- WHEN two processes race to admit different repository identities with the same issue number
+- THEN only one issue obtains a reservation
+
+#### Scenario: simultaneous reviewer and implementer requests compete for the last worker slot
+- WHEN simultaneous reviewer and implementer requests compete for the last worker slot
+- THEN exactly one new worker obtains the remaining slot
+
+#### Scenario: two owners race to start the same logical assignment within an issue step
+- WHEN two owners race to start the same logical assignment within an issue step
+- THEN at most one logical attempt can launch
+
+### Requirement: Last safe boundary
+The runtime SHALL require a current admission decision before every managed worker start or resume through CLI or MCP.
+
+#### Scenario: a fresh permitted route is requested inside both capacity limits
+- WHEN a fresh permitted route is requested inside both capacity limits
+- THEN a durable reservation exists before the first launch effect
+
+#### Scenario: the resolved profile changes to a route with insufficient quota after selection
+- WHEN the resolved profile changes to a route with insufficient quota after selection
+- THEN no launch occurs on the substituted route
+
+#### Scenario: a dormant worker requests another assignment after the allowance expires
+- WHEN a dormant worker requests another assignment after the allowance expires
+- THEN the runtime sends no new task

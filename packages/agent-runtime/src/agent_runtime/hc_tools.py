@@ -19,7 +19,15 @@ from pathlib import Path as Path
 
 from . import agent_runtime as lib
 from . import dispatch_store as dispatch
-from . import dispatch_wait, host_policy, managed_identity, pi_mcp, profiles, usage
+from . import (
+    dispatch_wait,
+    host_policy,
+    managed_admission,
+    managed_identity,
+    pi_mcp,
+    profiles,
+    usage,
+)
 from .dispatch_guards import (
     MUTATING,
     WAIT_NUDGE,
@@ -183,7 +191,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     name, task, cwd = need(arguments, "name", "task", "cwd")
     worker_name(name)
     task_id = linked_task(arguments, env)
-    key = operation_id(arguments, env)
+    key = operation_id(arguments, env, required=bool(getattr(ctx, "managed", None)))
     model = spawn_model(arguments) + spawn_effort(arguments, cli)
     agent = spawn_agent(arguments, cli)
     instructions = spawn_instructions(arguments, env)
@@ -265,8 +273,15 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
             else (codex_instructions(agent) if agent else "")
         )
         program += model + ["%s\n\n%s" % (preamble, message) if preamble else message]
+    expected_profile = None
     if profile:
-        program = [profile_launcher(), profile, str(profiles.config_path(env)), "--"] + program
+        guard = []
+        if getattr(ctx, "managed", None):
+            expected_profile = profiles.profile_fingerprint(configured[profile])
+            guard = ["--expect-profile", expected_profile]
+        program = (
+            [profile_launcher(), profile, str(profiles.config_path(env))] + guard + ["--"] + program
+        )
     else:
         program = profiles.scrub_prefix(env, cli) + program
     if not worker:
@@ -308,6 +323,32 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     # Capture the checkout and time before startup can create a log or change the commit.
     base = usage.base_commit(cwd, env) if store else None
     spawned_ms = usage.now_ms() if store else None
+    if getattr(ctx, "managed", None):
+        if store is None:
+            raise ToolError(
+                "Managed dispatch store is unavailable; restore structured dispatch before retrying."
+            )
+        try:
+            if (
+                profile
+                and profiles.profile_fingerprint(profiles.load(env).get(profile))
+                != expected_profile
+            ):
+                raise managed_admission.AdmissionError(
+                    "Managed profile-changed; select the current subscription and obtain a new admission."
+                )
+            route = managed_admission.resolved_route(
+                cli, configured.get(profile, {}), arguments.get("model")
+            )
+            store.admit_managed(identity, ctx.managed, route)
+        except (managed_admission.ControlError, profiles.ProfileError) as error:
+            stuck = settle(store, identity["assignment_id"])
+            if stuck:
+                raise ToolError(
+                    "%s; store failure left the assignment pending; reconcile it before retrying."
+                    % error
+                ) from stuck
+            raise ToolError(str(error)) from error
 
     def record():
         """The worker's own record: the assignment it belongs to and the profile it ran under."""
@@ -562,10 +603,10 @@ def terminal_address(name, env, ctx):
     return raw.get("address") if isinstance(raw, dict) else None
 
 
-def resume(arguments, env, ctx):  # noqa: PLR0912
+def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     name, task = need(arguments, "name", "task")
     task_id = linked_task(arguments, env)
-    key = operation_id(arguments, env)
+    key = operation_id(arguments, env, required=bool(getattr(ctx, "managed", None)))
     if dispatch_enabled(env):
         worker_name(name)
         raw = require_child(name, env, ctx)
@@ -593,6 +634,9 @@ def resume(arguments, env, ctx):  # noqa: PLR0912
             False  # the send is the irreversible step: after it, the worker holds the assignment
         )
         try:
+            if getattr(ctx, "managed", None):
+                route = managed_admission.worker_route(identity["worker_id"])
+                store.admit_managed(identity, ctx.managed, route)
             mode = "ended" if row_state(raw) in ("done", "idle") else "working"
             store.mark_resume(assignment, raw.get("turn"), mode)
             out = hc(["send", name, prompt], env, ctx)
@@ -634,7 +678,7 @@ def resume(arguments, env, ctx):  # noqa: PLR0912
                 "store failure (%s) before the task was sent: the pending assignment was failed and its "
                 "task released; nothing was sent; retry the resume" % error
             ) from error
-        except (ToolError, dispatch.StoreError) as error:
+        except (ToolError, dispatch.StoreError, managed_admission.ControlError) as error:
             stuck = settle(store, assignment, restore=prior)
             if stuck:
                 raise ToolError(
@@ -645,6 +689,8 @@ def resume(arguments, env, ctx):  # noqa: PLR0912
                     "%s; the task was already sent to %s and its assignment was failed"
                     % (error, name)
                 ) from error
+            if isinstance(error, managed_admission.ControlError):
+                raise ToolError(str(error)) from error
             raise
         return result(
             dict(identity, name=name, address=raw["address"], parent=raw["parent"]), structured=True
@@ -955,14 +1001,14 @@ def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
             # Keep authority checks and the complete effect under one nonpersistent
             # exclusion: a concurrent binder must not adopt a launching manual caller.
             with managed_identity.ownership_interlock(env):
-                managed_identity.require_launch(arguments, env, ctx)
+                ctx.managed = managed_identity.require_launch(arguments, env, ctx)
                 require_dispatch(env)
                 return HANDLERS[name](arguments, env, ctx)
         except managed_identity.IdentityError as error:
             raise ToolError(str(error)) from error
     if name in ("spawn", "resume"):
         try:
-            managed_identity.require_launch(arguments, env, ctx)
+            ctx.managed = managed_identity.require_launch(arguments, env, ctx)
         except managed_identity.IdentityError as error:
             raise ToolError(str(error)) from error
     if not dispatch_enabled(env):

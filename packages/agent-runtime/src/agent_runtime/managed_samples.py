@@ -277,28 +277,33 @@ def observation_status(
 
 def provider_status() -> dict:
     from . import managed_controls as controls
-    from .managed_quota import quota_status
 
     with controls.control_database() as db:
-        if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 2:
-            return {}
-        now = controls.time.time()
-        conflict_column = (
-            "conflict_at" if db.execute("PRAGMA user_version").fetchone()[0] >= 4 else "NULL"
+        return provider_status_at(db, controls.time.time())
+
+
+def provider_status_at(db, now: float) -> dict:
+    """Read observations and quota within the caller's current control transaction."""
+    from .managed_quota import quota_status
+
+    if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 2:
+        return {}
+    conflict_column = (
+        "conflict_at" if db.execute("PRAGMA user_version").fetchone()[0] >= 4 else "NULL"
+    )
+    providers = {
+        route: observation_status(
+            route,
+            decode_state(config),
+            decode_state(sample) if sample else None,
+            started,
+            reason,
+            now,
+            conflict_at=conflict,
         )
-        providers = {
-            route: observation_status(
-                route,
-                decode_state(config),
-                decode_state(sample) if sample else None,
-                started,
-                reason,
-                now,
-                conflict_at=conflict,
-            )
-            for route, config, sample, started, reason, conflict in db.execute(
-                "SELECT route,config,sample,last_started_at,last_read_reason,"
-                f"{conflict_column} FROM sampling ORDER BY route"
-            )
-        }
-        return quota_status(db, providers, now)
+        for route, config, sample, started, reason, conflict in db.execute(
+            "SELECT route,config,sample,last_started_at,last_read_reason,"
+            f"{conflict_column} FROM sampling ORDER BY route"
+        )
+    }
+    return quota_status(db, providers, now)

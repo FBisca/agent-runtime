@@ -43,6 +43,36 @@ class Operations:
             ).fetchone()
         )
 
+    def admit_managed(self, identity, managed, route):
+        """Bind the shared-pool reservation to the registered operation before its effect."""
+        from . import managed_admission
+
+        with self.transaction() as db:
+            keyed = db.execute(
+                "SELECT owner,operation_id,fingerprint FROM operations WHERE assignment_id=?",
+                (identity["assignment_id"],),
+            ).fetchone()
+        if not keyed:
+            raise managed_admission.AdmissionError(
+                "Managed work requires an operation_id; supply stable logical work identity before retrying."
+            )
+        parts = keyed["operation_id"].split(":")
+        if len(parts) != 3 or not all(parts):
+            raise managed_admission.AdmissionError(
+                "Managed operation_id must be step:logical-assignment:attempt; reuse that identity across owners and teams."
+            )
+        step, assignment, attempt = parts
+        return managed_admission.reserve(
+            issue=managed["issue"],
+            step=step,
+            attempt=assignment + ":" + attempt,
+            owner=keyed["owner"],
+            route=route,
+            fingerprint=keyed["fingerprint"],
+            assignment_id=identity["assignment_id"],
+            worker_id=identity["worker_id"],
+        )
+
     def operation(self, owner, operation_id):
         """What this owner's operation_id stands for, read-only: {state, assignment_id, worker_id, name} with state
         absent, pending, bound, working, blocked, decision, complete, failed or unknown (then `reason` says what

@@ -8,8 +8,10 @@ import os
 import sqlite3
 import stat
 import time
-from contextlib import closing, contextmanager
+from collections.abc import Generator
+from contextlib import AbstractContextManager, closing, contextmanager
 from pathlib import Path
+from typing import Literal, overload
 
 from .managed_quota import configure_quota as configure_quota
 from .managed_samples import configure_sampling as configure_sampling
@@ -17,7 +19,7 @@ from .managed_samples import publish_observation as publish_observation
 from .managed_samples import sampling_routes as sampling_routes
 
 API_VERSION = 1
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 INTENTS = {"pause": "paused", "drain": "draining", "resume": "running"}
 
 
@@ -65,7 +67,7 @@ def read_intent(path: Path) -> tuple[str, float | None]:
 
 
 def check_schema(db: sqlite3.Connection) -> None:
-    if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3, SCHEMA_VERSION):
+    if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3, 4, SCHEMA_VERSION):
         raise ControlError(
             "Managed control schema is incompatible; upgrade agent-runtime and retry."
         )
@@ -93,12 +95,41 @@ def migrate(db: sqlite3.Connection) -> None:
         )
     if version < 4:
         db.execute("ALTER TABLE sampling ADD COLUMN conflict_at REAL")
-        db.execute("PRAGMA user_version=4")
+    if version < 5:
+        db.execute(
+            "CREATE TABLE reservations (id TEXT PRIMARY KEY, host TEXT NOT NULL, "
+            "repository TEXT NOT NULL, number INTEGER NOT NULL, step TEXT NOT NULL, "
+            "attempt TEXT NOT NULL, owner TEXT NOT NULL, route TEXT NOT NULL, "
+            "fingerprint TEXT NOT NULL, assignment_id TEXT NOT NULL, worker_id TEXT NOT NULL, "
+            "state TEXT NOT NULL, created_at REAL NOT NULL, "
+            "UNIQUE(host,repository,number,step,attempt))"
+        )
+    db.execute("PRAGMA user_version=5")
+
+
+@overload
+def control_database(
+    path: Path | None = None, *, write: Literal[True]
+) -> AbstractContextManager[sqlite3.Connection]: ...
+
+
+@overload
+def control_database(
+    path: Path | None = None, *, write: Literal[False] = False
+) -> AbstractContextManager[sqlite3.Connection | None]: ...
+
+
+def control_database(
+    path: Path | None = None, *, write: bool = False
+) -> AbstractContextManager[sqlite3.Connection | None]:
+    """Short local transactions only: provider I/O must happen outside this context."""
+    return _control_database(path, write=write)
 
 
 @contextmanager
-def control_database(path: Path | None = None, *, write: bool = False):
-    """Short local transactions only: provider I/O must happen outside this context."""
+def _control_database(
+    path: Path | None = None, *, write: bool = False
+) -> Generator[sqlite3.Connection | None, None, None]:
     try:
         path = path or state_path()
         if not write and not path.exists():
@@ -124,6 +155,11 @@ def control_database(path: Path | None = None, *, write: bool = False):
         raise ControlError(
             "Managed control storage is unavailable; check the private local state directory and retry."
         ) from error
+
+
+def dispatch_available() -> bool:
+    """Installed live execution is unavailable; operator intent never enables it."""
+    return False
 
 
 def write_intent(path: Path, intent: str) -> tuple[str, float]:
@@ -166,6 +202,7 @@ def require_operator() -> None:
 
 def operator_request(action: str, *, version: int = API_VERSION) -> dict:
     """Read status or change local operator intent; never start work."""
+    from .managed_admission import status as admission_status
     from .managed_samples import provider_status
 
     if type(version) is not int or version != API_VERSION:
@@ -195,8 +232,6 @@ def operator_request(action: str, *, version: int = API_VERSION) -> dict:
         "operator_updated_at": updated_at,
         "blocked_reason": "operator-paused" if intent == "paused" else "pool-disabled",
         "remedy": "Live dispatch is unavailable; use agent-dispatcher run-once --dry-run.",
-        "active_issue": None,
-        "slots_held": 0,
-        "unresolved_operations": [],
+        **admission_status(),
         "providers": provider_status(),
     }
