@@ -180,6 +180,43 @@ def reserve(  # noqa: PLR0913
     return {"reservation_id": reservation, "assignment_id": assignment_id}
 
 
+def start_once(permit, *, owner, check):
+    """The last boundary before a launch: claim the exact reservation for one start, or cancel it.
+
+    `check(db, fingerprint, subscription)` refuses by raising. The reservation has launched
+    nothing yet, so a refusal settles it as never started.
+    """
+    refusal = None
+    with controls.control_database(write=True) as db:
+        row = db.execute(
+            "SELECT fingerprint,subscription FROM reservations WHERE id=? AND assignment_id=? "
+            "AND worker_id=? AND owner=? AND state='reserved'",
+            (permit["reservation_id"], permit["assignment_id"], permit["worker_id"], owner),
+        ).fetchone()
+        if row is None:
+            raise AdmissionError(
+                "Managed launch denied: not an unstarted attempt; it already launched or settled. "
+                "Admit a new attempt once no reservation is held."
+            )
+        try:
+            check(db, *row)
+        except ControlError as error:
+            # Raising in here would roll the cancellation back.
+            refusal = error
+            db.execute(
+                "UPDATE reservations SET state='never-started' WHERE id=?",
+                (permit["reservation_id"],),
+            )
+        else:
+            # The changed owner records that a launch may exist, so no restart repeats it.
+            db.execute(
+                "UPDATE reservations SET owner=? WHERE id=?",
+                (owner + ":launched", permit["reservation_id"]),
+            )
+    if refusal:
+        raise refusal
+
+
 def release(assignment_id, worker_id, *, evidence, require_authority=False):
     """Settle exactly one generation on positive evidence, retaining its replay identity.
 

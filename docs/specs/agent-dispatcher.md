@@ -186,3 +186,18 @@ The runtime SHALL enforce one operator-authorized triage attempt within the shar
 #### Scenario: two eligible requests race for the same issue or compete with occupied capacity
 - WHEN two eligible requests race for the same issue or compete with occupied capacity
 - THEN only the permitted attempt can reserve the shared issue and worker slots against the exact issue, evidence and account
+
+### Requirement: Supervised proposal lifetime
+The runtime SHALL keep a single restricted foreground attempt accountable from its last admission check through confirmed termination.
+
+#### Scenario: the operator pauses or the authorized evidence changes between reservation and start
+- WHEN the operator pauses or the authorized evidence changes between reservation and start
+- THEN the attempt is cancelled before launch with no leaked reservation when non-start is proven
+
+#### Scenario: a supervised test worker exits normally or fails to start conclusively
+- WHEN a supervised test worker exits normally or fails to start conclusively
+- THEN only its exact reservation is settled once on confirmed quiescence or proven non-start
+
+#### Scenario: a timeout, interruption, parent loss or possible surviving child leaves termination uncertain
+- WHEN a timeout, interruption, parent loss or possible surviving child leaves termination uncertain
+- THEN the unresolved reservation survives restart and blocks duplicate spend without relaunch or destructive targeting by name

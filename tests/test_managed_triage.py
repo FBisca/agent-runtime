@@ -1,9 +1,15 @@
-"""Scoped triage admission in the shared pool, under synthetic test authority only."""
+"""Scoped triage admission and supervision in the shared pool, under synthetic test authority only."""
 
+import multiprocessing
+import os
+import signal
 import sqlite3
+import subprocess
+import sys
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime
+from unittest import mock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -298,3 +304,232 @@ def test_the_reservation_binds_the_exact_issue_evidence_and_account(authority):
     # A later invocation may select the same issue again, once this attempt is proven over.
     admission.release(permit["assignment_id"], permit["worker_id"], evidence="never-started")
     assert admit()["reservation_id"] != permit["reservation_id"]
+
+
+# An inert stand-in for a worker: it records its launch, then ends the way `mode` says.
+INERT = """
+import os, signal, sys, time
+mode, log = sys.argv[1], sys.argv[2]
+signal.alarm(10)  # a hard cap, so no run can leave a child behind
+with open(log, "a") as out:
+    out.write("%d\\n" % os.getpid())
+if mode.startswith("exit-"):
+    sys.exit(int(mode[5:]))
+if mode.startswith("leave-"):
+    ready, done = os.pipe()
+    survivor = os.fork()
+    if not survivor:
+        signal.alarm(10)
+        if mode == "leave-new-session":
+            os.setsid()  # out of the group, still holding what it inherited
+            os.write(done, b".")
+        else:
+            os.closerange(3, 1024)  # in the group, holding nothing
+        time.sleep(10)
+        os._exit(0)
+    with open(log + ".survivor", "w") as out:
+        out.write("%d\\n" % survivor)
+    if mode == "leave-new-session":
+        os.read(ready, 1)
+    sys.exit(0)
+if mode == "signalled":
+    os.kill(os.getpid(), signal.SIGKILL)
+if mode == "interrupt":
+    os.kill(os.getppid(), signal.SIGUSR1)
+if mode == "orphan":
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(0)
+time.sleep(10)
+"""
+
+
+@pytest.fixture
+def launches(tmp_path):
+    path = tmp_path / "launches"
+    yield path
+    for pid in launched(path.with_name("launches.survivor")):
+        with suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
+def inert(mode, launches):
+    return [sys.executable, "-I", "-S", "-c", INERT, mode, str(launches)]
+
+
+def launched(path):
+    """The pids of the children that ran."""
+    return [int(line) for line in path.read_text().split()] if path.exists() else []
+
+
+def states():
+    with closing(sqlite3.connect(controls.state_path())) as db:
+        return dict(db.execute("SELECT assignment_id,state FROM reservations").fetchall())
+
+
+def supervise(permit, argv, **changes):
+    return triage.supervise(permit, argv=argv, **{"evidence": EVIDENCE, "timeout": 10, **changes})
+
+
+@pytest.mark.spec("Supervised proposal lifetime")
+@pytest.mark.parametrize("status", [0, 3], ids=["success", "failure-status"])
+def test_a_worker_that_exits_settles_only_its_own_reservation_once(authority, launches, status):
+    occupy("build")
+    permit = admit()
+    assert supervise(permit, inert(f"exit-{status}", launches)) == status
+    assert states() == {"build": "reserved", permit["assignment_id"]: "stopped"}
+    with pytest.raises(admission.AdmissionError, match="not an unstarted attempt"):
+        supervise(permit, inert("exit-0", launches))
+    assert len(launched(launches)) == 1, "a settled permit launches nothing"
+    assert states() == {"build": "reserved", permit["assignment_id"]: "stopped"}
+
+
+@pytest.mark.spec("Supervised proposal lifetime")
+def test_a_worker_that_cannot_start_settles_only_its_own_reservation(authority, tmp_path):
+    occupy("build")
+    permit = admit()
+    with pytest.raises(admission.AdmissionError, match="did not start"):
+        supervise(permit, [str(tmp_path / "no-such-worker")])
+    assert states() == {"build": "reserved", permit["assignment_id"]: "never-started"}
+
+
+def paused(monkeypatch):
+    controls.operator_request("pause")
+
+
+def changed_evidence(monkeypatch):
+    return {"evidence": "sha256:" + "f" * 64}
+
+
+def reserve_raised(monkeypatch):
+    configure(reserve_percent=95)
+
+
+@pytest.mark.spec("Supervised proposal lifetime")
+@pytest.mark.parametrize(
+    "arrange,refusal",
+    [
+        (paused, "operator-paused"),
+        (changed_evidence, "evidence-changed"),
+        (another_account_logged_in, "subscription-mismatched"),
+        (reserve_raised, "weekly-reserve-reached"),
+    ],
+    ids=["paused", "evidence", "account", "quota"],
+)
+def test_an_attempt_no_longer_permitted_is_cancelled_before_launch(
+    authority, launches, monkeypatch, arrange, refusal
+):
+    occupy("build")
+    permit = admit()
+    changes = arrange(monkeypatch) or {}
+    with pytest.raises(admission.AdmissionError, match=refusal):
+        supervise(permit, inert("exit-0", launches), **changes)
+    assert launched(launches) == []
+    assert states() == {"build": "reserved", permit["assignment_id"]: "never-started"}
+
+
+def no_authority(monkeypatch):
+    monkeypatch.setattr(controls, "triage_available", lambda: False)
+
+
+@pytest.mark.spec("Supervised proposal lifetime")
+@pytest.mark.parametrize(
+    "arrange,refusal",
+    [(no_authority, "pool-disabled"), (agent_caller, "plain terminal")],
+    ids=["no-live-route", "agent-caller"],
+)
+def test_supervision_without_operator_triage_authority_starts_nothing(
+    authority, launches, monkeypatch, arrange, refusal
+):
+    permit = admit()
+    arrange(monkeypatch)
+    with pytest.raises(controls.ControlError, match=refusal):
+        supervise(permit, inert("exit-0", launches))
+    assert launched(launches) == []
+    assert states() == {permit["assignment_id"]: "reserved"}
+
+
+def assert_held_without_relaunch(permit, launches):
+    """A later process holding the same permit can neither launch, cancel nor spend again."""
+    held_state = {permit["assignment_id"]: "reserved"}
+    assert states() == held_state
+    for changes in ({}, {"evidence": "sha256:changed"}):
+        with pytest.raises(admission.AdmissionError, match="not an unstarted attempt"):
+            supervise(permit, inert("exit-0", launches), **changes)
+    with pytest.raises(admission.AdmissionError, match="logical-attempt-held"):
+        admit()
+    assert states() == held_state
+    assert len(launched(launches)) == 1
+
+
+@pytest.mark.spec("Supervised proposal lifetime")
+def test_a_timeout_stops_only_the_launched_child_and_keeps_the_reservation(
+    authority, launches, tmp_path
+):
+    bystander = subprocess.Popen(inert("hang", tmp_path / "bystander"))
+    try:
+        permit = admit()
+        with pytest.raises(admission.AdmissionError, match="unresolved: timeout"):
+            supervise(permit, inert("hang", launches), timeout=1)
+        with pytest.raises(ProcessLookupError):
+            os.kill(launched(launches)[0], 0)
+        assert bystander.poll() is None, "a process that only looks alike is left alone"
+        assert_held_without_relaunch(permit, launches)
+    finally:
+        bystander.kill()
+        bystander.wait()
+
+
+@pytest.mark.spec("Supervised proposal lifetime")
+@pytest.mark.parametrize(
+    "mode,reason",
+    [
+        ("signalled", "interrupted"),
+        ("leave-same-group", "possible-survivor"),
+        ("leave-new-session", "possible-survivor"),
+    ],
+)
+def test_an_unproven_ending_keeps_the_reservation(authority, launches, monkeypatch, mode, reason):
+    monkeypatch.setattr(triage, "QUIESCENCE_SECONDS", 0.2)
+    permit = admit()
+    with pytest.raises(admission.AdmissionError, match="unresolved: " + reason):
+        supervise(permit, inert(mode, launches))
+    assert_held_without_relaunch(permit, launches)
+
+
+@pytest.fixture
+def interruptible():
+    def interrupt(*_):
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGUSR1, interrupt)
+    yield
+    signal.signal(signal.SIGUSR1, previous)
+
+
+@pytest.mark.spec("Supervised proposal lifetime")
+def test_an_interrupted_supervisor_keeps_the_reservation(authority, launches, interruptible):
+    permit = admit()
+    with pytest.raises(KeyboardInterrupt):
+        supervise(permit, inert("interrupt", launches))
+    assert_held_without_relaunch(permit, launches)
+
+
+def supervise_elsewhere(state, permit, argv):
+    os.environ["XDG_STATE_HOME"] = str(state)
+    with (
+        mock.patch.object(controls, "triage_available", return_value=True),
+        mock.patch.object(controls, "require_operator"),
+    ):
+        supervise(permit, argv)
+
+
+@pytest.mark.spec("Supervised proposal lifetime")
+def test_a_lost_supervisor_leaves_the_reservation_held(authority, pool, launches):
+    permit = admit()
+    supervisor = multiprocessing.get_context("spawn").Process(
+        target=supervise_elsewhere, args=(pool, permit, inert("orphan", launches))
+    )
+    supervisor.start()
+    supervisor.join(timeout=10)
+    assert supervisor.exitcode == -signal.SIGKILL, "the child took its supervisor away"
+    assert_held_without_relaunch(permit, launches)
