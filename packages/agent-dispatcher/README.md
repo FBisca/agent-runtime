@@ -86,39 +86,43 @@ both say to triage the issue by hand.
 
 ## Pilot containment
 
-**The attended Claude pilot is stopped.** No command runs it, and
-`agent_runtime.triage_containment.require_pilot` refuses it as
-`login-unconfinable`. What inert probes showed on macOS 27.2:
+No command runs the attended Claude pilot, and it can't run yet. What exists is
+its confinement, proven with inert processes:
+`agent_runtime.triage_containment.run` gives one attempt its own Apple Container
+Linux VM, and nothing falls back to running a worker on this Mac.
 
-- A worker that `sandbox-exec` denies `process-fork` is one process, so reaping
-  it proves that nothing of it is left.
-- A worker that may start a process can't be contained: `posix_spawn` leaves the
-  process group even when the `setsid` and `setpgid` system calls are denied.
-- Claude Code 2.1.355 reads its subscription login by running
-  `/usr/bin/security`, which takes a new process.
+**Before anything is sent**, the command line tool, the running service and the
+guest image must be the approved ones (Apple Container 1.8.0 and one
+`python:3.11-slim` digest), and the service's description of the new container
+must show no network, mounts, published ports or sockets, SSH agent or nested
+virtualization, a read-only root, an unprivileged user and no capabilities. A
+guard inside the guest then denies new processes, running any program but the
+worker, `vsock` sockets to this Mac, `io_uring` and `ptrace`, checks that each is
+refused, and only then receives the input.
 
-So a live route needs a codeowner decision on how the login reaches the worker.
-It also needs two things that don't exist yet:
+**Shutdown is proven** only by the kernel reporting that the VM's own host process
+exited: the `Virtualization.framework` process holding that attempt's disk. The
+attach client exiting, a `stopped` state and a missing or reused name prove
+nothing. Without that report the attempt is refused as `termination-unproven` and
+its container is kept.
 
-- A proxy run by the supervisor. A profile can name only `localhost` or any
-  host, so it can't allow Anthropic alone.
-- A profile Claude can run under. Under the one below, 2.1.355 prints its version
-  and fails a headless run. It got as far as `Not logged in` only under a looser
-  diagnostic profile that still denied new processes, the network, Mach services
-  and the home directory.
+The runtime logs what the guest prints into the container on this Mac. A proven
+attempt removes its container; a held one keeps that log, so treat it as private.
 
-`triage_containment.run` starts one approved executable, pinned by its SHA-256,
-confined. The worker may read its own file, the system libraries and an empty
-home, write only that home, and use the streams it is handed. Everything else is
-denied, including new processes, the network, the Keychain service and
-other processes' arguments and environment. Before every start, an inert Python
-probe under the same profile (plus read access to its own Python) tries to do
-each of those, and the run is refused before the worker exists if the platform,
-the executable or a denial is not as required.
+A live route still needs:
 
-Limits: if the supervisor itself is killed, its worker keeps running, still
-confined. `sandbox-exec` is deprecated by Apple, so a macOS update can change what
-a profile means; the probe is what notices.
+- A guest image holding Claude Code. None is approved.
+- A provider channel. The guest has no network; a relay over the attach streams
+  carried a synthetic request to the one destination the supervisor chose, but
+  none is built. A published socket didn't work with a read-only root.
+- Somewhere for the codeowner's sign-in inside the guest to live, since each
+  attempt gets a new VM and shares nothing with this Mac.
+
+The tests that boot VMs are opt-in, create only offline guests and remove them:
+
+```sh
+AGENT_RUNTIME_LIVE_VM=1 uv run pytest tests/test_triage_containment.py
+```
 
 ## Issue evidence collector
 

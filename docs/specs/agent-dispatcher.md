@@ -233,11 +233,11 @@ The installed dispatcher SHALL keep real model execution and GitHub mutation una
 - THEN their previous authority and compatibility remain unchanged
 
 ### Requirement: Verified pilot containment
-The runtime SHALL deny the attended pilot unless it can enforce a fixed, confined Claude route independently of worker cooperation.
+The runtime SHALL deny the attended pilot unless it can enforce a fixed, confined Claude route in a dedicated Apple Container Linux VM per attempt independently of worker cooperation, with no fallback.
 
 #### Scenario: an inert probe tries to leave its process group and close inherited descriptors
 - WHEN an inert probe tries to leave its process group and close inherited descriptors
-- THEN the probe cannot outlive proven containment unnoticed or cause a false release
+- THEN only positive proof of termination of the original VM can establish shutdown, never just worker exit or a reused container name
 
 #### Scenario: a probe attempts to reach a prohibited resource
 - WHEN a probe attempts to reach a checkout, unrelated home files, shell, delegation, hooks, plugins, MCP, GitHub or unrelated network destinations

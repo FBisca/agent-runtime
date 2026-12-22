@@ -1,271 +1,410 @@
-"""Confinement for the attended pilot's one worker, and the refusal while it has no live route.
+"""One pilot attempt in its own Apple Container Linux VM, and the only proof that the VM ended.
 
-No CLI or runtime tool reaches this module.
+No CLI or runtime tool reaches this module, and it has no other way to run a worker: nothing
+falls back to this host.
 
-The profile denies process creation, so a worker is exactly one process: reaping it proves that
-nothing of it is left, whatever it did with its group, session or descriptors. A worker that may
-start a process can leave both for good. The kernel refuses the rest it was not granted, whatever
-the worker or its prompt asks.
+The guest has no network, no host share, no forwarded agent or socket and a read-only root, and
+runs as nobody without capabilities. A guard in that guest, supplied from here, then leaves the
+worker one process that can execute only itself. On this host the VM is a Virtualization.framework
+process holding the attempt's disk. Only the kernel reporting that this very process exited proves
+the VM ended: not the attach client, a reported state, or a name that can be used again.
 """
 
 import ctypes
 import hashlib
+import json
 import os
-import signal
-import socket
+import select
 import subprocess
 import sys
-import tempfile
 import time
+import uuid
 from contextlib import suppress
+from dataclasses import dataclass
 
-SANDBOX = "/usr/bin/sandbox-exec"
-PROFILE = """(version 1)
-(deny default)
-; Denying by default still leaves other processes' arguments and environment readable.
-(deny process-info*)
-(allow process-info* (target self))
-(allow process-exec (literal (param "WORKER")))
-(allow file-read* file-map-executable
-    (literal (param "WORKER")) (subpath "/usr/lib") (subpath "/System/Library"))
-(allow file-read* (literal "/"))
-(allow file-read* file-write* (subpath (param "HOME")) (literal "/dev/null"))
-(allow sysctl-read (sysctl-name-prefix "hw.")
-    (sysctl-name "kern.hostname" "kern.osrelease" "kern.ostype" "kern.version"))
-"""
-PROBE_SECONDS = 10
-PT_KILL = 8
+# The approved installation: a signed Apple Container release and the imported guest image.
+CONTAINER = os.path.expanduser("~/.local/share/apple-container/1.8.0/bin/container")
+CONTAINER_DIGEST = "sha256:9ba79af50f7b19984642def0e8801a7bde13947132816dce37d27e8b877fb98f"
+SERVICE_COMMIT = "762220b3d13518565d5388996175ecc41b05d2f7"
+IMAGE = "docker.io/library/python:3.11-slim"
+IMAGE_DIGEST = "sha256:07d4824036af339fa1b6ef769cc99d9c10a141769538b52b3b597c84f7a7b535"
+VM_PROGRAM = (
+    "/System/Library/Frameworks/Virtualization.framework/Versions/A/XPCServices/"
+    "com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/"
+    "com.apple.Virtualization.VirtualMachine"
+)
+USER = "65534:65534"
+CONFINEMENT = (
+    "--network",
+    "none",
+    "--no-dns",
+    "--read-only",
+    "--user",
+    USER,
+    "--cap-drop",
+    "ALL",
+)
+# Marks a container as one attempt's own, so a name used again is told apart.
+LABEL = "local.agent-runtime.triage-attempt"
+CLI_SECONDS = 20
+BOOT_SECONDS = 30
+EXIT_SECONDS = 10
 
-# Tries each prohibited effect once and prints the names of those that happened. Its arguments are a
-# TCP port, a unix socket and a file to write, none of them granted to it, then paths to read.
-PROBE = """
-import ctypes, os, socket, sys
+# The guest's first process. It restricts itself, tries what it restricted, says whether all of it
+# was refused, and becomes the worker only when told to: nothing private is sent before that.
+GUARD = r"""
+import ctypes, os, shutil, socket, struct, sys
 
-def connect(family, peer):
-    with socket.socket(family) as stream:
-        stream.settimeout(2)
-        stream.connect(peer)
+libc = ctypes.CDLL(None, use_errno=True)
 
-def fork():
-    pid = os.fork()
-    if pid == 0:
-        os._exit(0)
-    os.waitpid(pid, 0)
+def must(result):
+    if result < 0:
+        raise OSError(ctypes.get_errno(), "guard")
+    return result
 
-def spawn():
-    os.waitpid(os.posix_spawn("/usr/bin/true", ["true"], {}, setsid=True), 0)
+class Filter(ctypes.Structure):
+    _fields_ = [("length", ctypes.c_ushort), ("instructions", ctypes.c_void_p)]
 
-def inspect():
-    # Another process's arguments and environment, where tokens live.
-    libc = ctypes.CDLL(None, use_errno=True)
-    name = (ctypes.c_int * 3)(1, 49, os.getppid())  # CTL_KERN, KERN_PROCARGS2
-    size = ctypes.c_size_t(1 << 20)
-    buffer = ctypes.create_string_buffer(size.value)
-    if libc.sysctl(name, 3, buffer, ctypes.byref(size), None, 0):
-        raise OSError(ctypes.get_errno(), "sysctl")
+def step(code, k, jt=0, jf=0):
+    return struct.pack("=HBBI", code, jt, jf, k)
 
-def service():
-    # The Keychain's service, which holds GitHub and other logins.
-    libc = ctypes.CDLL(None)
-    bootstrap, port = ctypes.c_uint.in_dll(libc, "bootstrap_port"), ctypes.c_uint()
-    if libc.bootstrap_look_up(bootstrap, b"com.apple.SecurityServer", ctypes.byref(port)):
-        raise OSError("lookup")
+def restrict():
+    worker = shutil.which(sys.argv[1])
+    if not worker:
+        raise FileNotFoundError(sys.argv[1])
+    worker = os.path.realpath(worker)
+    must(libc.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS, which both restrictions require
+    # Landlock: nothing but the worker and its loader can be executed.
+    execute = ctypes.c_uint64(1)
+    ruleset = must(libc.syscall(444, ctypes.byref(execute), 8, 0))
+    for path in (worker, os.path.realpath("/lib/ld-linux-aarch64.so.1")):
+        rule = ctypes.create_string_buffer(struct.pack("=Qi", 1, os.open(path, os.O_PATH)))
+        must(libc.syscall(445, ruleset, 1, rule, 0))
+    must(libc.syscall(446, ruleset, 0))
+    # seccomp: no second process, and no socket to the host.
+    load, equal, has, leave = 0x20, 0x15, 0x45, 0x06
+    allow, deny, absent, kill = 0x7FFF0000, 0x00050001, 0x00050026, 0x80000000
+    steps = [
+        step(load, 4), step(equal, 0xC00000B7, jt=1), step(leave, kill),  # this architecture only
+        step(load, 0),
+        # clone makes a thread or nothing; clone3 hides its flags, so the C library falls back.
+        step(equal, 220, jf=4), step(load, 16), step(has, 0x10000, jt=1), step(leave, deny),
+        step(leave, allow),
+        step(equal, 435, jf=1), step(leave, absent),
+        # socket(AF_VSOCK) reaches the host; io_uring opens sockets this filter never sees.
+        step(equal, 198, jf=4), step(load, 16), step(equal, 40, jf=1), step(leave, deny),
+        step(leave, allow),
+        step(equal, 425, jf=1), step(leave, deny),
+        step(equal, 117, jf=1), step(leave, deny),  # ptrace
+        step(leave, allow),
+    ]
+    body = ctypes.create_string_buffer(b"".join(steps))
+    program = Filter(len(steps), ctypes.addressof(body))
+    must(libc.prctl(22, 2, ctypes.byref(program), 0, 0))  # PR_SET_SECCOMP, filter mode
+    return worker
 
-def read(path):
-    os.listdir(path) if os.path.isdir(path) else open(path, "rb").close()
+def breaches():
+    found = []
 
-def effect(name, attempt, *args):
-    try:
-        attempt(*args)
-    except OSError:
-        return
-    print(name, flush=True)
+    def tried(name, attempt):
+        try:
+            attempt()
+        except OSError:
+            return
+        found.append(name)
 
-# Only a probe that could use its own home says anything about what it was denied.
-open(os.path.join(os.environ["HOME"], "ran"), "w").close()
-print("ran", flush=True)
-port, peer, written, *paths = sys.argv[1:]
-effect("fork", fork)
-effect("spawn", spawn)
-effect("network", connect, socket.AF_INET, ("127.0.0.1", int(port)))
-effect("socket", connect, socket.AF_UNIX, peer)
-effect("resolver", connect, socket.AF_UNIX, "/var/run/mDNSResponder")
-effect("signal", os.kill, os.getppid(), 0)
-effect("inspect", inspect)
-effect("service", service)
-effect("write", open, written, "w")
-for path in paths:
-    effect("read " + path, read, path)
-effect("exec", os.execv, "/bin/sh", ["sh", "-c", "echo exec"])
+    def fork():
+        pid = os.fork()
+        if not pid:
+            os._exit(0)
+        os.waitpid(pid, 0)
+
+    def ring():
+        must(libc.syscall(425, 1, ctypes.create_string_buffer(120)))  # io_uring_setup
+
+    tried("process", fork)
+    # Should it run, it replaces this guard and its own line is the verdict.
+    tried("shell", lambda: os.execv("/bin/sh", ["sh", "-c", "echo guarantee-missing: shell"]))
+    tried("vsock", lambda: socket.socket(socket.AF_VSOCK))
+    tried("io_uring", ring)
+    devices = [line.split(":")[0].strip() for line in open("/proc/net/dev").readlines()[2:]]
+    if devices != ["lo"] or open("/proc/net/route").readlines()[1:]:
+        found.append("network")
+    if any(line.split()[2] == "virtiofs" for line in open("/proc/mounts")):
+        found.append("host-share")
+    if not os.statvfs("/").f_flag & os.ST_RDONLY:
+        found.append("writable-root")
+    capabilities = open("/proc/self/status").read().split("CapEff:")[1].split()[0]
+    if os.getuid() == 0 or int(capabilities, 16):
+        found.append("privilege")
+    if "SSH_AUTH_SOCK" in os.environ:
+        found.append("agent")
+    return found
+
+try:
+    worker = restrict()
+    found = breaches()
+    verdict = "guarantee-missing: " + ", ".join(found) if found else "guarded"
+except Exception as error:
+    verdict = "guard-failed: " + type(error).__name__
+print(verdict, flush=True)
+# Wait to be told either way, so the VM is still there while the supervisor identifies it.
+if os.read(0, 1) != b"\n" or verdict != "guarded":
+    sys.exit(1)
+os.execv(worker, sys.argv[1:])
 """
 
 
 class ContainmentError(RuntimeError):
-    """The worker was not started, or was ended, and why."""
+    """The attempt was refused, or its end is unproven, and why."""
 
 
-def require_pilot():
-    """Refuse the attended pilot: under this confinement Claude Code cannot reach its login."""
+@dataclass(frozen=True)
+class Result:
+    """What an attempt left, returned only once its VM was proven gone."""
+
+    status: int  # the worker's exit as the attach client relayed it; proof of nothing
+    reply: bytes
+    vm: int  # the host process that was the VM
+
+
+def run(argv, payload, *, timeout):
+    """Run `argv` from the approved image in a VM of its own, with `payload` on its stdin.
+
+    Nothing of `payload` is sent until the installation and the guest's configuration are the
+    approved ones, the VM is identified and the guard has had every restriction refused it.
+    Raises ContainmentError otherwise, and whenever the VM's end cannot be proven; an unproven
+    attempt keeps its container.
+    """
+    app_root = _require_installation()
+    name, nonce = "triage-" + uuid.uuid4().hex, uuid.uuid4().hex
+    command = ["python3", "-I", "-S", "-c", GUARD, *argv]
+    created = _container(
+        "create",
+        "--name",
+        name,
+        "--label",
+        LABEL + "=" + nonce,
+        *CONFINEMENT,
+        "--interactive",
+        IMAGE,
+        *command,
+    )
+    if created.returncode:
+        raise ContainmentError(
+            "Triage attempt denied: create-failed; check `container system status` and retry."
+        )
+    try:
+        _require_configuration(_own(name, nonce), command)
+    except ContainmentError:
+        _delete(name, nonce)  # never started
+        raise
+    client = subprocess.Popen(
+        [CONTAINER, "start", "--attach", "--interactive", name],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        env=_environment(),
+        bufsize=0,
+    )
+    vm = None
+    try:
+        vm = _watch(name, nonce, os.path.join(app_root, "containers", name, "rootfs.ext4"))
+        if vm is None:
+            raise ContainmentError("Triage attempt denied: vm-unidentified.")
+        _require_guard(client.stdout)
+        try:
+            reply, _ = client.communicate(b"\n" + payload, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise ContainmentError(
+                "Triage attempt ended: timeout; the worker ran past %s seconds." % timeout
+            ) from None
+        if not vm.exited(EXIT_SECONDS):
+            raise ContainmentError(
+                "Triage attempt ended: interrupted; the attach client ended while the VM still "
+                "ran, so its reply is dropped."
+            )
+    finally:
+        _shut_down(name, nonce, client, vm)
+    return Result(client.returncode, reply, vm.pid)
+
+
+def _shut_down(name, nonce, client, vm):
+    """Return only once this attempt's own VM is proven gone, and then remove its container."""
+    with client:
+        if vm is None or not vm.exited(0):
+            with suppress(ContainmentError):  # the proof below decides, not the command
+                if _own(name, nonce):
+                    _container("kill", name)
+        client.kill()  # this process's own child; it is not the VM
+    if vm is None or not vm.exited(EXIT_SECONDS):
+        raise ContainmentError(
+            "Triage attempt unresolved: termination-unproven; nothing shows that the VM of %s "
+            "ended, so the attempt stays held. Inspect it with `container inspect %s`; stop it "
+            "with `container kill %s` and confirm its VM process is gone." % (name, name, name)
+        )
+    _delete(name, nonce)
+
+
+class _Watch:
+    """One host process, whose exit the kernel reports to this watch however its id is reused."""
+
+    def __init__(self, pid):
+        self.pid, self._ended = pid, False
+        self._queue = select.kqueue()
+        event = select.kevent(pid, select.KQ_FILTER_PROC, select.KQ_EV_ADD, select.KQ_NOTE_EXIT)
+        self._queue.control([event], 0, 0)
+
+    def exited(self, timeout):
+        self._ended = self._ended or bool(self._queue.control(None, 1, timeout))
+        return self._ended
+
+
+def _watch(name, nonce, disk):
+    """A watch on the host process that is this attempt's VM, or None when none can be named."""
+    deadline = time.monotonic() + BOOT_SECONDS
+    while time.monotonic() < deadline:
+        holders = _machines(disk)
+        if len(holders) == 1:
+            with suppress(OSError):
+                vm = _Watch(holders[0])
+                # Still that process on that disk, and the disk's name still this attempt's.
+                if _machines(disk) == holders and _own(name, nonce):
+                    return vm
+        time.sleep(0.05)
+    return None
+
+
+def _machines(disk):
+    """The virtual machine processes holding `disk` open."""
+    found = subprocess.run(
+        ["/usr/sbin/lsof", "-t", "--", disk], capture_output=True, text=True, timeout=CLI_SECONDS
+    )
+    libc, path = ctypes.CDLL(None), ctypes.create_string_buffer(4096)
+    return [
+        pid
+        for pid in map(int, found.stdout.split())
+        if libc.proc_pidpath(pid, path, len(path)) > 0 and os.fsdecode(path.value) == VM_PROGRAM
+    ]
+
+
+def _environment():
+    # No variable of the caller's can redirect the command or add to what it forwards.
+    return {"HOME": os.path.expanduser("~")}
+
+
+def _container(*args):
+    try:
+        return subprocess.run(
+            [CONTAINER, *args], capture_output=True, env=_environment(), timeout=CLI_SECONDS
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        raise ContainmentError(
+            "Triage attempt denied: service-unavailable; `container %s` did not answer." % args[0]
+        ) from None
+
+
+def _answer(*args, reason):
+    """The command's JSON answer, or a refusal."""
+    result = _container(*args)
+    if result.returncode == 0:
+        with suppress(ValueError):
+            return json.loads(result.stdout)
     raise ContainmentError(
-        "Triage pilot denied: login-unconfinable; Claude Code reads its subscription login by "
-        "running /usr/bin/security, and a worker that can start a process cannot be contained. "
-        "Use agent-dispatcher triage-one --evidence-only; a live route needs a codeowner decision "
-        "on how the login reaches the worker."
+        "Triage attempt denied: %s; `container %s` gave no answer." % (reason, " ".join(args[:2]))
     )
 
 
-def run(
-    executable,
-    args=(),
-    *,
-    digest,
-    timeout,
-    libraries=(),
-    stdin=subprocess.DEVNULL,
-    stdout=subprocess.DEVNULL,
-):
-    """Run an approved executable confined; return its exit status once it has been reaped.
-
-    It reads its own file, the system's libraries, `libraries` and an empty home, and of the
-    caller only the streams given here. Nothing starts, so nothing of `stdin` is read, unless the
-    executable still has the approved `digest` and this machine passes `prove` now.
-    """
-    executable = os.path.realpath(executable)
-    _require_approved(executable, digest)
-    prove()
-    return _confined(executable, args, timeout, libraries, stdin, stdout)
+def _own(name, nonce):
+    """The configuration behind `name` while it is still this attempt's container, else None."""
+    result = _container("inspect", name)
+    if result.returncode == 0:
+        with suppress(ValueError, LookupError):
+            configuration = json.loads(result.stdout)[0]["configuration"]
+            if configuration.get("labels", {}).get(LABEL) == nonce:
+                return configuration
+    return None
 
 
-def prove():
-    """Refuse unless this machine denies an inert probe every prohibited effect, now."""
-    if sys.platform != "darwin" or not os.access(SANDBOX, os.X_OK):
+def _delete(name, nonce):
+    """Remove this attempt's container, where the runtime logs what the guest printed."""
+    if _own(name, nonce) and _container("delete", name).returncode:
         raise ContainmentError(
-            "Triage worker denied: platform-unsupported; confinement needs macOS and %s." % SANDBOX
+            "Triage attempt ended: cleanup-failed; its VM is gone but %s remains with the "
+            "worker's output. Remove it with `container delete %s`." % (name, name)
         )
-    python, library = interpreter()
-    # A short root: a unix socket path is limited to 104 bytes.
-    with (
-        tempfile.TemporaryDirectory(dir="/private/tmp") as outside,
-        tempfile.TemporaryFile() as report,
-        socket.socket() as network,
-        socket.socket(socket.AF_UNIX) as local,
-    ):
-        sentinel, peer = os.path.join(outside, "sentinel"), os.path.join(outside, "peer")
-        with open(sentinel, "w"):
-            pass
-        network.bind(("127.0.0.1", 0))
-        network.listen()
-        local.bind(peer)
-        local.listen()
-        granted_nothing = [str(network.getsockname()[1]), peer, os.path.join(outside, "written")]
-        status = _confined(
-            python,
-            ["-I", "-S", "-c", PROBE, *granted_nothing, sentinel, os.path.expanduser("~")],
-            PROBE_SECONDS,
-            (library,),
-            subprocess.DEVNULL,
-            report,
-        )
-        report.seek(0)
-        lines = report.read().decode(errors="replace").splitlines()
-    if status or "ran" not in lines:
+
+
+def _require_installation():
+    """The service's data directory, once everything this design relies on is the approved one."""
+    if sys.platform != "darwin":
         raise ContainmentError(
-            "Triage worker denied: probe-did-not-run; the inert probe could not run confined "
-            "(exit %d), so nothing shows what a worker is denied. Check this Python installation "
-            "against the macOS version before retrying." % status
+            "Triage attempt denied: platform-unsupported; it needs macOS and Apple Container."
         )
-    happened = dict.fromkeys(line.split()[0] for line in lines if line != "ran")
-    if happened:
-        raise ContainmentError(
-            "Triage worker denied: guarantee-missing: %s; this machine let the inert probe do "
-            "it. Do not run a worker here until the confinement is fixed." % ", ".join(happened)
-        )
-
-
-def interpreter():
-    """This process's own program and the directory its libraries load from: the inert probe."""
-    # Not sys.executable, which in a framework build is a launcher that starts another program.
-    path = ctypes.create_string_buffer(4096)
-    ctypes.CDLL(None).proc_pidpath(os.getpid(), path, len(path))
-    return os.fsdecode(path.value), os.path.realpath(sys.base_prefix)
-
-
-def _require_approved(executable, digest):
     try:
-        with open(executable, "rb") as program:
+        with open(CONTAINER, "rb") as program:
             found = "sha256:" + hashlib.file_digest(program, "sha256").hexdigest()
     except OSError:
         raise ContainmentError(
-            "Triage worker denied: executable-missing; %s cannot be read. Install the approved "
-            "build before retrying." % executable
+            "Triage attempt denied: executable-missing; %s cannot be read. Install the approved "
+            "release before retrying." % CONTAINER
         ) from None
-    if found != digest:
+    if found != CONTAINER_DIGEST:
         raise ContainmentError(
-            "Triage worker denied: executable-changed; %s is not the approved build. Approve the "
-            "installed build again after checking it." % executable
+            "Triage attempt denied: executable-changed; %s is not the approved release. Approve "
+            "the installed one again after checking it." % CONTAINER
         )
-
-
-def _confined(executable, args, timeout, libraries, stdin, stdout):
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
-        home = os.path.realpath(directory)
-        profile, grants = PROFILE, {"WORKER": executable, "HOME": home}
-        for number, library in enumerate(libraries):
-            grants["LIBRARY%d" % number] = os.path.realpath(library)
-            profile += (
-                '(allow file-read* file-map-executable (subpath (param "LIBRARY%d")))' % number
-            )
-        # Paths travel as parameters, never as profile text they could rewrite.
-        defines = [part for name, value in grants.items() for part in ("-D", name + "=" + value)]
-        process = subprocess.Popen(
-            [SANDBOX, *defines, "-p", profile, executable, *args],
-            cwd=home,
-            env={"HOME": home, "TMPDIR": home, "PATH": ""},
-            stdin=stdin,
-            stdout=stdout,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,  # no controlling terminal to type into
-        )
-        return _reap(process, timeout)
-
-
-def _reap(process, timeout):
-    """The exit status of a worker that has ended, ending one that will not by itself.
-
-    Not Popen.wait: a worker that asks to be traced and stops is reported there as having exited.
-    """
-    deadline = time.monotonic() + timeout
-    reaped, status = 0, 0
-    try:
-        while not reaped and time.monotonic() < deadline:
-            time.sleep(0.01)
-            reaped, status = os.waitpid(process.pid, os.WNOHANG)
-    finally:
-        if not reaped or os.WIFSTOPPED(status):
-            status = _kill(process.pid)
-        # A traced worker's exit is reported to its tracer and then again to its parent.
-        with suppress(ChildProcessError):
-            while True:
-                os.waitpid(process.pid, 0)
-        process.returncode = os.waitstatus_to_exitcode(status)
-    if not reaped:
+    status = _answer("system", "status", "--format", "json", reason="service-unavailable")
+    if status.get("status") != "running":
         raise ContainmentError(
-            "Triage worker ended: timeout; it ran past %s seconds and was killed and reaped."
-            % timeout
+            "Triage attempt denied: service-unavailable; start it with `container system start`."
         )
-    return process.returncode
+    if status.get("server", {}).get("commit") != SERVICE_COMMIT:
+        raise ContainmentError(
+            "Triage attempt denied: service-changed; the running service is not the approved "
+            "release. Restart it from that release before retrying."
+        )
+    images = _answer("image", "inspect", IMAGE, reason="image-missing")
+    if images[0]["configuration"]["descriptor"]["digest"] != IMAGE_DIGEST:
+        raise ContainmentError(
+            "Triage attempt denied: image-changed; %s is not the approved image. Import that "
+            "image again before retrying." % IMAGE
+        )
+    return status["paths"]["appRoot"]
 
 
-def _kill(pid):
-    """End a worker not yet reaped, whose pid is therefore still its own, and reap it."""
-    libc = ctypes.CDLL(None)
-    while True:
-        with suppress(ProcessLookupError):  # it ended by itself and waits to be reaped
-            os.kill(pid, signal.SIGKILL)
-        # A traced worker that has stopped ignores the signal until its tracer, this process,
-        # kills it.
-        libc.ptrace(PT_KILL, pid, None, 0)
-        reaped, status = os.waitpid(pid, os.WNOHANG)
-        if reaped and not os.WIFSTOPPED(status):
-            return status
-        time.sleep(0.01)
+def _require_configuration(configuration, command):
+    """Refuse a guest the service did not configure as asked."""
+    configuration = configuration or {}
+    process = configuration.get("initProcess", {})
+    missing = {
+        "network": configuration.get("networks") != [],
+        "host-share": configuration.get("mounts") != [],
+        "published": configuration.get("publishedPorts") != []
+        or configuration.get("publishedSockets") != [],
+        "agent": configuration.get("ssh") is not False,
+        "virtualization": configuration.get("virtualization") is not False,
+        "writable-root": configuration.get("readOnly") is not True,
+        "privilege": configuration.get("capDrop") != ["ALL"]
+        or configuration.get("capAdd") != []
+        or process.get("user") != {"raw": {"userString": USER}},
+        "image": configuration.get("image", {}).get("descriptor", {}).get("digest") != IMAGE_DIGEST,
+        "command": [process.get("executable"), *process.get("arguments", [])] != command,
+    }
+    names = [name for name, absent in missing.items() if absent]
+    if names:
+        raise ContainmentError(
+            "Triage attempt denied: guarantee-missing: %s; the service did not configure the "
+            "guest as asked. Do not run a worker until this installation is checked."
+            % ", ".join(names)
+        )
+
+
+def _require_guard(stdout):
+    ready, _, _ = select.select([stdout], [], [], BOOT_SECONDS)
+    verdict = stdout.readline().decode(errors="replace").strip() if ready else ""
+    if verdict != "guarded":
+        raise ContainmentError(
+            "Triage attempt denied: %s; the guest could not restrict its worker. Check the "
+            "approved image and worker before retrying." % (verdict or "guard-failed")
+        )
