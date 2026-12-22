@@ -277,6 +277,21 @@ The runtime SHALL bind a pilot to the verified Claude subscription and existing 
 - WHEN operator intent, capacity, login or authority changes before evidence delivery
 - THEN the pending attempt is withheld under the existing exact settlement rules
 
+### Requirement: Bounded pilot exchange
+The dispatcher SHALL accept at most one checked local proposal from one confined attempt without publishing it.
+
+#### Scenario: an authorized synthetic attempt reaches the transport
+- WHEN an authorized synthetic attempt reaches the transport
+- THEN the test receiver observes exactly the reviewed packet once with no hidden repository context or automatic retries
+
+#### Scenario: the response is uncited, malformed, too large or claims unsupported completion
+- WHEN the response is uncited, malformed, too large or claims unsupported completion
+- THEN the result is refused without displaying raw output or starting a replacement
+
+#### Scenario: a valid response cites the approved evidence
+- WHEN a valid response cites the approved evidence
+- THEN the operator sees a local proposal with labels, next step, citations and coverage gaps without GitHub changes or persistent raw evidence
+
 ### Requirement: Attended evidence consent
 The dispatcher SHALL require a private, interactive, one-use approval of the exact evidence and destination for one eligible issue.
 

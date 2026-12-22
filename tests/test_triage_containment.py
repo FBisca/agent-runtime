@@ -54,6 +54,7 @@ elif args[0] == "create":
     name = args[args.index("--name") + 1]
     label = args[args.index("--label") + 1].split("=") if "--label" in args else ["", ""]
     command = args[args.index(mode["reference"]) + 1:]
+    json.dump(command, open(path("command.json"), "w"))
     configuration = {
         "id": name, "labels": {label[0]: label[1]}, "networks": [], "mounts": [],
         "publishedPorts": [], "publishedSockets": [], "ssh": False, "virtualization": False,
@@ -94,7 +95,7 @@ elif args[0] == "start":
     if os.read(0, 1):
         open(path("started"), "w").close()
         open(path("received"), "wb").write(sys.stdin.buffer.read())
-        sys.stdout.write("reply")
+        sys.stdout.write(mode["reply"])
     if mode["vm"] == "ends":
         end_vm()
         vm.wait()
@@ -142,6 +143,7 @@ class Machine:
             "drift": {},
             "delete": "works",
             "lookup": "works",
+            "reply": "reply",
         }
         (self.root / "mode.json").write_text(json.dumps({**mode, **changes}))
 
@@ -153,6 +155,10 @@ class Machine:
         """The private content that reached the guest."""
         sent = self.root / "received"
         return sent.read_bytes() if sent.exists() else b""
+
+    def guest_command(self):
+        """What the last guest was asked to run."""
+        return json.loads((self.root / "command.json").read_text())
 
     def vm(self):
         return int((self.root / "vm").read_text())

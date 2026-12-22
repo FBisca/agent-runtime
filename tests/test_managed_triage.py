@@ -1,5 +1,6 @@
 """Scoped triage admission and supervision in the shared pool, under synthetic test authority only."""
 
+import hashlib
 import multiprocessing
 import os
 import signal
@@ -23,7 +24,8 @@ from test_managed_admission import ISSUE, race, request
 pytest_plugins = ["test_managed_admission"]
 pytestmark = pytest.mark.integration
 
-EVIDENCE = "sha256:" + "e" * 64
+PACKET = b"private evidence packet"
+EVIDENCE = "sha256:" + hashlib.sha256(PACKET).hexdigest()
 ROUTES = {"claude-code": "claude", "pi-openai": "codex"}
 # Captured before any fixture stands in for the operator's terminal.
 REQUIRE_OPERATOR = controls.require_operator
@@ -536,11 +538,10 @@ def test_a_lost_supervisor_leaves_the_reservation_held(authority, pool, launches
     assert_held_without_relaunch(permit, launches)
 
 
-PACKET = b"private evidence packet"
 BOOT = "boot-at-launch"
 
 
-def vm(script, asked=None, meanwhile=lambda: None):
+def vm(script, asked=None, meanwhile=lambda: None, reply=b"reply", status=0):
     """A stand-in for the contained run: `script` is how far the attempt gets, and then what.
 
     "claimed" is before the VM is asked to start, "started" after, "ended" after the kernel reported
@@ -571,7 +572,7 @@ def vm(script, asked=None, meanwhile=lambda: None):
         ended()
         if how in ("dies", "fails"):
             stop()
-        return containment.Result(0, b"reply", 4242)
+        return containment.Result(status, reply, 4242)
 
     return run
 
@@ -601,7 +602,7 @@ def rebooted(monkeypatch):
 
 
 def contain(permit, **changes):
-    args = {"evidence": EVIDENCE, "argv": ["worker"], "payload": PACKET, "timeout": 10, **changes}
+    args = {"argv": ["worker"], "payload": PACKET, "timeout": 10, **changes}
     return triage.supervise_contained(permit, **args)
 
 
@@ -816,12 +817,15 @@ def test_an_attempt_reconciled_before_its_vm_is_asked_for_never_starts(
 
 
 @pytest.mark.spec("Supervised proposal lifetime")
-def test_a_contained_attempt_no_longer_permitted_is_cancelled_before_any_vm(authority, monkeypatch):
+@pytest.mark.spec("Bounded pilot exchange")
+def test_a_packet_other_than_the_admitted_one_is_cancelled_before_any_vm(
+    authority, signed_in, boot, monkeypatch
+):
     asked, permit = [], admit()
     monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
 
     with pytest.raises(admission.AdmissionError, match="evidence-changed"):
-        contain(permit, evidence="sha256:" + "f" * 64)
+        contain(permit, payload=b"a packet nobody admitted")
 
     assert asked == []
     assert states() == {permit["assignment_id"]: "never-started"}

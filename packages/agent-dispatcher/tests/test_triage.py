@@ -10,12 +10,14 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from agent_dispatcher import controls, triage, triage_evidence, triage_sources
-from agent_runtime import managed_controls, managed_triage
+from agent_dispatcher import controls, triage, triage_consent, triage_evidence, triage_sources
+from agent_dispatcher.discovery import PreviewError
+from agent_runtime import managed_controls, managed_triage, triage_containment
 from test_cli import tree
-from test_managed_triage import states
+from test_managed_triage import states, vm
+from test_triage_containment import MAC
 
-pytest_plugins = ["test_managed_triage", "test_cli"]
+pytest_plugins = ["test_managed_triage", "test_cli", "test_triage_containment"]
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Isolated proposal rehearsal")]
 
 REVISION = "2" * 40
@@ -354,3 +356,209 @@ def test_a_rehearsal_with_nothing_eligible_starts_no_worker(authority, sources, 
     assert rehearse(sources, worker.argv()) is None
     assert worker.launches() == []
     assert states() == {}
+
+
+EXCHANGE = pytest.mark.spec("Bounded pilot exchange")
+RULE = "-" * 40
+
+
+@pytest.fixture
+def approve(sources, monkeypatch, capsys):
+    """Approve the one eligible issue at a synthetic terminal: the grant and the bytes reviewed."""
+    monkeypatch.setattr(triage_consent, "require_private_terminal", lambda: None)
+    monkeypatch.setattr(triage_consent.termios, "tcflush", lambda *_: None)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "send acme/app#7")
+
+    def approved():
+        grant = triage_consent.ask(lambda: triage_consent.prepare(sources.repo, "acme/app", 7))
+        return grant, capsys.readouterr().out.split(f"\n{RULE}\n")[1].encode()
+
+    return approved
+
+
+def exchange(grant, sources):
+    return triage.exchange(grant, sources.repo, timeout=10)
+
+
+# A synthetic pool that admits, a runner signed in to its account and a boot with a name.
+ADMITTED = pytest.mark.usefixtures("authority", "signed_in", "boot")
+
+
+@EXCHANGE
+@ADMITTED
+@MAC
+def test_the_test_receiver_observes_the_reviewed_packet_exactly_once(approve, sources, machine):
+    machine.configure(reply=json.dumps({**GOOD, "citations": ["thread"]}))
+    grant, reviewed = approve()
+
+    exchange(grant, sources)
+
+    assert machine.received() == reviewed
+    # The guest is asked for this command and no other: no tool, server, setting or saved session.
+    assert machine.guest_command()[5:] == [
+        "claude",
+        "--print",
+        "--safe-mode",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--model",
+        "claude-sonnet-5-6",
+    ]
+    with pytest.raises(PreviewError, match="already used"):
+        exchange(grant, sources)
+    assert [machine.calls().count(step) for step in ("create", "start")] == [1, 1]
+    assert "delete" in machine.calls(), "the guest and what it logged are removed"
+    assert list(states().values()) == ["stopped"]
+
+
+PILOT_MARKED = {**MARKED, "citations": ["thread"]}
+PILOT_REFUSALS = {
+    "uncited": ({**PILOT_MARKED, "citations": []}, 0, "uncited"),
+    "cites-unreviewed-evidence": (
+        {**PILOT_MARKED, "citations": ["thread", CODE_ID]},
+        0,
+        "unknown-evidence",
+    ),
+    "malformed": (f"{RAW} not json".encode(), 0, "malformed"),
+    "too-large": (json.dumps(PILOT_MARKED).encode() + b" " * 40_000, 0, "oversized"),
+    "claims-completion": (
+        {**PILOT_MARKED, "outcome": "completed"},
+        0,
+        "unsupported-completion",
+    ),
+    "claims-nothing-is-missing": (
+        {**PILOT_MARKED, "missing_checks": []},
+        0,
+        "unsupported-completion",
+    ),
+    "worker-failed": (PILOT_MARKED, 1, "worker-failed"),
+}
+
+
+@EXCHANGE
+@ADMITTED
+@pytest.mark.parametrize("answer,status,reason", PILOT_REFUSALS.values(), ids=PILOT_REFUSALS)
+def test_an_unacceptable_pilot_reply_is_refused_without_echo_or_replacement(
+    approve, sources, monkeypatch, capsys, answer, status, reason
+):
+    raw = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
+    asked = []
+    stand_in = vm("returns-ended", asked, reply=raw, status=status)
+    monkeypatch.setattr(triage_containment, "run", stand_in)
+    grant, _ = approve()
+
+    with pytest.raises(
+        triage.Refused, match=rf"\({reason}\).*triage acme/app#7 by hand"
+    ) as refused:
+        exchange(grant, sources)
+
+    assert RAW not in "".join(traceback.format_exception(refused.value))
+    assert RAW not in "".join(capsys.readouterr())
+    assert len(asked) == 1, "no replacement is started"
+    assert list(states().values()) == ["stopped"]
+
+
+@EXCHANGE
+@ADMITTED
+def test_a_transport_that_fails_is_not_retried(approve, sources, monkeypatch):
+    asked = []
+    monkeypatch.setattr(triage_containment, "run", vm("fails-started", asked))
+    grant, reviewed = approve()
+
+    with pytest.raises(controls.ControlError, match="agent-dispatcher reconcile"):
+        exchange(grant, sources)
+
+    assert asked == [reviewed]
+    assert list(states().values()) == ["reserved"], "uncertain capacity stays held"
+
+
+def no_live_route(monkeypatch):
+    monkeypatch.setattr(managed_controls, "triage_available", lambda: False)
+
+
+def runtime_that_takes_the_digest_on_trust(monkeypatch):
+    monkeypatch.delattr(managed_triage, "evidence_digest")
+
+
+def empty_evidence(monkeypatch):
+    empty = {"issue": {"repository": "acme/app", "number": 7}, "evidence": [], "gaps": []}
+    monkeypatch.setattr(triage_evidence, "model_input", lambda _built: empty)
+
+
+@EXCHANGE
+@ADMITTED
+@pytest.mark.parametrize(
+    "arrange,refusal",
+    [
+        (no_live_route, "pool-disabled"),
+        (runtime_that_takes_the_digest_on_trust, "upgrade agent-runtime"),
+        (empty_evidence, r"\(no-citable-evidence\)" + BY_HAND),
+    ],
+    ids=["installed-build", "older-runtime", "empty-evidence"],
+)
+def test_an_approval_that_cannot_be_admitted_sends_nothing(
+    approve, sources, monkeypatch, arrange, refusal
+):
+    asked = []
+    monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked))
+    arrange(monkeypatch)
+    grant, _ = approve()
+
+    with pytest.raises((triage.Refused, controls.ControlError), match=refusal):
+        exchange(grant, sources)
+
+    assert asked == []
+    assert states() == {}
+
+
+@EXCHANGE
+@ADMITTED
+def test_a_cited_reply_to_the_approved_evidence_is_shown_as_a_local_proposal(
+    pool, approve, sources, monkeypatch
+):
+    code = f"code:acme/app@{sources.revision}:src/export.py:1-3"
+    # Printable to Python, and right-to-left: shown as an escape so it cannot reorder the line.
+    answer = {**GOOD, "labels": ["bug", "\u05d0"], "citations": ["thread", code]}
+    stand_in = vm("returns-ended", reply=json.dumps(answer).encode())
+    monkeypatch.setattr(triage_containment, "run", stand_in)
+    grant, _ = approve()
+    files = tree(sources.repo), tree(sources.home), set(tree(pool))
+    before = rows()
+
+    proposal = exchange(grant, sources)
+
+    assert proposal == {
+        "outcome": "proposal",
+        "issue": {"repository": "acme/app", "number": 7},
+        "labels": ["bug", "\u05d0"],
+        "next_step": "Reproduce the export with two rows.",
+        "evidence": ["thread", code],
+        "missing_checks": ["No test run."],
+        "gaps": [
+            {"source": "duplicates", "repository": "acme/app", "reason": "read-failed"},
+            {"source": "code", "repository": "acme/app", "reason": "source-omitted"},
+        ],
+        "complete": False,
+    }
+    assert triage.render(proposal).splitlines() == [
+        "Proposal only. Nothing was published.",
+        "Issue: acme/app#7",
+        "Labels: bug, \\u05d0",
+        "Next step: Reproduce the export with two rows.",
+        "Cites: thread",
+        f"Cites: {code}",
+        "Missing check: No test run.",
+        "Coverage: incomplete",
+        "Gap: duplicates acme/app read-failed",
+        "Gap: code acme/app source-omitted",
+    ]
+    assert all(request.startswith("repos/") for request in sources.requests()), "reads only"
+    assert (tree(sources.repo), tree(sources.home), set(tree(pool))) == files, "nothing kept"
+    stored = managed_controls.state_path().read_bytes()
+    for raw in (b"Synthetic body", b"PRIVATE-", b"Reproduce the export"):
+        assert raw not in stored, "neither the packet nor the reply is stored"
+    kept = {"reservations": [], "containment": []}
+    assert {**rows(), **kept} == {**before, **kept}
+    assert list(states().values()) == ["stopped"]

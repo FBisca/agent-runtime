@@ -342,7 +342,7 @@ def test_a_change_of_model_voids_the_approval(investigation, approve, monkeypatc
 def test_an_approval_authorizes_the_reviewed_bytes_once(investigation, approve, capsys):
     grant = approve()
     reviewed = capsys.readouterr().out.split(f"\n{RULE}\n")[1]
-    assert grant.redeem(investigation.repo).decode() == reviewed
+    assert grant.redeem(investigation.repo).evidence.decode() == reviewed
     assert_spent(grant, investigation)
 
 

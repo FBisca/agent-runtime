@@ -134,8 +134,8 @@ class Grant:
     def __init__(self, approved: Transmission):
         self._approved: Transmission | None = approved
 
-    def redeem(self, root: Path) -> bytes:
-        """The approved bytes, if reading the same issue again would send exactly them."""
+    def redeem(self, root: Path) -> Transmission:
+        """What was approved, if reading the same issue again would send exactly that."""
         approved, self._approved = self._approved, None
         if approved is None:
             raise Refused(
@@ -152,7 +152,7 @@ class Grant:
                 f"{approved.repository}#{approved.number}: the {', '.join(changed)} changed after "
                 f"the review, so the approval is void and nothing was sent — {REVIEW_AGAIN}"
             )
-        return approved.evidence
+        return approved
 
 
 def ask(prepared: Callable[[], Transmission | None]) -> Grant | None:
