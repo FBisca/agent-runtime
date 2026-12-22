@@ -217,6 +217,29 @@ def start_once(permit, *, owner, check):
         raise refusal
 
 
+def settle_proven(reservation_id, *, step, owner, proof):
+    """Settle exactly this generation on what `proof(db, launched)` finds, atomically with it.
+
+    `proof` returns the release evidence, or refuses by raising, which leaves the row held. Returns
+    the settled state and whether this call released it.
+    """
+    with controls.control_database(write=True) as db:
+        row = db.execute(
+            "SELECT owner,state FROM reservations WHERE id=? AND step=? AND owner IN (?,?)",
+            (reservation_id, step, owner, owner + ":launched"),
+        ).fetchone()
+        if row is None:
+            raise AdmissionError(
+                "Managed reconciliation refused: no %s attempt has this reservation id; copy it "
+                "from agent-dispatcher status. Nothing was released." % step
+            )
+        if row[1] != "reserved":
+            return row[1], False
+        evidence = proof(db, row[0] != owner)
+        db.execute("UPDATE reservations SET state=? WHERE id=?", (evidence, reservation_id))
+    return evidence, True
+
+
 def release(assignment_id, worker_id, *, evidence, require_authority=False):
     """Settle exactly one generation on positive evidence, retaining its replay identity.
 

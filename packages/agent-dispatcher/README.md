@@ -55,7 +55,8 @@ never retries. The pool keeps the attempt's reservation record: settled once the
 worker is confirmed gone, held when that can't be proven.
 
 No command reaches either function, and an installed build admits no attempt: no
-option, environment variable or policy file turns one on. Preview, status, operator
+option, environment variable or policy file turns one on. `reconcile` only
+releases a hold. Preview, status, operator
 controls and manual sessions work as they did before.
 
 The worker reads the model packet as JSON on standard input, each piece of
@@ -114,6 +115,32 @@ The runtime logs what the guest prints into the container on this Mac. A proven
 attempt removes its container; if it can't, or the service can't say whether the
 container is still there, the attempt fails as `cleanup-failed` and names it. A
 held or leftover container keeps that log, so treat it as private.
+
+### Releasing a held attempt
+
+`agent-dispatcher status` lists each held reservation as `Hold: <reservation>
+<assignment> <route>`, and nothing about its evidence. From a plain terminal:
+
+```sh
+agent-dispatcher reconcile <reservation> [--json]
+```
+
+This releases one triage attempt, once, and starts nothing. It releases only on
+what the pool can show:
+
+| What the pool shows | Outcome |
+|---|---|
+| No launch was claimed, or no VM was ever asked to start | released as `never-started` |
+| The supervisor recorded the kernel's report that the VM exited | released as `stopped` |
+| The Mac has booted again since the VM was asked to start | released as `stopped` |
+| Anything else | stays held |
+
+Elapsed time, a process id, and the state or name of a container count for
+nothing, and no option asserts that a worker stopped. So if the supervisor was
+killed after asking for the VM, restart the Mac and run the command again. A
+container it names afterwards may still hold what the worker printed; remove it.
+A rehearsal's test worker has no VM to show, so its hold stays. General managed
+work is not released here.
 
 A live route still needs:
 

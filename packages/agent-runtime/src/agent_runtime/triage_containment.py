@@ -1,7 +1,7 @@
 """One pilot attempt in its own Apple Container Linux VM, and the only proof that the VM ended.
 
-No CLI or runtime tool reaches this module, and it has no other way to run a worker: nothing
-falls back to this host.
+No CLI or runtime tool runs a worker through this module, and it has no other way to run one:
+nothing falls back to this host.
 
 The guest has no network, no host share, no forwarded agent or socket and a read-only root, and
 runs as nobody without capabilities. A guard in that guest, supplied from here, then leaves the
@@ -217,8 +217,28 @@ class Result:
     vm: int  # the host process that was the VM
 
 
-def run(argv, payload, *, timeout):
+def boot_session():
+    """The kernel's identity for this boot of the host; no VM outlives the boot it started in."""
+    libc = ctypes.CDLL(None)
+    value = ctypes.create_string_buffer(64)
+    size = ctypes.c_size_t(len(value))
+    if (
+        not hasattr(libc, "sysctlbyname")
+        or libc.sysctlbyname(b"kern.bootsessionuuid", value, ctypes.byref(size), None, 0)
+        or not value.value
+    ):
+        raise ContainmentError(
+            "Triage attempt denied: boot-unidentified; this host does not name its boot, so a "
+            "lost attempt could never be released. Run it on the approved Mac."
+        )
+    return value.value.decode()
+
+
+def run(argv, payload, *, timeout, starting=lambda name: None, ended=lambda: None):
     """Run `argv` from the approved image in a VM of its own, with `payload` on its stdin.
+
+    `starting(name)` is called before the VM is asked to start, and refuses it by raising;
+    `ended()` once the kernel has reported that the VM exited.
 
     Nothing of `payload` is sent until the installation and the guest's configuration are the
     approved ones, the VM is identified and the guard has had every restriction refused it.
@@ -245,7 +265,8 @@ def run(argv, payload, *, timeout):
         )
     try:
         _require_configuration(_own(name, nonce), command)
-    except ContainmentError:
+        starting(name)
+    except BaseException:
         _delete(name, nonce)  # never started
         raise
     client = subprocess.Popen(
@@ -274,11 +295,11 @@ def run(argv, payload, *, timeout):
                 "ran, so its reply is dropped."
             )
     finally:
-        _shut_down(name, nonce, client, vm)
+        _shut_down(name, nonce, client, vm, ended)
     return Result(client.returncode, reply, vm.pid)
 
 
-def _shut_down(name, nonce, client, vm):
+def _shut_down(name, nonce, client, vm, ended):
     """Return only once this attempt's own VM is proven gone, and then remove its container."""
     with client:
         if vm is None or not vm.exited(0):
@@ -292,7 +313,10 @@ def _shut_down(name, nonce, client, vm):
             "ended, so the attempt stays held. Inspect it with `container inspect %s`; stop it "
             "with `container kill %s` and confirm its VM process is gone." % (name, name, name)
         )
-    _delete(name, nonce)
+    try:
+        ended()  # recorded before cleanup, which can take long enough to be interrupted
+    finally:
+        _delete(name, nonce)
 
 
 class _Watch:

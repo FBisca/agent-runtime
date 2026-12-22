@@ -246,3 +246,18 @@ The runtime SHALL deny the attended pilot unless it can enforce a fixed, confine
 #### Scenario: a required guarantee, approved executable or platform capability is missing or changed
 - WHEN a required guarantee, approved executable or platform capability is missing or changed
 - THEN the pilot is refused before any private content is released
+
+### Requirement: Pilot reservation reconciliation
+The runtime SHALL reconcile only the exact pilot attempt on authoritative evidence of non-start or complete termination.
+
+#### Scenario: the supervisor is interrupted before or after a launch and the operator inspects the hold after restart
+- WHEN the supervisor is interrupted before or after a launch and the operator inspects the hold after restart
+- THEN the same reservation remains identifiable without exposing the packet or starting replacement work
+
+#### Scenario: the operator reconciles a proven non-start or a confirmed empty original containment boundary twice
+- WHEN the operator reconciles a proven non-start or a confirmed empty original containment boundary twice
+- THEN only the matching attempt releases capacity once
+
+#### Scenario: an agent, elapsed time, reused identifier or unsupported assertion is offered as proof of termination
+- WHEN an agent, elapsed time, reused identifier or unsupported assertion is offered as proof of termination
+- THEN the held reservation remains unchanged with an actionable explanation

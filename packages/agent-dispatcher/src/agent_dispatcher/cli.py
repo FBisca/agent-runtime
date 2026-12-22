@@ -90,7 +90,26 @@ def quota_command(args: argparse.Namespace) -> int:
         return 2
 
 
-def main(argv: list[str] | None = None) -> int:
+def reconcile_command(args: argparse.Namespace) -> int:
+    try:
+        result = controls.reconcile(args.reservation)
+    except controls.ControlError as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+    if args.json:
+        print(json.dumps(result))
+        return 0
+    action = "Released" if result["released"] else "Already released, nothing changed"
+    print(f"{action}: {result['reservation_id']} ({result['state']})")
+    if result["container"]:
+        print(
+            f"If `container list --all` still shows {result['container']}, remove it with "
+            f"`container delete {result['container']}`: it can hold what the worker printed."
+        )
+    return 0
+
+
+def command_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-dispatcher", allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
     once = commands.add_parser(
@@ -109,6 +128,13 @@ def main(argv: list[str] | None = None) -> int:
     for action in ("status", "pause", "drain", "resume"):
         control = commands.add_parser(action, help=f"{action} local automation", allow_abbrev=False)
         control.add_argument("--json", action="store_true", help="print status as JSON")
+    reconcile = commands.add_parser(
+        "reconcile",
+        help="release a triage attempt proven never started or ended",
+        allow_abbrev=False,
+    )
+    reconcile.add_argument("reservation", help="the reservation id that status shows as held")
+    reconcile.add_argument("--json", action="store_true", help="print the outcome as JSON")
     for action in ("start", "stop"):
         commands.add_parser(
             action, help=f"{action} background quota refresh only (macOS)", allow_abbrev=False
@@ -125,10 +151,18 @@ def main(argv: list[str] | None = None) -> int:
     refresh = quota_commands.add_parser("refresh", allow_abbrev=False)
     refresh.add_argument("--provider", required=True, choices=("claude-code", "pi-openai", "all"))
     refresh.add_argument("--json", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = command_parser()
     args, _ = parser.parse_known_args(argv)
     if args.command == "quota":
         parser.parse_args(argv)
         return quota_command(args)
+    if args.command == "reconcile":
+        parser.parse_args(argv)
+        return reconcile_command(args)
     if args.command not in ("run-once", "triage-one"):
         parser.parse_args(argv)
         try:

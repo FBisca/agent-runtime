@@ -1,6 +1,7 @@
 """One operator-authorized triage attempt inside the shared managed pool.
 
-No installed build has a triage route, and no CLI or runtime tool reaches this module.
+No installed build has a triage route: the one thing an installed command does here is release an
+attempt's reservation on proof.
 """
 
 import json
@@ -12,9 +13,11 @@ import tempfile
 import time
 import uuid
 from contextlib import ExitStack, suppress
+from functools import partial
 
 from . import managed_admission as admission
 from . import managed_controls as controls
+from . import triage_containment as containment
 from .managed_identity import issue_identity
 
 API_VERSION = 1
@@ -102,6 +105,16 @@ def _eligible_subscription(db, account):
     return subscription
 
 
+def _require_unchanged(evidence, db, admitted, subscription):
+    """The admission still stands at the last check before a launch."""
+    if evidence != admitted:
+        raise admission.AdmissionError(
+            "Managed triage denied: evidence-changed; collect the evidence again and admit a "
+            "new attempt."
+        )
+    _eligible_subscription(db, json.loads(subscription)["account"])
+
+
 def supervise(
     permit, *, evidence, argv, timeout, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL
 ):
@@ -116,16 +129,7 @@ def supervise(
     nothing it started is left. Every other ending keeps it held.
     """
     _require_authority()
-
-    def unchanged(db, admitted, subscription):
-        if evidence != admitted:
-            raise admission.AdmissionError(
-                "Managed triage denied: evidence-changed; collect the evidence again and admit a "
-                "new attempt."
-            )
-        _eligible_subscription(db, json.loads(subscription)["account"])
-
-    admission.start_once(permit, owner="triage", check=unchanged)
+    admission.start_once(permit, owner="triage", check=partial(_require_unchanged, evidence))
     with ExitStack() as cleanup:
         try:
             home = cleanup.enter_context(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))
@@ -148,6 +152,120 @@ def supervise(
         )
     _settle(permit, "stopped")
     return process.returncode
+
+
+def supervise_contained(permit, *, evidence, argv, payload, timeout):
+    """Run one attempt in its own VM under an admitted permit; return its containment.Result.
+
+    The pool records how far the attempt got, so a supervisor lost at any point leaves what
+    reconcile needs. On the way out the reservation is settled only as far as that record proves.
+    """
+    _require_authority()
+    reservation = permit["reservation_id"]
+
+    def claim(db, admitted, subscription):
+        _require_unchanged(evidence, db, admitted, subscription)
+        db.execute(
+            "INSERT INTO containment (reservation_id,state) VALUES (?,'unstarted')", (reservation,)
+        )
+
+    admission.start_once(permit, owner="triage", check=claim)
+    held = ""
+    try:
+        return containment.run(
+            argv,
+            payload,
+            timeout=timeout,
+            starting=partial(_starting, reservation),
+            ended=partial(_ended, reservation),
+        )
+    except containment.ContainmentError as error:
+        failure = str(error)
+    finally:
+        try:
+            _settle_proven(reservation)
+        except admission.AdmissionError as error:
+            held = str(error)
+    raise admission.AdmissionError(
+        "%s %s" % (failure, held or "The attempt's reservation was released.")
+    )
+
+
+def reconcile(reservation_id):
+    """Release one triage attempt's reservation on proof that it launched nothing or all of it ended.
+
+    Only an operator may ask, and asking proves nothing. Releasing starts no work, so it needs
+    neither authority to spend nor a running pool.
+    """
+    controls.require_operator()
+    state, released = _settle_proven(reservation_id)
+    with controls.control_database() as db:
+        query = "SELECT container FROM containment WHERE reservation_id=?"
+        record = db.execute(query, (reservation_id,)).fetchone() if db else None
+    return {
+        "reservation_id": reservation_id,
+        "state": state,
+        "released": released,
+        # What may still hold the worker's output on this Mac.
+        "container": record[0] if record else None,
+    }
+
+
+def _settle_proven(reservation_id):
+    return admission.settle_proven(
+        reservation_id, step="triage", owner="triage", proof=partial(_proof, reservation_id)
+    )
+
+
+def _proof(reservation_id, db, launched):
+    """The evidence that releases this attempt, or a refusal that leaves it held."""
+    if not launched:
+        return "never-started"  # start_once claims a launch before anything can run
+    record = db.execute(
+        "SELECT state,boot FROM containment WHERE reservation_id=?", (reservation_id,)
+    ).fetchone()
+    if record is None:
+        raise admission.AdmissionError(
+            "Managed triage unresolved: unprovable; this worker ran with no containment boundary, "
+            "so nothing can show that it and all it started ended. Its reservation stays held."
+        )
+    state, boot = record
+    if state == "unstarted":
+        return "never-started"
+    if state == "empty":
+        return "stopped"
+    # No VM outlives the boot it started in.
+    with suppress(containment.ContainmentError):
+        if containment.boot_session() != boot:
+            return "stopped"
+    raise admission.AdmissionError(
+        "Managed triage unresolved: termination-unproven; this Mac never reported that the "
+        "attempt's VM exited, and elapsed time, a container's name or state and a process id prove "
+        "nothing. Its reservation stays held: restart this Mac, which ends every VM, then run "
+        "agent-dispatcher reconcile %s." % reservation_id
+    )
+
+
+def _starting(reservation_id, container):
+    """Record the boot and container of a VM before it is asked for."""
+    boot = containment.boot_session()
+    with controls.control_database(write=True) as db:
+        recorded = db.execute(
+            "UPDATE containment SET state='started',boot=?,container=? WHERE reservation_id=? "
+            "AND EXISTS (SELECT 1 FROM reservations WHERE id=? AND state='reserved')",
+            (boot, container, reservation_id, reservation_id),
+        ).rowcount
+        if not recorded:
+            raise admission.AdmissionError(
+                "Managed triage denied: attempt-settled; it was reconciled before its VM was asked "
+                "to start. Admit a new attempt."
+            )
+
+
+def _ended(reservation_id):
+    """Keep the kernel's report that the original VM exited; only its watcher receives it."""
+    with controls.control_database(write=True) as db:
+        db.execute("UPDATE containment SET state='empty' WHERE reservation_id=?", (reservation_id,))
 
 
 def _start(argv, home, stdin, stdout):

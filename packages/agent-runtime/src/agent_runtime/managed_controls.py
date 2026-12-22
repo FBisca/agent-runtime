@@ -110,6 +110,13 @@ def migrate(db: sqlite3.Connection) -> None:
         # Historical launches have no proven account identity. NULL deliberately
         # prevents their resume from inheriting today's subscription mapping.
         db.execute("ALTER TABLE reservations ADD COLUMN subscription TEXT")
+    # How far a contained attempt got. Additive, so user_version stays and older builds still read
+    # the pool.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS containment (reservation_id TEXT PRIMARY KEY, "
+        "state TEXT NOT NULL CHECK(state IN ('unstarted','started','empty')), boot TEXT, "
+        "container TEXT)"
+    )
     db.execute("PRAGMA user_version=6")
 
 

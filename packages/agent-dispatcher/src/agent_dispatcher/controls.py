@@ -26,7 +26,7 @@ def runtime_boundary():
 
 
 def triage_boundary():
-    """The runtime's triage launcher; only a rehearsal asks for it."""
+    """The runtime's triage launcher, for a rehearsal or to reconcile an attempt."""
     runtime_boundary()
     remedy = "upgrade agent-runtime and agent-dispatcher together and retry."
     try:
@@ -45,6 +45,20 @@ def request(action: str) -> dict:
     runtime = runtime_boundary()
     try:
         return runtime.operator_request(action, version=1)
+    except runtime.ControlError as error:
+        raise ControlError(str(error)) from error
+
+
+def reconcile(reservation: str) -> dict:
+    runtime = runtime_boundary()
+    release = getattr(triage_boundary(), "reconcile", None)
+    if release is None:
+        raise ControlError(
+            "The installed runtime cannot reconcile a triage attempt; upgrade agent-runtime and "
+            "agent-dispatcher together and retry."
+        )
+    try:
+        return release(reservation)
     except runtime.ControlError as error:
         raise ControlError(str(error)) from error
 
@@ -87,6 +101,10 @@ def render_text(status: dict) -> str:
             f"Active issue: {status['active_issue'] or 'none'}",
             f"Worker slots held: {status['slots_held']}",
             f"Unresolved operations: {len(status['unresolved_operations'])}",
+            *[
+                f"Hold: {hold['reservation_id']} {hold['assignment_id']} {hold['route']}"
+                for hold in status["unresolved_operations"]
+            ],
             status["remedy"],
             *[
                 f"{route}: {provider['reason']} ({observation_text(provider)})"
