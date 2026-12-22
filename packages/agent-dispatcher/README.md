@@ -80,6 +80,9 @@ check although the evidence has gaps.
 | Missing checks | 20 of 200 characters |
 
 An input over its bound is refused before any attempt is admitted, never cut short.
+So is one with nothing to cite: a withheld thread, no possible duplicate and no
+related code. Collecting the same evidence again won't change either refusal, so
+both say to triage the issue by hand.
 
 ## Issue evidence collector
 

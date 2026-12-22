@@ -135,23 +135,40 @@ def older_runtime(monkeypatch):
     monkeypatch.delattr(managed_triage, "WORKER_VERSION")
 
 
+def nothing_to_cite(monkeypatch):
+    """A withheld thread, with no possible duplicate and no related code."""
+    withheld = triage_evidence.Gap("thread", "acme/app", "sensitive-content")
+    return triage_evidence.Packet("acme/app", 7, None, (), False, (), (withheld,))
+
+
+# Collecting again would build the same packet, so the way out is a person.
+BY_HAND = r".*triage acme/app#7 by hand"
+
+
 @pytest.mark.parametrize(
     "arrange,refusal",
     [
-        (over_the_bound, "oversized-input"),
+        (over_the_bound, r"\(oversized-input\)" + BY_HAND),
+        (nothing_to_cite, r"\(no-citable-evidence\)" + BY_HAND),
         (older_runtime, "upgrade agent-runtime"),
         (None, "pool-disabled"),
     ],
-    ids=["input-over-its-bound", "runtime-that-hands-down-its-environment", "not-admitted"],
+    ids=[
+        "input-over-its-bound",
+        "nothing-to-cite",
+        "runtime-that-hands-down-its-environment",
+        "not-admitted",
+    ],
 )
 def test_an_investigation_that_cannot_be_admitted_reaches_no_worker(
     daily, worker, monkeypatch, arrange, refusal
 ):
+    built = None
     if arrange:
         monkeypatch.setattr(managed_triage.controls, "triage_available", lambda: True)
-        arrange(monkeypatch)
+        built = arrange(monkeypatch)
     with pytest.raises((triage.Refused, controls.ControlError), match=refusal):
-        propose(worker.argv())
+        propose(worker.argv(), built)
     assert worker.launches() == []
     assert states() == {}
 

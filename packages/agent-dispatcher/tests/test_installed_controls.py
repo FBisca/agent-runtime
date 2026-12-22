@@ -231,7 +231,8 @@ import sys
 from agent_dispatcher import triage, triage_evidence
 from agent_runtime import agent_runtime as runtime
 runtime.ps_entry = lambda _pid: (1, '/bin/sh')  # the operator's plain terminal
-built = triage_evidence.Packet('owner/project', 17, None, (), False, (), ())
+thread = triage_evidence.Thread('Synthetic title', 'Synthetic body.', ())
+built = triage_evidence.Packet('owner/project', 17, thread, (), False, (), ())
 triage.propose(built, account='local', argv=[sys.argv[1]], timeout=5)
 """
 
