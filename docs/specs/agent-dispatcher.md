@@ -218,19 +218,23 @@ The dispatcher SHALL exercise proposal generation with a controlled test worker 
 - THEN the command refuses that response without echoing raw output, writing to GitHub or trying another worker
 
 ### Requirement: Inactive live triage boundary
-The installed dispatcher SHALL keep real model execution and GitHub mutation unavailable throughout the rehearsal milestone.
+The installed dispatcher SHALL keep general live dispatch and issue mutations closed, allowing only the separately authorized attended checks and one private pilot.
 
-#### Scenario: the installed command is asked to launch a real worker including through caller-provided settings or a fake executable
-- WHEN the installed command is asked to launch a real worker including through caller-provided settings or a fake executable
-- THEN it refuses before launching any model or changing managed permissions
+#### Scenario: an unapproved launch is requested
+- WHEN a CLI, library, tool, environment variable or executable substitution requests an unapproved launch
+- THEN the request is refused without granting launch authority or changing managed permissions
+
+#### Scenario: the private pilot is attempted without synthetic proof or again
+- WHEN the one private pilot is attempted without verified synthetic proof or again after consuming its grant, including concurrently or after restart
+- THEN no additional private attempt can start
 
 #### Scenario: a rehearsal runs from selection through shutdown against synthetic sources
 - WHEN a rehearsal runs from selection through shutdown against synthetic sources
 - THEN its only result is one local proposal with no GitHub mutation, persistent issue backlog, automatic retry or scheduled work
 
-#### Scenario: existing preview, status, operator controls or ordinary manual sessions are used
-- WHEN existing preview, status, operator controls or ordinary manual sessions are used
-- THEN their previous authority and compatibility remain unchanged
+#### Scenario: existing commands and sessions are used
+- WHEN existing preview, evidence-only, rehearsal, operator controls or ordinary manual sessions are used
+- THEN their original behavior and authority are preserved without enabling a pilot
 
 ### Requirement: Verified pilot containment
 The runtime SHALL deny the attended pilot unless it can enforce a fixed, confined Claude route in a dedicated Apple Container Linux VM per attempt independently of worker cooperation, with no fallback.

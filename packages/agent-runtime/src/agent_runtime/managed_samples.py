@@ -132,12 +132,21 @@ def sampling_routes(*, version: int = 1) -> dict:
         }
 
 
+def organization_identity(name, unique) -> str | None:
+    """The one string for one billing organization, or None.
+
+    Two organizations can share a name, so a name identifies none without the provider's id. An id
+    holds no space, so two different pairs never read alike.
+    """
+    for value in (name, unique):
+        if not isinstance(value, str) or not 1 <= len(value) <= 320 or value.strip() != value:
+            return None
+    return f"{name} (id {unique})" if unique.split() == [unique] else None
+
+
 def checked_organization(sample: dict) -> str | None:
-    """The billing organization a reading names, or None; monitoring needs none."""
-    name = sample.get("organization")
-    if isinstance(name, str) and 1 <= len(name) <= 320 and name.strip() == name:
-        return name
-    return None
+    """The billing organization a reading identifies, or None; monitoring needs none."""
+    return organization_identity(sample.get("organization"), sample.get("organization_id"))
 
 
 def note_billing(db, route: str, organization: str | None, observed_at: float) -> None:

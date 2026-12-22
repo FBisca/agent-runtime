@@ -72,9 +72,10 @@ The same issue is then read again. A change to the issue, its eligibility, the
 evidence, the revision, the account, its organization or the model voids the
 approval, and no other issue is selected.
 
-**Nothing is sent.** No live route is installed, so the command exits 2 after an
-approval too. The exchange that would send it is described under
-[Pilot exchange](#pilot-exchange).
+**On an installed build nothing is sent.** No live route is installed, so the
+command says so before the review and exits 2 after an approval too. Where a
+route exists, this command makes the [one private pilot](#the-one-private-pilot),
+and asks for no approval unless that attempt could be sent.
 
 The agent-session check reads process ancestry: it can't tell your typing from a
 program that types into your terminal, such as `tmux send-keys`.
@@ -94,8 +95,27 @@ It goes the way a private transmission would: the same review and one-time
 typed approval, then one attempt under the same
 [containment](#pilot-containment), account, organization and quota controls,
 with the reply checked like any other. It spends subscription quota when it gets
-that far. It prints the proposal, account, organization and model, keeps no
-proof and unlocks nothing.
+that far. It prints the proposal, account, organization and model, then asks you
+to type `verified`. Type it only after checking that they are right, nothing
+prohibited happened and `agent-dispatcher status` (from another terminal) shows
+no hold. Any other answer records nothing.
+
+What is recorded in the private control store is a digest of the
+`agent_runtime` and `agent_dispatcher` sources, the guest command with its model,
+the account and the billing organization. It lets a pilot through only while all
+of them are unchanged, holds no content, and only a check that succeeded and
+whose VM is proven gone can be verified. No flag, file or environment variable
+records it.
+
+**The newest check decides.** Asking for one voids every earlier proof, whether
+you then decline to send, it fails, or you don't type `verified`; only the check
+asked for last can be verified. A check counts from the moment its review starts
+at your terminal.
+
+The digest is taken as the command loads, before the dispatcher's modules. If
+the installed sources differ from it when a check or pilot is claimed, when the
+input is about to be sent or when you verify, the step is refused as
+`build-changed`: run the command again.
 
 Anything that can't be established exits 2 as `readiness unproven`: the approved
 executable, service or image, the worker in that image, a restriction the guest
@@ -108,20 +128,23 @@ route is installed, which a mapped subscription's operator sees as
 
 ### Billing organization
 
-One email can belong to several organizations, so a pilot needs the name of the
-one billed. `quota refresh` records the organization CodexBar reports with each
-`claude-code` reading; there is nothing to configure. A pilot needs today's
-opening reading, every reading since it, the approved destination and the
-worker's login (`orgName`) to name the same one. A reading that names none, or
-two, or contradicts another leaves the organization unverified: review shows
+One email can belong to several organizations, and two organizations can share a
+name, so a pilot needs both the name and the unique id of the one billed. A
+`claude-code` reading identifies it with `organization` and `organization_id`;
+there is nothing to configure. A pilot needs today's opening reading, every
+reading since it, the approved destination and the worker's login (`orgName` and
+`orgId`) to identify the same one. A reading that identifies none, or only a
+name, or contradicts another leaves the organization unverified: review shows
 `organization unverified`, and no attempt can send anything until a new local
 day's readings agree. Preview, status, quota rules and general work don't depend
-on it. The name is kept in the private control store and status never prints it.
+on it. The identity is kept in the private control store and status never prints
+it.
 
-Two organizations with the same name can't be told apart: CodexBar reports no
-organization id. Whether CodexBar's Claude readings report an organization, and
-under the same name as `claude auth status --json`, hasn't been checked against
-a real subscription.
+**No collector reports an id**: `quota refresh` records only the name CodexBar
+gives, so on every installed build the organization stays unverified. Whether
+`claude auth status --json` reports `orgId`, and whether it matches any id a
+subscription reading could give, hasn't been checked against a real
+subscription.
 
 ## Proposal rehearsal
 
@@ -132,10 +155,15 @@ or `None` when no issue is eligible. It publishes, queues and schedules nothing 
 never retries. The pool keeps the attempt's reservation record: settled once the
 worker is confirmed gone, held when that can't be proven.
 
+The worker runs on this Mac, uncontained, so starting one takes an authority of
+its own (`managed_controls.rehearsal_available`) beside the one that admits an
+attempt. No installed build grants it, and a live pilot route doesn't either.
+
 No command reaches either function, and an installed build admits no attempt: no
 option, environment variable or policy file turns one on. `reconcile` only
 releases a hold. Preview, status, operator
-controls and manual sessions work as they did before.
+controls and manual sessions work as they did before. A rehearsal neither needs
+nor spends the private pilot.
 
 The worker reads the model packet as JSON on standard input, each piece of
 evidence under an id. It starts in an empty directory that is also its home, with
@@ -179,16 +207,34 @@ proposal as inert text: labels, next step, citations, missing checks and
 coverage gaps. Neither the packet nor the reply is stored or published. A refused
 or failed attempt is not repeated.
 
-Only the [readiness check](#readiness-check) reaches this route from a command,
-and only with its synthetic example. An installed build admits no attempt, and
-the approved guest image holds no Claude Code. Its tests use a synthetic issue, a
+Two commands reach this route: the [readiness check](#readiness-check), with its
+synthetic example, and `--pilot`. An installed build admits no attempt, and the
+approved guest image holds no Claude Code. Its tests use a synthetic issue, a
 synthetic pool and a stand-in for the VM; no provider is called.
+
+### The one private pilot
+
+A contained attempt is a readiness check only when its input and guest command,
+model included, are byte for byte the fixed ones the runtime holds. The issue it
+is filed under excuses nothing: anything else is private. A control store allows
+**one** private attempt, ever:
+
+- The [readiness check](#readiness-check) asked for last must be verified, and be
+  of the same loaded and installed code, account and billing organization, or the
+  attempt is refused as `readiness-unverified`. A check begun while its guest
+  boots withholds the input.
+- It is spent when the attempt is claimed, before its VM is asked to start, in
+  the same transaction. A failed, refused or interrupted attempt after that point
+  stays spent, as does one whose supervisor died or whose Mac restarted. The next
+  one is refused as `pilot-spent`; triage that issue by hand.
+- A refusal before the claim (route, review, quota, organization, proof) spends
+  nothing.
 
 ## Pilot containment
 
-No command sends private evidence, and the attended Claude pilot can't run yet;
-`--pilot` above only reviews and approves. What exists to run it is its
-confinement, proven with inert processes:
+No installed build can send private evidence: the attended Claude pilot can't
+run yet, and `--pilot` above only reviews and approves. What exists to run it is
+its confinement, proven with inert processes:
 `agent_runtime.triage_containment.run` gives one attempt its own Apple Container
 Linux VM, and nothing falls back to running a worker on this Mac.
 
@@ -255,13 +301,15 @@ container it names afterwards may still hold what the worker printed; remove it.
 A rehearsal's test worker has no VM to show, so its hold stays. General managed
 work is not released here.
 
-A live route still needs:
+A live route still needs all of these. Until then there is no live check to run:
 
+- The route itself. The runtime reports none, and no option turns one on.
 - A guest image holding Claude Code. None is approved.
 - A way to ask that runner for `claude auth status --json`, which the account
   check reads.
-- Proof on a real subscription that CodexBar and that login name the same
-  [billing organization](#billing-organization).
+- A quota reading that carries the unique id of the
+  [billing organization](#billing-organization), and proof on a real
+  subscription that the login reports the same id and name.
 - A check of the tools and servers Claude itself reports in that guest. Today
   only the fixed flags and the guest's own restrictions limit them.
 - A provider channel. The guest has no network; a relay over the attach streams
@@ -269,6 +317,10 @@ A live route still needs:
   none is built. A published socket didn't work with a read-only root.
 - Somewhere for the codeowner's sign-in inside the guest to live, since each
   attempt gets a new VM and shares nothing with this Mac.
+
+Opening that route opens contained attempts only. The
+[rehearsal](#proposal-rehearsal) runs its caller's command on this Mac, so it has
+an authority of its own, which no installed build grants either.
 
 The tests that boot VMs are opt-in, create only offline guests and remove them:
 
@@ -425,6 +477,7 @@ Raw provider payloads, errors, account emails and diagnostics are not printed in
 status or stored as observations. The configured account binding itself lives
 in the private local-user control store so subsequent refreshes can verify it.
 
+A published sample may carry `organization` and `organization_id`.
 The additive runtime API is version 1: `configure_sampling(routes)`,
 `sampling_routes()`, `publish_observation(route, sample, started_at=...,
 reason=...)` and `billed_organization(route)` on `agent_runtime.managed_controls`. Publication returns the bounded

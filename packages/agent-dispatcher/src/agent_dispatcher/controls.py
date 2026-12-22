@@ -41,13 +41,26 @@ def triage_boundary():
     return managed_triage
 
 
-def pilot_boundary():
-    """A triage launcher that binds what it sends to the bytes and the billing organization."""
+def rehearsal_boundary():
+    """A triage launcher that keeps an uncontained worker apart from the pilot's authority."""
     runtime = triage_boundary()
-    if not (hasattr(runtime, "evidence_digest") and hasattr(runtime, "require_route")):
+    if not hasattr(runtime, "require_rehearsal"):
+        raise ControlError(
+            "The installed runtime would open the rehearsal with the pilot's authority; upgrade "
+            "agent-runtime and agent-dispatcher together and retry."
+        )
+    return runtime
+
+
+def pilot_boundary():
+    """A triage launcher that binds what it sends, to whom, and allows one private attempt."""
+    runtime = triage_boundary()
+    needed = ("evidence_digest", "require_route", "require_pilot", "begin_check")
+    if not all(hasattr(runtime, name) for name in needed):
         raise ControlError(
             "The installed runtime would not bind a triage attempt to the bytes it sends and the "
-            "organization billed; upgrade agent-runtime and agent-dispatcher together and retry."
+            "organization billed, or hold the private pilot to one attempt on the newest verified "
+            "check; upgrade agent-runtime and agent-dispatcher together and retry."
         )
     return runtime
 

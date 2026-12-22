@@ -1,4 +1,7 @@
-"""Read-only issue previews, evidence reviews and local operator controls; never launch work."""
+"""Read-only issue previews, evidence reviews and local operator controls, and the attended pilot.
+
+Only the two pilot commands can start anything, and an installed build refuses both.
+"""
 
 import argparse
 import json
@@ -11,8 +14,8 @@ from .discovery import PreviewError, read_snapshot
 from .discovery import read as read
 from .queue import preview as preview
 
-# How long a readiness check's worker may run.
-CHECK_SECONDS = 120
+# How long the worker of a readiness check or of the private pilot may run.
+ATTEMPT_SECONDS = 120
 
 
 def render_text(proposal: dict) -> str:
@@ -94,7 +97,7 @@ def quota_command(args: argparse.Namespace) -> int:
 
 
 def pilot_command(args: argparse.Namespace) -> int:
-    """Review one transmission and approve it once. No build can send it yet."""
+    """Review one transmission, approve it once and, where a live route exists, make one attempt."""
     if args.json:
         print(
             "agent-dispatcher: --pilot shows a private review on your terminal and has no JSON "
@@ -102,32 +105,55 @@ def pilot_command(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    from . import triage  # which imports this module
+
     root = Path.cwd()
-
-    def reviewed():
-        print("No live triage route is installed: you can approve, but nothing will be sent.")
-        selected = selection(root)
-        return None if selected is None else triage_consent.prepare(root, *selected)
-
     try:
+        # A runtime that cannot say has no route.
+        live = getattr(controls.runtime_boundary(), "triage_available", bool)()
+
+        def reviewed():
+            if not live:
+                print(
+                    "No live triage route is installed: you can approve, but nothing will be sent."
+                )
+            selected = selection(root)
+            if selected is None:
+                return None
+            built = triage_consent.prepare(root, *selected)
+            if live:  # no approval is asked for what could not be sent
+                triage.require_private_route(built)
+            return built
+
         grant = triage_consent.ask(reviewed)
         if grant is None:
             print("Candidate: none")
             return 0
-        grant.redeem(root)
+        if live:
+            result = triage.exchange(grant, root, timeout=ATTEMPT_SECONDS)
+        else:
+            grant.redeem(root)
     except (PreviewError, controls.ControlError) as error:
         print(f"agent-dispatcher: {error}", file=sys.stderr)
         return 2
+    if not live:
+        print(
+            "agent-dispatcher: approved and unchanged, but nothing was sent: no live triage route "
+            "is installed, so the approval is discarded — use agent-dispatcher triage-one "
+            "--evidence-only",
+            file=sys.stderr,
+        )
+        return 2
+    print(triage.render(result))
     print(
-        "agent-dispatcher: approved and unchanged, but nothing was sent: no live triage route is "
-        "installed, so the approval is discarded — use agent-dispatcher triage-one --evidence-only",
-        file=sys.stderr,
+        "The one private pilot is spent. Check the proposal against the evidence above and confirm "
+        "that agent-dispatcher status shows no hold."
     )
-    return 2
+    return 0
 
 
 def check_command(args: argparse.Namespace) -> int:
-    """Try the pilot's route once on a synthetic example. It takes no input and unlocks nothing."""
+    """Try the pilot's route once on a synthetic example, then ask the operator to vouch for it."""
     if args.json:
         print(
             "agent-dispatcher: --check-pilot shows its review on your terminal and has no JSON "
@@ -138,24 +164,27 @@ def check_command(args: argparse.Namespace) -> int:
     from . import triage  # which imports this module
 
     try:
-        result = triage.check_readiness(timeout=CHECK_SECONDS)
+        result = triage.check_readiness(timeout=ATTEMPT_SECONDS)
+        recipient = result["recipient"]
+        print(triage.render(result))
+        print(
+            triage_consent.inert(
+                f"Synthetic attempt completed on account {recipient['account']}, organization "
+                f"{recipient['organization']}, model {result['model']}."
+            )
+        )
+        recorded = triage.verify_readiness(result["reservation"])
     except (PreviewError, controls.ControlError) as error:
         print(
             f"agent-dispatcher: readiness unproven, so no private evidence may be sent: {error}",
             file=sys.stderr,
         )
         return 2
-    recipient = result["recipient"]
-    print(triage.render(result))
     print(
-        triage_consent.inert(
-            f"Synthetic attempt completed on account {recipient['account']}, organization "
-            f"{recipient['organization']}, model {result['model']}."
-        )
-    )
-    print(
-        "Confirm that agent-dispatcher status shows no hold. This stores no proof and unlocks "
-        "nothing."
+        "Readiness recorded for this installation, model, account and organization; "
+        "agent-dispatcher triage-one --pilot may now make its one attempt."
+        if recorded
+        else "Nothing was recorded; private evidence stays refused."
     )
     return 0
 

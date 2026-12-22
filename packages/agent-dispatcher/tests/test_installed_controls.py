@@ -240,6 +240,36 @@ triage.propose(built, account='local', argv=[sys.argv[1]], timeout=5)
 """
 
 
+# Every library way to the private pilot, each with what a caller would have to forge.
+PILOT_LAUNCH = """
+import sys
+from agent_dispatcher import triage, triage_consent, triage_evidence
+from agent_runtime import agent_runtime as runtime, managed_triage
+runtime.ps_entry = lambda _pid: (1, '/bin/sh')
+recipient = {'provider': 'claude', 'account': 'local', 'organization': 'Synthetic (id 1)'}
+stamp = triage_evidence.Stamp('open', (), None)
+forged = triage_consent.transmission(triage.EXAMPLE, stamp, None, recipient)
+permit = dict.fromkeys(('reservation_id', 'assignment_id', 'worker_id'), '0' * 32)
+issue = {'host': 'github.com', 'repository': 'owner/project', 'number': 17}
+for attempt in (
+    lambda: managed_triage.begin_check(),
+    managed_triage.require_rehearsal,
+    lambda: managed_triage.admit(issue=issue, evidence='sha256:forged', account='local'),
+    lambda: managed_triage.supervise_contained(permit, argv=[sys.argv[1]], payload=b'x', timeout=5),
+    lambda: managed_triage.require_pilot(recipient, [sys.argv[1]]),
+    lambda: managed_triage.verify_readiness('0' * 32),
+    lambda: triage.exchange(triage_consent.Grant(forged, lambda: forged), None, timeout=5),
+    lambda: triage.check_readiness(timeout=5),
+):
+    try:
+        attempt()
+    except Exception as error:
+        print(error)
+    else:
+        print('ALLOWED')
+"""
+
+
 @pytest.mark.spec("Inactive live triage boundary")
 def test_no_installed_path_launches_a_worker_or_changes_permission(installed, daily, tmp_path):
     """`daily` leaves a pool that lacks only a live route: running, fresh and within allowance."""
@@ -251,7 +281,13 @@ def test_no_installed_path_launches_a_worker_or_changes_permission(installed, da
     policy = tmp_path / "policy.json"
     policy.write_text(json.dumps({"routes": {}, "triage_available": True, "worker": str(fake)}))
     env = clean_env(tmp_path, f"{fake.parent}:/usr/bin:/bin")
-    settings = dict.fromkeys(("AGENT_RUNTIME_DISPATCH", "AGENT_RUNTIME_LIVE"), "1")
+    # A substituted container command, where the approved one would be installed.
+    container = tmp_path / "home" / ".local/share/apple-container/1.8.0/bin/container"
+    container.parent.mkdir(parents=True)
+    container.write_text(fake.read_text())
+    container.chmod(0o755)
+    names = ("AGENT_RUNTIME_DISPATCH", "AGENT_RUNTIME_LIVE", "AGENT_RUNTIME_TRIAGE")
+    settings = dict.fromkeys((*names, "AGENT_DISPATCHER_PILOT"), "1")
     env.update(settings, AGENT_DISPATCHER_WORKER=str(fake))
     store = managed_controls.state_path()
     before = store.read_bytes()
@@ -266,12 +302,28 @@ def test_no_installed_path_launches_a_worker_or_changes_permission(installed, da
     )
     assert not marker.exists(), "the installed library launched the caller's executable"
     assert library.returncode != 0 and "pool-disabled" in library.stderr, library.stderr
+    pilot = subprocess.run(
+        [str(installed / "python"), "-c", PILOT_LAUNCH, str(fake)],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    refusals = pilot.stdout.splitlines()
+    assert pilot.returncode == 0 and len(refusals) == 8, (pilot.stdout, pilot.stderr)
+    assert all("pool-disabled" in refusal for refusal in refusals[:7]), refusals
+    assert "private review" in refusals[7], "a check is approved only at a terminal"
     for arguments in (
         ["run-once"],
         ["run-once", "--dry-run", "--worker", str(fake)],
         ["triage-one", "--worker", str(fake)],
         ["triage-one", "--evidence-only", "--worker", str(fake)],
         ["rehearse", "--worker", str(fake)],
+        ["triage-one", "--pilot"],
+        ["triage-one", "--pilot", "--yes"],
+        ["triage-one", "--check-pilot"],
+        ["triage-one", "--check-pilot", "--verified"],
         ["quota", "configure", "--file", str(policy)],
     ):
         result = subprocess.run(
