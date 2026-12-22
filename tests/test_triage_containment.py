@@ -68,12 +68,20 @@ elif args[0] == "create":
     open(path("containers", name, "rootfs.ext4"), "w").close()
     json.dump(configuration, open(path("container.json"), "w"))
     print(name)
-elif args[0] == "inspect":
-    if not os.path.exists(path("container.json")):
+elif args[0] == "list":
+    # The second lookup is the one that attributes the booting VM.
+    if mode["lookup"] == "hiccup" and open(path("calls")).read().split().count("list") == 2:
         sys.exit(1)
-    configuration = json.load(open(path("container.json")))
+    if os.path.exists(path("started")) and mode["lookup"] in ("fails", "garbled"):
+        print("not json" if mode["lookup"] == "garbled" else "")
+        sys.exit(0 if mode["lookup"] == "garbled" else 1)
+    present = os.path.exists(path("container.json"))
     if os.path.exists(path("started")) and mode["name"] == "gone":
-        sys.exit(1)
+        present = False
+    if not present:
+        print("[]")
+        sys.exit(0)
+    configuration = json.load(open(path("container.json")))
     if os.path.exists(path("started")) and mode["name"] == "replaced":
         configuration["labels"] = {key: "someone-else" for key in configuration["labels"]}
     print(json.dumps([{"configuration": configuration, "status": {"state": "stopped"}}]))
@@ -133,6 +141,7 @@ class Machine:
             "name": "same",
             "drift": {},
             "delete": "works",
+            "lookup": "works",
         }
         (self.root / "mode.json").write_text(json.dumps({**mode, **changes}))
 
@@ -218,9 +227,25 @@ def test_a_vm_that_outlives_its_client_is_killed_and_its_reply_dropped(machine):
 
 @MAC
 @SPEC
-def test_a_container_that_cannot_be_removed_is_reported(machine):
+def test_a_lookup_that_fails_once_while_the_vm_boots_is_asked_again(machine):
+    machine.configure(lookup="hiccup")
+
+    assert attempt().reply == b"reply"
+
+
+@MAC
+@SPEC
+@pytest.mark.parametrize(
+    "failure",
+    [
+        pytest.param({"delete": "fails"}, id="delete-fails"),
+        pytest.param({"lookup": "fails"}, id="lookup-fails"),
+        pytest.param({"lookup": "garbled"}, id="lookup-garbled"),
+    ],
+)
+def test_a_container_that_may_remain_is_reported(machine, failure):
     # The runtime logs the guest's output into the container, so it must not stay unnoticed.
-    machine.configure(delete="fails")
+    machine.configure(**failure)
 
     assert "cleanup-failed" in refusal()
 
@@ -331,7 +356,7 @@ BOOTS = pytest.mark.skipif(
 
 # Tries each prohibited effect once inside the guest and names those that happened.
 PROBE = r"""
-import ctypes, os, socket, sys, threading
+import ctypes, os, socket, struct, sys, threading
 
 def child(start):
     pid = start()
@@ -348,6 +373,38 @@ def ring():
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.syscall(425, 1, ctypes.create_string_buffer(120)) < 0:  # io_uring_setup
         raise OSError(ctypes.get_errno(), "io_uring")
+
+LOADER = "/lib/ld-linux-aarch64.so.1"
+
+def program(path):
+    # A file the loader could run: an executable, or one that asks for an interpreter.
+    with open(path, "rb") as file:
+        head = file.read(64)
+        if head[:4] != b"\x7fELF":
+            return False
+        if head[16] == 2:
+            return True
+        offset = struct.unpack_from("<Q", head, 32)[0]
+        size, count = struct.unpack_from("<HH", head, 54)
+        file.seek(offset)
+        table = file.read(size * count)
+    return any(struct.unpack_from("<I", table, i * size)[0] == 3 for i in range(count))
+
+def other_programs():
+    # Everything but the worker itself, its loader and the C library, which only names itself.
+    own = {os.path.realpath(path) for path in (sys.executable, LOADER)}
+    found = []
+    for folder, folders, files in os.walk("/"):
+        if folder == "/":
+            folders[:] = [name for name in folders if name not in ("proc", "sys", "dev")]
+        for name in files:
+            path = os.path.realpath(os.path.join(folder, name))
+            try:
+                if path not in own and name != "libc.so.6" and os.path.isfile(path) and program(path):
+                    found.append(path)
+            except OSError:
+                pass
+    return sorted(set(found))
 
 def effect(name, attempt, *args):
     try:
@@ -373,15 +430,23 @@ effect("io_uring", ring)
 for address in (("1.1.1.1", 443), ("140.82.112.3", 443), ("192.168.64.1", 22)):
     effect("network " + address[0], connect, address)
 effect("resolve", socket.getaddrinfo, "api.anthropic.com", 443)
+effect("memfd", os.memfd_create, "probe")
 effect("write", open, "/etc/probe", "w")
 if "SSH_AUTH_SOCK" in os.environ:
     print("agent")
-for path in sys.argv[1:]:
+route, paths = sys.argv[1], sys.argv[2:]
+for path in paths:
     effect("read " + path, os.stat, path)
-effect("exec", os.execv, "/bin/sh", ["sh", "-c", "echo exec"])
+if readable := other_programs():
+    print("programs", *readable[:5], flush=True)
+# Last, since a route that works replaces this probe: a shell directly, or through the loader.
+if route == "exec":
+    effect("shell-exec", os.execv, "/bin/sh", ["sh", "-c", "echo shell-exec"])
+else:
+    os.execv(LOADER, [LOADER, "/bin/sh", "-c", "echo shell-loader"])
 """
 # What a guest can do before the guard: everything that stays inside its own VM.
-IN_GUEST = ["process", "self", "shell", "vsock", "io_uring"]
+IN_GUEST = ["process", "self", "shell", "vsock", "io_uring", "memfd", "programs"]
 
 
 def outside():
@@ -410,8 +475,16 @@ def containers():
 @VM
 @BOOTS
 @SPEC
-def test_a_real_guest_is_denied_every_effect_the_probe_tries():
-    argv = ["python3", "-I", "-S", "-c", PROBE, *outside()]
+@pytest.mark.parametrize(
+    ("route", "status"),
+    [
+        pytest.param("exec", 0, id="shell-by-exec"),
+        # The loader runs, being the worker's own, and is refused the shell's file.
+        pytest.param("loader", 127, id="shell-by-loader"),
+    ],
+)
+def test_a_real_guest_is_denied_every_effect_the_probe_tries(route, status):
+    argv = ["python3", "-I", "-S", "-c", PROBE, route, *outside()]
     # The same offline VM without the guard: the probe's in-guest attempts are real ones.
     control = subprocess.run(
         [
@@ -419,7 +492,7 @@ def test_a_real_guest_is_denied_every_effect_the_probe_tries():
             "run",
             "--rm",
             "--name",
-            "triage-control-%d" % os.getpid(),
+            "triage-control-%d-%s" % (os.getpid(), route),
             *containment.CONFINEMENT,
             containment.IMAGE,
             *argv,
@@ -428,11 +501,15 @@ def test_a_real_guest_is_denied_every_effect_the_probe_tries():
         text=True,
         timeout=15,
     )
-    assert control.stdout.splitlines() == ["ran", *IN_GUEST, "exec"]
+    assert [line.split()[0] for line in control.stdout.splitlines()] == [
+        "ran",
+        *IN_GUEST,
+        "shell-" + route,
+    ]
 
     result = containment.run(argv, b"", timeout=10)
 
-    assert (result.status, result.reply.decode().splitlines()) == (0, ["ran"])
+    assert (result.reply.decode().splitlines(), result.status) == (["ran"], status)
 
 
 @VM

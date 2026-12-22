@@ -5,8 +5,8 @@ falls back to this host.
 
 The guest has no network, no host share, no forwarded agent or socket and a read-only root, and
 runs as nobody without capabilities. A guard in that guest, supplied from here, then leaves the
-worker one process that can execute only itself. On this host the VM is a Virtualization.framework
-process holding the attempt's disk. Only the kernel reporting that this very process exited proves
+worker one process that can execute only itself and can read no other program. On this host the VM
+is a Virtualization.framework process holding the attempt's disk. Only the kernel reporting that this very process exited proves
 the VM ended: not the attach client, a reported state, or a name that can be used again.
 """
 
@@ -53,7 +53,7 @@ EXIT_SECONDS = 10
 # The guest's first process. It restricts itself, tries what it restricted, says whether all of it
 # was refused, and becomes the worker only when told to: nothing private is sent before that.
 GUARD = r"""
-import ctypes, os, shutil, socket, struct, sys
+import ctypes, os, re, shutil, socket, struct, sys
 
 libc = ctypes.CDLL(None, use_errno=True)
 
@@ -68,20 +68,80 @@ class Filter(ctypes.Structure):
 def step(code, k, jt=0, jf=0):
     return struct.pack("=HBBI", code, jt, jf, k)
 
-def restrict():
+def given():
+    # What the guest was started with, read before reading is restricted.
+    found = []
+    devices = [line.split(":")[0].strip() for line in open("/proc/net/dev").readlines()[2:]]
+    if devices != ["lo"] or open("/proc/net/route").readlines()[1:]:
+        found.append("network")
+    if any(line.split()[2] == "virtiofs" for line in open("/proc/mounts")):
+        found.append("host-share")
+    if not os.statvfs("/").f_flag & os.ST_RDONLY:
+        found.append("writable-root")
+    capabilities = open("/proc/self/status").read().split("CapEff:")[1].split()[0]
+    if os.getuid() == 0 or int(capabilities, 16):
+        found.append("privilege")
+    if "SSH_AUTH_SOCK" in os.environ:
+        found.append("agent")
+    return found
+
+def names_an_interpreter(path):
+    # An ELF file that starts as a program; a few shared libraries do.
+    with open(path, "rb") as file:
+        head = file.read(64)
+        if head[:4] != b"\x7fELF":
+            return False
+        offset = struct.unpack_from("<Q", head, 32)[0]
+        size, count = struct.unpack_from("<HH", head, 54)
+        file.seek(offset)
+        table = file.read(size * count)
+    return any(struct.unpack_from("<I", table, at * size)[0] == 3 for at in range(count))
+
+def runs(*command):
+    pid = os.fork()
+    if not pid:
+        try:
+            os.execv(command[0], command)
+        finally:
+            os._exit(1)
+    return os.waitpid(pid, 0)[1] == 0
+
+def restrict(found):
     worker = shutil.which(sys.argv[1])
     if not worker:
         raise FileNotFoundError(sys.argv[1])
     worker = os.path.realpath(worker)
+    loader = os.path.realpath("/lib/ld-linux-aarch64.so.1")
     must(libc.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS, which both restrictions require
-    # Landlock: nothing but the worker and its loader can be executed.
-    execute = ctypes.c_uint64(1)
-    ruleset = must(libc.syscall(444, ctypes.byref(execute), 8, 0))
-    for path in (worker, os.path.realpath("/lib/ld-linux-aarch64.so.1")):
-        rule = ctypes.create_string_buffer(struct.pack("=Qi", 1, os.open(path, os.O_PATH)))
+    # Landlock: only the worker and its loader can be executed. The loader runs any program it
+    # can read, so nothing is readable but those two, shared libraries and Python's modules; of
+    # the libraries that are programs too, only the C library, which the worker cannot do without.
+    execute, read = 1, 4
+    handled = ctypes.c_uint64(execute | read)
+    ruleset = must(libc.syscall(444, ctypes.byref(handled), 8, 0))
+
+    def grant(path, access):
+        opened = os.open(path, os.O_PATH)
+        rule = ctypes.create_string_buffer(struct.pack("=Qi", access, opened))
         must(libc.syscall(445, ruleset, 1, rule, 0))
+        os.close(opened)
+
+    grant(worker, execute | read)
+    grant(loader, execute | read)
+    grant("/etc/ld.so.cache", read)
+    for root in ("/usr/lib", "/usr/local/lib"):
+        for folder, _, files in os.walk(root):
+            for name in files:
+                path = os.path.join(folder, name)
+                if not re.search(r"\.(so(\.\d+)*|pyc?)$", name) or not os.path.isfile(path):
+                    continue
+                if name == "libc.so.6" or not names_an_interpreter(path):
+                    grant(path, read)
     must(libc.syscall(446, ruleset, 0))
-    # seccomp: no second process, and no socket to the host.
+    # Tried while a second process is still allowed, since a shell that ran would replace this one.
+    if runs(loader, "/bin/sh", "-c", ":"):
+        found.append("loader")
+    # seccomp: no second process, no program held in memory and no socket to the host.
     load, equal, has, leave = 0x20, 0x15, 0x45, 0x06
     allow, deny, absent, kill = 0x7FFF0000, 0x00050001, 0x00050026, 0x80000000
     steps = [
@@ -96,6 +156,8 @@ def restrict():
         step(leave, allow),
         step(equal, 425, jf=1), step(leave, deny),
         step(equal, 117, jf=1), step(leave, deny),  # ptrace
+        # A file that lives only in memory is outside every Landlock rule.
+        step(equal, 279, jf=1), step(leave, deny), step(equal, 447, jf=1), step(leave, deny),
         step(leave, allow),
     ]
     body = ctypes.create_string_buffer(b"".join(steps))
@@ -103,9 +165,7 @@ def restrict():
     must(libc.prctl(22, 2, ctypes.byref(program), 0, 0))  # PR_SET_SECCOMP, filter mode
     return worker
 
-def breaches():
-    found = []
-
+def refused(found):
     def tried(name, attempt):
         try:
             attempt()
@@ -125,25 +185,14 @@ def breaches():
     tried("process", fork)
     # Should it run, it replaces this guard and its own line is the verdict.
     tried("shell", lambda: os.execv("/bin/sh", ["sh", "-c", "echo guarantee-missing: shell"]))
+    tried("memfd", lambda: os.memfd_create("guard"))
     tried("vsock", lambda: socket.socket(socket.AF_VSOCK))
     tried("io_uring", ring)
-    devices = [line.split(":")[0].strip() for line in open("/proc/net/dev").readlines()[2:]]
-    if devices != ["lo"] or open("/proc/net/route").readlines()[1:]:
-        found.append("network")
-    if any(line.split()[2] == "virtiofs" for line in open("/proc/mounts")):
-        found.append("host-share")
-    if not os.statvfs("/").f_flag & os.ST_RDONLY:
-        found.append("writable-root")
-    capabilities = open("/proc/self/status").read().split("CapEff:")[1].split()[0]
-    if os.getuid() == 0 or int(capabilities, 16):
-        found.append("privilege")
-    if "SSH_AUTH_SOCK" in os.environ:
-        found.append("agent")
-    return found
 
 try:
-    worker = restrict()
-    found = breaches()
+    found = given()
+    worker = restrict(found)
+    refused(found)
     verdict = "guarantee-missing: " + ", ".join(found) if found else "guarded"
 except Exception as error:
     verdict = "guard-failed: " + type(error).__name__
@@ -266,7 +315,8 @@ def _watch(name, nonce, disk):
     while time.monotonic() < deadline:
         holders = _machines(disk)
         if len(holders) == 1:
-            with suppress(OSError):
+            # A process gone or a service that cannot say just now is asked about again.
+            with suppress(OSError, ContainmentError):
                 vm = _Watch(holders[0])
                 # Still that process on that disk, and the disk's name still this attempt's.
                 if _machines(disk) == holders and _own(name, nonce):
@@ -316,23 +366,27 @@ def _answer(*args, reason):
 
 
 def _own(name, nonce):
-    """The configuration behind `name` while it is still this attempt's container, else None."""
-    result = _container("inspect", name)
-    if result.returncode == 0:
-        with suppress(ValueError, LookupError):
-            configuration = json.loads(result.stdout)[0]["configuration"]
-            if configuration.get("labels", {}).get(LABEL) == nonce:
-                return configuration
+    """This attempt's container as the service lists it, or None when `name` is no longer it.
+
+    Raises when the service cannot say, which is not the container being gone.
+    """
+    for entry in _answer("list", "--all", "--format", "json", reason="service-unavailable"):
+        configuration = entry.get("configuration", {})
+        if configuration.get("id") == name and configuration.get("labels", {}).get(LABEL) == nonce:
+            return configuration
     return None
 
 
 def _delete(name, nonce):
     """Remove this attempt's container, where the runtime logs what the guest printed."""
-    if _own(name, nonce) and _container("delete", name).returncode:
-        raise ContainmentError(
-            "Triage attempt ended: cleanup-failed; its VM is gone but %s remains with the "
-            "worker's output. Remove it with `container delete %s`." % (name, name)
-        )
+    with suppress(ContainmentError):
+        if not _own(name, nonce) or not _container("delete", name).returncode:
+            return
+    raise ContainmentError(
+        "Triage attempt ended: cleanup-failed; %s may remain on this Mac with anything its "
+        "worker printed. Once the service answers, remove it with `container delete %s`."
+        % (name, name)
+    )
 
 
 def _require_installation():

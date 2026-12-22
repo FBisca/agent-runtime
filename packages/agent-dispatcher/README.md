@@ -96,9 +96,13 @@ guest image must be the approved ones (Apple Container 1.8.0 and one
 `python:3.11-slim` digest), and the service's description of the new container
 must show no network, mounts, published ports or sockets, SSH agent or nested
 virtualization, a read-only root, an unprivileged user and no capabilities. A
-guard inside the guest then denies new processes, running any program but the
-worker, `vsock` sockets to this Mac, `io_uring` and `ptrace`, checks that each is
-refused, and only then receives the input.
+guard inside the guest then denies new processes, `vsock` sockets to this Mac,
+`io_uring`, `ptrace` and files held only in memory. Only the worker and the
+dynamic loader can be executed. Because the loader runs any program it can read,
+the worker can read only those two, shared libraries and Python modules, and no
+library that is also a program except the C library. The guard checks that these
+are refused, including a shell started through the loader, and only then
+receives the input.
 
 **Shutdown is proven** only by the kernel reporting that the VM's own host process
 exited: the `Virtualization.framework` process holding that attempt's disk. The
@@ -107,7 +111,9 @@ nothing. Without that report the attempt is refused as `termination-unproven` an
 its container is kept.
 
 The runtime logs what the guest prints into the container on this Mac. A proven
-attempt removes its container; a held one keeps that log, so treat it as private.
+attempt removes its container; if it can't, or the service can't say whether the
+container is still there, the attempt fails as `cleanup-failed` and names it. A
+held or leftover container keeps that log, so treat it as private.
 
 A live route still needs:
 
