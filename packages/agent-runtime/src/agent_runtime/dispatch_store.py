@@ -205,6 +205,8 @@ class Store(
                 "CREATE TABLE IF NOT EXISTS managed_roots (scope TEXT, address TEXT, generation TEXT, "
                 "host TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL, "
                 "PRIMARY KEY(scope,address))",
+                # Legacy and structured delegation claim an unused caller before the first effect.
+                "CREATE TABLE IF NOT EXISTS manual_callers (scope TEXT, address TEXT, PRIMARY KEY(scope,address))",
                 # Side table (not columns) keeps 0.2.0 servers' INSERT INTO assignments working on a shared store.
                 "CREATE TABLE IF NOT EXISTS dispatch_turns (assignment TEXT PRIMARY KEY, turn INTEGER, mode TEXT)",
                 "CREATE TABLE IF NOT EXISTS last_wait (team TEXT PRIMARY KEY, reason TEXT, attention INTEGER, fingerprint TEXT)",

@@ -26,6 +26,7 @@ def caller(tmp_path, monkeypatch):
         "AGENT_RUNTIME_DISPATCH": "1",
     }
     monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "/bin/sh"))
+    monkeypatch.setattr(runtime, "live_terminal_addresses", lambda: ["t0"])
     monkeypatch.setattr(runtime, "process_start_stamp", lambda _pid: (True, "root-stamp"))
     monkeypatch.setattr(
         runtime,
@@ -82,6 +83,79 @@ def test_trusted_binding_is_visible_in_runtime_status_without_a_credential(calle
 
 
 @pytest.mark.spec("Closed managed boundary")
+@pytest.mark.parametrize(
+    "live_addresses", [[], None], ids=["finished-recycled-pid", "unreadable-listing"]
+)
+def test_binding_requires_positive_live_terminal_evidence(caller, monkeypatch, live_addresses):
+    monkeypatch.setattr(runtime, "live_terminal_addresses", lambda: live_addresses)
+    # hc get still has the stale address/pid shape, and that pid now has a valid current stamp.
+    with pytest.raises(managed_identity.IdentityError):
+        bind(caller)
+    assert managed_identity.lookup(caller, "scope", "t0") is None
+
+
+@pytest.mark.spec("Closed managed boundary")
+@pytest.mark.parametrize("entrypoint", ["mcp", "cli"])
+@pytest.mark.parametrize("database", ["missing", "recreated"])
+def test_binding_loss_does_not_authorize_a_fresh_controller_call(
+    caller, terminal, monkeypatch, capsys, entrypoint, database
+):
+    bind(caller)
+    store_path(caller).unlink()
+    if database == "recreated":
+        Store(caller)
+    harness, session = terminal
+    session.state.clear()
+    monkeypatch.setattr(runtime, "cli_generation", lambda **_options: None)
+    monkeypatch.setattr(runtime, "call_ancestry_refusal", lambda _pid: None)
+    arguments = {
+        "kind": "worker",
+        "cli": "codex",
+        "name": "w1",
+        "task": "work",
+        "cwd": caller["HOME"],
+    }
+    if entrypoint == "cli":
+        with mock.patch.dict(os.environ, session.env, clear=True):
+            code = runtime.main(
+                ["call", "spawn", "--lead", "controller", "--json", json.dumps(arguments)]
+            )
+        text = capsys.readouterr().out
+        refused = code != 0
+    else:
+        response, text = harness.call(session, "spawn", arguments)
+        refused = response["isError"]
+    assert not harness.runs("run"), (
+        "loss of the dispatch store must not authorize a fresh managed caller"
+    )
+    assert refused and "managed" in text.lower()
+
+
+@pytest.mark.spec("Closed managed boundary")
+@pytest.mark.parametrize("scope_hint", [None, "another-scope"])
+def test_plain_controller_cannot_escape_binding_by_losing_its_scope_hint(
+    caller, terminal, monkeypatch, scope_hint
+):
+    bind(caller)
+    harness, session = terminal
+    session.state.clear()
+    session.env.pop("HC_SCOPE")
+    if scope_hint is not None:
+        session.env["HC_SCOPE"] = scope_hint
+    monkeypatch.setattr(runtime, "cli_generation", lambda **_options: None)
+    monkeypatch.setattr(runtime, "ancestry", lambda: ([101, 42], True))
+    response, text = harness.call(
+        session,
+        "spawn",
+        {"kind": "worker", "cli": "codex", "name": "w1", "task": "work", "cwd": caller["HOME"]},
+    )
+    assert not harness.runs("run"), (
+        "a bound controller process cannot become manual when a scope hint disappears"
+    )
+    assert response["isError"] and "managed" in text.lower()
+
+
+@pytest.mark.spec("Closed managed boundary")
 @pytest.mark.parametrize("occupied", ["empty-team", "manual-work", "binding", "stale-generation"])
 def test_binding_refuses_prior_manual_use_and_stale_reuse(caller, monkeypatch, occupied):
     store = Store(caller)
@@ -99,6 +173,43 @@ def test_binding_refuses_prior_manual_use_and_stale_reuse(caller, monkeypatch, o
         assert managed_identity.lookup(caller, "scope", "t0") is None, "manual caller was converted"
     else:
         assert managed_identity.lookup(caller, "scope", "t0") == {"version": 1, "issue": ISSUE}
+
+
+@pytest.mark.spec("Closed managed boundary")
+def test_binding_does_not_convert_a_live_manual_legacy_team(caller, terminal, monkeypatch):
+    harness, session = terminal
+    session.env["AGENT_RUNTIME_DISPATCH"] = "0"
+    response, text = harness.call(
+        session,
+        "spawn",
+        {
+            "kind": "worker",
+            "cli": "codex",
+            "name": "w1",
+            "task": "manual task",
+            "cwd": caller["HOME"],
+        },
+    )
+    assert not response["isError"], text
+    assert Store(caller).owned_team("scope", "t0", GENERATION) is None
+    monkeypatch.setattr(runtime, "live_terminal_addresses", lambda: ["t0", "t9"])
+    monkeypatch.setattr(
+        runtime,
+        "terminal_identity",
+        lambda address: {
+            "address": address,
+            "pid": 42 if address == "t0" else 99,
+            "parent": None if address == "t0" else "t0",
+        },
+    )
+    with pytest.raises(managed_identity.IdentityError, match="occupied"):
+        bind(caller)
+    assert managed_identity.lookup(caller, "scope", "t0") is None
+    response, text = harness.call(session, "resume", {"name": "w1", "task": "more manual work"})
+    assert not response["isError"], text
+    assert len(harness.runs("send")) == 1, (
+        "refused binding must leave the manual legacy team usable"
+    )
 
 
 @pytest.mark.spec("Runtime managed identity")
@@ -153,6 +264,94 @@ def test_managed_resume_is_closed_without_required_evidence(
     assert response["isError"], "managed resume requires current verified identity and policy"
     assert "managed" in text.lower(), "refusal must identify the closed managed boundary"
     assert not harness.runs("send"), "no resume may reach a terminal without required evidence"
+
+
+@pytest.mark.spec("Closed managed boundary")
+@pytest.mark.parametrize(
+    "interleaving", ["actor-registration", "legacy-launch", "binding-before-store"]
+)
+def test_manual_start_and_root_binding_cannot_both_win(caller, terminal, monkeypatch, interleaving):
+    harness, session = terminal
+    bound = []
+
+    def bind_between_checks():
+        if bound:
+            return
+        bound.append(None)
+        try:
+            bind(caller)
+        except managed_identity.IdentityError as error:
+            assert "occupied" in str(error)
+            bound[0] = False
+        else:
+            bound[0] = True
+
+    if interleaving == "actor-registration":
+        original = Store.actor
+
+        def actor(store, *args, **kwargs):
+            bind_between_checks()
+            return original(store, *args, **kwargs)
+
+        monkeypatch.setattr(Store, "actor", actor)
+    elif interleaving == "legacy-launch":
+        session.env["AGENT_RUNTIME_DISPATCH"] = "0"
+        original = hc_tools.run
+
+        def run(argv, *args, **kwargs):
+            if argv[:2] == ["hc", "run"]:
+                bind_between_checks()
+            return original(argv, *args, **kwargs)
+
+        monkeypatch.setattr(hc_tools, "run", run)
+    else:
+
+        def store(*args, **kwargs):
+            bind_between_checks()
+            return Store(*args, **kwargs)
+
+        monkeypatch.setattr(hc_tools.dispatch, "Store", store)
+    response, text = harness.call(
+        session,
+        "spawn",
+        {"kind": "worker", "cli": "codex", "name": "w1", "task": "work", "cwd": caller["HOME"]},
+    )
+    assert bound, "the deterministic interleaving must reach the competing bind"
+    assert not (bound[0] and harness.runs("run")), (
+        "a committed managed binding must fence a prior manual launch decision"
+    )
+    if bound[0]:
+        assert response["isError"] and "managed" in text.lower()
+    else:
+        assert not response["isError"], text
+        assert len(harness.runs("run")) == 1
+
+
+@pytest.mark.spec("Closed managed boundary")
+@pytest.mark.parametrize("tool", ["message", "report"])
+def test_legacy_terminal_send_cannot_start_another_managed_ai_turn(caller, terminal, tool):
+    bind(caller)
+    harness, session = terminal
+    session.env["AGENT_RUNTIME_DISPATCH"] = "0"
+    if tool == "report":
+        session.env["HC_TERMINAL_ID"] = "t1"  # a marker cannot authorize sending to an AI parent
+    response, text = harness.call(session, tool, {"to": "w1", "text": "start another task"})
+    assert not harness.runs("send"), "legacy terminal send must not bypass managed admission"
+    assert response["isError"] and "managed" in text.lower()
+
+
+@pytest.mark.spec("Closed managed boundary")
+def test_managed_structured_messages_remain_in_the_durable_inbox(caller, terminal):
+    bind(caller)
+    store = Store(caller)
+    team = store.team("scope", "t0", GENERATION)
+    assignment = store.register(team, "w1")["assignment_id"]
+    store.bind(assignment, "t9", "scope")
+    harness, session = terminal
+    response, text = harness.call(session, "message", {"to": "w1", "text": "record an observation"})
+    assert not response["isError"], "structured messages are not terminal sends: " + text
+    assert response["structuredContent"]["message_id"]
+    assert not harness.runs("send")
 
 
 @pytest.mark.spec("Closed managed boundary")

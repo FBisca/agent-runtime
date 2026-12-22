@@ -950,7 +950,7 @@ def call(name, arguments, env, ctx):
 
 
 def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
-    if name in ("spawn", "resume"):
+    if name in ("spawn", "resume") or (name in ("message", "report") and not dispatch_enabled(env)):
         try:
             managed_identity.require_launch(arguments, env, ctx)
         except managed_identity.IdentityError as error:

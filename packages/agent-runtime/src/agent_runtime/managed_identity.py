@@ -1,9 +1,11 @@
 """Trusted managed-root identity at the runtime dispatch boundary.
 
-Bindings live beside teams so an operator can claim an unused caller atomically.
-No task, environment opt-in or model tool can create or replace a binding.
+Binding commits update the dispatch namespace and independent ownership authority
+atomically, so operational state loss cannot turn a managed caller into a manual
+one. No task, environment opt-in or model tool can create or replace a binding.
 """
 
+import os
 import re
 import sqlite3
 from contextlib import closing
@@ -83,6 +85,49 @@ def public_scope(row):
     }
 
 
+def require_unused_terminal(address):
+    """Legacy manual workers have live hc ownership but no structured store rows."""
+    terminals = runtime.live_terminal_addresses()
+    if terminals is None or address not in terminals:
+        raise IdentityError(
+            "Cannot verify a live managed terminal; restore hc visibility and bind a fresh live caller."
+        )
+    for child in terminals:
+        if child == address:
+            continue
+        identity = runtime.terminal_identity(child)
+        if identity is None:
+            raise IdentityError(
+                "Cannot verify live child ownership; restore hc visibility before binding a fresh caller."
+            )
+        if identity.get("parent") == address:
+            raise IdentityError(
+                "Managed terminal is occupied by a live manual child; leave its team unchanged and bind a fresh terminal."
+            )
+
+
+def authority_path(env):
+    """Ownership survives loss or recreation of the operational dispatch database."""
+    return dispatch_store.store_path(env).with_name("managed-identity.sqlite3")
+
+
+def attach_authority(db, path):
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+    managed_controls.check_private(path, 0o600)
+    db.execute("ATTACH DATABASE ? AS authority", (str(path),))
+    version = db.execute("PRAGMA authority.user_version").fetchone()[0]
+    if version not in (0, 1):
+        raise IdentityError(
+            "Managed identity schema is incompatible; upgrade the runtime before retrying."
+        )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS authority.managed_roots (scope TEXT, address TEXT, generation TEXT, "
+        "host TEXT NOT NULL, repository TEXT NOT NULL, number INTEGER NOT NULL, PRIMARY KEY(scope,address))"
+    )
+    db.execute("PRAGMA authority.user_version=1")
+
+
 def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
     """Bind an unused dedicated caller through the local operator boundary."""
     if type(version) is not int or version != API_VERSION:
@@ -105,6 +150,7 @@ def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
             "Managed server scope does not match the runtime; use the dedicated terminal's actual server scope."
         )
     verify_generation(address, generation)
+    require_unused_terminal(address)
     try:
         store = dispatch_store.Store(env)
         with store.transaction() as db:
@@ -119,6 +165,9 @@ def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
                     "SELECT 1 FROM teams WHERE scope=? AND lead=?", (scope, address)
                 ).fetchone()
                 or db.execute(
+                    "SELECT 1 FROM manual_callers WHERE scope=? AND address=?", (scope, address)
+                ).fetchone()
+                or db.execute(
                     "SELECT 1 FROM workers w JOIN teams t ON t.id=w.team WHERE t.scope=? AND w.address=?",
                     (scope, address),
                 ).fetchone()
@@ -126,10 +175,25 @@ def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
                 raise IdentityError(
                     "Managed terminal is occupied by a manual team; leave it unchanged and bind a fresh dedicated caller."
                 )
-            db.execute(
-                "INSERT INTO managed_roots VALUES (?,?,?,?,?,?)",
-                (scope, address, generation, issue["host"], issue["repository"], issue["number"]),
+            attach_authority(db, authority_path(env))
+            if db.execute(
+                "SELECT 1 FROM authority.managed_roots WHERE scope=? AND address=?",
+                (scope, address),
+            ).fetchone():
+                raise IdentityError(
+                    "Managed caller is already bound; restore its dispatch state rather than reusing it."
+                )
+            values = (
+                scope,
+                address,
+                generation,
+                issue["host"],
+                issue["repository"],
+                issue["number"],
             )
+            # DELETE journaling makes the attached databases one atomic binding commit.
+            db.execute("INSERT INTO authority.managed_roots VALUES (?,?,?,?,?,?)", values)
+            db.execute("INSERT INTO managed_roots VALUES (?,?,?,?,?,?)", values)
     except (OSError, sqlite3.Error, dispatch_store.StorageError) as error:
         raise IdentityError(
             "Managed binding could not be stored; inspect the private runtime store and use a fresh dedicated caller."
@@ -137,9 +201,8 @@ def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
     return {"version": API_VERSION, "issue": issue}
 
 
-def bindings(env):
-    """Read authority without creating, repairing or changing its permissions."""
-    path = dispatch_store.store_path(env)
+def read_bindings(path):
+    """Read one independent source without creating or repairing it."""
     try:
         if not path.exists() and not path.is_symlink():
             return []
@@ -163,6 +226,20 @@ def bindings(env):
         ) from error
 
 
+def bindings(env):
+    """Either durable source keeps a caller managed after loss of the other."""
+    rows = {}
+    for path in (dispatch_store.store_path(env), authority_path(env)):
+        for row in read_bindings(path):
+            key = (row["scope"], row["address"])
+            if key in rows and rows[key] != row:
+                raise IdentityError(
+                    "Managed ownership sources disagree; restore authoritative state before retrying."
+                )
+            rows[key] = row
+    return list(rows.values())
+
+
 def lookup(env, scope, address, generation=None):
     """Read the recorded managed scope without issuing a credential or creating state.
 
@@ -179,6 +256,49 @@ def lookup(env, scope, address, generation=None):
     return public_scope(row) if row else None
 
 
+def ancestor_bindings(rows):
+    """Plain controllers have process generations too, even without an AI ancestor."""
+    ancestors, whole = runtime.ancestry()
+    found = []
+    for row in rows:
+        match = re.fullmatch(r"([0-9]+):(.+)", row["generation"])
+        if match and int(match[1]) in ancestors:
+            exists, stamp = runtime.process_start_stamp(int(match[1]))
+            if stamp is None:
+                raise IdentityError(
+                    "Managed process ancestry is unreadable; restore process evidence before retrying."
+                )
+            if exists and stamp == match[2]:
+                found.append(row)
+    return found, whole
+
+
+def claim_manual(env, observed):
+    """The manual decision and a competing operator bind have exactly one winner.
+
+    This records prior delegation, not a structured team: legacy callers keep
+    their original worker protocol and capacity rules.
+    """
+    if runtime.resolve(env)["runtime"] != "hc" or not env.get("HC_TERMINAL_ID"):
+        return
+    scope, address = hc_server(env), env["HC_TERMINAL_ID"]
+    try:
+        store = dispatch_store.Store(env)
+        with store.transaction() as db:
+            current = bindings(env)
+            if current != observed or any(
+                row["scope"] == scope and row["address"] == address for row in current
+            ):
+                raise IdentityError(
+                    "Managed ownership changed during the manual claim; retry identity resolution, never reuse the previous launch decision."
+                )
+            db.execute("INSERT OR IGNORE INTO manual_callers VALUES (?,?)", (scope, address))
+    except (OSError, sqlite3.Error, dispatch_store.StorageError) as error:
+        raise IdentityError(
+            "Cannot establish launch ownership; restore the private runtime store before retrying."
+        ) from error
+
+
 def require_launch(arguments, env, ctx):
     """Resolve recorded ownership before dispatch mode, registration or any effect.
 
@@ -192,31 +312,37 @@ def require_launch(arguments, env, ctx):
             raise IdentityError(
                 "Managed authority is missing; restore its binding before retrying, never fall back to manual work."
             )
+        claim_manual(env, rows)
         return
     scope = hc_server(env)
     info = runtime.resolve(env)
     caller = runtime.caller_identity(env, info)
     generation = runtime.cli_generation(allow_override=False)
     addresses = {env.get("HC_TERMINAL_ID"), caller.get("terminal")}
+    inherited, whole = ancestor_bindings(rows)
     row = next(
         (
             row
             for row in rows
             if (row["scope"] == scope and row["address"] in addresses)
             or row["generation"] == generation
+            or row in inherited
         ),
         None,
     )
     if row is None:
         if known or (
-            (caller.get("verified") is not True or caller.get("unread"))
+            (caller.get("verified") is not True or caller.get("unread") or not whole)
             and any(row["scope"] == scope for row in rows)
         ):
             raise IdentityError(
                 "Managed identity cannot be resolved; restore verified caller evidence before retrying."
             )
+        claim_manual(env, rows)
         return
     ctx.session["managed"] = public_scope(row)
+    if generation is None and row in inherited:
+        generation = row["generation"]
     if (
         caller.get("verified") is not True
         or caller.get("unread")
