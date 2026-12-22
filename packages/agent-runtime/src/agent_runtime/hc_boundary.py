@@ -77,12 +77,15 @@ def hc(args, env, ctx, timeout: float = SHORT_SECONDS):
     return out.strip()
 
 
-def discard(name, env):
-    """Best effort: end and remove a terminal we may have started."""
+def discard(target, env, still_ours=lambda: True):
+    """Best effort: end and remove a terminal we may have started. `still_ours` is asked before each
+    effect, since the server that gave `target` can be replaced between them."""
     fresh = Context()
     for command in ("kill", "rm"):
+        if not still_ours():
+            return
         try:
-            hc([command, name], env, fresh)
+            hc([command, target], env, fresh)
         except ToolError:
             pass
 

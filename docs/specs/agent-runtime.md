@@ -429,23 +429,19 @@ A sub-Lead SHALL run as a child of its starter's terminal that ends with the sta
 - THEN it acts and resolves as `role=lead` with its own team, not as a worker of its starter
 
 ### Requirement: Spawn failure cleanup
-A failed `spawn` SHALL leave no live terminal, an inactive worker and a failed assignment.
+The runtime SHALL preserve ordinary spawn cleanup and limit managed failure cleanup to proven targets without releasing uncertain capacity.
 
-#### Scenario: failure after `hc run`
-- WHEN spawn fails after `hc run` (address unreadable, timeout, cancellation, bind error or unsent first message)
-- THEN the terminal is removed, the assignment is failed, the linked task returns to `pending` with no owner, the lead receives one `failed` message even when the worker already reported blocked or decision, and messages or resumes addressed to the worker fail explicitly
+#### Scenario: an ordinary spawn fails validation or fails after launch through an unreadable address, timeout, cancellation, bind error or unsent message
+- WHEN an ordinary spawn fails validation or fails after launch through an unreadable address, timeout, cancellation, bind error or unsent message
+- THEN validation starts nothing, and post-launch failure removes its own terminal, marks the worker inactive and assignment failed, returns the linked task to pending without an owner, delivers one failure even after a blocked or decision report, and rejects messages and resumes
 
-#### Scenario: nothing to start
-- WHEN spawn cannot resolve identity or validate its inputs
-- THEN no terminal is started
+#### Scenario: ordinary cleanup encounters another spawn's bound terminal, ownership store failure, or an already completed report during spawn timeout or failed resume
+- WHEN ordinary cleanup encounters another spawn's bound terminal, ownership store failure, or an already completed report during spawn timeout or failed resume
+- THEN cleanup spares unproven targets and preserves the original error, the timeout identifies an already landed result, and a completed resume report stands with its task still assigned
 
-#### Scenario: another worker's terminal
-- WHEN cleanup runs while another spawn of the same name has bound its live terminal, or the ownership check hits a store error
-- THEN the other terminal is kept and the failed spawn still fails with its original error; when the timeout comes after the worker's complete report landed, the error says the result already landed
-
-#### Scenario: a failed resume
-- WHEN a resume fails after the resumed worker's report already landed
-- THEN that report stands and the linked task stays with the worker's assignment
+#### Scenario: a managed worker launch fails after a possible start, including real cancellation before a reply, timeout, transport loss or a malformed or mismatched response
+- WHEN a managed worker launch fails after a possible start, including real cancellation before a reply, timeout, transport loss or a malformed or mismatched response
+- THEN cleanup never uses a name or label as proof, touches only a proven original address under unchanged ownership, and without authoritative settlement keeps the slot and prevents relaunch even if the name disappears
 
 ### Requirement: Store indexes
 The store SHALL index membership and wait queries without changing its schema version.
@@ -874,3 +870,18 @@ A live lead SHALL drive both CLIs end to end.
 #### Scenario: opt-in live run
 - WHEN a live lead (`AGENT_RUNTIME_LIVE=1`) starts both CLIs, exchanges peer messages, observes completion and a blocker, resumes one assignment and recovers after an MCP restart, and a worker's terminal is killed outside the runtime
 - THEN reports remain attributed, replay works, no hc report text appears, one wait covers each uninterrupted work period, `stop` succeeds and the next `receive_events` is `empty`
+
+### Requirement: Managed worker launch evidence
+The runtime SHALL preserve verified launch evidence for the original managed worker attempt without conferring success or permission to run again.
+
+#### Scenario: a successful launch reply identifies the requested worker, its verified parent and a valid local terminal address under the original operation owner
+- WHEN a successful launch reply identifies the requested worker, its verified parent and a valid local terminal address under the original operation owner
+- THEN evidence survives subsequent cancellation, unsent task, profile, lookup or binding failure and process restart so the original owner can reconcile that exact attempt through stop without another launch
+
+#### Scenario: evidence cannot be saved, ownership changes, or a later lookup or worker report conflicts with the original terminal
+- WHEN evidence cannot be saved, ownership changes, or a later lookup or worker report conflicts with the original terminal
+- THEN no conflicting address replaces the original or gains authority, uncertainty remains held and no replacement is targeted on detected conflict
+
+#### Scenario: a matching report arrives before or after launch evidence or the owner repeats stop after confirmed termination
+- WHEN a matching report arrives before or after launch evidence or the owner repeats stop after confirmed termination
+- THEN valid reports still reconcile once, recording an address alone neither binds success nor frees capacity, and confirmed termination settles only the matching generation once

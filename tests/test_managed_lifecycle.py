@@ -190,7 +190,7 @@ def assert_held_guidance(text, name, *, recorded):
         ("lead", "cancelled", False),
         ("lead", "not-sent", True),
         ("worker", "hc run timed out after 30s", False),
-        ("worker", "not-sent", False),
+        ("worker", "not-sent", True),
     ],
     ids=["lead-timeout", "lead-cancelled", "lead-unsent", "worker-timeout", "worker-unsent"],
 )
@@ -218,23 +218,28 @@ def test_an_unconfirmed_launch_stays_held_and_never_advises_a_retry(
 
 
 @pytest.mark.spec("Safe capacity release")
+@pytest.mark.spec("Managed worker launch evidence")
+@pytest.mark.parametrize("kind", ["lead", "worker"])
 @pytest.mark.parametrize("recorded", [True, False], ids=["address-recorded", "address-unknown"])
-def test_stopping_an_unconfirmed_sub_lead_names_the_slot_it_cannot_confirm(
-    tree, monkeypatch, capsys, recorded
+def test_stopping_an_unconfirmed_launch_names_the_slot_it_cannot_confirm(
+    tree, monkeypatch, capsys, recorded, kind
 ):
+    name = "sub" if kind == "lead" else "w1"
     if recorded:
         tree.show(run={"out": '{"first_message":{"sent":false}}'})
     else:
         lose_launch_reply(monkeypatch, "hc run timed out after 30s")
-    response, text = tree.start("sub", kind="lead")
+    response, text = tree.start(name, kind=kind)
     assert response["isError"], text
     assignment = admission.status()["unresolved_operations"][0]["assignment_id"]
-    tree.show(sub=GONE)
-    response, text = tree.call("stop", name="sub")
+    tree.show(**{name: GONE})
+    response, text = tree.call("stop", name=name)
     assert not response["isError"], text
     if recorded:
-        assert admission.status()["slots_held"] == 0 and assignment not in text, text
-        found = lookup(tree, capsys, "build:sub:1")
+        assert admission.status()["slots_held"] == 0 and assignment not in text, (
+            "the recorded terminal of the %s is confirmed gone: %s" % (kind, text)
+        )
+        found = lookup(tree, capsys, "build:%s:1" % name)
         assert found["state"] == "failed" and not found.get("address"), found
     else:
         assert admission.status()["slots_held"] == 1

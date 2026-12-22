@@ -136,6 +136,7 @@ from .worker_launch import (
     owned_orphan,
     profile_launch_error,
     profile_launcher,
+    proven_address,
     role_text,
     spawn_agent,
     spawn_effort,
@@ -302,6 +303,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     identity = {}
     reservation = None
     earlier = None
+    owner = ""  # the server and terminal this operation belongs to; a managed one always has it
     # A sub-Lead owes no report, so it gets no report protocol. Its place travels in its task, since
     # only Claude runs the Lead context hook that repeats it.
     worker = kind == "worker"
@@ -410,7 +412,8 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         )  # a fast report may bind the new address before we look
         keyed = None
         if key:
-            keyed = (operation_owner(env, caller), key, fingerprint(task_id=task_id))
+            owner = operation_owner(env, caller)
+            keyed = (owner, key, fingerprint(task_id=task_id))
         identity = store.register(team, name, task_id, operation=keyed)
         if identity.pop("_replay", None):
             return replayed(store, identity, name, caller)
@@ -536,17 +539,41 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                     % (refusal, stuck, identity["assignment_id"])
                 ) from stuck
         raise ToolError(refusal)
-    out = out.strip()
+    try:
+        started = json.loads(out.strip())
+    except ValueError:
+        started = {}
+    if not isinstance(started, dict):
+        started = {}
+    # The terminal a managed launch is proven to have started: only it is ever read, bound or removed.
+    proven = None
+
+    def unchanged():
+        return same_operation_owner(owner, env, caller)
+
+    def uncertain(cause):
+        """Leave a managed launch pending and its terminal alone: nothing proves what either is."""
+        record()  # the worker may still be running
+        raise unconfirmed_launch(store, identity, name, cause)
+
+    def abandon(error):
+        """A failed managed launch ends only its proven terminal, on the server that started it, and
+        keeps the slot for a stop to confirm."""
+        if not unchanged():
+            uncertain("%s; %s, so no terminal was touched" % (error, SERVER_CHANGED))
+        stuck = settle(store, identity["assignment_id"], inactive=True)
+        discard(proven, env, unchanged)  # even when the store cannot fail the assignment
+        cause = error
+        if stuck:
+            cause = "%s; store failure (%s) left the assignment pending" % (error, stuck)
+        raise unconfirmed_launch(store, identity, name, cause) from error
 
     def undo(error):
         """Every failure after a successful hc run ends the terminal, fails the assignment, leaves the worker inactive."""
+        if reservation is not None:
+            abandon(error)
         stuck = settle(store, identity["assignment_id"], inactive=True) if store else None
         discard(name, env)  # even when the store cannot fail the assignment
-        if reservation is not None:
-            cause = error
-            if stuck:
-                cause = "%s; store failure (%s) left the assignment pending" % (error, stuck)
-            raise unconfirmed_launch(store, identity, name, cause) from error
         removed = "worker %s's terminal was removed" % name
         if stuck:
             raise ToolError(
@@ -564,15 +591,26 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
             ) from error
         raise error
 
+    if store and reservation is not None:
+        proven = proven_address(started, name, caller)
+        if proven is None:
+            uncertain("hc run's reply does not prove which terminal is worker %s's" % name)
+        if not unchanged():
+            uncertain(SERVER_CHANGED)
+        try:
+            recorded = store.record_launch(identity["assignment_id"], proven)
+        except (dispatch.StoreError, sqlite3.Error) as error:
+            undo(ToolError("store failure (%s) while recording terminal %s" % (error, proven)))
+        if recorded != proven:
+            uncertain(
+                "worker %s already reported from terminal %s, not %s" % (name, recorded, proven)
+            )
     if store and ctx.cancelled.is_set():
         undo(ToolError("cancelled"))
-    try:
-        started = json.loads(out)
-    except ValueError:
-        started = {}
-    sent = (started.get("first_message") or {}).get("sent") if isinstance(started, dict) else None
+    target = proven or name
+    sent = (started.get("first_message") or {}).get("sent")
     if profile:
-        error = profile_launch_error(name, env, ctx)
+        error = profile_launch_error(name, env, ctx, target)
         if error:
             if store:
                 undo(error)
@@ -591,11 +629,14 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     info = {"name": name, "address": None, "parent": caller}
     turn, mode = None, "fresh"
     try:
-        raw = json.loads(hc(["get", name, "--json"], env, ctx))
+        raw = json.loads(hc(["get", target, "--json"], env, ctx))
         info.update(address=raw.get("address"), parent=raw.get("parent") or caller)
         turn = raw.get("turn")
     except (ToolError, ValueError, AttributeError):
         pass
+    else:
+        if proven and proven_address(raw, name, caller) != proven:
+            uncertain("hc now reports another worker at terminal %s" % proven)
     if not store:
         return result(info)
     if ctx.cancelled.is_set():
@@ -603,12 +644,17 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     address = info.get("address")
     if not address:
         undo(ToolError("worker started but address unavailable; assignment cannot accept reports"))
+    if proven and not unchanged():
+        uncertain(SERVER_CHANGED)
     try:
         store.bind(identity["assignment_id"], address, scope, getattr(ctx, "ack", None), turn, mode)
     except (dispatch.StoreError, sqlite3.Error) as error:
         undo(error)
     record()  # the worker is live and bound: only now does its record describe a running worker
     return result(dict(info, **identity), structured=True)
+
+
+SERVER_CHANGED = "hc server identity changed or is unverifiable"
 
 
 SUB_LEAD_LINE = (

@@ -497,14 +497,32 @@ class FastReportTests(event_helpers.HcCase):
             },
             kind,
         )
+        self.assertEqual(
+            [c[:2] for c in self.runs() if c[0] in ("kill", "rm")], [["kill", "w1"], ["rm", "w1"]]
+        )
         with store.transaction() as db:
             self.assertEqual(db.execute("SELECT state FROM assignments").fetchone()[0], "failed")
+            self.assertEqual([r[0] for r in db.execute("SELECT active FROM workers")], [0])
             self.assertEqual(
                 tuple(db.execute("SELECT status,owner,assignment FROM tasks").fetchone()),
                 ("pending", None, None),
             )
-            kinds = [json.loads(r[0])["kind"] for r in db.execute("SELECT body FROM messages")]
-        self.assertEqual([k for k in kinds if k == "failed"], ["failed"])
+        self.assertEqual(self.failed_count(store), 1)
+        self.assert_rejects_messages_and_resumes(store)
+
+    def assert_rejects_messages_and_resumes(self, store):
+        scope, actor = self.lead_actor(store)
+        with self.assertRaisesRegex(StoreError, "not an active teammate"):
+            store.peer(actor, "w1", "ping")
+        replies = json.loads((self.dir / "replies").read_text())
+        replies["get:w1"] = {"rc": 1, "err": "no such terminal"}  # the discarded terminal is gone
+        (self.dir / "replies").write_text(json.dumps(replies))
+        ctx = hc_tools.Context()
+        ctx.actor = {"scope": scope}
+        ctx.ack = None
+        with self.assertRaises(hc_tools.ToolError):
+            hc_tools.resume({"name": "w1", "task": "again"}, self.env, ctx)
+        self.assertEqual(self.runs("send"), [])
 
     @pytest.mark.spec("Tests start only what they exercise")
     def test_S11_a_spawn_driven_in_process_starts_no_server(self):
@@ -551,18 +569,7 @@ class FastReportTests(event_helpers.HcCase):
         )
         with store.transaction() as db:
             self.assertEqual([r[0] for r in db.execute("SELECT active FROM workers")], [0])
-        scope, actor = self.lead_actor(store)
-        with self.assertRaisesRegex(StoreError, "not an active teammate"):
-            store.peer(actor, "w1", "ping")
-        replies = json.loads((self.dir / "replies").read_text())
-        replies["get:w1"] = {"rc": 1, "err": "no such terminal"}  # the discarded terminal is gone
-        (self.dir / "replies").write_text(json.dumps(replies))
-        ctx = hc_tools.Context()
-        ctx.actor = {"scope": scope}
-        ctx.ack = None
-        with self.assertRaises(hc_tools.ToolError):
-            hc_tools.resume({"name": "w1", "task": "again"}, self.env, ctx)
-        self.assertEqual(self.runs("send"), [])
+        self.assert_rejects_messages_and_resumes(store)
         self.assertEqual(self.failed_count(store), 1)
 
     @pytest.mark.spec("Task release on worker loss")
@@ -751,6 +758,14 @@ class FastReportTests(event_helpers.HcCase):
     @pytest.mark.spec("Spawn failure cleanup")
     @pytest.mark.spec("Resume with a task")
     def test_resume_failing_after_the_report_landed_keeps_the_report_and_task(self):
+        self.check_failed_resume("blocked", "blocked")
+
+    @pytest.mark.spec("Spawn failure cleanup")
+    @pytest.mark.spec("Resume with a task")
+    def test_resume_failing_after_a_completed_report_keeps_it_and_the_task(self):
+        self.check_failed_resume("complete", "complete")
+
+    def check_failed_resume(self, kind, status):
         self.install_hc({"get:w1": {"out": raw("w1", "t0")}}, ENV)
         store = Store(self.env)
         scope, generation = hc_tools.dispatch_identity(self.env)[:2]
@@ -768,7 +783,7 @@ class FastReportTests(event_helpers.HcCase):
             if argv[0] == "send":
                 with store.transaction() as db:
                     new = db.execute("SELECT id FROM assignments ORDER BY rowid DESC").fetchone()[0]
-                store.publish(scope, "t9", "t0", new, "stuck", "blocked", caller_name="w1")
+                store.publish(scope, "t9", "t0", new, "landed", kind, caller_name="w1")
                 raise hc_tools.ToolError("send failed")
             return real_hc(argv, env_, ctx, timeout)
 
@@ -782,8 +797,8 @@ class FastReportTests(event_helpers.HcCase):
             states = [r[0] for r in db.execute("SELECT state FROM assignments ORDER BY rowid")]
             task = dict(db.execute("SELECT status,owner,assignment FROM tasks").fetchone())
             newest = db.execute("SELECT id FROM assignments ORDER BY rowid DESC").fetchone()[0]
-        self.assertEqual(states[-1], "blocked")
+        self.assertEqual(states[-1], status)
         self.assertEqual(
-            task, {"status": "blocked", "owner": first["worker_id"], "assignment": newest}
+            task, {"status": status, "owner": first["worker_id"], "assignment": newest}
         )
         self.assertEqual(self.failed_count(store), 0)

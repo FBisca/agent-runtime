@@ -58,6 +58,7 @@ def terminal(caller, monkeypatch):
         "get:w1": {"out": raw("w1", "t0")},
         "get:t2": {"out": raw("manual-lead", None)},
         "run": {"out": '{"first_message":{"sent":true}}'},
+        "records": True,
     }
     session = harness.start(replies, caller)
     try:
