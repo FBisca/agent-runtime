@@ -5,6 +5,7 @@ import plistlib
 import shlex
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from . import controls
@@ -134,17 +135,21 @@ def install(path: Path, domain: str, job: bytes) -> None:
     created = False
     try:
         if not path.exists():
-            with path.open("xb") as stream:
-                created = True
-                os.fchmod(stream.fileno(), 0o600)
+            # Publish a complete private definition without replacing an existing job.
+            with tempfile.NamedTemporaryFile(dir=path.parent) as stream:
                 stream.write(job)
+                stream.flush()
+                os.link(stream.name, path)
+                created = True
         if not launchctl("bootstrap", domain, str(path)):
             raise controls.ControlError(
                 "Unable to load the quota monitor; check login permissions and retry."
             )
-    except subprocess.TimeoutExpired as error:
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
         if created:
-            undo_timeout(path, domain, job)
+            undo_interrupted_install(path, domain, job)
+        if isinstance(error, KeyboardInterrupt):
+            raise
         raise controls.ControlError(
             "Quota monitor startup timed out; inspect status and retry."
         ) from error
@@ -154,7 +159,7 @@ def install(path: Path, domain: str, job: bytes) -> None:
         raise
 
 
-def undo_timeout(path: Path, domain: str, job: bytes) -> None:
+def undo_interrupted_install(path: Path, domain: str, job: bytes) -> None:
     """A timeout can follow acceptance. Undo only our new definition, never a label alone."""
     target = f"{domain}/{LABEL}"
     try:
@@ -168,7 +173,7 @@ def undo_timeout(path: Path, domain: str, job: bytes) -> None:
     except (OSError, subprocess.SubprocessError):
         pass
     raise controls.ControlError(
-        f"Startup timed out. Check {path} and run `{LAUNCHCTL} print {target}`. "
+        f"Startup interrupted. Check {path} and run `{LAUNCHCTL} print {target}`. "
         f"If the loaded job runs agent_dispatcher.monitor, unload it with "
         f"`{LAUNCHCTL} bootout {target}` before retrying."
     )

@@ -94,6 +94,22 @@ def test_untrusted_or_failed_start_leaves_no_login_job(service, monkeypatch):
     assert "bootout " not in (service / "calls").read_text()
 
 
+def test_interrupt_during_bootstrap_undoes_the_new_login_job(service, monkeypatch):
+    original = monitor.launchctl
+
+    def interrupt(*args):
+        result = original(*args)
+        if args[0] == "bootstrap":
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(monitor, "launchctl", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        cli.main(["start"])
+    assert not list((service / "Library/LaunchAgents").glob("*.plist"))
+    assert not (service / "loaded").exists()
+
+
 def time_out_bootstrap(service, monkeypatch):
     """The fake accepts the job and then never answers, as launchd can."""
     (service / "hang").touch()
