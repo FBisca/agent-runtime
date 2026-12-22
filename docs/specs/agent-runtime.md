@@ -885,3 +885,14 @@ The runtime SHALL preserve verified launch evidence for the original managed wor
 #### Scenario: a matching report arrives before or after launch evidence or the owner repeats stop after confirmed termination
 - WHEN a matching report arrives before or after launch evidence or the owner repeats stop after confirmed termination
 - THEN valid reports still reconcile once, recording an address alone neither binds success nor frees capacity, and confirmed termination settles only the matching generation once
+
+### Requirement: Managed sub-lead launch evidence
+The runtime SHALL apply exact launch ownership and conservative cleanup to managed sub-leads without changing manual sub-lead behavior.
+
+#### Scenario: a verified direct reply identifies the requested managed sub-lead and original parent but cancellation, unsent task, profile failure or team registration failure follows
+- WHEN a verified direct reply identifies the requested managed sub-lead and original parent but cancellation, unsent task, profile failure or team registration failure follows
+- THEN the original terminal remains identifiable after restart and only that address under the original owner is eligible for cleanup and confirmed stop
+
+#### Scenario: a managed sub-lead launch loses its reply, is cancelled before receipt, cannot record proof, or sees an invalid reply, conflicting address or replaced server
+- WHEN a managed sub-lead launch loses its reply, is cancelled before receipt, cannot record proof, or sees an invalid reply, conflicting address or replaced server
+- THEN no name-based cleanup or adoption occurs, no unverified target is touched, and the uncertain slot blocks replacement without changing ordinary sub-lead cleanup

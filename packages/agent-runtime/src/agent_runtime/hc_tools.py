@@ -687,7 +687,7 @@ def start_managed_lead(  # noqa: PLR0913
             caller,
             env,
             ctx,
-            opened=lambda address: store.lead_opened(assignment, address),
+            managed=(operation[0], lambda address: store.lead_opened(assignment, address)),
         )
     except (ToolError, dispatch.StoreError, sqlite3.Error) as error:
         # start_lead answers for every store failure after `hc run` with a ToolError, so a bare one
@@ -705,27 +705,27 @@ def start_managed_lead(  # noqa: PLR0913
         raise
 
 
-def start_lead(name, cwd, program, profile, caller, env, ctx, *, opened=None):  # noqa: PLR0913
+def start_lead(name, cwd, program, profile, caller, env, ctx, *, managed=None):  # noqa: PLR0913
     """Start a sub-Lead as a child of the caller's terminal, so Herdr shows it in the starter's tab and
     it ends when the starter's program ends. The store keeps the start edge, which is what makes the
     parented terminal resolve as a Lead with its own team, not the caller's worker.
 
     The launch is recorded before hc starts the terminal, since the sub-Lead's first call may come
     before its edge is recorded. A failure after `hc run` removes the terminal: a sub-Lead the store
-    never recorded is one its starter can neither list nor stop."""
+    never recorded is one its starter can neither list nor stop. `managed` is a counted sub-Lead's
+    (operation owner, record(address)), which narrows that removal to the terminal its launch proved."""
     store, team = lead_store(env, ctx)
     mark = store.team_mark()  # before the launch: a team registered after it may be the sub-Lead's
     store.launch_lead(team, name)
     try:
-        address = launched_address(name, cwd, program, profile, caller, env, ctx, opened)
+        if managed:
+            address, abandon = proven_lead(name, cwd, program, profile, caller, env, ctx, *managed)
+        else:
+            address, abandon = named_lead(name, cwd, program, profile, caller, env, ctx)
         try:
             store.start_lead(team, name, address, mark)
         except (dispatch.StoreError, sqlite3.Error) as error:
-            discard(name, env)
-            raise ToolError(
-                "store failure (%s) while recording sub-Lead %s%s"
-                % (error, name, "" if opened else REMOVED)
-            ) from error
+            abandon(ToolError("store failure (%s) while recording sub-Lead %s" % (error, name)))
     except BaseException as error:
         try:
             store.end_launch(team, name)
@@ -738,49 +738,84 @@ def start_lead(name, cwd, program, profile, caller, env, ctx, *, opened=None):  
     return result({"name": name, "address": address}, structured=True)
 
 
-def launched_address(name, cwd, program, profile, caller, env, ctx, opened=None):  # noqa: PLR0913
-    """Launch the sub-Lead and return its terminal's address; a launch that failed after `hc run`
-    removes the terminal."""
-    removed = "" if opened else REMOVED
-    sent = launch_lead(name, cwd, program, caller, env, ctx, removed)
-    recorded = record_address(name, env, ctx, opened) if opened else None
+def named_lead(name, cwd, program, profile, caller, env, ctx):  # noqa: PLR0913
+    """Launch an ordinary sub-Lead and return (its address, how to give it up after a failure). Every
+    failure after `hc run` removes the terminal by name."""
+
+    def remove(error):
+        discard(name, env)
+        raise ToolError("%s; its terminal was removed; spawn it again" % error) from error
+
+    started = launch_lead(name, cwd, program, caller, env, ctx, remove)
     if profile:
         error = profile_launch_error(name, env, ctx)
         if error:
             discard(name, env)
             raise error
-    address = None
-    if sent is False:
-        failure = "sub-Lead %s started but its task was not sent" % name
-    elif ctx.cancelled.is_set():
-        failure = "cancelled"
-    else:
-        # A recorded launch keeps the address it recorded: a stop could confirm no other.
-        address = recorded if opened else terminal_address(name, env, ctx)
-        failure = None if address else "sub-Lead %s started but its address is unavailable" % name
-    if failure:
-        discard(name, env)
-        raise ToolError(failure + removed)
-    return address
-
-
-def record_address(name, env, ctx, opened):
-    """Record the new terminal's address before any check can remove it: a later stop needs it."""
+    if (started.get("first_message") or {}).get("sent") is False:
+        remove(ToolError("sub-Lead %s started but its task was not sent" % name))
+    if ctx.cancelled.is_set():
+        remove(ToolError("cancelled"))
     address = terminal_address(name, env, ctx)
+    if not address:
+        remove(ToolError("sub-Lead %s started but its address is unavailable" % name))
+    return address, remove
+
+
+def proven_lead(name, cwd, program, profile, caller, env, ctx, owner, record):  # noqa: PLR0913
+    """`named_lead` for a managed sub-Lead: only the terminal the launch reply proves is recorded, read
+    or removed, and only on the server that started it. Without that proof the terminal is left alone."""
+
+    def leave(error):
+        raise error
+
+    started = launch_lead(name, cwd, program, caller, env, ctx, leave)
+    proven = proven_address(started, name, caller)
+    if proven is None:
+        raise ToolError("hc run's reply does not prove which terminal is sub-Lead %s's" % name)
+
+    def unchanged():
+        return same_operation_owner(owner, env, caller)
+
+    def remove(error):
+        if not unchanged():
+            raise ToolError(
+                "%s; %s, so no terminal was touched" % (error, SERVER_CHANGED)
+            ) from error
+        discard(proven, env, unchanged)
+        raise error
+
+    if not unchanged():
+        raise ToolError(SERVER_CHANGED)
     try:
-        opened(address)
+        record(proven)  # before any check can remove it: a later stop needs it
     except (dispatch.StoreError, sqlite3.Error) as error:
-        discard(name, env)
-        raise ToolError("store failure (%s) while recording sub-Lead %s" % (error, name)) from error
-    return address
+        remove(ToolError("store failure (%s) while recording terminal %s" % (error, proven)))
+    if profile:
+        error = profile_launch_error(name, env, ctx, proven)
+        if error:
+            remove(error)
+    if (started.get("first_message") or {}).get("sent") is False:
+        remove(ToolError("sub-Lead %s started but its task was not sent" % name))
+    try:
+        raw = json.loads(hc(["get", proven, "--json"], env, ctx))
+    except (ToolError, ValueError):
+        raw = None
+    if raw is not None and proven_address(raw, name, caller) != proven:
+        raise ToolError("hc now reports another terminal at address %s" % proven)
+    if ctx.cancelled.is_set():
+        remove(ToolError("cancelled"))
+    if raw is None:
+        remove(ToolError("sub-Lead %s started but its address is unavailable" % name))
+    if not unchanged():
+        raise ToolError(SERVER_CHANGED)
+    return proven, remove
 
 
-REMOVED = "; its terminal was removed; spawn it again"
-
-
-def launch_lead(name, cwd, program, caller, env, ctx, removed):  # noqa: PLR0913
-    """`hc run` under the caller's terminal, ending with it; whether hc sent the first message (None
-    when it did not say). An unparented terminal has no Herdr location, so Herdr would not show it."""
+def launch_lead(name, cwd, program, caller, env, ctx, lost):  # noqa: PLR0913
+    """`hc run` under the caller's terminal, ending with it; return hc's record of the launch, empty
+    when unreadable. An unparented terminal has no Herdr location, so Herdr would not show it.
+    `lost(error)` raises for a timeout or a cancel, which may have left the terminal behind."""
     argv = ["hc", "run", "--bg", "--name", name, "--cwd", cwd, "--parent", caller]
     argv += ["--json", "--no-notify"]
     try:
@@ -788,19 +823,17 @@ def launch_lead(name, cwd, program, caller, env, ctx, removed):  # noqa: PLR0913
     except ToolError as error:
         if isinstance(error, CommandNotStarted):
             raise  # nothing was started
-        discard(name, env)  # a timeout or a cancel may have left the terminal behind
-        raise ToolError("%s%s" % (error, removed))
+        lost(error)
     if code != 0 and ctx.cancelled.is_set():  # cancel killed hc run mid-flight: not an hc refusal
-        discard(name, env)
-        raise ToolError("cancelled" + removed)
+        lost(ToolError("cancelled"))
     if code != 0:  # hc refused (name_taken, ...): nothing was started, so nothing is removed
         refused = CommandNotStarted if launch_refused(code, out, err) else LaunchUncertain
         raise refused(err.strip() or out.strip() or "hc run failed")
     try:
         started = json.loads(out)
     except ValueError:
-        return None
-    return (started.get("first_message") or {}).get("sent") if isinstance(started, dict) else None
+        return {}
+    return started if isinstance(started, dict) else {}
 
 
 def terminal_address(name, env, ctx):
