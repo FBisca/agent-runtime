@@ -192,15 +192,21 @@ def read_thread(checkout: Path, repository: str, number: int) -> tuple[Thread, l
     return Thread(title, body, tuple(comments)), gaps
 
 
+def configured_repositories(root: Path) -> dict[str, tuple[str, Path]]:
+    """Each configured repository once, under its casefolded name."""
+    repositories = {}
+    for checkout in workspace_checkouts(root):
+        name = repository_identity(checkout)
+        repositories.setdefault(name.casefold(), (name, checkout))
+    return repositories
+
+
 def collect(root: Path, repository: str, number: int) -> Evidence:
     """Gather the selected thread and possible duplicates from the configured repositories only.
 
     Raises PreviewError when there is nothing to investigate; every later shortfall is a gap.
     """
-    repositories = {}
-    for checkout in workspace_checkouts(root):
-        name = repository_identity(checkout)
-        repositories.setdefault(name.casefold(), (name, checkout))
+    repositories = configured_repositories(root)
     if repository.casefold() not in repositories:
         raise PreviewError(
             "the selection is not one of the configured repositories — run the preview again"

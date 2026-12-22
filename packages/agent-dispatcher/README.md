@@ -26,6 +26,40 @@ is unique.
 A failed read or a reached limit is recorded as a coverage gap, and an incomplete
 search never reports that no duplicate was found.
 
+## Source evidence collector
+
+`agent_dispatcher.triage_sources.collect` finds code that bears on a collected
+thread in one configured repository. It isn't a command yet. It asks GitHub for
+the head of the default branch and reads that commit from the local clone, so
+fetch first. Uncommitted edits, unpushed commits and untracked files are never
+read.
+
+The caller passes the approved paths (`.` for the whole repository). The thread
+only supplies things to look up: code names (backticked, called, `snake_case` or
+`camelCase`) and file paths. Links are ignored. These are never excerpted:
+
+- paths outside the approved ones, symlinks, submodules and binary or non-UTF-8 files
+- names that usually hold secrets, such as `.env*`, keys, certificates, or
+  anything containing `secret`, `credential` or `password`
+- files with text shaped like a private key, a token or a hard-coded password
+
+The last check recognises common shapes only; it can't show that a file holds no
+secret. Each excerpt is a line with up to five lines on either side.
+
+| Read | Limit |
+|---|---|
+| Files in the revision | 10,000 |
+| One file | 500,000 bytes |
+| All files searched | 50,000,000 bytes |
+| Code names looked up | 40 |
+| Paths looked up | 20 |
+| Excerpts returned | 10 files |
+| One excerpt | 4,000 characters |
+
+A reached limit, an omitted file that the thread asked for, no match, or a
+repository or revision that can't be verified is recorded as a coverage gap. No
+result says that an issue is fixed.
+
 ## Background quota refresh on macOS
 
 After configuring the routes below, run `agent-dispatcher start` from a plain

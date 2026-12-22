@@ -141,3 +141,18 @@ The collector SHALL treat issue content as data and gather bounded, attributable
 #### Scenario: a search fails, is truncated or reaches its bound
 - WHEN a search fails, is truncated or reaches its bound
 - THEN the report marks coverage incomplete and cannot claim that duplicates were ruled out
+
+### Requirement: Restricted source evidence
+The collector SHALL confine code evidence to relevant, permitted text from the verified repository revision.
+
+#### Scenario: a relevant source match exists in the configured repository
+- WHEN a relevant source match exists in the configured repository
+- THEN the report identifies the permitted excerpt by repository, revision, path and lines
+
+#### Scenario: a requested source is outside the approved scope, sensitive, untracked, a link, a submodule or binary
+- WHEN a requested source is outside the approved scope, sensitive, untracked, a link, a submodule or binary
+- THEN the collector omits it without reading the target or disclosing its contents
+
+#### Scenario: the repository identity, revision or relevant code cannot be verified
+- WHEN the repository identity, revision or relevant code cannot be verified
+- THEN the report records the code check as incomplete rather than inferring a fix
