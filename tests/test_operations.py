@@ -21,7 +21,7 @@ from test_team_limit import seed_workers, team_of
 from tools_harness import FAKE, ToolCase, raw
 
 sys.path.insert(0, str(RUNTIME_SRC))
-from agent_runtime import hc_tools, mcp_server  # noqa: E402
+from agent_runtime import hc_tools, managed_controls, mcp_server  # noqa: E402
 from agent_runtime.dispatch_store import Store, StoreError  # noqa: E402
 
 pytestmark = pytest.mark.integration
@@ -152,6 +152,28 @@ class Operations(FakeHc):
 
 
 class OperationRowTests(Operations):
+    @pytest.mark.spec("Runtime managed identity")
+    def test_manual_keyed_stop_never_reads_unavailable_managed_controls(self):
+        created, text = self.call_tool("task", {"action": "create", "subject": "manual work"})
+        self.assertFalse(created["isError"], text)
+        task_id = created["structuredContent"]["task_id"]
+        started = self.spawned(task_id=task_id)
+        with mock.patch.object(
+            managed_controls,
+            "control_database",
+            side_effect=managed_controls.ControlError("managed control storage is unavailable"),
+        ) as pool:
+            stopped, text = self.call_tool("stop", {"name": name(0)})
+        self.assertFalse(
+            stopped["isError"], "manual keyed stop must not depend on controls: " + text
+        )
+        pool.assert_not_called()
+        self.assertEqual(self.store().assignment_state(started["assignment_id"]), "failed")
+        listed, text = self.call_tool("task", {"action": "list"})
+        self.assertFalse(listed["isError"], text)
+        task = listed["structuredContent"]["tasks"][0]
+        self.assertEqual((task["status"], task["owner"]), ("pending", None))
+
     @pytest.mark.spec("Operation keys")
     def test_S12_a_new_operation_id_writes_one_row_with_the_assignment_before_the_launch(self):
         seen = []

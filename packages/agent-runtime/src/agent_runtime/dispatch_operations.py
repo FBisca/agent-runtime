@@ -43,7 +43,7 @@ class Operations:
             ).fetchone()
         )
 
-    def admit_managed(self, identity, managed, route):
+    def admit_managed(self, identity, managed, route, *, continuation=None):
         """Bind the shared-pool reservation to the registered operation before its effect."""
         from . import managed_admission
 
@@ -71,7 +71,84 @@ class Operations:
             fingerprint=keyed["fingerprint"],
             assignment_id=identity["assignment_id"],
             worker_id=identity["worker_id"],
+            continuation=continuation,
         )
+
+    @staticmethod
+    def remember_managed_release(db, assignment, worker, evidence):
+        """Keep the proof in the same transaction that settles local work."""
+        if evidence not in ("never-started", "stopped"):
+            raise ValueError("managed release requires positive no-effect or stop evidence")
+        db.execute(
+            "INSERT OR IGNORE INTO managed_releases(assignment,worker,evidence) VALUES (?,?,?)",
+            (assignment, worker, evidence),
+        )
+
+    def reconcile_managed_release(self, assignment):
+        """Retry only durable positive evidence; replay never infers a failed launch."""
+        from . import managed_admission
+
+        with self.reading() as db:
+            proof = db.execute(
+                "SELECT worker,evidence FROM managed_releases WHERE assignment=? AND settled=0",
+                (assignment,),
+            ).fetchone()
+        if proof is None:
+            return
+        managed_admission.release(
+            assignment, proof["worker"], evidence=proof["evidence"], require_authority=True
+        )
+        with self.transaction() as db:
+            db.execute("UPDATE managed_releases SET settled=1 WHERE assignment=?", (assignment,))
+
+    def managed_continuation(self, identity, address):
+        """The bound generation at the actual resume target, never all history for a reused name."""
+        from .managed_admission import AdmissionError
+
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT a.id FROM assignments a JOIN workers w ON w.id=a.worker "
+                "JOIN assignment_terminals b ON b.assignment=a.id "
+                "WHERE w.id=? AND w.active=1 AND a.current=1 AND a.state NOT IN ('pending','failed') "
+                "AND b.address=? ORDER BY a.rowid DESC LIMIT 1",
+                (identity["worker_id"], address),
+            ).fetchone()
+        if not row:
+            raise AdmissionError(
+                "Managed continuation terminal is unverified; reconcile the original assignment and stop it before a fresh spawn."
+            )
+        return row[0]
+
+    def managed_team(self, team):
+        """Identify trusted managed ownership without opening the independent control pool."""
+        with self.transaction() as db:
+            return bool(
+                db.execute(
+                    "SELECT 1 FROM teams t JOIN managed_roots m "
+                    "ON (m.scope,m.address,m.generation)=(t.scope,t.lead,t.generation) WHERE t.id=?",
+                    (team,),
+                ).fetchone()
+            )
+
+    def managed_stop_snapshot(self, team, name):
+        """Capture generations before a terminal effect; a later generation is never released by it."""
+        with self.transaction() as db:
+            if not db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations'"
+            ).fetchone():
+                return []
+            return [
+                dict(row)
+                for row in db.execute(
+                    "SELECT a.id AS assignment_id,w.id AS worker_id,b.address,o.owner "
+                    "FROM workers w JOIN assignments a ON a.worker=w.id "
+                    "JOIN operations o ON o.assignment_id=a.id JOIN teams t ON t.id=a.team "
+                    "JOIN assignment_terminals b ON b.assignment=a.id "
+                    "JOIN managed_roots m ON (m.scope,m.address,m.generation)=(t.scope,t.lead,t.generation) "
+                    "WHERE w.team=? AND w.name=?",
+                    (team, name),
+                )
+            ]
 
     def operation(self, owner, operation_id):
         """What this owner's operation_id stands for, read-only: {state, assignment_id, worker_id, name} with state

@@ -19,7 +19,7 @@ from .managed_samples import publish_observation as publish_observation
 from .managed_samples import sampling_routes as sampling_routes
 
 API_VERSION = 1
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 INTENTS = {"pause": "paused", "drain": "draining", "resume": "running"}
 
 
@@ -67,7 +67,7 @@ def read_intent(path: Path) -> tuple[str, float | None]:
 
 
 def check_schema(db: sqlite3.Connection) -> None:
-    if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3, 4, SCHEMA_VERSION):
+    if db.execute("PRAGMA user_version").fetchone()[0] not in (1, 2, 3, 4, 5, SCHEMA_VERSION):
         raise ControlError(
             "Managed control schema is incompatible; upgrade agent-runtime and retry."
         )
@@ -104,7 +104,11 @@ def migrate(db: sqlite3.Connection) -> None:
             "state TEXT NOT NULL, created_at REAL NOT NULL, "
             "UNIQUE(host,repository,number,step,attempt))"
         )
-    db.execute("PRAGMA user_version=5")
+    if version < 6:
+        # Historical launches have no proven account identity. NULL deliberately
+        # prevents their resume from inheriting today's subscription mapping.
+        db.execute("ALTER TABLE reservations ADD COLUMN subscription TEXT")
+    db.execute("PRAGMA user_version=6")
 
 
 @overload

@@ -107,7 +107,7 @@ class Callers:
                 is not None
             )
 
-    def stopped(self, team, name, ack=None):
+    def stopped(self, team, name, ack=None, *, assignments=None):
         with self.transaction() as db:
             if ack:
                 self.acknowledge(db, *ack)
@@ -116,15 +116,21 @@ class Callers:
             ).fetchone()
             if not worker:
                 raise StoreError("worker is not registered in this team")
-            db.execute("UPDATE workers SET active=0 WHERE id=?", (worker[0],))
-            for row in db.execute(
-                "SELECT id FROM assignments WHERE worker=? AND state!='complete'", (worker[0],)
-            ).fetchall():
-                self._release(db, row[0])
-            db.execute(
-                "UPDATE assignments SET state='failed' WHERE worker=? AND state!='complete'",
-                (worker[0],),
-            )
+            selected = [
+                row
+                for row in db.execute(
+                    "SELECT id,current,state FROM assignments WHERE worker=?", (worker[0],)
+                )
+                if assignments is None or row["id"] in assignments
+            ]
+            if assignments is None or any(row["current"] for row in selected):
+                db.execute("UPDATE workers SET active=0 WHERE id=?", (worker[0],))
+            for row in selected:
+                if assignments is not None:
+                    self.remember_managed_release(db, row["id"], worker[0], "stopped")
+                if row["state"] != "complete":
+                    self._release(db, row["id"])
+                    db.execute("UPDATE assignments SET state='failed' WHERE id=?", (row["id"],))
         dispatch_events.notify(self.directory)
 
     def owned_team(self, scope, lead, generation):

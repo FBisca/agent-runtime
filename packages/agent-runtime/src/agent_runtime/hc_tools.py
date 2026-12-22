@@ -39,8 +39,10 @@ from .dispatch_guards import (
     undelivered_reports as undelivered_reports,
 )
 from .hc_boundary import (
+    CommandNotStarted,
     discard,
     hc,
+    launch_refused,
     legacy_wait,
     message,
     require_child,
@@ -71,6 +73,7 @@ from .operations import (
     operation_id,
     operation_owner,
     replayed,
+    same_operation_owner,
 )
 from .reports import legacy_report as legacy_report
 from .reports import report, task
@@ -160,6 +163,35 @@ CLIS = profiles.BUILTINS
 SUBAGENT_TOOL = {"claude": "Claude's Agent tool", "codex": "Codex's MultiAgent V2 spawn tool"}
 
 
+def settle_failure(store, identity, reservation=None, **kwargs):
+    """Settle local work even when cleanup of a proven unused reservation cannot run."""
+    if reservation is not None:
+        kwargs["release_evidence"] = "never-started"
+    stuck = settle(store, identity["assignment_id"], **kwargs)
+    if reservation is not None:
+        try:
+            if stuck is None:
+                store.reconcile_managed_release(identity["assignment_id"])
+            else:
+                managed_admission.release(
+                    identity["assignment_id"],
+                    identity["worker_id"],
+                    evidence="never-started",
+                    require_authority=True,
+                )
+        except managed_admission.ControlError as error:
+            local = (
+                "local assignment and task settled"
+                if stuck is None
+                else "local settlement failed (%s)" % stuck
+            )
+            raise ToolError(
+                "%s; managed reservation retained: %s; restore controls and retry this operation"
+                % (local, error)
+            ) from error
+    return stuck
+
+
 def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     kind = arguments.get("kind")
     cli = arguments.get("cli") or "claude"
@@ -216,6 +248,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     team = None
     scope = None
     identity = {}
+    reservation = None
     earlier = None
     # A sub-Lead owes no report, so it gets no report protocol. Its place travels in its task, since
     # only Claude runs the Lead context hook that repeats it.
@@ -340,8 +373,8 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
             route = managed_admission.resolved_route(
                 cli, configured.get(profile, {}), arguments.get("model")
             )
-            store.admit_managed(identity, ctx.managed, route)
-        except (managed_admission.ControlError, profiles.ProfileError) as error:
+            reservation = store.admit_managed(identity, ctx.managed, route)
+        except (managed_admission.ControlError, profiles.ProfileError, sqlite3.Error) as error:
             stuck = settle(store, identity["assignment_id"])
             if stuck:
                 raise ToolError(
@@ -397,7 +430,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         if store:
             mine = identity["assignment_id"]
             try:
-                orphan = not str(error).startswith("cannot run") and owned_orphan(
+                orphan = not isinstance(error, CommandNotStarted) and owned_orphan(
                     name,
                     caller,
                     env,
@@ -408,7 +441,8 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                 orphan = False  # keep the original error; fail below still runs
             # Without an orphan the terminal is not removed (hc get failed, the worker exited, or another spawn owns
             # it), so a report that landed first stands until a later wait observes the exit.
-            stuck = settle(store, mine, inactive=orphan)
+            unused = reservation if isinstance(error, CommandNotStarted) else None
+            stuck = settle_failure(store, identity, unused, inactive=orphan)
             if orphan:
                 discard(name, env)
             if stuck:
@@ -416,7 +450,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                     "%s; store failure (%s) left assignment %s pending%s"
                     % (error, stuck, mine, "; the terminal was removed" if orphan else "")
                 ) from stuck
-            if not orphan and not str(error).startswith("cannot run"):
+            if not orphan and not isinstance(error, CommandNotStarted):
                 record()  # the terminal was not discarded: the worker may still be running
             try:
                 landed = store.assignment_state(mine) == "complete"
@@ -427,10 +461,16 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         elif ctx.cancelled.is_set():
             discard(name, env)
         raise
-    if code != 0:  # hc refused (name_taken, ...): nothing was started, so nothing is discarded
+    if code != 0:
         refusal = err.strip() or out.strip() or "hc run failed"
+        if getattr(ctx, "managed", None):
+            if not launch_refused(code, out, err):
+                raise ToolError(
+                    "%s; launch outcome is uncertain; reservation and pending assignment retained; "
+                    "reconcile the original operation before starting replacement work." % refusal
+                )
         if store:
-            stuck = settle(store, identity["assignment_id"])
+            stuck = settle_failure(store, identity, reservation)
             if stuck:
                 raise ToolError(
                     "%s; store failure (%s) left assignment %s pending; nothing was started"
@@ -578,7 +618,7 @@ def launch_lead(name, cwd, program, caller, env, ctx):
     try:
         code, out, err = run(argv + program, env, ctx, SHORT_SECONDS)
     except ToolError as error:
-        if str(error).startswith("cannot run"):
+        if isinstance(error, CommandNotStarted):
             raise  # nothing was started
         discard(name, env)  # a timeout or a cancel may have left the terminal behind
         raise ToolError("%s; its terminal was removed; spawn it again" % error)
@@ -609,6 +649,16 @@ def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     key = operation_id(arguments, env, required=bool(getattr(ctx, "managed", None)))
     if dispatch_enabled(env):
         worker_name(name)
+        managed_owner = None
+        if getattr(ctx, "managed", None):
+            if not same_operation_owner(getattr(ctx, "managed_server", None), env, ""):
+                raise ToolError(
+                    "Managed server identity changed or is unverifiable; inspect and reconcile the original operation before using a verified server."
+                )
+            try:
+                managed_owner = operation_owner(env, require_hc(env)[1])
+            except OSError as error:
+                raise ToolError(str(error)) from error
         raw = require_child(name, env, ctx)
         if not raw.get("address"):
             raise ToolError("worker address unavailable")
@@ -616,7 +666,7 @@ def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         keyed = None
         if key:
             keyed = (
-                operation_owner(env, require_hc(env)[1]),
+                managed_owner or operation_owner(env, require_hc(env)[1]),
                 key,
                 operation_fingerprint("resume", name=name, task=task, task_id=task_id),
             )
@@ -630,16 +680,29 @@ def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         )
         prompt += " Include assignment_id on your first runtime call to prove your session; later non-report calls may omit it."
         assignment = identity["assignment_id"]
-        delivered = (
-            False  # the send is the irreversible step: after it, the worker holds the assignment
-        )
+        effect = "not-sent"  # Entering send is irreversible until transport proves otherwise.
+        reservation = None
         try:
             if getattr(ctx, "managed", None):
-                route = managed_admission.worker_route(identity["worker_id"])
-                store.admit_managed(identity, ctx.managed, route)
+                continuation = store.managed_continuation(identity, raw["address"])
+                route = managed_admission.worker_route(
+                    identity["worker_id"], assignment_id=continuation
+                )
+                reservation = store.admit_managed(
+                    identity, ctx.managed, route, continuation=continuation
+                )
             mode = "ended" if row_state(raw) in ("done", "idle") else "working"
-            store.mark_resume(assignment, raw.get("turn"), mode)
-            out = hc(["send", name, prompt], env, ctx)
+            store.mark_resume(assignment, raw.get("turn"), mode, address=raw["address"])
+            # This detects observed replacement, not a reconnect after the final check.
+            if managed_owner is not None and not same_operation_owner(ctx.managed_server, env, ""):
+                raise ToolError(
+                    "Managed server identity changed or is unverifiable; the task was not sent. "
+                    "Reconcile the original operation before using a verified server."
+                )
+            effect = "uncertain"
+            # A reused name must never redirect managed work to the replacement.
+            target = raw["address"] if managed_owner is not None else name
+            out = hc(["send", target, prompt], env, ctx)
             try:
                 sent = json.loads(out)
             except ValueError:
@@ -647,8 +710,9 @@ def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
             if isinstance(sent, dict) and (
                 sent.get("sent") is False or (sent.get("first_message") or {}).get("sent") is False
             ):
+                effect = "not-sent"
                 raise ToolError("resume task was not sent; no blind resend")
-            delivered = True
+            effect = "sent"
             if ctx.cancelled.is_set():
                 raise ToolError("cancelled")
             store.bind(
@@ -660,7 +724,7 @@ def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                 mode,
             )
         except sqlite3.Error as error:
-            if delivered:
+            if effect == "sent":
                 # Failing it would refuse the report of a worker that is already working on it; left pending,
                 # that report binds it.
                 raise ToolError(
@@ -668,7 +732,8 @@ def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                     "it is left pending and binds when %s reports; wait for that report, or stop %s and "
                     "resume it again" % (name, error, assignment, name, name)
                 ) from error
-            stuck = settle(store, assignment, restore=prior)
+            unused = reservation if effect == "not-sent" else None
+            stuck = settle_failure(store, identity, unused, restore=prior)
             if stuck:
                 raise ToolError(
                     "store failure (%s) before the task was sent, and store failure (%s) left assignment %s "
@@ -679,12 +744,17 @@ def resume(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                 "task released; nothing was sent; retry the resume" % error
             ) from error
         except (ToolError, dispatch.StoreError, managed_admission.ControlError) as error:
-            stuck = settle(store, assignment, restore=prior)
+            unused = (
+                reservation
+                if effect == "not-sent" or isinstance(error, CommandNotStarted)
+                else None
+            )
+            stuck = settle_failure(store, identity, unused, restore=prior)
             if stuck:
                 raise ToolError(
                     "%s; store failure (%s) left assignment %s pending" % (error, stuck, assignment)
                 ) from error
-            if delivered and isinstance(error, dispatch.StoreError):
+            if effect == "sent" and isinstance(error, dispatch.StoreError):
                 raise dispatch.StoreError(
                     "%s; the task was already sent to %s and its assignment was failed"
                     % (error, name)
@@ -855,6 +925,66 @@ def ownership(raw, caller, edge):
     return edge, False
 
 
+def absent_reserved_address(reservations, env, ctx):
+    """A missing name alone cannot prove its original terminal address has gone."""
+    addresses = {row["address"] for row in reservations if row["address"]}
+    if len(addresses) != 1:
+        return None
+    address = addresses.pop()
+    try:
+        hc(["get", address, "--json"], env, ctx)
+    except ToolError as error:
+        if terminal_gone(error, address):
+            return address
+    return None
+
+
+def confirmed_stop_addresses(reservations, reason, address, env, ctx):
+    """An exited incarnation can be settled even when a reused name has older history."""
+    if address:
+        return {address}
+    confirmed = set()
+    if reason == "terminal already gone":
+        for candidate in {row["address"] for row in reservations if row["address"]}:
+            try:
+                hc(["get", candidate, "--json"], env, ctx)
+            except ToolError as error:
+                if terminal_gone(error, candidate):
+                    confirmed.add(candidate)
+    return confirmed
+
+
+def stop_destination(managed, address, name, *, reservations=(), env=None, caller=None):
+    """Every destructive effect must still target its captured assignment and server."""
+    if managed and not address:
+        raise ToolError(
+            "Managed stop address is unverified; restore terminal identity before retrying."
+        )
+    if managed and not any(
+        row["address"] == address and same_operation_owner(row["owner"], env, caller)
+        for row in reservations
+    ):
+        raise ToolError(
+            "Managed stop target does not match a captured assignment and server incarnation; "
+            "reconcile the original operation before retrying the stop."
+        )
+    return address if managed else name
+
+
+def stop_target(name, caller, sub_lead, reservations, env, ctx):
+    """Resolve terminal ownership and the address whose stop could settle a reservation."""
+    try:
+        raw = json.loads(hc(["get", name, "--json"], env, ctx))
+        sub_lead, ours = ownership(raw, caller, sub_lead)
+        return sub_lead, None if ours else "not your child", raw.get("address") if ours else None
+    except ToolError as error:
+        if not terminal_gone(error, name):
+            raise
+        return sub_lead, "terminal already gone", absent_reserved_address(reservations, env, ctx)
+    except ValueError:
+        raise ToolError("cannot read %s" % name)
+
+
 def stop(arguments, env, ctx):  # noqa: PLR0912
     (name,) = need(arguments, "name")
     worker_name(name)
@@ -871,33 +1001,54 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
     store, team = lead_store(env, ctx)
     # hc parents a sub-Lead like a worker: the start edge in the store is what makes it a sub-Lead.
     sub_lead = store.sub_lead(team, name)
+    managed = not sub_lead and store.managed_team(team)
+    reservations = store.managed_stop_snapshot(team, name) if managed else []
     # D1/D13: a terminal that is gone or now belongs to another lead is never touched; our record is still stopped.
-    try:
-        raw = json.loads(hc(["get", name, "--json"], env, ctx))
-        sub_lead, ours = ownership(raw, caller, sub_lead)
-        reason = "not your child" if not ours else None
-    except ToolError as error:
-        if not terminal_gone(error, name):
-            raise
-        reason = "terminal already gone"
-    except ValueError:
-        raise ToolError("cannot read %s" % name)
+    sub_lead, reason, stopped_address = stop_target(name, caller, sub_lead, reservations, env, ctx)
     note = ""
     if reason is None:
+        # A delayed stop belongs to this terminal, not the next holder of its name.
+        target = stop_destination(
+            managed, stopped_address, name, reservations=reservations, env=env, caller=caller
+        )
         try:
-            hc(["kill", name], env, ctx)
+            hc(["kill", target], env, ctx)
         except ToolError as error:
             note = " (kill: %s)" % error  # an exited terminal still needs removing
         try:
-            hc(["rm", name], env, ctx)
+            hc(
+                [
+                    "rm",
+                    stop_destination(
+                        managed,
+                        stopped_address,
+                        name,
+                        reservations=reservations,
+                        env=env,
+                        caller=caller,
+                    ),
+                ],
+                env,
+                ctx,
+            )
         except ToolError as error:
-            if not terminal_gone(error, name):
+            if not terminal_gone(error, target):
                 raise
             note += " (rm: %s)" % error
     else:
         note = " (%s; terminal untouched)" % reason
+    addresses = confirmed_stop_addresses(reservations, reason, stopped_address, env, ctx)
+    confirmed = [
+        reserved
+        for reserved in reservations
+        if reserved["address"] in addresses and same_operation_owner(reserved["owner"], env, caller)
+    ]
     try:
-        (store.stop_lead if sub_lead else store.stopped)(team, name, ctx.ack)
+        if sub_lead:
+            store.stop_lead(team, name, ctx.ack)
+        else:
+            assignments = [row["assignment_id"] for row in confirmed] if managed else None
+            store.stopped(team, name, ctx.ack, assignments=assignments)
     except (dispatch.StoreError, sqlite3.Error) as error:
         # Only an outage of the store can be retried. A refusal ("not registered", a foreign receipt) answers
         # the same every time, so it carries no retry advice.
@@ -924,6 +1075,8 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
             "%s: %s, and the store failure (%s) left %s still recorded active; retry the stop"
             % ("stop %s" % name, effect, error, name)
         ) from error
+    for reserved in confirmed:
+        store.reconcile_managed_release(reserved["assignment_id"])
     return result("stopped %s%s" % (name, note))
 
 

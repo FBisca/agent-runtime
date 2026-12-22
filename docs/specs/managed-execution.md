@@ -164,3 +164,33 @@ The runtime SHALL require a current admission decision before every managed work
 #### Scenario: a dormant worker requests another assignment after the allowance expires
 - WHEN a dormant worker requests another assignment after the allowance expires
 - THEN the runtime sends no new task
+
+### Requirement: Idempotent recovery
+The runtime SHALL reconcile uncertain managed launches without granting duplicate authority.
+
+#### Scenario: a bound operation is retried by its owner after a lost response
+- WHEN a bound operation is retried by its owner after a lost response
+- THEN a previously bound assignment is replayed without another launch or slot
+
+#### Scenario: a conflicting fingerprint reuses a reserved operation
+- WHEN a conflicting fingerprint reuses a reserved operation
+- THEN the runtime refuses the conflict without disturbing the reservation
+
+#### Scenario: the process crashes after send and lookup returns unknown after restart
+- WHEN the process crashes after send and lookup returns unknown after restart
+- THEN the unresolved reservation still blocks replacement work
+
+### Requirement: Safe capacity release
+The runtime SHALL release managed capacity only on authoritative evidence that the reserved work has stopped.
+
+#### Scenario: a launch is confirmed never to have started
+- WHEN a launch is confirmed never to have started
+- THEN its worker capacity is reclaimed exactly once
+
+#### Scenario: an issue waits for a decision, merge or release after all its attempts have quiesced
+- WHEN an issue waits for a decision, merge or release after all its attempts have quiesced
+- THEN another issue can acquire the issue slot
+
+#### Scenario: a delayed completion arrives for a superseded generation
+- WHEN a delayed completion arrives for a superseded generation
+- THEN the current attempt keeps its reservation

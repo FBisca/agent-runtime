@@ -1,18 +1,21 @@
 """Atomic managed reservations in the local operator pool."""
 
+import json
 import uuid
 
 from . import managed_controls as controls
 from .managed_controls import ControlError
 from .managed_identity import issue_identity
-from .managed_samples import provider_status_at
+from .managed_samples import decode_state, provider_status_at
 
 
 class AdmissionError(ControlError):
     """The current managed request cannot obtain permission to spend."""
 
 
-def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, worker_id):  # noqa: PLR0913
+def reserve(  # noqa: PLR0913
+    *, issue, step, attempt, owner, route, fingerprint, assignment_id, worker_id, continuation=None
+):
     """Reserve capacity for verified work against its final resolved subscription."""
     issue = issue_identity(issue)
     if any(
@@ -43,6 +46,31 @@ def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, w
                     ),
                 )
             )
+        mapping = db.execute("SELECT config FROM sampling WHERE route=?", (route,)).fetchone()
+        config = decode_state(mapping[0]) if mapping else {}
+        subscription = json.dumps(
+            {key: config.get(key) for key in ("provider", "account")}, sort_keys=True
+        )
+        if continuation is not None:
+            previous = db.execute(
+                "SELECT owner,route,subscription FROM reservations WHERE worker_id=? AND assignment_id=? AND state='reserved'",
+                (worker_id, continuation),
+            ).fetchall()
+            if len(previous) != 1 or previous[0][0] != owner:
+                raise AdmissionError(
+                    "Managed worker server incarnation is changed or unverified; reconcile the original worker and operation before using a new server."
+                )
+            if previous[0][1:] != (route, subscription):
+                raise AdmissionError(
+                    "Managed subscription is changed or unverified; stop and reconcile the original worker before launching on the current account."
+                )
+        elif db.execute(
+            "SELECT 1 FROM reservations WHERE worker_id=? AND state='reserved' LIMIT 1",
+            (worker_id,),
+        ).fetchone():
+            raise AdmissionError(
+                "Managed worker-incarnation-held; reconcile and stop its original work before a fresh spawn, or resume its verified assignment."
+            )
         active = db.execute(
             "SELECT host,repository,number FROM reservations WHERE state='reserved' LIMIT 1"
         ).fetchone()
@@ -50,10 +78,21 @@ def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, w
             raise AdmissionError(
                 "Managed launch denied: issue-slot-held; wait for authoritative completion of the active issue."
             )
-        if db.execute(
-            "SELECT 1 FROM reservations WHERE host=? AND repository=? AND number=? AND step=? AND attempt=?",
-            (*issue.values(), step, attempt),
-        ).fetchone():
+        # The final component is the attempt generation, not a second authority to
+        # run the same assignment. Keep full identities for replay and history.
+        logical = attempt.rpartition(":")[0] or attempt
+        concurrent = db.execute(
+            "SELECT attempt FROM reservations WHERE host=? AND repository=? AND number=? "
+            "AND step=? AND state='reserved'",
+            (*issue.values(), step),
+        ).fetchall()
+        if (
+            any((row[0].rpartition(":")[0] or row[0]) == logical for row in concurrent)
+            or db.execute(
+                "SELECT 1 FROM reservations WHERE host=? AND repository=? AND number=? AND step=? AND attempt=?",
+                (*issue.values(), step, attempt),
+            ).fetchone()
+        ):
             raise AdmissionError(
                 "Managed launch denied: logical-attempt-held; reconcile the original reservation, never launch a duplicate."
             )
@@ -69,7 +108,7 @@ def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, w
             )
         reservation = uuid.uuid4().hex
         db.execute(
-            "INSERT INTO reservations VALUES (?,?,?,?,?,?,?,?,?,?,?,'reserved',?)",
+            "INSERT INTO reservations VALUES (?,?,?,?,?,?,?,?,?,?,?,'reserved',?,?)",
             (
                 reservation,
                 *issue.values(),
@@ -81,19 +120,63 @@ def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, w
                 assignment_id,
                 worker_id,
                 controls.time.time(),
+                subscription,
             ),
         )
     return {"reservation_id": reservation, "assignment_id": assignment_id}
 
 
-def worker_route(worker_id):
+def release(assignment_id, worker_id, *, evidence, require_authority=False):
+    """Settle exactly one generation on positive evidence, retaining its replay identity.
+
+    With required authority, False proves the exact row was already settled; a missing
+    row is unknown authority, not successful reconciliation.
+    """
+    if evidence not in ("never-started", "stopped"):
+        raise AdmissionError(
+            "Managed release needs confirmed no-effect or terminal-stop evidence; reconcile uncertain work before retrying."
+        )
+    with controls.control_database() as db:
+        if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 5:
+            if require_authority:
+                raise ControlError(
+                    "Managed reservation authority is unavailable; restore local controls before retrying settlement."
+                )
+            return False
+        found = db.execute(
+            "SELECT 1 FROM reservations WHERE assignment_id=? AND worker_id=? AND state='reserved'",
+            (assignment_id, worker_id),
+        ).fetchone()
+    if not found and not require_authority:
+        return False
+    with controls.control_database(write=True) as db:
+        changed = db.execute(
+            "UPDATE reservations SET state=? WHERE assignment_id=? AND worker_id=? AND state='reserved'",
+            (evidence, assignment_id, worker_id),
+        ).rowcount
+        if not changed and require_authority:
+            prior = db.execute(
+                "SELECT state FROM reservations WHERE assignment_id=? AND worker_id=?",
+                (assignment_id, worker_id),
+            ).fetchone()
+            if prior is None or prior[0] not in ("never-started", "stopped"):
+                raise ControlError(
+                    "Managed reservation authority is absent or unverified for this exact assignment; "
+                    "restore the original control store and retry settlement."
+                )
+        return bool(changed)
+
+
+def worker_route(worker_id, *, assignment_id=None):
     """Resume only a subscription whose runtime reservation proves the original launch."""
     with controls.control_database() as db:
         routes = (
             []
             if db is None
             else db.execute(
-                "SELECT DISTINCT route FROM reservations WHERE worker_id=?", (worker_id,)
+                "SELECT route FROM reservations WHERE worker_id=? AND (? IS NULL OR assignment_id=?) "
+                "ORDER BY rowid DESC LIMIT 1",
+                (worker_id, assignment_id, assignment_id),
             ).fetchall()
         )
     if len(routes) != 1:

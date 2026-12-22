@@ -9,6 +9,7 @@ import sqlite3
 import stat
 
 from . import dispatch_store as dispatch
+from .managed_controls import ControlError
 from .team_session import hc_server, require_hc
 from .tool_call import ToolError, dispatch_enabled, result
 
@@ -62,6 +63,15 @@ def operation_owner(env, caller):
     )
 
 
+def same_operation_owner(owner, env, caller):
+    """A stop on a recycled socket is not evidence about the original operation."""
+    try:
+        return owner == operation_owner(env, caller)
+    except OSError:
+        # Missing incarnation evidence is an unknown outcome, never permission to release.
+        return False
+
+
 def operation_fingerprint(verb, **fields):
     """Every argument that changes what a spawn or resume does, normalized; a replay must match it exactly."""
     body = json.dumps(dict(fields, verb=verb), sort_keys=True, separators=(",", ":"))
@@ -70,6 +80,10 @@ def operation_fingerprint(verb, **fields):
 
 def replayed(store, identity, name, caller, address=None):
     """The answer to a repeated operation_id: the first call's assignment and where it stands now. Nothing is sent."""
+    try:
+        store.reconcile_managed_release(identity["assignment_id"])
+    except ControlError as error:
+        raise ToolError(str(error)) from error
     view = store.assignment_info(identity["assignment_id"])
     payload: dict = dict(
         identity,
