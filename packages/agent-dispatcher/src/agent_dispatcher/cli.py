@@ -6,7 +6,7 @@ import subprocess as subprocess
 import sys
 from pathlib import Path
 
-from . import controls
+from . import controls, quota
 from .discovery import PreviewError, read_snapshot
 from .discovery import read as read
 from .queue import preview as preview
@@ -25,6 +25,25 @@ def render_text(proposal: dict) -> str:
     return "\n".join(lines)
 
 
+def quota_command(args: argparse.Namespace) -> int:
+    try:
+        if args.quota_command == "configure":
+            result = quota.configure(args.file)
+            print(json.dumps(result) if args.json else controls.render_text(result))
+            return 0
+        failed = False
+        for result in quota.refresh(args.provider):
+            print(
+                json.dumps(result) if args.json else f"{result['route']}: {result['reason']}",
+                flush=True,
+            )
+            failed = failed or result["last_read_reason"] != "ok"
+        return 2 if failed else 0
+    except controls.ControlError as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="agent-dispatcher", allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -36,7 +55,22 @@ def main(argv: list[str] | None = None) -> int:
     for action in ("status", "pause", "drain", "resume"):
         control = commands.add_parser(action, help=f"{action} local automation", allow_abbrev=False)
         control.add_argument("--json", action="store_true", help="print status as JSON")
+    quota_parser = commands.add_parser(
+        "quota", help="configure or refresh local observations", allow_abbrev=False
+    )
+    quota_commands = quota_parser.add_subparsers(dest="quota_command", required=True)
+    configure = quota_commands.add_parser("configure", allow_abbrev=False)
+    configure.add_argument(
+        "--file", required=True, type=Path, help="absolute local operator JSON policy"
+    )
+    configure.add_argument("--json", action="store_true")
+    refresh = quota_commands.add_parser("refresh", allow_abbrev=False)
+    refresh.add_argument("--provider", required=True, choices=("claude-code", "pi-openai", "all"))
+    refresh.add_argument("--json", action="store_true")
     args, _ = parser.parse_known_args(argv)
+    if args.command == "quota":
+        parser.parse_args(argv)
+        return quota_command(args)
     if args.command != "run-once":
         parser.parse_args(argv)
         try:

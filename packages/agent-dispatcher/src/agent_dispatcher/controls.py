@@ -5,7 +5,7 @@ class ControlError(Exception):
     """The installed runtime could not service an operator request."""
 
 
-def request(action: str) -> dict:
+def runtime_boundary():
     try:
         from agent_runtime import managed_controls
     except ImportError as error:
@@ -17,9 +17,31 @@ def request(action: str) -> dict:
         raise ControlError(
             "Managed control API is incompatible; upgrade agent-runtime and agent-dispatcher."
         )
+    return managed_controls
+
+
+def request(action: str) -> dict:
+    runtime = runtime_boundary()
     try:
-        return managed_controls.operator_request(action, version=1)
-    except managed_controls.ControlError as error:
+        return runtime.operator_request(action, version=1)
+    except runtime.ControlError as error:
+        raise ControlError(str(error)) from error
+
+
+def sampling_request(action: str, *args, **kwargs) -> dict:
+    runtime = runtime_boundary()
+    method = (
+        getattr(runtime, action, None)
+        if action in ("configure_sampling", "sampling_routes", "publish_observation")
+        else None
+    )
+    if not callable(method):
+        raise ControlError(
+            "Managed sampling requires a newer runtime; upgrade agent-runtime and retry."
+        )
+    try:
+        return method(*args, **kwargs, version=1)
+    except runtime.ControlError as error:
         raise ControlError(str(error)) from error
 
 
@@ -33,5 +55,10 @@ def render_text(status: dict) -> str:
             f"Worker slots held: {status['slots_held']}",
             f"Unresolved operations: {len(status['unresolved_operations'])}",
             status["remedy"],
+            *[
+                f"{route}: {provider['reason']} (observation age: {provider['age_seconds']}s; "
+                f"last read: {provider['last_read_reason'] or 'none'})"
+                for route, provider in status["providers"].items()
+            ],
         ]
     )
