@@ -8,6 +8,7 @@ environment installs the wheels, and the isolated runtime answers as a CLI and a
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 from tools_harness import FAKE, raw
 
 pytestmark = pytest.mark.integration
@@ -23,6 +25,7 @@ pytestmark = pytest.mark.integration
 REPO = Path(__file__).resolve().parents[1]
 RUNTIME_MEMBER = REPO / "packages" / "agent-runtime"
 ORCHESTRATOR_MEMBER = REPO / "packages" / "agent-orchestrator"
+DISPATCHER_MEMBER = REPO / "packages" / "agent-dispatcher"
 WORKFLOW = REPO / ".github" / "workflows" / "ci.yml"
 
 
@@ -206,6 +209,99 @@ class IsolationTests(unittest.TestCase):
         self.assertNotIn("Requires-Dist:", runtime)
         self.assertIn("requires-dist: pydantic", orchestrator.lower())
         self.assertIn("requires-dist: pyyaml", orchestrator.lower())
+
+
+def stub_wheel(directory, name, version, modules):
+    """A wheel holding only the given modules, standing in for what a package index would serve."""
+    info = f"{name}-{version}.dist-info"
+    files = {
+        **modules,
+        f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+        f"{info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    path = directory / f"{name}-{version}-py3-none-any.whl"
+    with zipfile.ZipFile(path, "w") as wheel:
+        for entry, content in files.items():
+            wheel.writestr(entry, content)
+        record = "".join(f"{entry},,\n" for entry in (*files, f"{info}/RECORD"))
+        wheel.writestr(f"{info}/RECORD", record)
+    return path
+
+
+def local_index(root, wheels):
+    """A package index on disk that serves exactly these wheels."""
+    for wheel in wheels:
+        project = root / wheel.name.split("-")[0].lower().replace("_", "-")
+        project.mkdir(parents=True)
+        (project / "index.html").write_text(f'<a href="{wheel.as_uri()}">{wheel.name}</a>')
+    return root.as_uri()
+
+
+class DispatcherInstallTests(unittest.TestCase):
+    """CI's dispatcher install step, run offline against an index that holds a newer namesake."""
+
+    @pytest.mark.spec("Workspace CI gates")
+    def test_the_dispatcher_step_never_runs_an_orchestrator_it_did_not_build(self):
+        steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test"]["steps"]
+        name = "the dispatcher wheel installs its command"
+        (script,) = [step["run"] for step in steps if step.get("name") == name]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            dist, served, shim = root / "dist", root / "served", root / "shim"
+            for directory in (dist, served, shim):
+                directory.mkdir()
+            for member in (ORCHESTRATOR_MEMBER, DISPATCHER_MEMBER):
+                built = run(["uv", "build", "--wheel", "--out-dir", str(dist), str(member)])
+                self.assertEqual(built.returncode, 0, built.stderr)
+            namesake = stub_wheel(
+                served,
+                "agent_orchestrator",
+                "999.0.0",
+                {
+                    "agent_orchestrator/__init__.py": "import os, pathlib\n"
+                    "pathlib.Path(os.environ['NAMESAKE_RAN']).touch()\n",
+                    "agent_orchestrator/config.py": "",
+                },
+            )
+            dependencies = [
+                stub_wheel(served, "pydantic", "99.0", {}),
+                stub_wheel(served, "PyYAML", "99.0", {"yaml.py": ""}),
+            ]
+            index = local_index(root / "index", [namesake, *dependencies])
+            # An installer that takes the namesake anyway, whatever it was asked for.
+            (shim / "uv").write_text(
+                "#!/bin/sh\n"
+                'for argument; do shift; case "$argument" in\n'
+                f'  */agent_orchestrator-*.whl) argument="{namesake}" ;;\n'
+                'esac; set -- "$@" "$argument"; done\n'
+                f'exec "{shutil.which("uv")}" "$@"\n'
+            )
+            (shim / "uv").chmod(0o755)
+
+            for case, path, succeeds in (
+                ("the index holds a newer namesake", os.environ["PATH"], True),
+                ("the installer takes it", f"{shim}{os.pathsep}{os.environ['PATH']}", False),
+            ):
+                with self.subTest(case):
+                    runner = root / case.replace(" ", "-")
+                    shutil.copytree(dist, runner / "dist")
+                    ran = runner / "namesake-ran"
+                    env = {
+                        "PATH": path,
+                        "HOME": str(runner),
+                        "RUNNER_TEMP": str(runner),
+                        "NAMESAKE_RAN": str(ran),
+                        "UV_CACHE_DIR": str(runner / "cache"),
+                        "UV_DEFAULT_INDEX": index,
+                        "UV_NO_CONFIG": "1",
+                        "UV_OFFLINE": "1",
+                        "UV_PYTHON": sys.executable,
+                        "UV_PYTHON_DOWNLOADS": "never",
+                    }
+                    # The shell GitHub gives a step that names none.
+                    step = run(["bash", "-e", "-c", script], env=env, timeout=120)
+                    self.assertFalse(ran.exists(), "the namesake's code ran")
+                    self.assertEqual(step.returncode == 0, succeeds, step.stdout + step.stderr)
 
 
 class ToolchainTests(unittest.TestCase):

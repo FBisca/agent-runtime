@@ -5,6 +5,23 @@ refreshes quota, reserves capacity or launches work. Live dispatch stays disable
 Add `--step triage` to select the oldest issue with no status instead: the rows
 stay the same, and only the first candidate changes.
 
+## Install
+
+In a checkout, `uv sync --frozen --all-packages` installs the dispatcher and the
+orchestrator it needs from this repository. To install built wheels instead, name
+both as local files in one command:
+
+```sh
+uv build --wheel --all-packages --out-dir /tmp/dist
+uv venv /tmp/dispatcher
+uv pip install --python /tmp/dispatcher/bin/python \
+  /tmp/dist/agent_dispatcher-*.whl /tmp/dist/agent_orchestrator-*.whl
+```
+
+Don't install either one by name, or leave the orchestrator wheel to
+`--find-links`: public PyPI has an unrelated project named `agent-orchestrator`,
+and a newer version there wins over the local wheel.
+
 ## Local evidence report
 
 ```sh

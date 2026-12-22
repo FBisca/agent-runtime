@@ -67,11 +67,20 @@ jobs:
             exit 1
           fi
           "$RUNNER_TEMP/runtime-only/bin/agent-runtime" --help > /dev/null
+      # Both members are named as local files: a public index holds an unrelated project under one of
+      # their names. Nothing installed here runs until both are shown to come from the build.
       - name: the dispatcher wheel installs its command
         run: |
           uv venv "$RUNNER_TEMP/dispatcher-only"
           uv pip install --python "$RUNNER_TEMP/dispatcher-only/bin/python" \
-            --find-links "$RUNNER_TEMP/dist" "$RUNNER_TEMP"/dist/agent_dispatcher-*.whl
+            "$RUNNER_TEMP"/dist/agent_dispatcher-*.whl "$RUNNER_TEMP"/dist/agent_orchestrator-*.whl
+          for member in agent_dispatcher agent_orchestrator; do
+            if ! grep -qF "\"url\":\"file://$RUNNER_TEMP/dist/$member-" \
+              "$RUNNER_TEMP"/dispatcher-only/lib/python*/site-packages/"$member"-*.dist-info/direct_url.json; then
+              echo "::error::$member was not installed from the wheel built here"
+              exit 1
+            fi
+          done
           "$RUNNER_TEMP/dispatcher-only/bin/agent-dispatcher" --help > /dev/null
 
   shellcheck:
