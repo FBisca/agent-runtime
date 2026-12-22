@@ -950,7 +950,17 @@ def call(name, arguments, env, ctx):
 
 
 def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
-    if name in ("spawn", "resume") or (name in ("message", "report") and not dispatch_enabled(env)):
+    if not dispatch_enabled(env) and name in ("spawn", "resume", "message", "report"):
+        try:
+            # Keep authority checks and the complete effect under one nonpersistent
+            # exclusion: a concurrent binder must not adopt a launching manual caller.
+            with managed_identity.ownership_interlock(env):
+                managed_identity.require_launch(arguments, env, ctx)
+                require_dispatch(env)
+                return HANDLERS[name](arguments, env, ctx)
+        except managed_identity.IdentityError as error:
+            raise ToolError(str(error)) from error
+    if name in ("spawn", "resume"):
         try:
             managed_identity.require_launch(arguments, env, ctx)
         except managed_identity.IdentityError as error:

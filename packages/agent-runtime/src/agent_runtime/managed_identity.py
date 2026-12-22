@@ -5,10 +5,12 @@ atomically, so operational state loss cannot turn a managed caller into a manual
 one. No task, environment opt-in or model tool can create or replace a binding.
 """
 
+import fcntl
 import os
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
+from pathlib import Path
 
 from . import agent_runtime as runtime
 from . import dispatch_store, managed_controls
@@ -138,6 +140,39 @@ def attach_authority(db, path):
     db.execute("PRAGMA authority.user_version=1")
 
 
+@contextmanager
+def ownership_interlock(env, *, binding=False):
+    """Exclude binding from legacy effects without creating any persistent state.
+
+    The existing home directory is stable across server scopes and state-directory
+    creation. Shared launch locks allow independent manual sessions to run together;
+    a binder must win exclusive ownership before probing live child occupancy.
+    """
+    try:
+        descriptor = os.open(
+            Path(env.get("HOME") or Path.home()).resolve(strict=True),
+            os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+        )
+    except OSError as error:
+        raise IdentityError(
+            "Ownership exclusion is unreadable; restore the caller's existing home directory before retrying."
+        ) from error
+    try:
+        try:
+            fcntl.flock(descriptor, (fcntl.LOCK_EX if binding else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise IdentityError(
+                "Caller ownership is occupied by a launch or binding in progress; wait for it to finish, then retry with a fresh dedicated caller."
+            ) from error
+        except OSError as error:
+            raise IdentityError(
+                "Ownership exclusion is unavailable; restore advisory locking on the caller's home directory before retrying."
+            ) from error
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
     """Bind an unused dedicated caller through the local operator boundary."""
     if type(version) is not int or version != API_VERSION:
@@ -159,6 +194,12 @@ def bind_root(env, *, scope, address, generation, issue, version=API_VERSION):
         raise IdentityError(
             "Managed server scope does not match the runtime; use the dedicated terminal's actual server scope."
         )
+    with ownership_interlock(env, binding=True):
+        return bind_unused(env, scope, address, generation, issue)
+
+
+def bind_unused(env, scope, address, generation, issue):
+    """Probe live ownership under exclusion, before taking the SQLite write lock."""
     owner = verify_generation(address, generation)
     require_unused_terminal(address)
     try:
@@ -269,13 +310,13 @@ def lookup(env, scope, address, generation=None):
     return public_scope(row) if row else None
 
 
-def caller_evidence(env):
+def caller_evidence(env, info=None):
     """Collect process/hc observations before taking any dispatch write lock.
 
     Snapshot every ancestor incarnation, not just already-bound ones: an operator
     may bind an ancestor while these probes run or before the manual claim commits.
     """
-    info = runtime.resolve(env)
+    info = runtime.resolve(env) if info is None else info
     caller = runtime.caller_identity(env, info)
     ancestors, whole = runtime.ancestry()
     owner = None
@@ -392,10 +433,14 @@ def require_launch(arguments, env, ctx):
     Generation is read afresh, not from task arguments or the manual identity cache.
     """
     rows = bindings(env)
-    evidence = caller_evidence(env)
+    info = runtime.resolve(env)
+    if not rows and not ctx.session.get("managed") and info["runtime"] != "hc":
+        return  # Native worker tools refuse without reaching hc or opening a terminal.
+    evidence = caller_evidence(env, info)
     identity = managed_caller(rows, evidence, ctx.session.get("managed"))
     if identity is None:
-        claim_manual(env, ctx, evidence)
+        if env.get("AGENT_RUNTIME_DISPATCH") == "1":
+            claim_manual(env, ctx, evidence)
         return
     row, caller, generation = identity
     scope = hc_server(env)

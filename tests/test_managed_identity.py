@@ -1,6 +1,7 @@
 """Trusted root binding and the existing runtime launch boundary."""
 
 import json
+import multiprocessing
 import os
 import sqlite3
 from contextlib import closing
@@ -27,6 +28,7 @@ def caller(tmp_path, monkeypatch):
         "HC_TERMINAL_ID": "t0",
         "AGENT_RUNTIME_DISPATCH": "1",
     }
+    (tmp_path / "home").mkdir()
     monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "/bin/sh"))
     monkeypatch.setattr(runtime, "live_terminal_addresses", lambda: ["t0"])
     monkeypatch.setattr(runtime, "process_start_stamp", lambda _pid: (True, "root-stamp"))
@@ -446,6 +448,107 @@ def test_manual_start_and_root_binding_cannot_both_win(
     else:
         assert not response["isError"], text
         assert len(harness.runs("run")) == 1
+
+
+def bind_from_process(env, connection, pause):
+    def terminal_identity(address):
+        if pause:
+            connection.send("probing")
+            connection.recv()
+        return {"address": address, "pid": 42, "parent": None}
+
+    # The binding authority is real; only the external hc/process evidence is faked.
+    with (
+        mock.patch.object(runtime, "ps_entry", lambda _pid: (1, "/bin/sh")),
+        mock.patch.object(runtime, "process_start_stamp", lambda _pid: (True, "root-stamp")),
+        mock.patch.object(runtime, "live_terminal_addresses", lambda: ["t0"]),
+        mock.patch.object(runtime, "terminal_identity", terminal_identity),
+    ):
+        try:
+            bind(env)
+            connection.send((True, None))
+        except Exception as error:  # report a child failure instead of hanging the caller
+            connection.send((False, str(error)))
+        finally:
+            connection.close()
+
+
+@pytest.fixture
+def binding_process(caller):
+    processes = []
+    context = multiprocessing.get_context("spawn")
+
+    def start(pause=False):
+        parent, child = context.Pipe()
+        process = context.Process(target=bind_from_process, args=(caller, child, pause))
+        process.start()
+        child.close()
+        processes.append((process, parent))
+        return process, parent
+
+    yield start
+    for process, connection in processes:
+        if process.is_alive():
+            process.terminate()
+        process.join(timeout=5)
+        connection.close()
+        assert not process.is_alive(), "binding process did not finish"
+
+
+@pytest.mark.spec("Runtime managed identity")
+@pytest.mark.spec("Closed managed boundary")
+def test_legacy_launch_excludes_a_cross_process_binding_without_persistent_state(
+    caller, terminal, monkeypatch, binding_process
+):
+    harness, session = terminal
+    session.env.update(AGENT_RUNTIME_DISPATCH="0", HC_SCOPE="different-scope-hint")
+    original = hc_tools.run
+    attempts = []
+
+    def run(argv, *args, **kwargs):
+        if argv[:2] == ["hc", "run"]:
+            process, result = binding_process()
+            assert result.poll(5), "binding waited behind an in-flight legacy launch"
+            attempts.append(result.recv())
+            process.join(timeout=5)
+        return original(argv, *args, **kwargs)
+
+    monkeypatch.setattr(hc_tools, "run", run)
+    response, text = harness.call(
+        session, "spawn", {"kind": "worker", "name": "w1", "task": "work", "cwd": caller["HOME"]}
+    )
+    assert not response["isError"], text
+    assert attempts and attempts[0][0] is False, (
+        "a racing binder must refuse before launch finishes"
+    )
+    assert "occupied" in attempts[0][1].lower()
+    assert not store_path(caller).parent.exists(), "legacy launch must create no persistent state"
+    assert len(harness.runs("run")) == 1
+
+
+@pytest.mark.spec("Runtime managed identity")
+@pytest.mark.spec("Closed managed boundary")
+def test_an_inflight_binding_excludes_legacy_effects_before_its_commit(
+    caller, terminal, binding_process
+):
+    harness, session = terminal
+    session.env["AGENT_RUNTIME_DISPATCH"] = "0"
+    process, result = binding_process(pause=True)
+    assert result.poll(5), "binding did not reach its live ownership probe"
+    assert result.recv() == "probing"
+    arguments = {"kind": "worker", "name": "w1", "task": "work", "cwd": caller["HOME"]}
+    response, text = harness.call(session, "spawn", arguments)
+    # Always release the child before testing the outcome, including on the red implementation.
+    result.send("continue")
+    assert result.poll(5), "binding did not finish"
+    bound, error = result.recv()
+    process.join(timeout=5)
+    assert not harness.runs("run"), "an in-flight binding must exclude legacy effects"
+    assert response["isError"] and "occupied" in text.lower(), text
+    assert bound, error
+    response, text = harness.call(session, "spawn", arguments)
+    assert response["isError"] and "managed" in text.lower(), text
+    assert not harness.runs("run"), "the committed binding must keep the legacy caller closed"
 
 
 @pytest.mark.spec("Runtime managed identity")

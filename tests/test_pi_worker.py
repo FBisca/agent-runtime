@@ -318,8 +318,14 @@ class PiWorkerTests(ToolCase):
         return env
 
     def lead_replies(self, workers=("w1",)):
-        rows = [
-            {"name": name, "address": "t%d" % (index + 1), "parent": "t0", "status": "working"}
+        rows: list[dict] = [
+            {
+                "name": name,
+                "address": "t%d" % (index + 1),
+                "parent": "t0",
+                "status": "working",
+                "pid": self.pi.proc.pid,
+            }
             for index, name in enumerate(workers)
         ]
         replies = {

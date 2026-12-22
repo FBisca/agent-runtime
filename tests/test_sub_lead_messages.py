@@ -2,6 +2,7 @@
 wait gets the message there, and sending one types nothing (the recipient's own watcher wakes it)."""
 
 import json
+import os
 import sys
 import threading
 import time
@@ -98,7 +99,13 @@ class WaitingLeadTests(SubLeadMessageCase):
         self.assertEqual(self.runs("send"), [])
 
 
-W1 = {"name": "w1", "address": "t1", "parent": "t0", "status": "working"}
+W1 = {
+    "name": "w1",
+    "address": "t1",
+    "parent": "t0",
+    "status": "working",
+    "pid": os.getppid(),
+}
 
 
 class WorkerStarterTests(SubLeadCase):

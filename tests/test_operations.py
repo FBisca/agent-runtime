@@ -362,7 +362,7 @@ class OperationReplayTests(Operations):
 def hc_tools_raw(name_, parent):
     from tools_harness import raw
 
-    return raw(name_, parent)
+    return raw(name_, parent, address="t9")
 
 
 class OperationConflictTests(Operations):
@@ -657,6 +657,10 @@ if __name__ == "__main__":
 
 # sh and awk, not python: the ancestry walk gives each ps a short timeout (as test_agent_runtime's FAKE_PS)
 FAKE_PS = """#!/bin/sh
+if [ "$1 $2" = "-o lstart=" ] && [ "$3" = "-p" ]; then
+    awk -v pid="$4" '$1 == pid { found = 1; print "fixture-start-" pid } END { exit !found }' %(table)s
+    exit $?
+fi
 [ "$1 $2" = "-o ppid=,args=" ] && [ "$3" = "-p" ] || exit 1
 awk -v pid="$4" '$1 == pid { found = 1; $1 = ""; sub(/^ /, ""); print } END { exit !found }' %(table)s
 """
