@@ -168,6 +168,11 @@ def dispatch_available() -> bool:
     return False
 
 
+def triage_available() -> bool:
+    """No installed build has a live triage route; the general switch never grants one either."""
+    return False
+
+
 def write_intent(path: Path, intent: str) -> tuple[str, float]:
     with control_database(path, write=True) as db:
         updated_at = time.time()

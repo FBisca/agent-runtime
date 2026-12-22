@@ -13,23 +13,117 @@ class AdmissionError(ControlError):
     """The current managed request cannot obtain permission to spend."""
 
 
+def require_identity(*values):
+    if any(
+        not isinstance(value, str) or not value.strip() or len(value) > 2048 for value in values
+    ):
+        raise AdmissionError(
+            "Managed work identity is incomplete; supply a stable step, logical assignment and attempt before retrying."
+        )
+
+
+def operator_intent(db):
+    intent = db.execute("SELECT intent FROM pool WHERE singleton=1").fetchone()
+    return intent[0] if intent else "stopped"
+
+
+def eligible_provider(db, route):
+    """The route's current evidence, or a refusal; another route never stands in for it."""
+    provider = provider_status_at(db, controls.time.time()).get(route, {})
+    quota = provider.get("quota", {})
+    if not quota.get("available"):
+        raise AdmissionError(
+            "Managed launch denied: %s; %s"
+            % (
+                quota.get("reason", "route-disabled"),
+                quota.get(
+                    "remedy",
+                    "Configure a supported subscription and refresh its quota before retrying.",
+                ),
+            )
+        )
+    return provider
+
+
+def subscription_of(db, route):
+    """The account a route currently spends, as a reservation records it."""
+    mapping = db.execute("SELECT config FROM sampling WHERE route=?", (route,)).fetchone()
+    config = decode_state(mapping[0]) if mapping else {}
+    return {key: config.get(key) for key in ("provider", "account")}
+
+
+def claim_slots(  # noqa: PLR0913
+    db, *, issue, step, attempt, owner, route, fingerprint, assignment_id, worker_id, subscription
+):
+    """Take the shared issue and worker slots inside the caller's write transaction.
+
+    This grants no permission to spend: the caller has already decided that.
+    """
+    active = db.execute(
+        "SELECT host,repository,number FROM reservations WHERE state='reserved' LIMIT 1"
+    ).fetchone()
+    if active and tuple(issue.values()) != tuple(active):
+        raise AdmissionError(
+            "Managed launch denied: issue-slot-held; wait for authoritative completion of the active issue."
+        )
+    # The final component is the attempt generation, not a second authority to
+    # run the same assignment. Keep full identities for replay and history.
+    logical = attempt.rpartition(":")[0] or attempt
+    concurrent = db.execute(
+        "SELECT attempt FROM reservations WHERE host=? AND repository=? AND number=? "
+        "AND step=? AND state='reserved'",
+        (*issue.values(), step),
+    ).fetchall()
+    if (
+        any((row[0].rpartition(":")[0] or row[0]) == logical for row in concurrent)
+        or db.execute(
+            "SELECT 1 FROM reservations WHERE host=? AND repository=? AND number=? AND step=? AND attempt=?",
+            (*issue.values(), step, attempt),
+        ).fetchone()
+    ):
+        raise AdmissionError(
+            "Managed launch denied: logical-attempt-held; reconcile the original reservation, never launch a duplicate."
+        )
+    if (
+        db.execute(
+            "SELECT COUNT(DISTINCT worker_id) FROM reservations WHERE state='reserved' AND worker_id<>?",
+            (worker_id,),
+        ).fetchone()[0]
+        >= 2
+    ):
+        raise AdmissionError(
+            "Managed launch denied: worker-slots-held; wait for authoritative worker completion."
+        )
+    reservation = uuid.uuid4().hex
+    db.execute(
+        "INSERT INTO reservations VALUES (?,?,?,?,?,?,?,?,?,?,?,'reserved',?,?)",
+        (
+            reservation,
+            *issue.values(),
+            step,
+            attempt,
+            owner,
+            route,
+            fingerprint,
+            assignment_id,
+            worker_id,
+            controls.time.time(),
+            subscription,
+        ),
+    )
+    return reservation
+
+
 def reserve(  # noqa: PLR0913
     *, issue, step, attempt, owner, route, fingerprint, assignment_id, worker_id, continuation=None
 ):
     """Reserve capacity for verified work against its final resolved subscription."""
     issue = issue_identity(issue)
-    if any(
-        not isinstance(value, str) or not value.strip() or len(value) > 2048
-        for value in (step, attempt, owner, fingerprint, assignment_id, worker_id)
-    ):
-        raise AdmissionError(
-            "Managed work identity is incomplete; supply a stable step, logical assignment and attempt before retrying."
-        )
+    require_identity(step, attempt, owner, fingerprint, assignment_id, worker_id)
     with controls.control_database(write=True) as db:
         if not controls.dispatch_available():
             raise AdmissionError("Managed launch denied: pool-disabled; use read-only preview.")
-        intent = db.execute("SELECT intent FROM pool WHERE singleton=1").fetchone()
-        mode = intent[0] if intent else "stopped"
+        mode = operator_intent(db)
         active = db.execute(
             "SELECT host,repository,number FROM reservations WHERE state='reserved' LIMIT 1"
         ).fetchone()
@@ -40,23 +134,8 @@ def reserve(  # noqa: PLR0913
                 "Managed launch denied: operator-%s; inspect local operator status before retrying."
                 % mode
             )
-        quota = provider_status_at(db, controls.time.time()).get(route, {}).get("quota", {})
-        if not quota.get("available"):
-            raise AdmissionError(
-                "Managed launch denied: %s; %s"
-                % (
-                    quota.get("reason", "route-disabled"),
-                    quota.get(
-                        "remedy",
-                        "Configure a supported subscription and refresh its quota before retrying.",
-                    ),
-                )
-            )
-        mapping = db.execute("SELECT config FROM sampling WHERE route=?", (route,)).fetchone()
-        config = decode_state(mapping[0]) if mapping else {}
-        subscription = json.dumps(
-            {key: config.get(key) for key in ("provider", "account")}, sort_keys=True
-        )
+        eligible_provider(db, route)
+        subscription = json.dumps(subscription_of(db, route), sort_keys=True)
         if continuation is not None:
             previous = db.execute(
                 "SELECT owner,route,subscription FROM reservations WHERE worker_id=? AND assignment_id=? AND state='reserved'",
@@ -86,54 +165,17 @@ def reserve(  # noqa: PLR0913
                 "replacement work; resume or stop it only as its original owner with its verified "
                 "terminal, otherwise ask the operator to inspect it." % held[0]
             )
-        if active and tuple(issue.values()) != tuple(active):
-            raise AdmissionError(
-                "Managed launch denied: issue-slot-held; wait for authoritative completion of the active issue."
-            )
-        # The final component is the attempt generation, not a second authority to
-        # run the same assignment. Keep full identities for replay and history.
-        logical = attempt.rpartition(":")[0] or attempt
-        concurrent = db.execute(
-            "SELECT attempt FROM reservations WHERE host=? AND repository=? AND number=? "
-            "AND step=? AND state='reserved'",
-            (*issue.values(), step),
-        ).fetchall()
-        if (
-            any((row[0].rpartition(":")[0] or row[0]) == logical for row in concurrent)
-            or db.execute(
-                "SELECT 1 FROM reservations WHERE host=? AND repository=? AND number=? AND step=? AND attempt=?",
-                (*issue.values(), step, attempt),
-            ).fetchone()
-        ):
-            raise AdmissionError(
-                "Managed launch denied: logical-attempt-held; reconcile the original reservation, never launch a duplicate."
-            )
-        if (
-            db.execute(
-                "SELECT COUNT(DISTINCT worker_id) FROM reservations WHERE state='reserved' AND worker_id<>?",
-                (worker_id,),
-            ).fetchone()[0]
-            >= 2
-        ):
-            raise AdmissionError(
-                "Managed launch denied: worker-slots-held; wait for authoritative worker completion."
-            )
-        reservation = uuid.uuid4().hex
-        db.execute(
-            "INSERT INTO reservations VALUES (?,?,?,?,?,?,?,?,?,?,?,'reserved',?,?)",
-            (
-                reservation,
-                *issue.values(),
-                step,
-                attempt,
-                owner,
-                route,
-                fingerprint,
-                assignment_id,
-                worker_id,
-                controls.time.time(),
-                subscription,
-            ),
+        reservation = claim_slots(
+            db,
+            issue=issue,
+            step=step,
+            attempt=attempt,
+            owner=owner,
+            route=route,
+            fingerprint=fingerprint,
+            assignment_id=assignment_id,
+            worker_id=worker_id,
+            subscription=subscription,
         )
     return {"reservation_id": reservation, "assignment_id": assignment_id}
 

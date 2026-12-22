@@ -171,3 +171,18 @@ The dispatcher SHALL show a local evidence summary without publishing or automat
 #### Scenario: an evidence source cannot be cleared for model input
 - WHEN an evidence source cannot be cleared for model input
 - THEN no content from that source enters the model packet or persistent diagnostics
+
+### Requirement: Scoped triage admission
+The runtime SHALL enforce one operator-authorized triage attempt within the shared managed pool without enabling general dispatch.
+
+#### Scenario: an agent caller, stopped, paused or draining pool, incompatible runtime or unverified route requests a new attempt
+- WHEN an agent caller, stopped, paused or draining pool, incompatible runtime or unverified route requests a new attempt
+- THEN the request is refused before a worker starts
+
+#### Scenario: the selected Claude subscription is mismatched, stale, below reserve or lacks daily allowance evidence
+- WHEN the selected Claude subscription is mismatched, stale, below reserve or lacks daily allowance evidence
+- THEN no worker starts and no alternate provider is tried
+
+#### Scenario: two eligible requests race for the same issue or compete with occupied capacity
+- WHEN two eligible requests race for the same issue or compete with occupied capacity
+- THEN only the permitted attempt can reserve the shared issue and worker slots against the exact issue, evidence and account
