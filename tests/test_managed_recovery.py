@@ -115,8 +115,8 @@ def test_confirmed_no_launch_reclaims_capacity_once(managed_start, monkeypatch, 
     def no_launch(argv, *args, **kwargs):
         if argv[:2] == ["hc", "run"]:
             if failure == "missing-binary":
-                raise hc_tools.ToolError("cannot run hc: missing executable")
-            return 1, "", "launch refused"
+                raise hc_tools.CommandNotStarted("cannot run hc: missing executable")
+            return 1, "", '{"error":{"kind":"name_taken","message":"launch refused"}}'
         return real_run(argv, *args, **kwargs)
 
     monkeypatch.setattr(hc_tools, "run", no_launch)
@@ -245,8 +245,8 @@ def test_resume_cannot_use_fresh_quota_from_a_remapped_subscription(
     else:
         real_route = admission.worker_route
 
-        def changed_after_lookup(worker_id):
-            route = real_route(worker_id)
+        def changed_after_lookup(worker_id, *, assignment_id=None):
+            route = real_route(worker_id, assignment_id=assignment_id)
             remap_subscription()
             return route
 
@@ -380,20 +380,27 @@ def test_confirmed_no_send_releases_only_the_new_reservation(managed_start, monk
 
 
 @pytest.mark.spec("Idempotent recovery")
-@pytest.mark.parametrize("failure", ["send-response-lost", "post-send-bind"])
+@pytest.mark.parametrize(
+    "failure", ["send-response-lost", "post-send-bind", "server-error-looks-like-missing-binary"]
+)
 def test_ambiguous_resume_retains_capacity_until_positive_reconciliation(
     managed_start, monkeypatch, failure
 ):
     harness, session, arguments = managed_start
     response, text = harness.call(session, "spawn", arguments)
     assert not response["isError"], text
-    if failure == "send-response-lost":
+    if failure != "post-send-bind":
         real_hc = hc_tools.hc
 
         def lose_response(argv, *args, **kwargs):
             answer = real_hc(argv, *args, **kwargs)
             if argv[0] == "send":
-                raise hc_tools.ToolError("send timed out after delivery")
+                message = (
+                    "cannot run post-send bookkeeping"
+                    if failure == "server-error-looks-like-missing-binary"
+                    else "send timed out after delivery"
+                )
+                raise hc_tools.ToolError(message)
             return answer
 
         monkeypatch.setattr(hc_tools, "hc", lose_response)
@@ -430,3 +437,248 @@ def test_stop_on_a_restarted_socket_cannot_settle_the_original_incarnation(manag
     assert admission.status() == before, (
         "a recycled terminal on another hc incarnation cannot prove the original work stopped"
     )
+
+
+@pytest.mark.spec("Safe capacity release")
+def test_retried_stop_cannot_settle_a_new_spawn_before_its_first_effect(managed_start, monkeypatch):
+    harness, session, arguments = managed_start
+    first, text = harness.call(session, "spawn", arguments)
+    assert not first["isError"], text
+    stopped, text = harness.call(session, "stop", {"name": "w1"})
+    assert not stopped["isError"], text
+    snapshots = []
+    real_run, real_hc = hc_tools.run, hc_tools.hc
+
+    def old_terminal_gone(argv, *args, **kwargs):
+        if argv[0] == "get" and argv[1] in ("w1", first["structuredContent"]["address"]):
+            raise hc_tools.ToolError('{"error":{"kind":"not_found"}}')
+        return real_hc(argv, *args, **kwargs)
+
+    def stop_before_launch(argv, *args, **kwargs):
+        if argv[:2] == ["hc", "run"]:
+            before = admission.status()
+            with monkeypatch.context() as patch:
+                patch.setattr(hc_tools, "hc", old_terminal_gone)
+                retry, text = harness.call(session, "stop", {"name": "w1"})
+            assert not retry["isError"], text
+            snapshots.append((before, admission.status()))
+        return real_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(hc_tools, "run", stop_before_launch)
+    current, text = harness.call(
+        session, "spawn", dict(arguments, operation_id="build:implementation:2")
+    )
+    assert not current["isError"], text
+    assert len(snapshots) == 1
+    assert snapshots[0][1] == snapshots[0][0], (
+        "old-terminal absence must not settle an unlaunched generation"
+    )
+    assert (
+        Store(session.env).assignment_info(current["structuredContent"]["assignment_id"])["state"]
+        == "bound"
+    )
+
+
+@pytest.mark.spec("Idempotent recovery")
+@pytest.mark.parametrize("returncode", [-9, 1], ids=["killed-client", "transport-error"])
+def test_nonzero_launch_without_positive_refusal_keeps_uncertain_authority(
+    managed_start, monkeypatch, returncode
+):
+    harness, session, arguments = managed_start
+    real_run = hc_tools.run
+
+    def lose_launch_reply(argv, *args, **kwargs):
+        answer = real_run(argv, *args, **kwargs)
+        if argv[:2] == ["hc", "run"]:
+            return returncode, "", ""
+        return answer
+
+    monkeypatch.setattr(hc_tools, "run", lose_launch_reply)
+    response, text = harness.call(session, "spawn", arguments)
+    assert response["isError"], text
+    assert len(harness.runs("run")) == 1, (
+        "the fake server started the worker before losing its reply"
+    )
+    held = admission.status()
+    assert held["slots_held"] == 1, "nonzero process exit is not positive proof of no launch"
+    assignment = held["unresolved_operations"][0]["assignment_id"]
+    assert Store(session.env).assignment_info(assignment)["state"] == "pending"
+    with pytest.raises(admission.AdmissionError, match="issue-slot-held"):
+        admission.reserve(**request("replacement", issue={**ISSUE, "number": 18}))
+
+
+@pytest.mark.spec("Idempotent recovery")
+def test_pool_loss_before_resume_admission_still_settles_the_transferred_claim(
+    managed_start, monkeypatch
+):
+    harness, session, arguments = managed_start
+    first, text = harness.call(session, "spawn", arguments)
+    assert not first["isError"], text
+    registrations, reads = [], []
+    real_register = Store.register
+
+    def unavailable(*_args, **_kwargs):
+        reads.append(True)
+        raise controls.ControlError("managed control storage is unavailable; restore its access")
+
+    def register_then_lose_pool(store, *args, **kwargs):
+        identity = real_register(store, *args, **kwargs)
+        registrations.append(identity)
+        monkeypatch.setattr(controls, "control_database", unavailable)
+        return identity
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Store, "register", register_then_lose_pool)
+        response, text = harness.call(
+            session,
+            "resume",
+            {
+                "name": "w1",
+                "task": "review",
+                "task_id": arguments["task_id"],
+                "operation_id": "build:review:1",
+            },
+        )
+    assert response["isError"], text
+    store = Store(session.env)
+    assert store.assignment_info(registrations[0]["assignment_id"])["state"] == "failed", (
+        "pool loss before admission must not strand registered work"
+    )
+    actor = store.actor(hc_tools.hc_server(session.env), "t0", None, session.state["identity"][1])
+    task = store.task(actor, "list", {})["tasks"][0]
+    assert task["assignment_id"] == first["structuredContent"]["assignment_id"]
+    assert len(reads) == 1, "no reservation was made, so failure cleanup must not reopen the pool"
+    assert not harness.runs("send")
+
+
+@pytest.mark.spec("Safe capacity release")
+@pytest.mark.parametrize("effect", ["spawn-refused", "spawn-missing", "resume-unsent", "stop"])
+def test_release_failure_cannot_skip_local_assignment_and_task_settlement(
+    managed_start, monkeypatch, effect
+):
+    harness, session, arguments = managed_start
+    if effect in ("resume-unsent", "stop"):
+        first, text = harness.call(session, "spawn", arguments)
+        assert not first["isError"], text
+    real_run, real_hc = hc_tools.run, hc_tools.hc
+
+    def unavailable(*_args, **_kwargs):
+        raise controls.ControlError("managed control storage is unavailable; restore its access")
+
+    def refuse_spawn(argv, *args, **kwargs):
+        if argv[:2] == ["hc", "run"]:
+            monkeypatch.setattr(controls, "control_database", unavailable)
+            if effect == "spawn-missing":
+                raise hc_tools.CommandNotStarted("cannot run hc: missing executable")
+            return 1, "", '{"error":{"kind":"name_taken"}}'
+        return real_run(argv, *args, **kwargs)
+
+    def lose_pool(argv, *args, **kwargs):
+        if argv[0] == "send":
+            monkeypatch.setattr(controls, "control_database", unavailable)
+            return '{"sent":false}'
+        answer = real_hc(argv, *args, **kwargs)
+        if argv[0] == "rm":
+            monkeypatch.setattr(controls, "control_database", unavailable)
+        return answer
+
+    with monkeypatch.context() as patch:
+        patch.setattr(hc_tools, "run", refuse_spawn)
+        patch.setattr(hc_tools, "hc", lose_pool)
+        if effect.startswith("spawn"):
+            verb, args, key = "spawn", arguments, arguments["operation_id"]
+        elif effect == "resume-unsent":
+            key = "build:review:1"
+            verb, args = (
+                "resume",
+                {
+                    "name": "w1",
+                    "task": "review",
+                    "task_id": arguments["task_id"],
+                    "operation_id": key,
+                },
+            )
+        else:
+            verb, args, key = "stop", {"name": "w1"}, arguments["operation_id"]
+        response, text = harness.call(session, verb, args)
+    assert response["isError"] and "unavailable" in text
+    store = Store(session.env)
+    operation = store.operation(hc_tools.operation_owner(session.env, "t0"), key)
+    assert operation["state"] == "failed", "release failure must not bypass local settlement"
+    actor = store.actor(hc_tools.hc_server(session.env), "t0", None, session.state["identity"][1])
+    task = store.task(actor, "list", {})["tasks"][0]
+    if effect == "resume-unsent":
+        assert task["assignment_id"] == first["structuredContent"]["assignment_id"]
+    else:
+        assert (task["status"], task["owner"]) == ("pending", None)
+
+
+@pytest.mark.spec("Last safe boundary")
+@pytest.mark.parametrize(
+    "prior,backend,model",
+    [
+        ("stopped", "claude", None),
+        ("never-started", "pi", "openai-codex/gpt-test"),
+        ("legacy", "claude", None),
+    ],
+)
+def test_released_history_does_not_pin_a_new_launch_or_its_continuations(
+    managed_start, monkeypatch, prior, backend, model
+):
+    harness, session, arguments = managed_start
+    if prior == "never-started":
+        real_run = hc_tools.run
+
+        def no_binary(argv, *args, **kwargs):
+            if argv[:2] == ["hc", "run"]:
+                raise hc_tools.CommandNotStarted("cannot run hc: missing executable")
+            return real_run(argv, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(hc_tools, "run", no_binary)
+            response, text = harness.call(session, "spawn", arguments)
+        assert response["isError"], text
+    else:
+        response, text = harness.call(session, "spawn", arguments)
+        assert not response["isError"], text
+        if prior == "legacy":
+            with sqlite3.connect(controls.state_path()) as db:
+                db.execute("ALTER TABLE reservations DROP COLUMN subscription")
+                db.execute("PRAGMA user_version=5")
+            controls.operator_request("resume")
+        response, text = harness.call(session, "stop", {"name": "w1"})
+        assert not response["isError"], text
+    assert admission.status()["slots_held"] == 0
+    if backend == "claude":
+        remap_subscription()
+    fresh = dict(arguments, cli=backend, operation_id="build:implementation:2")
+    if model is not None:
+        fresh["model"] = model
+    response, text = harness.call(session, "spawn", fresh)
+    assert not response["isError"], (
+        "a released incarnation cannot pin a fresh qualified spawn: " + text
+    )
+    resumed, text = harness.call(
+        session, "resume", {"name": "w1", "task": "review", "operation_id": "build:review:2"}
+    )
+    assert not resumed["isError"], (
+        "continuations must use the current incarnation, not historical routes: " + text
+    )
+    assert len(harness.runs("send")) == 1
+    assert admission.status()["slots_held"] == 1
+
+
+@pytest.mark.spec("Idempotent recovery")
+def test_fresh_spawn_cannot_reuse_a_worker_with_unresolved_incarnation(managed_start):
+    harness, session, arguments = managed_start
+    response, text = harness.call(session, "spawn", arguments)
+    assert not response["isError"], text
+    before = admission.status()
+    competing = dict(arguments, operation_id="build:another-assignment:1")
+    competing.pop("task_id")
+    response, text = harness.call(session, "spawn", competing)
+    assert response["isError"], (
+        "a fresh spawn must not share an unresolved worker incarnation's slot"
+    )
+    assert len(harness.runs("run")) == 1
+    assert admission.status() == before

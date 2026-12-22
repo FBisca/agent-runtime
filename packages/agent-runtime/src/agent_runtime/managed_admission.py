@@ -13,7 +13,9 @@ class AdmissionError(ControlError):
     """The current managed request cannot obtain permission to spend."""
 
 
-def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, worker_id):  # noqa: PLR0913
+def reserve(  # noqa: PLR0913
+    *, issue, step, attempt, owner, route, fingerprint, assignment_id, worker_id, continuation=None
+):
     """Reserve capacity for verified work against its final resolved subscription."""
     issue = issue_identity(issue)
     if any(
@@ -49,12 +51,21 @@ def reserve(*, issue, step, attempt, owner, route, fingerprint, assignment_id, w
         subscription = json.dumps(
             {key: config.get(key) for key in ("provider", "account")}, sort_keys=True
         )
-        previous = db.execute(
-            "SELECT route,subscription FROM reservations WHERE worker_id=?", (worker_id,)
-        ).fetchall()
-        if any(row[0] != route or row[1] != subscription for row in previous):
+        if continuation is not None:
+            previous = db.execute(
+                "SELECT route,subscription FROM reservations WHERE worker_id=? AND assignment_id=?",
+                (worker_id, continuation),
+            ).fetchall()
+            if len(previous) != 1 or previous[0] != (route, subscription):
+                raise AdmissionError(
+                    "Managed subscription is changed or unverified; stop and reconcile the original worker before launching on the current account."
+                )
+        elif db.execute(
+            "SELECT 1 FROM reservations WHERE worker_id=? AND state='reserved' LIMIT 1",
+            (worker_id,),
+        ).fetchone():
             raise AdmissionError(
-                "Managed subscription is changed or unverified; stop and reconcile the original worker before launching on the current account."
+                "Managed worker-incarnation-held; reconcile and stop its original work before a fresh spawn, or resume its verified assignment."
             )
         active = db.execute(
             "SELECT host,repository,number FROM reservations WHERE state='reserved' LIMIT 1"
@@ -135,14 +146,16 @@ def release(assignment_id, worker_id, *, evidence):
         )
 
 
-def worker_route(worker_id):
+def worker_route(worker_id, *, assignment_id=None):
     """Resume only a subscription whose runtime reservation proves the original launch."""
     with controls.control_database() as db:
         routes = (
             []
             if db is None
             else db.execute(
-                "SELECT DISTINCT route FROM reservations WHERE worker_id=?", (worker_id,)
+                "SELECT route FROM reservations WHERE worker_id=? AND (? IS NULL OR assignment_id=?) "
+                "ORDER BY rowid DESC LIMIT 1",
+                (worker_id, assignment_id, assignment_id),
             ).fetchall()
         )
     if len(routes) != 1:

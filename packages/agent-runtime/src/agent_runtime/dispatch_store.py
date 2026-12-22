@@ -211,6 +211,8 @@ class Store(
                 "CREATE TABLE IF NOT EXISTS manual_processes (generation TEXT PRIMARY KEY)",
                 # Side table (not columns) keeps 0.2.0 servers' INSERT INTO assignments working on a shared store.
                 "CREATE TABLE IF NOT EXISTS dispatch_turns (assignment TEXT PRIMARY KEY, turn INTEGER, mode TEXT)",
+                # A worker name can be reused; stop evidence belongs to a bound assignment, not that name.
+                "CREATE TABLE IF NOT EXISTS assignment_terminals (assignment TEXT PRIMARY KEY, address TEXT NOT NULL)",
                 "CREATE TABLE IF NOT EXISTS last_wait (team TEXT PRIMARY KEY, reason TEXT, attention INTEGER, fingerprint TEXT)",
                 # Stall tracking is additive and keyed by assignment, so `assignments` INSERTs stay untouched.
                 "CREATE TABLE IF NOT EXISTS stall_progress (assignment TEXT PRIMARY KEY, last_progress_ms INTEGER, last_turn INTEGER, stall_reported_for INTEGER)",
@@ -245,6 +247,12 @@ class Store(
                 "CREATE INDEX IF NOT EXISTS idx_tasks_assignment ON tasks(assignment)",
             ):
                 db.execute(statement)
+            db.execute(
+                "INSERT OR IGNORE INTO assignment_terminals SELECT a.id,w.address "
+                "FROM assignments a JOIN workers w ON w.id=a.worker "
+                "JOIN dispatch_turns d ON d.assignment=a.id "
+                "WHERE a.current=1 AND a.state!='pending' AND w.address IS NOT NULL"
+            )
             db.execute("PRAGMA user_version=2")
 
     def team(self, scope, lead, generation):
@@ -492,6 +500,7 @@ class Store(
         ).fetchone()
         if newer_assignment or newer_generation or newer_address:
             raise StoreError("assignment is stale; newer registration or generation owns binding")
+        db.execute("INSERT OR IGNORE INTO assignment_terminals VALUES (?,?)", (assignment, address))
         db.execute("UPDATE assignments SET current=0 WHERE worker=?", (row["worker"],))
         # A reused address means the previous terminal is gone: surface its unfinished work once, to its lead.
         for gone in db.execute(BIND_GONE_SQL, (address, row["worker"], scope)).fetchall():

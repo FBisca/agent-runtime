@@ -43,7 +43,7 @@ class Operations:
             ).fetchone()
         )
 
-    def admit_managed(self, identity, managed, route):
+    def admit_managed(self, identity, managed, route, *, continuation=None):
         """Bind the shared-pool reservation to the registered operation before its effect."""
         from . import managed_admission
 
@@ -71,7 +71,37 @@ class Operations:
             fingerprint=keyed["fingerprint"],
             assignment_id=identity["assignment_id"],
             worker_id=identity["worker_id"],
+            continuation=continuation,
         )
+
+    def managed_continuation(self, identity, address):
+        """The bound generation at the actual resume target, never all history for a reused name."""
+        from .managed_admission import AdmissionError
+
+        with self.transaction() as db:
+            row = db.execute(
+                "SELECT a.id FROM assignments a JOIN workers w ON w.id=a.worker "
+                "JOIN assignment_terminals b ON b.assignment=a.id "
+                "WHERE w.id=? AND w.active=1 AND a.current=1 AND a.state NOT IN ('pending','failed') "
+                "AND b.address=? ORDER BY a.rowid DESC LIMIT 1",
+                (identity["worker_id"], address),
+            ).fetchone()
+        if not row:
+            raise AdmissionError(
+                "Managed continuation terminal is unverified; reconcile the original assignment and stop it before a fresh spawn."
+            )
+        return row[0]
+
+    def managed_team(self, team):
+        """Identify trusted managed ownership without opening the independent control pool."""
+        with self.transaction() as db:
+            return bool(
+                db.execute(
+                    "SELECT 1 FROM teams t JOIN managed_roots m "
+                    "ON (m.scope,m.address,m.generation)=(t.scope,t.lead,t.generation) WHERE t.id=?",
+                    (team,),
+                ).fetchone()
+            )
 
     def managed_stop_snapshot(self, team, name):
         """Capture generations before a terminal effect; a later generation is never released by it."""
@@ -83,9 +113,12 @@ class Operations:
             return [
                 dict(row)
                 for row in db.execute(
-                    "SELECT a.id AS assignment_id,w.id AS worker_id,w.address,o.owner "
+                    "SELECT a.id AS assignment_id,w.id AS worker_id,b.address,o.owner "
                     "FROM workers w JOIN assignments a ON a.worker=w.id "
-                    "JOIN operations o ON o.assignment_id=a.id WHERE w.team=? AND w.name=?",
+                    "JOIN operations o ON o.assignment_id=a.id JOIN teams t ON t.id=a.team "
+                    "JOIN assignment_terminals b ON b.assignment=a.id "
+                    "JOIN managed_roots m ON (m.scope,m.address,m.generation)=(t.scope,t.lead,t.generation) "
+                    "WHERE w.team=? AND w.name=?",
                     (team, name),
                 )
             ]

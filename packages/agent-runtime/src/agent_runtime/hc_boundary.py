@@ -19,6 +19,10 @@ from .tool_call import (
 )
 
 
+class CommandNotStarted(ToolError):
+    """Local process creation failed before any command could reach the terminal server."""
+
+
 def run(argv, env, ctx, timeout: float = SHORT_SECONDS):
     """(returncode, stdout, stderr); ToolError on a missing binary, timeout or cancel."""
     try:
@@ -32,7 +36,7 @@ def run(argv, env, ctx, timeout: float = SHORT_SECONDS):
             stderr=subprocess.PIPE,
         )
     except OSError as error:
-        raise ToolError("cannot run %s: %s" % (argv[0], error))
+        raise CommandNotStarted("cannot run %s: %s" % (argv[0], error))
     ctx.proc = proc
     deadline = time.monotonic() + timeout
     while True:
@@ -48,6 +52,22 @@ def run(argv, env, ctx, timeout: float = SHORT_SECONDS):
                 proc.kill()
                 proc.communicate()
                 raise ToolError("%s timed out after %ss" % (" ".join(argv[:2]), timeout))
+
+
+def launch_refused(code, out, err):
+    """Only a server refusal known to precede launch proves that no worker started."""
+    if code <= 0 or (out.strip() and err.strip()):
+        return False
+    try:
+        body = json.loads(err.strip() or out.strip())
+    except ValueError:
+        return False
+    return (
+        isinstance(body, dict)
+        and set(body) == {"error"}
+        and isinstance(body["error"], dict)
+        and body["error"].get("kind") == "name_taken"
+    )
 
 
 def hc(args, env, ctx, timeout: float = SHORT_SECONDS):

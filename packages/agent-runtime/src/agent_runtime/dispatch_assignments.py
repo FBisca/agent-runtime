@@ -37,11 +37,17 @@ class Assignments:
             self._bind(db, assignment, address, scope, turn, mode, liveness=liveness)
         dispatch_events.notify(self.directory)
 
-    def mark_resume(self, assignment, turn, mode):
+    def mark_resume(self, assignment, turn, mode, *, address=None):
         """Record dispatch before sending, including when a report races the send response."""
         with self.transaction() as db:
             db.execute(
                 "INSERT INTO resume_marks VALUES (?,?,?,?)", (assignment, self.now_ms(), turn, mode)
+            )
+            db.execute(
+                "INSERT OR IGNORE INTO assignment_terminals "
+                "SELECT a.id,COALESCE(?,w.address) FROM assignments a JOIN workers w ON w.id=a.worker "
+                "WHERE a.id=? AND COALESCE(?,w.address) IS NOT NULL",
+                (address, assignment, address),
             )
 
     @staticmethod
