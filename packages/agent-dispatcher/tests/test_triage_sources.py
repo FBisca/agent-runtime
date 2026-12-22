@@ -297,3 +297,21 @@ def test_code_that_cannot_be_verified_is_recorded_as_incomplete(
     assert code.gaps == (Gap("code", repository, reason),)
     assert code.excerpts == () and not code.complete
     assert "PRIVATE-DIAGNOSTIC" not in repr(code)
+
+
+@pytest.mark.spec("Restricted source evidence")
+def test_a_revision_with_an_unreadable_file_is_recorded_as_unavailable(github, tmp_path):
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "remote", "add", "origin", "https://github.com/acme/app.git")
+    write(tmp_path, {"src/export.py": SOURCE})
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "published")
+    revision = git(tmp_path, "rev-parse", "HEAD")
+    blob = git(tmp_path, "rev-parse", f"{revision}:src/export.py")
+    (tmp_path / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+    github.head.update(
+        sha=revision, url=f"https://api.github.com/repos/acme/app/commits/{revision}"
+    )
+    code = collect(SimpleNamespace(path=tmp_path), "`drop_last_row` fails.")
+    assert code.excerpts == ()
+    assert code.gaps == (Gap("code", REPOSITORY, "revision-unavailable"),)

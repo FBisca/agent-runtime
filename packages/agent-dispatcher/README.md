@@ -47,7 +47,9 @@ is unique.
 | Possible duplicates returned | 20 |
 
 A failed read or a reached limit is recorded as a coverage gap, and an incomplete
-search never reports that no duplicate was found.
+search never reports that no duplicate was found. So is a list that GitHub answers
+for another repository, as it does when `origin` still has a renamed or
+transferred repository's old URL; its rows are left out.
 
 ## Source evidence collector
 
@@ -83,9 +85,9 @@ Each excerpt is a line with up to five lines on either side.
 | Excerpts returned | 10 files |
 | One excerpt | 4,000 characters |
 
-A reached limit, an omitted file that the thread asked for, no match, or a
-repository or revision that can't be verified is recorded as a coverage gap. No
-result says that an issue is fixed.
+A reached limit, an omitted file that the thread asked for, no match, a file git
+can't read, or a repository or revision that can't be verified is recorded as a
+coverage gap. No result says that an issue is fixed.
 
 ## Background quota refresh on macOS
 

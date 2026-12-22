@@ -59,7 +59,11 @@ def github(monkeypatch):
                 assert paged, f"unexpected request: {endpoint}"
                 base, page = paged.groups()
                 pages = fake.pages.get(base, [])
-                output = json.dumps(pages[int(page) - 1] if int(page) <= len(pages) else [])
+                rows = pages[int(page) - 1] if int(page) <= len(pages) else []
+                if isinstance(rows, list) and base.startswith("repos/") and "comments" not in base:
+                    origin = f"https://api.github.com/{base.partition('/issues')[0]}"
+                    rows = [{"repository_url": origin, **row} for row in rows]
+                output = json.dumps(rows)
         return SimpleNamespace(returncode=0, stdout=output.encode(), stderr=b"")
 
     monkeypatch.setattr(discovery.subprocess, "run", run)
@@ -119,6 +123,30 @@ def test_titles_without_words_are_not_all_the_same_title(github):
     github.pages[listing("acme/other")] = [[issue(2, "\N{SPARKLES}"), issue(3, "\N{ROCKET}")]]
     evidence = triage_evidence.collect(Path("/app"), "acme/app", 7)
     assert [candidate.number for candidate in evidence.candidates] == [3]
+
+
+def origin(repository):
+    return f"https://api.github.com/repos/{repository}"
+
+
+@pytest.mark.spec("Read-only investigation evidence")
+@pytest.mark.parametrize(
+    "answered",
+    [origin("acme/app"), origin("acme/renamed"), None],
+    ids=["alias-of-the-selected-repository", "another-repository", "unnamed"],
+)
+def test_rows_answered_for_another_repository_are_withheld_as_incomplete(github, answered):
+    title = "Export drops the last row"
+    github.pages[listing("acme/other")] = [
+        [issue(3, title)],
+        [issue(7, title, repository_url=answered)],
+    ]
+    evidence = investigate()
+    assert [(row.repository, row.number) for row in evidence.candidates] == [("acme/other", 3)]
+    assert evidence.gaps == (
+        triage_evidence.Gap("duplicates", "acme/other", "unverified-repository"),
+    )
+    assert not evidence.no_duplicate_found
 
 
 UNRELATED = issue(1, "Dark mode for the settings page")
@@ -337,9 +365,10 @@ def test_a_thread_that_cannot_be_cleared_stays_out_of_the_model_packet(github, p
 
 
 @pytest.mark.spec("Private triage report")
-def test_a_cleared_thread_goes_into_the_model_packet(github):
+def test_a_thread_that_passes_the_screen_goes_into_the_model_packet(github):
     github.issue["body"] = "The password field loses the last row."
     evidence = investigate()
     built = triage_evidence.packet("acme/app", 7, evidence, CODE)
     assert built.thread == evidence.thread
+    assert triage_evidence.report(built)["thread"] == "included"
     assert "password field" not in repr(built), "packet content stays out of reprs"

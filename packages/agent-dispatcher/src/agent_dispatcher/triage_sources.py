@@ -117,6 +117,9 @@ def tree(checkout: Path, revision: str) -> list[Entry]:
     for record in listing.split(b"\0")[:-1]:
         meta, path = record.split(b"\t", 1)
         mode, _, identity, size = meta.split()
+        # git exits 0 for a blob it cannot read and prints BAD as its size.
+        if size != b"-" and not size.isdigit():
+            raise PreviewError("git read failed — fetch the repository and retry")
         # A submodule has no size; its mode keeps it from ever being read.
         entries.append(
             Entry(os.fsdecode(path), mode, identity.decode(), 0 if size == b"-" else int(size))

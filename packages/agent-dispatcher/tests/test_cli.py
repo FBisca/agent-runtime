@@ -281,7 +281,14 @@ print(json.dumps(answer))
         ISSUE: [selected],
         f"{ISSUE}/comments?per_page=100&page=1": [[{"body": "PRIVATE-COMMENT"}]],
         f"{SEARCH}&page=1": [
-            [{"number": 3, "title": "export drops the LAST row!", "state": "closed"}]
+            [
+                {
+                    "number": 3,
+                    "title": "export drops the LAST row!",
+                    "state": "closed",
+                    "repository_url": "https://api.github.com/repos/acme/app",
+                }
+            ]
         ],
         f"{SEARCH}&page=2": [None],
         HEAD: [

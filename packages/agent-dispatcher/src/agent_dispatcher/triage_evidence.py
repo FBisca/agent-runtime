@@ -148,6 +148,13 @@ def is_issue(item) -> bool:
     )
 
 
+def answered_for(item: dict, repository: str) -> bool:
+    """gh follows redirects, so an answer counts only if it names the repository that was asked."""
+    url = item.get("repository_url")
+    origin = f"https://api.github.com/repos/{repository}"
+    return isinstance(url, str) and url.casefold() == origin.casefold()
+
+
 def search(
     repositories: dict, selected: tuple[str, int], title: str
 ) -> tuple[tuple[Candidate, ...], list[Gap]]:
@@ -162,6 +169,9 @@ def search(
                 for item in page:
                     if not is_issue(item):
                         raise Unfinished("read-failed")
+                    # A redirected origin would list another repository's issues as its own.
+                    if not answered_for(item, repository):
+                        raise Unfinished("unverified-repository")
                     identity = (key, item["number"])
                     if "pull_request" in item or identity == selected:
                         continue
@@ -196,9 +206,7 @@ def read_issue(checkout: Path, repository: str, number: int) -> dict:
         or not isinstance(issue.get("repository_url"), str)
     ):
         raise PreviewError("GitHub returned an invalid issue — check gh and retry")
-    # gh follows the redirect of a moved issue, so the answer names where it came from.
-    origin = f"https://api.github.com/repos/{repository}"
-    if issue["number"] != number or issue["repository_url"].casefold() != origin.casefold():
+    if issue["number"] != number or not answered_for(issue, repository):
         raise PreviewError(
             "the selected issue moved or its repository was renamed — "
             "check origin's URL and run the preview again"
@@ -279,7 +287,7 @@ def revalidate(root: Path, repository: str, number: int, evidence: Evidence) -> 
 
 @dataclass(frozen=True)
 class Packet:
-    """What may be given to a model: only sources that were cleared, plus references and gaps."""
+    """The bounded model input: screened sources, references and gaps. Not permission to send it."""
 
     repository: str
     number: int
@@ -293,7 +301,7 @@ class Packet:
 def packet(repository: str, number: int, evidence: Evidence, code: "Code") -> Packet:
     """Withhold the whole thread if any part of it looks like it holds a credential.
 
-    The source collector has already left out the files it could not clear.
+    The source collector has already left out the files that failed its own screen.
     """
     thread, withheld = evidence.thread, ()
     if any(SENSITIVE_TEXT.search(part) for part in (thread.title, thread.body, *thread.comments)):
@@ -313,7 +321,7 @@ def report(built: Packet) -> dict:
     """References and coverage only, named field by field so that no content can come along."""
     return {
         "candidate": {"repository": built.repository, "number": built.number},
-        "thread": "withheld" if built.thread is None else "cleared",
+        "thread": "withheld" if built.thread is None else "included",
         "duplicates": [
             {
                 "repository": row.repository,
