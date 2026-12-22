@@ -9,12 +9,14 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
 
 import pytest
+from tools_harness import FAKE, raw
 
 pytestmark = pytest.mark.integration
 
@@ -35,6 +37,55 @@ def build_wheels(out_dir):
         result = run(["uv", "build", "--wheel", "--out-dir", str(out_dir), str(member)])
         assert result.returncode == 0, f"building {member.name} failed: {result.stderr}"
     return sorted(out_dir.glob("*.whl"))
+
+
+def manual_session(root):
+    """The environment of a Lead's own terminal at `t0`, with a fake hc behind it."""
+    (root / "bin").mkdir()
+    (root / "log").write_text("")
+    replies = {
+        "ls": {"out": json.dumps({"terminals": [{"address": "t0", "state": "live"}]})},
+        "get:t0": {"out": raw("lead", None)},
+        "get:w1": {"out": raw("w1", "t0")},
+        "run": {"out": '{"first_message":{"sent":true}}'},
+    }
+    (root / "replies").write_text(json.dumps(replies))
+    hc = root / "bin" / "hc"
+    hc.write_text(
+        FAKE
+        % {
+            "python": sys.executable,
+            "log": str(root / "log"),
+            "replies": str(root / "replies"),
+            "overlay": str(root / "overlay"),
+        }
+    )
+    hc.chmod(0o755)
+    # Nothing of the session running the tests; the installed MCP entry turns dispatch on.
+    return {
+        "PATH": f"{root / 'bin'}:/usr/bin:/bin",
+        "HOME": str(root / "home"),
+        "XDG_STATE_HOME": str(root / "state"),
+        "HC_TERMINAL_ID": "t0",
+        "CODEX_THREAD_ID": "manual-session",
+        "AGENT_RUNTIME_DISPATCH": "1",
+    }
+
+
+def converse(server, env, cwd, requests):
+    """Each request's reply from an MCP server whose input stays open until it answers."""
+    with subprocess.Popen(
+        [str(server)], env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
+    ) as process:
+        assert process.stdin is not None and process.stdout is not None
+        replies = []
+        for number, (method, params) in enumerate(requests, 1):
+            message = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+            process.stdin.write(json.dumps(message) + "\n")
+            process.stdin.flush()
+            replies.append(json.loads(process.stdout.readline())["result"])
+    assert process.returncode == 0, f"the MCP server exited {process.returncode}"
+    return replies
 
 
 def wheel_metadata(path, name="METADATA"):
@@ -83,6 +134,7 @@ class IsolationTests(unittest.TestCase):
     """The runtime wheel stands alone."""
 
     @pytest.mark.spec("Member dependency isolation")
+    @pytest.mark.spec("Managed execution compatibility")
     def test_S5_runtime_wheel_works_without_orchestrator_dependencies(self):
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp) / "wheels"
@@ -106,7 +158,7 @@ class IsolationTests(unittest.TestCase):
                 imported.returncode, 0, f"the runtime wheel does not import: {imported.stderr}"
             )
 
-            for orchestrator_only in ("pydantic", "yaml"):
+            for orchestrator_only in ("pydantic", "yaml", "agent_dispatcher"):
                 missing = run([str(python), "-c", f"import {orchestrator_only}"])
                 self.assertNotEqual(
                     missing.returncode,
@@ -118,24 +170,29 @@ class IsolationTests(unittest.TestCase):
             self.assertEqual(cli.returncode, 0, cli.stderr)
             self.assertIn("usage", cli.stdout.lower())
 
-            request = "\n".join(
+            session = Path(tmp) / "session"
+            session.mkdir()
+            spawn = {"kind": "worker", "cli": "claude", "name": "w1", "task": "work", "cwd": tmp}
+            initialized, listed, spawned = converse(
+                venv / "bin" / "agent-runtime-mcp",
+                manual_session(session),
+                tmp,
                 [
-                    json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
-                    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
-                ]
+                    ("initialize", {}),
+                    ("tools/list", {}),
+                    ("tools/call", {"name": "spawn", "arguments": spawn}),
+                ],
             )
-            mcp = subprocess.run(
-                [str(venv / "bin" / "agent-runtime-mcp")],
-                input=request + "\n",
-                capture_output=True,
-                text=True,
-                timeout=60,
-                cwd=tmp,
+            self.assertEqual(initialized["serverInfo"]["name"], "agent-runtime")
+            self.assertTrue(listed["tools"], "the MCP server offers no tool")
+            self.assertFalse(
+                spawned["isError"],
+                f"a manual session must still dispatch: {spawned['content'][0]['text']}",
             )
-            self.assertEqual(mcp.returncode, 0, mcp.stderr)
-            replies = [json.loads(line) for line in mcp.stdout.splitlines() if line.strip()]
-            self.assertEqual(replies[0]["result"]["serverInfo"]["name"], "agent-runtime")
-            self.assertTrue(replies[1]["result"]["tools"], "the MCP server offers no tool")
+            calls = [json.loads(line) for line in (session / "log").read_text().splitlines()]
+            self.assertEqual(
+                [call[call.index("--name") + 1] for call in calls if call[0] == "run"], ["w1"]
+            )
 
     @pytest.mark.spec("Member dependency isolation")
     def test_S5_member_manifests_declare_their_own_dependencies(self):

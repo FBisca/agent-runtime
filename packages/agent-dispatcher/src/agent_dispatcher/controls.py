@@ -17,6 +17,11 @@ def runtime_boundary():
         raise ControlError(
             "Managed control API is incompatible; upgrade agent-runtime and agent-dispatcher."
         )
+    if getattr(managed_controls, "ADMISSION_VERSION", None) != 1:
+        raise ControlError(
+            "The installed runtime lacks compatible managed admission, so it cannot enforce operator "
+            "controls; upgrade agent-runtime and agent-dispatcher together and retry."
+        )
     return managed_controls
 
 

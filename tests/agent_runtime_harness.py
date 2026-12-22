@@ -7,8 +7,10 @@ SCRIPT = Path(__file__).resolve().parents[1] / "server" / "agent_runtime.py"
 BIN = SCRIPT
 
 
-def cli_with_process_table(executable, *args, ps=None):
-    """Run an entry point with explicit test-only process evidence, never a production env switch."""
+def cli_with_process_table(executable, *args, ps=None, python=sys.executable):
+    """Run an entry point with explicit test-only process evidence, never a production env switch.
+
+    `python` is the interpreter of the environment that installed `executable`."""
     setup = (
         "runtime.ps_entry = lambda _pid: (1, '/bin/sh')"
         if ps is None
@@ -20,7 +22,7 @@ def cli_with_process_table(executable, *args, ps=None):
         + "\nscript = sys.argv.pop(1)\nsys.argv[0] = script\n"
         "runpy.run_path(script, run_name='__main__')\n"
     )
-    return [sys.executable, "-B", "-c", bootstrap, str(executable), *args]
+    return [str(python), "-B", "-c", bootstrap, str(executable), *args]
 
 
 # A generation whose process is gone: no process carries that pid, so the row is provably dead.

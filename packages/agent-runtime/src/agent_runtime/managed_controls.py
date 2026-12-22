@@ -19,6 +19,8 @@ from .managed_samples import publish_observation as publish_observation
 from .managed_samples import sampling_routes as sampling_routes
 
 API_VERSION = 1
+# Declares that every managed launch passes admission here; an installed caller refuses a runtime without it.
+ADMISSION_VERSION = 1
 SCHEMA_VERSION = 6
 INTENTS = {"pause": "paused", "drain": "draining", "resume": "running"}
 
