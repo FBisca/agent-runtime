@@ -33,7 +33,9 @@ from .dispatch_connections import Connections
 from .dispatch_errors import StorageError, StoreError, TerminalRefused
 from .dispatch_ids import uid
 from .dispatch_limits import (
-    HC_RESTARTED,
+    HC_RESTARTED as HC_RESTARTED,
+)
+from .dispatch_limits import (
     MAX_BASE_BYTES,
     MAX_BATCH_BYTES,
     MAX_MESSAGES,
@@ -216,6 +218,11 @@ class Store(
                 # Positive release evidence survives an independent control-store outage.
                 "CREATE TABLE IF NOT EXISTS managed_releases (assignment TEXT PRIMARY KEY, worker TEXT NOT NULL, "
                 "evidence TEXT NOT NULL, settled INTEGER NOT NULL DEFAULT 0)",
+                # A team led under managed ownership: its terminals are stopped by address.
+                "CREATE TABLE IF NOT EXISTS managed_teams (team TEXT PRIMARY KEY)",
+                # A managed sub-Lead is counted work that owes no report, so it is no worker row.
+                "CREATE TABLE IF NOT EXISTS managed_leads (assignment TEXT PRIMARY KEY, worker TEXT NOT NULL, "
+                "team TEXT NOT NULL, name TEXT NOT NULL, address TEXT, failed INTEGER NOT NULL DEFAULT 0)",
                 "CREATE TABLE IF NOT EXISTS last_wait (team TEXT PRIMARY KEY, reason TEXT, attention INTEGER, fingerprint TEXT)",
                 # Stall tracking is additive and keyed by assignment, so `assignments` INSERTs stay untouched.
                 "CREATE TABLE IF NOT EXISTS stall_progress (assignment TEXT PRIMARY KEY, last_progress_ms INTEGER, last_turn INTEGER, stall_reported_for INTEGER)",
@@ -417,27 +424,9 @@ class Store(
             owner = operation_id = fingerprint = None
             if operation:
                 owner, operation_id, fingerprint = operation
-                db.execute(self.OPERATIONS)
-                if self.previous_operation(db, owner, operation_id):
-                    raise StoreError(HC_RESTARTED)
-                used = db.execute(
-                    "SELECT o.team,o.fingerprint,o.assignment_id,a.worker FROM operations o "
-                    "LEFT JOIN assignments a ON a.id=o.assignment_id WHERE o.owner=? AND o.operation_id=?",
-                    (owner, operation_id),
-                ).fetchone()
-                if used and used["fingerprint"] != fingerprint:
-                    raise StoreError(
-                        "operation_id %s conflicts with an earlier call that carried other arguments: "
-                        "use a new operation_id (or repeat the original call exactly); nothing was started"
-                        % operation_id
-                    )
-                if used:
-                    return {
-                        "team_id": used["team"],
-                        "worker_id": used["worker"],
-                        "assignment_id": used["assignment_id"],
-                        "_replay": True,
-                    }
+                replay = self.used_operation(db, operation)
+                if replay:
+                    return replay
             row = db.execute(
                 "SELECT id,active FROM workers WHERE team=? AND name=?", (team, name)
             ).fetchone()

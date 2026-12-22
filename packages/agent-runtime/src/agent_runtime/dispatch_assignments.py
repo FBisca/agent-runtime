@@ -84,6 +84,19 @@ class Assignments:
         ).fetchone()
         view = {"assignment_id": assignment}
         if not found:
+            lead = db.execute(
+                "SELECT worker,name,address,failed FROM managed_leads WHERE assignment=?",
+                (assignment,),
+            ).fetchone()
+            if lead:
+                state = "failed" if lead["failed"] else "bound" if lead["address"] else "pending"
+                return dict(
+                    view,
+                    state=state,
+                    worker_id=lead["worker"],
+                    name=lead["name"],
+                    address=lead["address"],
+                )
             return dict(
                 view,
                 state="unknown",

@@ -6,6 +6,8 @@ operation_id keeps exactly the tables it had and `user_version` stays 2."""
 
 from typing import Any
 
+from .dispatch_errors import StoreError
+from .dispatch_ids import uid
 from .dispatch_limits import HC_RESTARTED
 
 
@@ -43,15 +45,84 @@ class Operations:
             ).fetchone()
         )
 
+    def used_operation(self, db, operation):
+        """The identity an earlier call with this key registered, or None for an unused key."""
+        owner, operation_id, fingerprint = operation
+        db.execute(self.OPERATIONS)
+        if self.previous_operation(db, owner, operation_id):
+            raise StoreError(HC_RESTARTED)
+        used = db.execute(
+            "SELECT o.team,o.fingerprint,o.assignment_id,COALESCE(a.worker,l.worker) AS worker "
+            "FROM operations o LEFT JOIN assignments a ON a.id=o.assignment_id "
+            "LEFT JOIN managed_leads l ON l.assignment=o.assignment_id "
+            "WHERE o.owner=? AND o.operation_id=?",
+            (owner, operation_id),
+        ).fetchone()
+        if not used:
+            return None
+        if used["fingerprint"] != fingerprint:
+            raise StoreError(
+                "operation_id %s conflicts with an earlier call that carried other arguments: "
+                "use a new operation_id (or repeat the original call exactly); nothing was started"
+                % operation_id
+            )
+        return {
+            "team_id": used["team"],
+            "worker_id": used["worker"],
+            "assignment_id": used["assignment_id"],
+            "_replay": True,
+        }
+
+    def register_lead(self, team, name, operation):
+        """Give a managed sub-Lead the operation and reservation identity a worker would have."""
+        owner, operation_id, fingerprint = operation
+        with self.transaction() as db:
+            replay = self.used_operation(db, operation)
+            if replay:
+                return replay
+            identity = {"team_id": team, "worker_id": uid(), "assignment_id": uid()}
+            db.execute(
+                "INSERT INTO operations VALUES (?,?,?,?,?)",
+                (team, owner, operation_id, fingerprint, identity["assignment_id"]),
+            )
+            db.execute(
+                "INSERT INTO managed_leads(assignment,worker,team,name) VALUES (?,?,?,?)",
+                (identity["assignment_id"], identity["worker_id"], team, name),
+            )
+        return identity
+
+    def lead_opened(self, assignment, address):
+        """The address a stop must confirm gone before this sub-Lead's work is released."""
+        with self.transaction() as db:
+            db.execute(
+                "UPDATE managed_leads SET address=COALESCE(?,address) WHERE assignment=?",
+                (address, assignment),
+            )
+
+    def lead_failed(self, assignment, *, release_evidence=None):
+        with self.transaction() as db:
+            db.execute("UPDATE managed_leads SET failed=1 WHERE assignment=?", (assignment,))
+            if release_evidence is not None:
+                (worker,) = db.execute(
+                    "SELECT worker FROM managed_leads WHERE assignment=?", (assignment,)
+                ).fetchone()
+                self.remember_managed_release(db, assignment, worker, release_evidence)
+
+    def confirm_stopped(self, assignment, worker):
+        with self.transaction() as db:
+            self.remember_managed_release(db, assignment, worker, "stopped")
+
     def admit_managed(self, identity, managed, route, *, continuation=None):
         """Bind the shared-pool reservation to the registered operation before its effect."""
         from . import managed_admission
 
         with self.transaction() as db:
             keyed = db.execute(
-                "SELECT owner,operation_id,fingerprint FROM operations WHERE assignment_id=?",
+                "SELECT team,owner,operation_id,fingerprint FROM operations WHERE assignment_id=?",
                 (identity["assignment_id"],),
             ).fetchone()
+            if keyed:
+                db.execute("INSERT OR IGNORE INTO managed_teams VALUES (?)", (keyed["team"],))
         if not keyed:
             raise managed_admission.AdmissionError(
                 "Managed work requires an operation_id; supply stable logical work identity before retrying."
@@ -124,9 +195,10 @@ class Operations:
         with self.transaction() as db:
             return bool(
                 db.execute(
+                    "SELECT 1 FROM managed_teams WHERE team=? UNION ALL "
                     "SELECT 1 FROM teams t JOIN managed_roots m "
                     "ON (m.scope,m.address,m.generation)=(t.scope,t.lead,t.generation) WHERE t.id=?",
-                    (team,),
+                    (team, team),
                 ).fetchone()
             )
 
@@ -142,13 +214,57 @@ class Operations:
                 for row in db.execute(
                     "SELECT a.id AS assignment_id,w.id AS worker_id,b.address,o.owner "
                     "FROM workers w JOIN assignments a ON a.worker=w.id "
-                    "JOIN operations o ON o.assignment_id=a.id JOIN teams t ON t.id=a.team "
+                    "JOIN operations o ON o.assignment_id=a.id "
                     "JOIN assignment_terminals b ON b.assignment=a.id "
-                    "JOIN managed_roots m ON (m.scope,m.address,m.generation)=(t.scope,t.lead,t.generation) "
                     "WHERE w.team=? AND w.name=?",
                     (team, name),
                 )
             ]
+
+    def managed_lead_snapshot(self, team, name):
+        """The reservations of the sub-Leads this team started under `name`."""
+        with self.transaction() as db:
+            return (
+                [
+                    dict(row)
+                    for row in db.execute(
+                        "SELECT l.assignment AS assignment_id,l.worker AS worker_id,l.address,o.owner "
+                        "FROM managed_leads l JOIN operations o ON o.assignment_id=l.assignment "
+                        "WHERE l.team=? AND l.name=?",
+                        (team, name),
+                    )
+                ]
+                if self.has_operations(db)
+                else []
+            )
+
+    def managed_children(self, scope, lead):
+        """The reservations of everything started by the managed teams led at `lead`."""
+        with self.transaction() as db:
+            if not self.has_operations(db):
+                return []
+            return [
+                dict(row)
+                for row in db.execute(
+                    "SELECT w.assignment_id,w.worker_id,w.address,o.owner FROM managed_teams m "
+                    "JOIN teams t ON t.id=m.team JOIN ("
+                    "SELECT a.team,a.id AS assignment_id,a.worker AS worker_id,b.address "
+                    "FROM assignments a JOIN assignment_terminals b ON b.assignment=a.id "
+                    "UNION ALL SELECT team,assignment,worker,address FROM managed_leads "
+                    "WHERE address IS NOT NULL) w ON w.team=t.id "
+                    "JOIN operations o ON o.assignment_id=w.assignment_id "
+                    "WHERE t.scope=? AND t.lead=?",
+                    (scope, lead),
+                )
+            ]
+
+    @staticmethod
+    def has_operations(db):
+        return bool(
+            db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='operations'"
+            ).fetchone()
+        )
 
     def operation(self, owner, operation_id):
         """What this owner's operation_id stands for, read-only: {state, assignment_id, worker_id, name} with state
