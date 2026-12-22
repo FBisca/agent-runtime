@@ -56,6 +56,13 @@ def admit(*, issue, evidence, account, cli="claude", profile=None, model=None, v
                 "Managed triage denied: subscription-mismatched; sign in to the selected Claude "
                 "account and refresh its quota before retrying."
             )
+        # Triage spends only on a login the latest read confirmed; a later failure can also hide
+        # an earlier mismatch.
+        if provider["last_read_reason"] != "ok":
+            raise admission.AdmissionError(
+                "Managed triage denied: latest-read-failed (%s); run agent-dispatcher quota refresh "
+                "--provider claude-code and retry once it succeeds." % provider["last_read_reason"]
+            )
         if provider["quota"]["daily_used_percent"] is None:
             raise admission.AdmissionError(
                 "Managed triage denied: daily-allowance-unproven; configure daily_limit_percent for "

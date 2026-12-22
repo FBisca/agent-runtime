@@ -208,6 +208,31 @@ def test_an_unproven_subscription_is_refused_without_trying_another(
     assert held() == []
 
 
+def failed_read(reason):
+    """A collector run that brought nothing back; the earlier reading stays."""
+    controls.publish_observation("claude-code", None, started_at=time.time(), reason=reason)
+
+
+@pytest.mark.spec("Scoped triage admission")
+def test_a_failed_read_holds_triage_until_a_fresh_matching_one(authority):
+    failed_read("identity-mismatch")
+    with pytest.raises(admission.AdmissionError, match="subscription-mismatched"):
+        admit()
+    # The newer failure hides the mismatch, and says nothing about which account is signed in.
+    failed_read("collector-timeout")
+    claude = controls.operator_request("status")["providers"]["claude-code"]
+    assert claude["quota"]["available"], "the earlier reading is still fresh and within allowance"
+    with pytest.raises(
+        admission.AdmissionError,
+        match=r"latest-read-failed.*collector-timeout.*quota refresh --provider claude-code",
+    ):
+        admit()
+    assert held() == []
+    publish("claude-code", time.time())
+    admit()
+    assert len(held()) == 1
+
+
 def attempt(**changes):
     return {"triage": True, "issue": ISSUE, "evidence": EVIDENCE, "account": "local", **changes}
 
