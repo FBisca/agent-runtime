@@ -88,7 +88,9 @@ def replayed(store, identity, name, caller, address=None):
     payload: dict = dict(
         identity,
         name=view.get("name") or name,
-        address=address or store.worker_address(identity["team_id"], view.get("name") or name),
+        address=address
+        or view.get("address")
+        or store.worker_address(identity["team_id"], view.get("name") or name),
         parent=caller,
         state=view["state"],
         replayed=True,

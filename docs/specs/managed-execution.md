@@ -194,3 +194,18 @@ The runtime SHALL release managed capacity only on authoritative evidence that t
 #### Scenario: a delayed completion arrives for a superseded generation
 - WHEN a delayed completion arrives for a superseded generation
 - THEN the current attempt keeps its reservation
+
+### Requirement: Managed descendants
+The runtime SHALL propagate verified issue ownership to nested work without bypassing admission.
+
+#### Scenario: an admitted sub-lead starts a reviewer
+- WHEN an admitted sub-lead starts a reviewer
+- THEN both count against the same two-worker allowance
+
+#### Scenario: a nested lead attempts a third concurrent start from a different team
+- WHEN a nested lead attempts a third concurrent start from a different team
+- THEN the shared limit prevents the launch
+
+#### Scenario: a child cannot establish inherited ownership before running
+- WHEN a child cannot establish inherited ownership before running
+- THEN the parent receives a refusal rather than an unmanaged launch

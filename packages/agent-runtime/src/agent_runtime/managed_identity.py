@@ -299,6 +299,26 @@ def lookup(env, scope, address, generation=None):
     return public_scope(row) if row else None
 
 
+def hc_lineage(terminal):
+    """The parents hc recorded above this terminal, and whether they reach a top-level one.
+
+    hc records a parent when it opens the terminal, before the child can run, so a
+    child inherits from this and never from an environment variable it carries.
+    """
+    parents = []
+    for _ in range(runtime.MAX_ANCESTOR_HOPS):
+        if terminal is None:
+            break
+        parent = terminal["parent"]
+        if parent is None:
+            return parents, True
+        if parent in parents:
+            break
+        parents.append(parent)
+        terminal = runtime.terminal_identity(parent)
+    return parents, False
+
+
 def caller_evidence(env, info=None):
     """Collect process/hc observations before taking any dispatch write lock.
 
@@ -327,7 +347,13 @@ def caller_evidence(env, info=None):
         raise IdentityError(
             "Caller terminal ownership is unreadable; restore verified terminal evidence before retrying."
         )
+    lineage, traced = hc_lineage(
+        terminal if terminal and terminal.get("address") == address else None
+    )
     return {
+        "lineage": lineage,
+        "traced": traced,
+        "located": bool(env.get("HC_TERMINAL_SOCKET")),
         "info": info,
         "caller": caller,
         "scope": hc_server(env),
@@ -404,12 +430,23 @@ def managed_caller(rows, evidence, known):
         ),
         None,
     )
+    # Without the socket the scope is only a hint, so it cannot clear a child of a bound address.
+    row = row or next(
+        (
+            row
+            for row in rows
+            if row["address"] in evidence["lineage"]
+            and (row["scope"] == scope or not evidence["located"])
+        ),
+        None,
+    )
     if row is None:
         if (
             known
             or caller.get("verified") is not True
             or caller.get("unread")
             or not evidence["whole"]
+            or not evidence["traced"]
         ):
             raise IdentityError(
                 "Managed identity cannot be resolved; restore verified caller evidence before retrying."
@@ -437,7 +474,7 @@ def restore_dispatch_binding(env, row):
         db.execute("INSERT OR IGNORE INTO managed_roots VALUES (?,?,?,?,?,?)", values)
 
 
-def require_launch(arguments, env, ctx):
+def require_launch(arguments, env, ctx, *, launches=True):
     """Resolve recorded ownership before dispatch mode, registration or any effect.
 
     A remembered binding is only a fail-closed hint: it never authorizes a start.
@@ -462,21 +499,24 @@ def require_launch(arguments, env, ctx):
     row, caller, generation = identity
     scope = hc_server(env)
     ctx.session["managed"] = public_scope(row)
+    descendant = row["address"] in evidence["lineage"]
     if (
         caller.get("verified") is not True
         or caller.get("unread")
-        or caller.get("terminal") != row["address"]
         or scope != row["scope"]
-        or not generation
-        or generation != row["generation"]
+        # A descendant has its own terminal and generation; its authority is the root's.
+        or not descendant
+        and (caller.get("terminal") != row["address"] or generation != row["generation"])
     ):
         raise IdentityError(
             "Managed caller identity or generation is unverified; restore the dedicated caller's verified ownership before retrying."
         )
-    verify_generation(row["address"], generation)
-    if arguments.get("kind") == "lead":
+    verify_generation(row["address"], row["generation"])
+    if descendant and not launches:
+        return public_scope(row)
+    if arguments.get("kind") == "lead" and server_owner is None:
         raise IdentityError(
-            "Managed sub-lead inheritance is not verified on this host; use read-only preview until the runtime supports verified inherited ownership."
+            "Managed sub-lead inheritance cannot be verified: the hc server instance is unidentified, so the child could not prove its lineage; restore HC_TERMINAL_SOCKET before retrying."
         )
     try:
         control = managed_controls.operator_request("status")

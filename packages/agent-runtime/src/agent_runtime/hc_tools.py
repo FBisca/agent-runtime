@@ -192,6 +192,13 @@ def settle_failure(store, identity, reservation=None, **kwargs):
     return stuck
 
 
+class LaunchUncertain(ToolError):
+    """`hc run` failed without proof that nothing was started."""
+
+
+ADMISSION_REFUSALS = (managed_admission.ControlError, profiles.ProfileError, sqlite3.Error)
+
+
 def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     kind = arguments.get("kind")
     cli = arguments.get("cli") or "claude"
@@ -317,31 +324,48 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
         )
     else:
         program = profiles.scrub_prefix(env, cli) + program
+
+    def fingerprint(**extra):
+        return operation_fingerprint(
+            "spawn",
+            name=name,
+            cli=cli,
+            profile=profile,
+            task=task,
+            cwd=os.path.normpath(cwd),
+            model=arguments.get("model"),
+            effort=arguments.get("effort"),
+            agent=agent,
+            instructions=instructions,
+            **extra,
+        )
+
+    def admit(ledger, identity):
+        """Reserve against the route this launch resolves to now, not the one selected earlier."""
+        if profile and profiles.profile_fingerprint(profiles.load(env).get(profile)) != (
+            expected_profile
+        ):
+            raise managed_admission.AdmissionError(
+                "Managed profile-changed; select the current subscription and obtain a new admission."
+            )
+        route = managed_admission.resolved_route(
+            cli, configured.get(profile, {}), arguments.get("model")
+        )
+        return ledger.admit_managed(identity, ctx.managed, route)
+
     if not worker:
-        return start_lead(name, cwd, profiles.login_shell(env, program), profile, caller, env, ctx)
+        program = profiles.login_shell(env, program)
+        if not getattr(ctx, "managed", None):
+            return start_lead(name, cwd, program, profile, caller, env, ctx)
+        operation = (operation_owner(env, caller), key, fingerprint(kind="lead"))
+        return start_managed_lead(name, cwd, program, profile, caller, env, ctx, operation, admit)
     if store:
         earlier = store.worker_address(
             team, name
         )  # a fast report may bind the new address before we look
         keyed = None
         if key:
-            keyed = (
-                operation_owner(env, caller),
-                key,
-                operation_fingerprint(
-                    "spawn",
-                    name=name,
-                    cli=cli,
-                    profile=profile,
-                    task=task,
-                    cwd=os.path.normpath(cwd),
-                    model=arguments.get("model"),
-                    effort=arguments.get("effort"),
-                    agent=agent,
-                    instructions=instructions,
-                    task_id=task_id,
-                ),
-            )
+            keyed = (operation_owner(env, caller), key, fingerprint(task_id=task_id))
         identity = store.register(team, name, task_id, operation=keyed)
         if identity.pop("_replay", None):
             return replayed(store, identity, name, caller)
@@ -362,19 +386,8 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
                 "Managed dispatch store is unavailable; restore structured dispatch before retrying."
             )
         try:
-            if (
-                profile
-                and profiles.profile_fingerprint(profiles.load(env).get(profile))
-                != expected_profile
-            ):
-                raise managed_admission.AdmissionError(
-                    "Managed profile-changed; select the current subscription and obtain a new admission."
-                )
-            route = managed_admission.resolved_route(
-                cli, configured.get(profile, {}), arguments.get("model")
-            )
-            reservation = store.admit_managed(identity, ctx.managed, route)
-        except (managed_admission.ControlError, profiles.ProfileError, sqlite3.Error) as error:
+            reservation = admit(store, identity)
+        except ADMISSION_REFUSALS as error:
             stuck = settle(store, identity["assignment_id"])
             if stuck:
                 raise ToolError(
@@ -554,7 +567,53 @@ SUB_LEAD_LINE = (
 )
 
 
-def start_lead(name, cwd, program, profile, caller, env, ctx):
+def start_managed_lead(  # noqa: PLR0913
+    name, cwd, program, profile, caller, env, ctx, operation, admit
+):
+    """A managed sub-Lead is a counted AI worker: reserved before its terminal opens, and held until
+    its terminal is confirmed gone."""
+    store, team = lead_store(env, ctx)
+    identity = store.register_lead(team, name, operation)
+    assignment = identity["assignment_id"]
+    if identity.pop("_replay", None):
+        return replayed(store, identity, name, caller)
+    try:
+        admit(store, identity)
+    except ADMISSION_REFUSALS as error:
+        store.lead_failed(assignment)
+        raise ToolError(str(error)) from error
+    try:
+        return start_lead(
+            name,
+            cwd,
+            program,
+            profile,
+            caller,
+            env,
+            ctx,
+            opened=lambda address: store.lead_opened(assignment, address),
+        )
+    except LaunchUncertain as error:
+        raise ToolError(
+            "%s; launch outcome is uncertain; reservation retained; reconcile the original "
+            "operation before starting replacement work." % error
+        ) from error
+    except (ToolError, dispatch.StoreError, sqlite3.Error) as error:
+        # start_lead answers for every store failure after `hc run` with a ToolError, so a bare one
+        # came before any terminal was opened.
+        unused = isinstance(error, (CommandNotStarted, dispatch.StoreError, sqlite3.Error))
+        store.lead_failed(assignment, release_evidence="never-started" if unused else None)
+        try:
+            store.reconcile_managed_release(assignment)
+        except managed_admission.ControlError as stuck:
+            raise ToolError(
+                "%s; managed reservation retained: %s; restore controls and retry this operation"
+                % (error, stuck)
+            ) from stuck
+        raise
+
+
+def start_lead(name, cwd, program, profile, caller, env, ctx, *, opened=None):  # noqa: PLR0913
     """Start a sub-Lead as a child of the caller's terminal, so Herdr shows it in the starter's tab and
     it ends when the starter's program ends. The store keeps the start edge, which is what makes the
     parented terminal resolve as a Lead with its own team, not the caller's worker.
@@ -566,7 +625,7 @@ def start_lead(name, cwd, program, profile, caller, env, ctx):
     mark = store.team_mark()  # before the launch: a team registered after it may be the sub-Lead's
     store.launch_lead(team, name)
     try:
-        address = launched_address(name, cwd, program, profile, caller, env, ctx)
+        address = launched_address(name, cwd, program, profile, caller, env, ctx, opened)
         try:
             store.start_lead(team, name, address, mark)
         except (dispatch.StoreError, sqlite3.Error) as error:
@@ -587,10 +646,11 @@ def start_lead(name, cwd, program, profile, caller, env, ctx):
     return result({"name": name, "address": address}, structured=True)
 
 
-def launched_address(name, cwd, program, profile, caller, env, ctx):
+def launched_address(name, cwd, program, profile, caller, env, ctx, opened=None):  # noqa: PLR0913
     """Launch the sub-Lead and return its terminal's address; a launch that failed after `hc run`
     removes the terminal."""
     sent = launch_lead(name, cwd, program, caller, env, ctx)
+    recorded = record_address(name, env, ctx, opened) if opened else None
     if profile:
         error = profile_launch_error(name, env, ctx)
         if error:
@@ -602,11 +662,26 @@ def launched_address(name, cwd, program, profile, caller, env, ctx):
     elif ctx.cancelled.is_set():
         failure = "cancelled"
     else:
-        address = terminal_address(name, env, ctx)
+        # A recorded launch keeps the address it recorded: a stop could confirm no other.
+        address = recorded if opened else terminal_address(name, env, ctx)
         failure = None if address else "sub-Lead %s started but its address is unavailable" % name
     if failure:
         discard(name, env)
         raise ToolError("%s; its terminal was removed; spawn it again" % failure)
+    return address
+
+
+def record_address(name, env, ctx, opened):
+    """Record the new terminal's address before any check can remove it: a later stop needs it."""
+    address = terminal_address(name, env, ctx)
+    try:
+        opened(address)
+    except (dispatch.StoreError, sqlite3.Error) as error:
+        discard(name, env)
+        raise ToolError(
+            "store failure (%s) while recording sub-Lead %s; its terminal was removed"
+            % (error, name)
+        ) from error
     return address
 
 
@@ -626,7 +701,8 @@ def launch_lead(name, cwd, program, caller, env, ctx):
         discard(name, env)
         raise ToolError("cancelled; its terminal was removed; spawn it again")
     if code != 0:  # hc refused (name_taken, ...): nothing was started, so nothing is removed
-        raise ToolError(err.strip() or out.strip() or "hc run failed")
+        refused = CommandNotStarted if launch_refused(code, out, err) else LaunchUncertain
+        raise refused(err.strip() or out.strip() or "hc run failed")
     try:
         started = json.loads(out)
     except ValueError:
@@ -954,6 +1030,35 @@ def confirmed_stop_addresses(reservations, reason, address, env, ctx):
     return confirmed
 
 
+def stop_reservations(store, team, name, sub_lead):
+    """(managed, held): whether this stop must go by address, and the reservations it could settle."""
+    held = store.managed_lead_snapshot(team, name)
+    managed = bool(held) or (not sub_lead and store.managed_team(team))
+    if managed and not sub_lead:
+        held = held + store.managed_stop_snapshot(team, name)
+    return managed, held
+
+
+def release_stopped(store, confirmed, env, ctx):
+    """Release the work confirmed stopped, then what hc confirms gone beneath it, since a stopped
+    terminal takes the ones under it. The rest stays held, and a repeated stop looks again."""
+    pending, walked = list(confirmed), set()
+    while pending:
+        row = pending.pop()
+        store.confirm_stopped(row["assignment_id"], row["worker_id"])
+        store.reconcile_managed_release(row["assignment_id"])
+        lead = row["address"]
+        if lead in walked:
+            continue
+        walked.add(lead)
+        pending += [
+            child
+            for child in store.managed_children(hc_server(env), lead)
+            if same_operation_owner(child["owner"], env, lead)
+            and absent_reserved_address([child], env, ctx)
+        ]
+
+
 def stop_destination(managed, address, name, *, reservations=(), env=None, caller=None):
     """Every destructive effect must still target its captured assignment and server."""
     if managed and not address:
@@ -1001,8 +1106,7 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
     store, team = lead_store(env, ctx)
     # hc parents a sub-Lead like a worker: the start edge in the store is what makes it a sub-Lead.
     sub_lead = store.sub_lead(team, name)
-    managed = not sub_lead and store.managed_team(team)
-    reservations = store.managed_stop_snapshot(team, name) if managed else []
+    managed, reservations = stop_reservations(store, team, name, sub_lead)
     # D1/D13: a terminal that is gone or now belongs to another lead is never touched; our record is still stopped.
     sub_lead, reason, stopped_address = stop_target(name, caller, sub_lead, reservations, env, ctx)
     note = ""
@@ -1046,7 +1150,8 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
     try:
         if sub_lead:
             store.stop_lead(team, name, ctx.ack)
-        else:
+        # A sub-Lead whose launch failed has no start edge and no worker row to stop.
+        elif not reservations or store.team_worker(team, name):
             assignments = [row["assignment_id"] for row in confirmed] if managed else None
             store.stopped(team, name, ctx.ack, assignments=assignments)
     except (dispatch.StoreError, sqlite3.Error) as error:
@@ -1075,8 +1180,7 @@ def stop(arguments, env, ctx):  # noqa: PLR0912
             "%s: %s, and the store failure (%s) left %s still recorded active; retry the stop"
             % ("stop %s" % name, effect, error, name)
         ) from error
-    for reserved in confirmed:
-        store.reconcile_managed_release(reserved["assignment_id"])
+    release_stopped(store, confirmed, env, ctx)
     return result("stopped %s%s" % (name, note))
 
 
@@ -1154,7 +1258,9 @@ def call_dispatch(name, arguments, env, ctx):  # noqa: PLR0912, PLR0915
             # Keep authority checks and the complete effect under one nonpersistent
             # exclusion: a concurrent binder must not adopt a launching manual caller.
             with managed_identity.ownership_interlock(env):
-                ctx.managed = managed_identity.require_launch(arguments, env, ctx)
+                ctx.managed = managed_identity.require_launch(
+                    arguments, env, ctx, launches=name != "report"
+                )
                 require_dispatch(env)
                 return HANDLERS[name](arguments, env, ctx)
         except managed_identity.IdentityError as error:

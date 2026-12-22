@@ -20,7 +20,7 @@ from .tool_call import (
 
 
 class CommandNotStarted(ToolError):
-    """Local process creation failed before any command could reach the terminal server."""
+    """No terminal was opened: the command never reached the server, or its refusal proves it."""
 
 
 def run(argv, env, ctx, timeout: float = SHORT_SECONDS):
