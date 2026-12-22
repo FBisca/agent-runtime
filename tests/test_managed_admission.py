@@ -200,6 +200,28 @@ def test_fresh_admission_is_durable_before_the_first_launch_effect(
 
 
 @pytest.mark.spec("Last safe boundary")
+@pytest.mark.parametrize("entrypoint", ["mcp", "cli"])
+def test_selected_subscription_cannot_borrow_another_routes_quota(
+    managed_start, entrypoint, capsys
+):
+    harness, session, arguments = managed_start
+    controls.configure_quota(
+        {"claude-code": {"reserve_percent": 20}, "pi-openai": {"reserve_percent": 95}}
+    )
+    providers = controls.operator_request("status")["providers"]
+    assert providers["claude-code"]["quota"]["available"] is True
+    assert providers["pi-openai"]["quota"]["reason"] == "weekly-reserve-reached"
+    arguments.update(cli="pi", model="openai-codex/gpt-test")
+    response, text = invoke(harness, session, "spawn", arguments, entrypoint, capsys)
+    assert not harness.runs("run"), "held Pi work must not launch using eligible Claude quota"
+    assert response["isError"] and "weekly-reserve-reached" in text
+    status = controls.operator_request("status")
+    assert status["active_issue"] is None
+    assert status["slots_held"] == 0
+    assert status["unresolved_operations"] == []
+
+
+@pytest.mark.spec("Last safe boundary")
 def test_fresh_resume_reserves_before_send_without_counting_a_worker_twice(
     managed_start, monkeypatch
 ):
