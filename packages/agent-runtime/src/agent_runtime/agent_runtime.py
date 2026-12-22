@@ -998,6 +998,17 @@ def cmd_call(args):
     return 0
 
 
+def cmd_controls(args):
+    from . import managed_controls
+
+    try:
+        print(json.dumps(managed_controls.operator_request(args.action, version=1)))
+    except managed_controls.ControlError as error:
+        print("agent-runtime: %s" % error, file=sys.stderr)
+        return 2
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="agent-runtime", description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1032,6 +1043,11 @@ def build_parser():
     p.add_argument("--runtime", choices=RUNTIMES, help="override the resolved runtime")
     p.add_argument("--pretty", action="store_true", help="indent the JSON")
     p.set_defaults(func=cmd_list)
+    p = sub.add_parser(
+        "controls", help="local operator controls; not a model tool", allow_abbrev=False
+    )
+    p.add_argument("action", choices=("status", "pause", "drain", "resume"))
+    p.set_defaults(func=cmd_controls)
     # allow_abbrev=False: hooks/pre_tool_use.py parse_call() reads these options exactly; keep both in step.
     p = sub.add_parser(
         "call",

@@ -34,7 +34,9 @@ tool = Path(sys.argv[0]).name
 args = sys.argv[1:]
 with open(os.environ["REQUESTS"], "a", encoding="utf-8") as log:
     log.write(json.dumps([tool, *args]) + "\\n")
-if tool == "git" and args == ["rev-parse", "--show-toplevel"]:
+if tool == "ps":
+    print("1 /bin/sh")
+elif tool == "git" and args == ["rev-parse", "--show-toplevel"]:
     print(os.environ["CHECKOUT"])
 elif tool == "git" and args == ["remote", "get-url", "origin"]:
     print(
@@ -55,7 +57,7 @@ elif tool == "gh" and args == [
 else:
     sys.exit("unexpected external request")
 """
-    for name in ("git", "gh", "agent-runtime", "agent-orchestrator", "claude", "pi", "codex"):
+    for name in ("git", "gh", "ps", "agent-runtime", "agent-orchestrator", "claude", "pi", "codex"):
         executable = binaries / name
         executable.write_text(fake, encoding="utf-8")
         executable.chmod(0o755)
@@ -69,12 +71,12 @@ else:
         "REQUESTS": str(requests),
         "SNAPSHOT": str(snapshot),
     }
-    command = Path(sys.executable).parent / "agent-dispatcher"
+    executable = Path(sys.executable).parent / "agent-dispatcher"
 
-    def invoke(issues, *options):
+    def invoke(issues, *options, command="run-once"):
         snapshot.write_text(json.dumps(issues), encoding="utf-8")
         result = subprocess.run(
-            [str(command), "run-once", *options],
+            [str(executable), command, *options],
             cwd=repo,
             env=env,
             capture_output=True,
@@ -96,8 +98,13 @@ def test_installed_preview_of_an_empty_repository_has_no_candidate(workspace):
 
 
 @pytest.mark.spec("Read-only issue preview")
+@pytest.mark.spec("Preview separation")
 def test_installed_command_refuses_execution_before_external_reads(workspace):
     _, _, requests, invoke = workspace
+    resumed = invoke([], "--json", command="resume")
+    assert resumed.returncode == 0, resumed.stderr
+    assert json.loads(resumed.stdout)["operator_intent"] == "running"
+    requests.unlink()
     result = invoke([], "--json")
     assert result.returncode == 2
     assert result.stdout == ""
@@ -115,8 +122,13 @@ def tree(root):
 @pytest.mark.spec("Read-only issue preview")
 @pytest.mark.spec("Reproducible queue order")
 @pytest.mark.spec("Backlog is spare work")
+@pytest.mark.spec("Preview separation")
 def test_a_candidate_preview_only_reads_repositories_and_github(workspace):
     repo, home, requests, invoke = workspace
+    paused = invoke([], "--json", command="pause")
+    assert paused.returncode == 0, paused.stderr
+    assert json.loads(paused.stdout)["operator_intent"] == "paused"
+    requests.unlink()
     before = tree(repo), tree(home)
     result = invoke(
         [
