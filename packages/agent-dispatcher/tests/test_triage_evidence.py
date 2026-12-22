@@ -54,7 +54,9 @@ def github(monkeypatch):
             if endpoint == ISSUE:
                 output = json.dumps(fake.issue)
             else:
-                base, page = re.fullmatch(r"(.+)&page=(\d+)", endpoint).groups()
+                paged = re.fullmatch(r"(.+)&page=(\d+)", endpoint)
+                assert paged, f"unexpected request: {endpoint}"
+                base, page = paged.groups()
                 pages = fake.pages.get(base, [])
                 output = json.dumps(pages[int(page) - 1] if int(page) <= len(pages) else [])
         return SimpleNamespace(returncode=0, stdout=output.encode(), stderr=b"")
