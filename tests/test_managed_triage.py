@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from agent_runtime import agent_runtime as runtime
 from agent_runtime import managed_admission as admission
+from agent_runtime import managed_build
 from agent_runtime import managed_controls as controls
 from agent_runtime import managed_triage as triage
 from agent_runtime import triage_containment as containment
@@ -100,6 +101,12 @@ def daily(pool):
 @pytest.fixture
 def authority(daily, monkeypatch):
     monkeypatch.setattr(controls, "triage_available", lambda: True)
+
+
+@pytest.fixture
+def rehearsal(authority, monkeypatch):
+    """The uncontained rehearsal's own authority, which the pilot's never grants."""
+    monkeypatch.setattr(controls, "rehearsal_available", lambda: True)
 
 
 def admit(**changes):
@@ -395,7 +402,7 @@ def supervise(permit, argv, **changes):
 
 @pytest.mark.spec("Supervised proposal lifetime")
 @pytest.mark.parametrize("status", [0, 3], ids=["success", "failure-status"])
-def test_a_worker_that_exits_settles_only_its_own_reservation_once(authority, launches, status):
+def test_a_worker_that_exits_settles_only_its_own_reservation_once(rehearsal, launches, status):
     occupy("build")
     permit = admit()
     assert supervise(permit, inert(f"exit-{status}", launches)) == status
@@ -407,7 +414,7 @@ def test_a_worker_that_exits_settles_only_its_own_reservation_once(authority, la
 
 
 @pytest.mark.spec("Supervised proposal lifetime")
-def test_a_worker_that_cannot_start_settles_only_its_own_reservation(authority, tmp_path):
+def test_a_worker_that_cannot_start_settles_only_its_own_reservation(rehearsal, tmp_path):
     occupy("build")
     permit = admit()
     with pytest.raises(admission.AdmissionError, match="did not start"):
@@ -439,7 +446,7 @@ def reserve_raised(monkeypatch):
     ids=["paused", "evidence", "account", "quota"],
 )
 def test_an_attempt_no_longer_permitted_is_cancelled_before_launch(
-    authority, launches, monkeypatch, arrange, refusal
+    rehearsal, launches, monkeypatch, arrange, refusal
 ):
     occupy("build")
     permit = admit()
@@ -461,7 +468,7 @@ def no_authority(monkeypatch):
     ids=["no-live-route", "agent-caller"],
 )
 def test_supervision_without_operator_triage_authority_starts_nothing(
-    authority, launches, monkeypatch, arrange, refusal
+    rehearsal, launches, monkeypatch, arrange, refusal
 ):
     permit = admit()
     arrange(monkeypatch)
@@ -486,7 +493,7 @@ def assert_held_without_relaunch(permit, launches):
 
 @pytest.mark.spec("Supervised proposal lifetime")
 def test_a_timeout_stops_only_the_launched_child_and_keeps_the_reservation(
-    authority, launches, tmp_path
+    rehearsal, launches, tmp_path
 ):
     bystander = subprocess.Popen(inert("hang", tmp_path / "bystander"))
     try:
@@ -511,7 +518,7 @@ def test_a_timeout_stops_only_the_launched_child_and_keeps_the_reservation(
         ("leave-new-session", "possible-survivor"),
     ],
 )
-def test_an_unproven_ending_keeps_the_reservation(authority, launches, monkeypatch, mode, reason):
+def test_an_unproven_ending_keeps_the_reservation(rehearsal, launches, monkeypatch, mode, reason):
     monkeypatch.setattr(triage, "QUIESCENCE_SECONDS", 0.2)
     permit = admit()
     with pytest.raises(admission.AdmissionError, match="unresolved: " + reason):
@@ -530,7 +537,7 @@ def interruptible():
 
 
 @pytest.mark.spec("Supervised proposal lifetime")
-def test_an_interrupted_supervisor_keeps_the_reservation(authority, launches, interruptible):
+def test_an_interrupted_supervisor_keeps_the_reservation(rehearsal, launches, interruptible):
     permit = admit()
     with pytest.raises(KeyboardInterrupt):
         supervise(permit, inert("interrupt", launches))
@@ -541,13 +548,14 @@ def supervise_elsewhere(state, permit, argv):
     os.environ["XDG_STATE_HOME"] = str(state)
     with (
         mock.patch.object(controls, "triage_available", return_value=True),
+        mock.patch.object(controls, "rehearsal_available", return_value=True),
         mock.patch.object(controls, "require_operator"),
     ):
         supervise(permit, argv)
 
 
 @pytest.mark.spec("Supervised proposal lifetime")
-def test_a_lost_supervisor_leaves_the_reservation_held(authority, pool, launches):
+def test_a_lost_supervisor_leaves_the_reservation_held(rehearsal, pool, launches):
     permit = admit()
     supervisor = multiprocessing.get_context("spawn").Process(
         target=supervise_elsewhere, args=(pool, permit, inert("orphan", launches))
@@ -624,7 +632,8 @@ def rebooted(monkeypatch):
 
 
 def contain(permit, **changes):
-    args = {"argv": ["worker"], "payload": PACKET, "timeout": 10, **changes}
+    command = list(triage.READINESS_COMMAND)
+    args = {"argv": command, "payload": PACKET, "timeout": 10, **changes}
     return triage.supervise_contained(permit, **args)
 
 
@@ -651,21 +660,22 @@ def contain_elsewhere(state, permit, script):
 SYNTHETIC = {"host": "github.com", "repository": "synthetic-example/readiness-check", "number": 1}
 
 
-def check(script="returns-ended", *, argv=("worker",), status=0):
+def check(script="returns-ended", *, status=0, **changes):
     """A readiness check through the stand-in VM, and its permit; nothing is verified."""
+    fixed = triage.READINESS_PAYLOAD
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(triage, "effective_login", lambda: dict(LOGIN))
         patch.setattr(containment, "boot_session", lambda: BOOT)
         patch.setattr(containment, "run", vm(script, status=status))
-        permit = admit(issue=SYNTHETIC)
+        permit = admit(issue=SYNTHETIC, evidence=triage.evidence_digest(fixed))
         with suppress(admission.AdmissionError):
-            contain(permit, argv=list(argv))
+            contain(permit, payload=fixed, **changes)
     return permit
 
 
-def prove(argv=("worker",)):
-    """A verified readiness check of `argv`, leaving no reservation behind in this pool."""
-    permit = check(argv=argv)
+def prove():
+    """A verified readiness check, leaving no reservation behind in this pool."""
+    permit = check()
     triage.verify_readiness(permit["reservation_id"])
     with controls.control_database(write=True) as db:
         db.execute("DELETE FROM reservations WHERE id=?", (permit["reservation_id"],))
@@ -806,7 +816,7 @@ def test_an_unproven_termination_leaves_the_hold_with_an_explanation(
 
 @pytest.mark.spec("Pilot reservation reconciliation")
 def test_nothing_reconciles_a_worker_that_ran_without_a_boundary_or_general_work(
-    authority, launches, boot, monkeypatch
+    rehearsal, launches, boot, monkeypatch
 ):
     monkeypatch.setattr(triage, "QUIESCENCE_SECONDS", 0.2)
     occupy("build")
@@ -1195,20 +1205,27 @@ def unverified(monkeypatch):
     check()
 
 
-def another_command(monkeypatch):
-    prove(argv=("worker", "--model", "another"))
+def upgrade(monkeypatch, package="agent_runtime"):
+    """A source of `package` changes on disk, under whatever this process already loaded."""
+    source = Path(importlib.util.find_spec(package).origin)
+    read = Path.read_bytes
+    monkeypatch.setattr(
+        Path, "read_bytes", lambda path: read(path) + (b"#" if path == source else b"")
+    )
+
+
+def restart(monkeypatch):
+    """A new process, which loads what is on disk now."""
+    monkeypatch.setattr(managed_build, "LOADED", managed_build.digest())
 
 
 def another_build_of(package):
-    """The check ran on this installation, and then a source of `package` changed."""
+    """The check ran on this installation; a later process runs a changed `package`."""
 
     def arrange(monkeypatch):
         prove()
-        source = Path(importlib.util.find_spec(package).origin)
-        read = Path.read_bytes
-        monkeypatch.setattr(
-            Path, "read_bytes", lambda path: read(path) + (b"#" if path == source else b"")
-        )
+        upgrade(monkeypatch, package)
+        restart(monkeypatch)
 
     return arrange
 
@@ -1232,7 +1249,6 @@ def another_account_of_the_organization(monkeypatch):
     [
         lambda monkeypatch: None,
         unverified,
-        another_command,
         another_build_of("agent_runtime"),
         another_build_of("agent_dispatcher"),
         another_organization_billed,
@@ -1241,7 +1257,6 @@ def another_account_of_the_organization(monkeypatch):
     ids=[
         "no-check",
         "not-verified",
-        "another-command",
         "another-runtime-build",
         "another-dispatcher-build",
         "another-organization",
@@ -1315,7 +1330,7 @@ def test_the_one_private_attempt_is_never_repeated(
 
     assert_no_private_attempt_starts(monkeypatch, "pilot-spent.*by hand")
     with pytest.raises(admission.AdmissionError, match="pilot-spent"):
-        triage.require_pilot(mapping, ["worker"])
+        triage.require_pilot(mapping, list(triage.READINESS_COMMAND))
     check()  # the synthetic check spends nothing private, so it stays available
     assert_no_private_attempt_starts(monkeypatch, "pilot-spent")
 
@@ -1364,10 +1379,209 @@ def test_concurrent_private_attempts_start_only_once(authority, pool, boot, prov
 
 @PILOT
 def test_a_rehearsal_neither_needs_nor_spends_the_private_pilot(
-    authority, signed_in, boot, monkeypatch, launches
+    rehearsal, signed_in, boot, monkeypatch, launches
 ):
     assert supervise(admit(), inert("exit-0", launches)) == 0, "no readiness check is needed"
     prove()
     private_attempt(monkeypatch)
 
     assert supervise(admit(), inert("exit-0", launches)) == 0, "a spent pilot stops no rehearsal"
+
+
+PRIVATE_ARGUMENT = [*"claude --print".split(), PACKET.decode()]
+
+
+@PILOT
+@pytest.mark.parametrize(
+    "sent",
+    [{"payload": PACKET}, {"argv": PRIVATE_ARGUMENT}],
+    ids=["private-input", "private-argument"],
+)
+def test_the_readiness_label_excuses_no_bytes_but_the_fixed_ones(
+    authority, signed_in, boot, monkeypatch, sent
+):
+    sent = {"payload": triage.READINESS_PAYLOAD, **sent}
+    labelled = {"issue": SYNTHETIC, "evidence": triage.evidence_digest(sent["payload"])}
+    asked = []
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
+
+    with pytest.raises(admission.AdmissionError, match="readiness-unverified"):
+        contain(admit(**labelled), **sent)
+
+    assert asked == [], "nothing is sent on the strength of a label"
+
+
+@PILOT
+def test_a_check_covers_no_other_command_for_a_private_attempt(
+    authority, signed_in, boot, proven, monkeypatch
+):
+    another = [*triage.READINESS_COMMAND[:-1], "another-model"]
+    asked = []
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
+
+    with pytest.raises(admission.AdmissionError, match="readiness-unverified"):
+        contain(admit(), argv=another)
+
+    assert asked == []
+
+
+@PILOT
+def test_private_bytes_under_the_readiness_label_spend_the_one_pilot(
+    authority, signed_in, boot, proven, monkeypatch
+):
+    asked = []
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
+    contain(admit(issue=SYNTHETIC))
+    with controls.control_database(write=True) as db:
+        db.execute("DELETE FROM reservations")
+
+    with pytest.raises(admission.AdmissionError, match="pilot-spent"):
+        contain(admit(issue=SYNTHETIC))
+
+    assert asked == [PACKET]
+
+
+@PILOT
+def test_no_pilot_authority_opens_an_uncontained_rehearsal(authority, launches):
+    permit = admit()
+
+    with pytest.raises(admission.AdmissionError, match="rehearsal-disabled.*--pilot"):
+        supervise(permit, inert("exit-0", launches))
+
+    assert launched(launches) == []
+    assert states() == {permit["assignment_id"]: "reserved"}
+
+
+BUILD = pytest.mark.spec("Pilot readiness check")
+
+
+@BUILD
+@pytest.mark.parametrize("package", ["agent_runtime", "agent_dispatcher"])
+def test_a_build_that_changed_under_a_loaded_process_checks_and_sends_nothing(
+    authority, signed_in, boot, proven, monkeypatch, package
+):
+    mapping = {"account": "local", "organization": IDENTITY, "provider": "claude"}
+    upgrade(monkeypatch, package)
+
+    assert_no_private_attempt_starts(monkeypatch, "build-changed")
+    with pytest.raises(admission.AdmissionError, match="build-changed"):
+        triage.require_pilot(mapping, list(triage.READINESS_COMMAND))
+    stale = check()
+    assert states()[stale["assignment_id"]] == "never-started", "old code records no proof"
+
+
+@BUILD
+def test_a_check_is_not_verified_once_the_build_changed(authority, monkeypatch):
+    permit = check()
+    upgrade(monkeypatch)
+
+    with pytest.raises(admission.AdmissionError, match="build-changed"):
+        triage.verify_readiness(permit["reservation_id"])
+
+    restart(monkeypatch)  # the new code vouches for nothing the old code did
+    with pytest.raises(admission.AdmissionError, match="readiness-unproven"):
+        triage.verify_readiness(permit["reservation_id"])
+
+
+@BUILD
+def test_a_build_that_changes_while_the_guest_boots_gets_no_input(
+    authority, signed_in, boot, proven, monkeypatch
+):
+    asked = []
+    changed = vm("returns-ended", asked, meanwhile=partial(upgrade, monkeypatch))
+    monkeypatch.setattr(containment, "run", changed)
+
+    with pytest.raises(admission.AdmissionError, match="build-changed"):
+        contain(admit())
+
+    assert asked == []
+
+
+def assert_the_older_proof_is_void(monkeypatch):
+    mapping = {"account": "local", "organization": IDENTITY, "provider": "claude"}
+    with pytest.raises(admission.AdmissionError, match="readiness-unverified"):
+        triage.require_pilot(mapping, list(triage.READINESS_COMMAND))
+    assert_no_private_attempt_starts(monkeypatch, "readiness-unverified")
+
+
+@PILOT
+@pytest.mark.parametrize(
+    "script,status",
+    [
+        ("returns-ended", 0),
+        ("returns-ended", 1),
+        ("fails-claimed", 0),
+        ("fails-started", 0),
+        (None, 0),
+    ],
+    ids=["not-vouched-for", "worker-failed", "never-started", "exit-unproven", "never-attempted"],
+)
+def test_a_newer_check_that_proves_nothing_voids_the_older_proof(
+    authority, signed_in, boot, proven, monkeypatch, script, status
+):
+    if script:
+        newer = check(script, status=status)
+        with controls.control_database(write=True) as db:
+            db.execute("DELETE FROM reservations WHERE id=?", (newer["reservation_id"],))
+    else:  # declined at the review, or refused before any attempt
+        triage.begin_check()
+
+    assert_the_older_proof_is_void(monkeypatch)
+
+    prove()  # the latest check decides both ways
+    private_attempt(monkeypatch)
+
+
+@PILOT
+def test_only_the_newest_check_can_be_verified(authority):
+    older = check()
+    triage.begin_check()
+
+    with pytest.raises(admission.AdmissionError, match="readiness-unproven.*newest"):
+        triage.verify_readiness(older["reservation_id"])
+
+
+@PILOT
+def test_overlapping_checks_rank_by_when_they_began(authority, signed_in, boot):
+    first = triage.begin_check()
+    triage.begin_check()  # asked for later, and still at its review
+    permit = check(check=first)
+
+    with pytest.raises(admission.AdmissionError, match="readiness-unproven.*newest"):
+        triage.verify_readiness(permit["reservation_id"])
+
+
+@PILOT
+def test_one_begun_check_covers_one_attempt(authority):
+    token = triage.begin_check()
+    first = check(check=token)
+
+    again = check(check=token)
+
+    assert states()[again["assignment_id"]] == "never-started"
+    triage.verify_readiness(first["reservation_id"])
+
+
+def begin_elsewhere(state):
+    with elsewhere(state, "returns-ended"):
+        triage.begin_check()
+
+
+@PILOT
+def test_a_check_begun_while_the_private_guest_boots_withholds_the_evidence(
+    authority, pool, signed_in, boot, proven, monkeypatch
+):
+    def another_terminal():
+        other = multiprocessing.get_context("spawn").Process(target=begin_elsewhere, args=(pool,))
+        other.start()
+        other.join(timeout=10)
+        assert other.exitcode == 0
+
+    asked = []
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked, meanwhile=another_terminal))
+
+    with pytest.raises(admission.AdmissionError, match="readiness-unverified"):
+        contain(admit())
+
+    assert asked == []
+    assert held() == []

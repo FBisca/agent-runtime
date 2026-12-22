@@ -144,13 +144,14 @@ def propose(
     model = triage_evidence.model_input(built)
     payload = json.dumps(model, ensure_ascii=False).encode("utf-8", "backslashreplace")
     require_sendable(model, payload, built)
-    runtime = controls.triage_boundary()
+    runtime = controls.rehearsal_boundary()
     digest = "sha256:" + hashlib.sha256(payload).hexdigest()
     issue = {"host": "github.com", "repository": built.repository, "number": built.number}
     with tempfile.TemporaryFile() as feed, tempfile.TemporaryFile() as answer:
         feed.write(payload)
         feed.seek(0)
         try:
+            runtime.require_rehearsal()  # before anything holds a slot for it
             permit = runtime.admit(issue=issue, evidence=digest, account=account, version=1)
             status = runtime.supervise(
                 permit, evidence=digest, argv=argv, timeout=timeout, stdin=feed, stdout=answer
@@ -222,19 +223,21 @@ def require_private_route(built: triage_consent.Transmission) -> None:
 def check_readiness(*, timeout: float) -> dict:
     """Try the whole private route once on the fixed example, after the operator approves it.
 
-    It takes no evidence and alone unlocks nothing: see verify_readiness. Returns the checked
-    proposal with its recipient, model and reservation; raises as exchange does while readiness is
-    unproven.
+    Asking for it voids every earlier check, however this one ends. It takes no evidence and alone
+    unlocks nothing: see verify_readiness. Returns the checked proposal with its recipient, model
+    and reservation; raises as exchange does while readiness is unproven.
     """
     runtime = controls.pilot_boundary()
+    begun: list[str] = []
 
     def example() -> triage_consent.Transmission:
         stamp = triage_evidence.Stamp("open", (), None)
         return triage_consent.transmission(EXAMPLE, stamp, None, triage_consent.destination())
 
     def shown() -> triage_consent.Transmission:
-        built = example()
         try:  # no approval is asked for what could not be sent
+            begun.append(runtime.begin_check())  # before anything can fail or be declined
+            built = example()
             runtime.require_route(built.recipient)
         except controls.runtime_boundary().ControlError as error:
             raise controls.ControlError(str(error)) from error
@@ -245,7 +248,7 @@ def check_readiness(*, timeout: float) -> dict:
     assert grant is not None, "there is always an example to show"
     approved = grant.redeem()
     result, reservation = _attempt(
-        runtime, approved, timeout, "nothing private was sent; the check is not repeated"
+        runtime, approved, timeout, "nothing private was sent; the check is not repeated", *begun
     )
     return {
         **result,
@@ -284,7 +287,11 @@ def _command(approved: triage_consent.Transmission) -> list[str]:
 
 
 def _attempt(
-    runtime, approved: triage_consent.Transmission, timeout: float, remedy: str
+    runtime,
+    approved: triage_consent.Transmission,
+    timeout: float,
+    remedy: str,
+    check: str | None = None,
 ) -> tuple[dict, str]:
     """One confined attempt on exactly the approved bytes: its proposal and its reservation."""
     payload = approved.evidence
@@ -301,7 +308,7 @@ def _attempt(
             version=1,
         )
         result = runtime.supervise_contained(
-            permit, argv=_command(approved), payload=payload, timeout=timeout
+            permit, argv=_command(approved), payload=payload, timeout=timeout, check=check
         )
     except controls.runtime_boundary().ControlError as error:
         raise controls.ControlError(str(error)) from error

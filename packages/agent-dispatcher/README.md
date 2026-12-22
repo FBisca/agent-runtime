@@ -100,12 +100,22 @@ to type `verified`. Type it only after checking that they are right, nothing
 prohibited happened and `agent-dispatcher status` (from another terminal) shows
 no hold. Any other answer records nothing.
 
-What is recorded in the private control store is a digest of the installed
+What is recorded in the private control store is a digest of the
 `agent_runtime` and `agent_dispatcher` sources, the guest command with its model,
 the account and the billing organization. It lets a pilot through only while all
 of them are unchanged, holds no content, and only a check that succeeded and
 whose VM is proven gone can be verified. No flag, file or environment variable
 records it.
+
+**The newest check decides.** Asking for one voids every earlier proof, whether
+you then decline to send, it fails, or you don't type `verified`; only the check
+asked for last can be verified. A check counts from the moment its review starts
+at your terminal.
+
+The digest is taken as the command loads, before the dispatcher's modules. If
+the installed sources differ from it when a check or pilot is claimed, when the
+input is about to be sent or when you verify, the step is refused as
+`build-changed`: run the command again.
 
 Anything that can't be established exits 2 as `readiness unproven`: the approved
 executable, service or image, the worker in that image, a restriction the guest
@@ -144,6 +154,10 @@ test worker the caller supplies, through `triage.propose`. It returns the propos
 or `None` when no issue is eligible. It publishes, queues and schedules nothing and
 never retries. The pool keeps the attempt's reservation record: settled once the
 worker is confirmed gone, held when that can't be proven.
+
+The worker runs on this Mac, uncontained, so starting one takes an authority of
+its own (`managed_controls.rehearsal_available`) beside the one that admits an
+attempt. No installed build grants it, and a live pilot route doesn't either.
 
 No command reaches either function, and an installed build admits no attempt: no
 option, environment variable or policy file turns one on. `reconcile` only
@@ -200,12 +214,15 @@ synthetic pool and a stand-in for the VM; no provider is called.
 
 ### The one private pilot
 
-The runtime treats a contained attempt for any issue but the readiness check's
-synthetic one as private. A control store allows **one**, ever:
+A contained attempt is a readiness check only when its input and guest command,
+model included, are byte for byte the fixed ones the runtime holds. The issue it
+is filed under excuses nothing: anything else is private. A control store allows
+**one** private attempt, ever:
 
-- It needs a verified [readiness check](#readiness-check) of the same installed
-  code, guest command, model, account and billing organization, or it is refused
-  as `readiness-unverified`.
+- The [readiness check](#readiness-check) asked for last must be verified, and be
+  of the same loaded and installed code, account and billing organization, or the
+  attempt is refused as `readiness-unverified`. A check begun while its guest
+  boots withholds the input.
 - It is spent when the attempt is claimed, before its VM is asked to start, in
   the same transaction. A failed, refused or interrupted attempt after that point
   stays spent, as does one whose supervisor died or whose Mac restarted. The next
@@ -300,9 +317,10 @@ A live route still needs all of these. Until then there is no live check to run:
   none is built. A published socket didn't work with a read-only root.
 - Somewhere for the codeowner's sign-in inside the guest to live, since each
   attempt gets a new VM and shares nothing with this Mac.
-- A route that opens only contained attempts. The
-  [rehearsal](#proposal-rehearsal) shares the authority check and runs the
-  caller's command on this Mac, so it must stay closed when the route opens.
+
+Opening that route opens contained attempts only. The
+[rehearsal](#proposal-rehearsal) runs its caller's command on this Mac, so it has
+an authority of its own, which no installed build grants either.
 
 The tests that boot VMs are opt-in, create only offline guests and remove them:
 

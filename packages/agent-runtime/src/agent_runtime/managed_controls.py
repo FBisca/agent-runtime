@@ -125,9 +125,11 @@ def migrate(db: sqlite3.Connection) -> None:
         "since REAL NOT NULL, latest REAL NOT NULL)"
     )
     # Each contained attempt's claim: what it ran, for whom, and how far a readiness check got.
-    # The index is what allows one private pilot for good. Additive, like the tables above.
+    # `seq` ranks the checks by when each began, and the index is what allows one private pilot for
+    # good. Additive, like the tables above.
     db.execute(
-        "CREATE TABLE IF NOT EXISTS pilot (reservation_id TEXT PRIMARY KEY, "
+        "CREATE TABLE IF NOT EXISTS pilot (seq INTEGER PRIMARY KEY, "
+        "reservation_id TEXT NOT NULL UNIQUE, "
         "private INTEGER NOT NULL, binding TEXT NOT NULL, "
         "state TEXT NOT NULL CHECK(state IN ('claimed','succeeded','verified')))"
     )
@@ -200,6 +202,11 @@ def dispatch_available() -> bool:
 
 def triage_available() -> bool:
     """No installed build has a live triage route; the general switch never grants one either."""
+    return False
+
+
+def rehearsal_available() -> bool:
+    """No installed build runs an uncontained rehearsal, whatever else it may open."""
     return False
 
 

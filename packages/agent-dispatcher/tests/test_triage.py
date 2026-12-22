@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -11,6 +12,8 @@ from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 
+import agent_dispatcher
+import agent_runtime
 import pytest
 from agent_dispatcher import (
     cli,
@@ -23,7 +26,7 @@ from agent_dispatcher import (
 from agent_dispatcher.discovery import PreviewError
 from agent_runtime import managed_controls, managed_triage, triage_containment
 from test_cli import tree
-from test_managed_triage import IDENTITY, LOGIN, prove, publish, states, vm
+from test_managed_triage import IDENTITY, LOGIN, prove, publish, states, upgrade, vm
 from test_triage_containment import MAC
 
 pytest_plugins = ["test_managed_triage", "test_cli", "test_triage_containment"]
@@ -101,7 +104,7 @@ def propose(argv, built=None):
 
 
 def test_one_bounded_input_reaches_a_worker_that_inherits_nothing(
-    authority, worker, tmp_path, monkeypatch
+    rehearsal, worker, tmp_path, monkeypatch
 ):
     checkout = tmp_path / "checkout"
     (checkout / ".git").mkdir(parents=True)
@@ -138,6 +141,10 @@ def test_one_bounded_input_reaches_a_worker_that_inherits_nothing(
     assert list(states().values()) == ["stopped"]
 
 
+def runtime_that_shares_the_rehearsal_authority(monkeypatch):
+    monkeypatch.delattr(managed_triage, "require_rehearsal")
+
+
 def over_the_bound(monkeypatch):
     monkeypatch.setattr(triage, "INPUT_BYTES", 100)
 
@@ -162,12 +169,14 @@ BY_HAND = r".*triage acme/app#7 by hand"
         (over_the_bound, r"\(oversized-input\)" + BY_HAND),
         (nothing_to_cite, r"\(no-citable-evidence\)" + BY_HAND),
         (older_runtime, "upgrade agent-runtime"),
+        (runtime_that_shares_the_rehearsal_authority, "upgrade agent-runtime"),
         (None, "pool-disabled"),
     ],
     ids=[
         "input-over-its-bound",
         "nothing-to-cite",
         "runtime-that-hands-down-its-environment",
+        "runtime-that-shares-the-rehearsal-authority",
         "not-admitted",
     ],
 )
@@ -205,7 +214,7 @@ def github(tmp_path, monkeypatch):
     ids=["incomplete-evidence", "complete-evidence"],
 )
 def test_a_cited_reply_becomes_a_local_proposal_and_nothing_more(
-    authority, worker, github, gaps, missing
+    rehearsal, worker, github, gaps, missing
 ):
     reply = {**GOOD, "missing_checks": missing}
     assert propose(worker.argv(reply), synthetic_packet(gaps)) == {
@@ -267,12 +276,12 @@ def assert_refused_once_without_echo(argv, reason, worker, github):
 
 @pytest.mark.parametrize("answer,reason", REFUSALS.values(), ids=REFUSALS)
 def test_an_unacceptable_reply_is_refused_without_echoing_it(
-    authority, worker, github, answer, reason
+    rehearsal, worker, github, answer, reason
 ):
     assert_refused_once_without_echo(worker.argv(answer), reason, worker, github)
 
 
-def test_a_worker_that_fails_yields_no_proposal(authority, worker, github):
+def test_a_worker_that_fails_yields_no_proposal(rehearsal, worker, github):
     assert_refused_once_without_echo(worker.argv(MARKED, status=1), "worker-failed", worker, github)
 
 
@@ -318,7 +327,7 @@ def rehearse(sources, argv):
 
 @pytest.mark.spec("Inactive live triage boundary")
 def test_a_rehearsal_from_selection_to_shutdown_leaves_only_one_local_proposal(
-    authority, pool, sources, started, worker
+    rehearsal, pool, sources, started, worker
 ):
     code = f"code:acme/app@{sources.revision}:src/export.py:1-3"
     files = tree(sources.repo), tree(sources.home), set(tree(pool))
@@ -350,7 +359,7 @@ def test_a_rehearsal_from_selection_to_shutdown_leaves_only_one_local_proposal(
 
 
 @pytest.mark.spec("Inactive live triage boundary")
-def test_a_failed_rehearsal_is_not_retried(authority, sources, worker):
+def test_a_failed_rehearsal_is_not_retried(rehearsal, sources, worker):
     with pytest.raises(triage.Refused, match="worker-failed"):
         rehearse(sources, worker.argv(status=1))
     assert len(worker.launches()) == 1
@@ -359,7 +368,7 @@ def test_a_failed_rehearsal_is_not_retried(authority, sources, worker):
 
 
 @pytest.mark.spec("Inactive live triage boundary")
-def test_a_rehearsal_with_nothing_eligible_starts_no_worker(authority, sources, worker):
+def test_a_rehearsal_with_nothing_eligible_starts_no_worker(rehearsal, sources, worker):
     sources.answers[OPEN_ISSUES] = [[[]]]
     sources.publish()
     assert rehearse(sources, worker.argv()) is None
@@ -408,7 +417,7 @@ def exchange(grant, sources):
 @pytest.fixture
 def pilot_proven(authority):
     """A verified readiness check of the very command a pilot runs."""
-    prove(argv=(*triage.PILOT_COMMAND, triage_consent.MODEL))
+    prove()
 
 
 # A synthetic pool that admits, a runner signed in to its account and a boot with a name.
@@ -524,6 +533,10 @@ def runtime_with_no_pilot_gate(monkeypatch):
     monkeypatch.delattr(managed_triage, "require_pilot")
 
 
+def runtime_that_keeps_older_proof(monkeypatch):
+    monkeypatch.delattr(managed_triage, "begin_check")
+
+
 def empty_evidence(monkeypatch):
     empty = {"issue": {"repository": "acme/app", "number": 7}, "evidence": [], "gaps": []}
     monkeypatch.setattr(triage_evidence, "model_input", lambda _built: empty)
@@ -538,6 +551,7 @@ def empty_evidence(monkeypatch):
         (runtime_that_takes_the_digest_on_trust, "upgrade agent-runtime"),
         (runtime_that_binds_no_organization, "upgrade agent-runtime"),
         (runtime_with_no_pilot_gate, "upgrade agent-runtime"),
+        (runtime_that_keeps_older_proof, "upgrade agent-runtime"),
         (empty_evidence, r"\(no-citable-evidence\)" + BY_HAND),
     ],
     ids=[
@@ -545,6 +559,7 @@ def empty_evidence(monkeypatch):
         "older-runtime",
         "no-organization-binding",
         "no-pilot-gate",
+        "no-supersession",
         "empty-evidence",
     ],
 )
@@ -779,15 +794,16 @@ def test_what_cannot_be_established_leaves_readiness_unproven_and_private_eviden
     approve, sources, machine, monkeypatch, capsys, arrange, reason
 ):
     arrange(machine, monkeypatch)
+    grant, _ = approve()
+    # On the older proof first: the private route runs the same checks itself.
+    with pytest.raises((PreviewError, controls.ControlError), match=reason):
+        exchange(grant, sources)
 
     status = cli.main(["triage-one", "--check-pilot"])
 
     out, err = capsys.readouterr()
     assert status == 2 and "readiness unproven" in err and reason in err, err
     assert "Proposal" not in out
-    grant, _ = approve()
-    with pytest.raises((PreviewError, controls.ControlError), match=reason):
-        exchange(grant, sources)
     assert machine.received() == b"", "neither the example nor the private packet is handed over"
     assert set(states().values()) <= {"stopped", "never-started"}
 
@@ -825,3 +841,109 @@ def test_a_billing_organization_that_changes_after_the_review_voids_the_approval
         exchange(grant, sources)
 
     assert asked == [] and states() == {}
+
+
+def test_the_runtime_holds_exactly_what_a_readiness_check_shows_and_runs():
+    stamp = triage_evidence.Stamp("open", (), None)
+    shown = triage_consent.transmission(triage.EXAMPLE, stamp, None, {})
+
+    assert shown.evidence == managed_triage.READINESS_PAYLOAD
+    assert [*triage.PILOT_COMMAND, shown.model] == list(managed_triage.READINESS_COMMAND)
+
+
+def test_pilot_authority_admits_no_rehearsal_and_holds_no_slot_for_one(authority, worker):
+    with pytest.raises(controls.ControlError, match="rehearsal-disabled"):
+        propose(worker.argv())
+
+    assert worker.launches() == []
+    assert states() == {}
+
+
+def declined_at_the_review(keyboard, monkeypatch):
+    keyboard.says["send synthetic-example/readiness-check#1"] = "no"
+
+
+def declined_after_the_result(keyboard, monkeypatch):
+    keyboard.says["verified"] = "no"
+
+
+def unreadable_login(keyboard, monkeypatch):
+    monkeypatch.setattr(managed_triage, "effective_login", lambda: None)
+
+
+@PILOT
+@ADMITTED
+@pytest.mark.parametrize(
+    "newer,status",
+    [(declined_at_the_review, 2), (declined_after_the_result, 0), (unreadable_login, 2)],
+    ids=["declined-to-send", "declined-to-verify", "failed"],
+)
+def test_the_private_command_is_refused_after_a_newer_check_proved_nothing(
+    sources, keyboard, monkeypatch, capsys, newer, status
+):
+    monkeypatch.chdir(sources.repo)
+    reply = json.dumps({**GOOD, "citations": ["thread"], "missing_checks": []}).encode()
+    asked = []
+    monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked, reply=reply))
+    assert cli.main(["triage-one", "--check-pilot"]) == 0
+    assert "Readiness recorded" in capsys.readouterr().out
+
+    with monkeypatch.context() as patch:
+        newer(keyboard, patch)
+        assert cli.main(["triage-one", "--check-pilot"]) == status
+    keyboard.says.clear()
+    keyboard.asked.clear()
+    capsys.readouterr()
+
+    assert cli.main(["triage-one", "--pilot"]) == 2
+    assert "readiness-unverified" in capsys.readouterr().err
+    assert keyboard.asked == [], "no approval is asked for what cannot be sent"
+
+
+@PILOT
+@ADMITTED
+def test_a_build_that_changes_at_the_prompt_voids_the_private_attempt(
+    pilot_proven, sources, keyboard, monkeypatch, capsys
+):
+    monkeypatch.chdir(sources.repo)
+    asked = []
+    monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked))
+
+    def upgraded_while_waiting(prompt):
+        upgrade(monkeypatch, "agent_dispatcher")
+        return prompt.split("`")[1]
+
+    monkeypatch.setattr("builtins.input", upgraded_while_waiting)
+
+    assert cli.main(["triage-one", "--pilot"]) == 2
+
+    assert "build-changed" in capsys.readouterr().err
+    assert asked == []
+
+
+LOADED_THEN_UPGRADED = """
+import sys
+from pathlib import Path
+import agent_dispatcher
+Path(agent_dispatcher.__file__).with_name('cli.py').write_text('# upgraded')
+from agent_runtime import managed_build
+print(managed_build.unchanged())
+"""
+
+
+@pytest.mark.spec("Pilot readiness check")
+def test_the_loaded_build_is_taken_before_any_dispatcher_module_loads(tmp_path):
+    for package in (agent_runtime, agent_dispatcher):
+        source = Path(package.__file__).parent
+        shutil.copytree(source, tmp_path / source.name)
+
+    result = subprocess.run(
+        [sys.executable, "-B", "-S", "-c", LOADED_THEN_UPGRADED],
+        env={"PYTHONPATH": str(tmp_path)},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+
+    assert result.stdout == "None\n", result.stderr

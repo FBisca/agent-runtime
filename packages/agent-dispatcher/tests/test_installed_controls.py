@@ -252,6 +252,8 @@ forged = triage_consent.transmission(triage.EXAMPLE, stamp, None, recipient)
 permit = dict.fromkeys(('reservation_id', 'assignment_id', 'worker_id'), '0' * 32)
 issue = {'host': 'github.com', 'repository': 'owner/project', 'number': 17}
 for attempt in (
+    lambda: managed_triage.begin_check(),
+    managed_triage.require_rehearsal,
     lambda: managed_triage.admit(issue=issue, evidence='sha256:forged', account='local'),
     lambda: managed_triage.supervise_contained(permit, argv=[sys.argv[1]], payload=b'x', timeout=5),
     lambda: managed_triage.require_pilot(recipient, [sys.argv[1]]),
@@ -309,9 +311,9 @@ def test_no_installed_path_launches_a_worker_or_changes_permission(installed, da
         timeout=10,
     )
     refusals = pilot.stdout.splitlines()
-    assert pilot.returncode == 0 and len(refusals) == 6, (pilot.stdout, pilot.stderr)
-    assert all("pool-disabled" in refusal for refusal in refusals[:5]), refusals
-    assert "private review" in refusals[5], "a check is approved only at a terminal"
+    assert pilot.returncode == 0 and len(refusals) == 8, (pilot.stdout, pilot.stderr)
+    assert all("pool-disabled" in refusal for refusal in refusals[:7]), refusals
+    assert "private review" in refusals[7], "a check is approved only at a terminal"
     for arguments in (
         ["run-once"],
         ["run-once", "--dry-run", "--worker", str(fake)],
