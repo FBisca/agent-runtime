@@ -418,6 +418,7 @@ def keyboard(monkeypatch):
 
     monkeypatch.setattr(triage_consent, "require_private_terminal", lambda: None)
     monkeypatch.setattr(triage_consent.termios, "tcflush", lambda *_: None)
+    monkeypatch.setattr(os, "isatty", lambda _: True)
     monkeypatch.setattr("builtins.input", typed)
     return keys
 
@@ -427,7 +428,10 @@ def approve(sources, keyboard, capsys):
     """Approve the one eligible issue at a synthetic terminal: the grant and the bytes reviewed."""
 
     def approved():
-        grant = triage_consent.ask(lambda: triage_consent.prepare(sources.repo, "acme/app", 7))
+        grant = triage_consent.ask(
+            lambda: triage_consent.prepare(sources.repo, "acme/app", 7),
+            approval=triage.approve_private,
+        )
         return grant, capsys.readouterr().out.split(f"\n{RULE}\n")[1].encode()
 
     return approved
@@ -545,7 +549,7 @@ def test_an_unacceptable_pilot_reply_is_refused_without_echo_or_replacement(
     raw = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
     asked = []
     stand_in = vm("returns-ended", asked, reply=raw, status=status)
-    monkeypatch.setattr(pilot_guest, "run", stand_in)
+    monkeypatch.setattr(pilot_guest, "_launch", stand_in)
     grant, _ = approve()
 
     with pytest.raises(
@@ -563,7 +567,7 @@ def test_an_unacceptable_pilot_reply_is_refused_without_echo_or_replacement(
 @ADMITTED
 def test_a_transport_that_fails_is_not_retried(pilot_proven, approve, sources, monkeypatch):
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("fails-started", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("fails-started", asked))
     grant, reviewed = approve()
 
     with pytest.raises(controls.ControlError, match="agent-dispatcher reconcile"):
@@ -623,9 +627,14 @@ def test_an_approval_that_cannot_be_admitted_sends_nothing(
     approve, sources, monkeypatch, arrange, refusal
 ):
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
-    arrange(monkeypatch)
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
+    # What changes the evidence has to be in the review; the rest changes after the approval.
+    reviewed = arrange is empty_evidence
+    if reviewed:
+        arrange(monkeypatch)
     grant, _ = approve()
+    if not reviewed:
+        arrange(monkeypatch)
 
     with pytest.raises((triage.Refused, controls.ControlError), match=refusal):
         exchange(grant, sources)
@@ -643,7 +652,7 @@ def test_a_cited_reply_to_the_approved_evidence_is_shown_as_a_local_proposal(
     # Printable to Python, and right-to-left: shown as an escape so it cannot reorder the line.
     answer = {**GOOD, "labels": ["bug", "\u05d0"], "citations": ["thread", code]}
     stand_in = vm("returns-ended", reply=json.dumps(answer).encode())
-    monkeypatch.setattr(pilot_guest, "run", stand_in)
+    monkeypatch.setattr(pilot_guest, "_launch", stand_in)
     grant, _ = approve()
     files = tree(sources.repo), tree(sources.home), set(tree(pool))
     before = rows()
@@ -814,7 +823,7 @@ def test_the_private_command_asks_no_approval_for_what_could_not_be_sent(
 ):
     monkeypatch.chdir(sources.repo)
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
     arrange(monkeypatch)
 
     assert cli.main(["triage-one", "--pilot"]) == 2
@@ -914,9 +923,10 @@ def test_what_cannot_be_established_leaves_readiness_unproven_and_private_eviden
     approve, sources, machine, monkeypatch, capsys, arrange, reason
 ):
     arrange(machine, monkeypatch)
-    grant, _ = approve()
-    # On the older proof first: the private route runs the same checks itself.
+    # On the older proof first: the private route runs the same checks itself, and without a live
+    # route it takes no approval at all.
     with pytest.raises((PreviewError, controls.ControlError), match=reason):
+        grant, _ = approve()
         exchange(grant, sources)
 
     status = cli.main(["triage-one", "--check-pilot"])
@@ -966,7 +976,7 @@ def test_a_billing_organization_that_changes_after_the_review_voids_the_approval
 ):
     arrange()
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
     grant, _ = approve()
     publish("claude-code", time.time(), **later)
 
@@ -1017,7 +1027,7 @@ def test_the_private_command_is_refused_after_a_newer_check_proved_nothing(
     monkeypatch.chdir(sources.repo)
     reply = json.dumps({**GOOD, "citations": ["thread"], "missing_checks": []}).encode()
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked, reply=reply))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked, reply=reply))
     assert cli.main(["triage-one", "--check-pilot"]) == 0
     assert "Readiness recorded" in capsys.readouterr().out
 
@@ -1040,7 +1050,7 @@ def test_a_build_that_changes_at_the_prompt_voids_the_private_attempt(
 ):
     monkeypatch.chdir(sources.repo)
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
 
     def upgraded_while_waiting(prompt):
         upgrade(monkeypatch, "agent_dispatcher")

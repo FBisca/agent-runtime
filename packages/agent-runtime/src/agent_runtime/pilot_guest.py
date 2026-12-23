@@ -318,7 +318,21 @@ def dial(destination):
     return connection
 
 
-def run(argv, payload, *, timeout, handoff=None, **journal):
+def run(reservation_id, argv, payload, *, timeout):
+    """Run the attempt the pool claimed as `reservation_id` in the prepared guest.
+
+    It takes no callback or label of its caller. The pool says whether these very bytes and this
+    command were claimed, and the runtime's own record and handoff check go with the launch.
+    Refuses before anything of a guest is touched.
+    """
+    from . import managed_triage  # which imports this module
+
+    argv, payload = tuple(argv), bytes(payload)  # what is judged is what is sent
+    journal = managed_triage._claimed_journal(reservation_id, argv, payload)
+    return _launch(argv, payload, timeout=timeout, **journal)
+
+
+def _launch(argv, payload, *, timeout, handoff=None, **journal):
     """containment.run in the prepared guest, whose one connection is to the provider.
 
     `handoff(report)`, when given, is called before anything is sent with what the client in this

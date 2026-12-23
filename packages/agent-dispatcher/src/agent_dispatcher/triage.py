@@ -220,6 +220,20 @@ def require_private_route(built: triage_consent.Transmission) -> None:
         raise controls.ControlError(str(error)) from error
 
 
+def approve_private(built: triage_consent.Transmission) -> bool:
+    """Have the runtime take the operator's approval, without which it sends nothing private."""
+    runtime = controls.pilot_boundary()
+    try:
+        return runtime.consent(
+            issue=_issue(built),
+            argv=_command(built),
+            payload=built.evidence,
+            recipient=built.recipient,
+        )
+    except controls.runtime_boundary().ControlError as error:
+        raise controls.ControlError(str(error)) from error
+
+
 def check_readiness(*, timeout: float) -> dict:
     """Try the whole private route once on the fixed example, after the operator approves it.
 
@@ -286,6 +300,10 @@ def _command(approved: triage_consent.Transmission) -> list[str]:
     return [*PILOT_COMMAND, approved.model]
 
 
+def _issue(approved: triage_consent.Transmission) -> dict:
+    return {"host": "github.com", "repository": approved.repository, "number": approved.number}
+
+
 def _attempt(
     runtime,
     approved: triage_consent.Transmission,
@@ -297,11 +315,10 @@ def _attempt(
     payload = approved.evidence
     model = _model_input(approved)
     require_sendable(model, payload, approved)
-    issue = {"host": "github.com", "repository": approved.repository, "number": approved.number}
     try:
         runtime.require_route(approved.recipient)
         permit = runtime.admit(
-            issue=issue,
+            issue=_issue(approved),
             evidence=runtime.evidence_digest(payload),
             account=approved.recipient["account"],
             organization=approved.recipient["organization"],

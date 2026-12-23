@@ -323,11 +323,15 @@ The installed dispatcher SHALL permit an attended synthetic readiness check only
 - THEN readiness remains unproven and private handoff is denied
 
 ### Requirement: Single-subscription pilot matching
-The attended pilot SHALL accept missing organization fields only for the operator's confirmed single personal Claude subscription.
+The attended pilot SHALL accept missing organization fields only for the operator's confirmed single personal Claude subscription where the readings do not identify the billing organization.
 
 #### Scenario: the single-subscription assumption is confirmed for a matching personal subscription
 - WHEN the operator confirms the single-subscription assumption in the existing review for a matching configured, sampled and signed-in email with an eligible first-party personal subscription
 - THEN missing organization metadata alone does not prevent that attempt
+
+#### Scenario: the readings identify the billing organization
+- WHEN the readings give a complete, consistent organization name and id
+- THEN the runtime matches both strictly and accepts no personal confirmation
 
 #### Scenario: the billing route, email or organization evidence does not hold
 - WHEN the effective billing route is unverified, the email differs or available organization evidence conflicts

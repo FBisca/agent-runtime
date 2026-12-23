@@ -504,7 +504,7 @@ def outcome(action, *args, **kwargs):
 
 
 def refusal():
-    return outcome(pilot_guest.run, ["claude", "--print"], PRIVATE, timeout=10)
+    return outcome(pilot_guest._launch, ["claude", "--print"], PRIVATE, timeout=10)
 
 
 @MAC
@@ -551,7 +551,7 @@ def test_a_volume_that_was_not_prepared_prevents_launch(prepared, foreign):
 def test_the_prepared_guest_runs_the_worker_with_its_one_connection(prepared, stand_in):
     journal = Journal(prepared)
 
-    result = pilot_guest.run(["claude", "--print"], PRIVATE, timeout=10, **journal.callbacks())
+    result = pilot_guest._launch(["claude", "--print"], PRIVATE, timeout=10, **journal.callbacks())
 
     assert result, "the worker was not run"
     assert (result.reply, prepared.received()) == (b"reply", PRIVATE)
@@ -705,7 +705,7 @@ def live_guest(monkeypatch, stand_in, tmp_path):
 def in_guest(code, *args, payload=b""):
     """What `code`, run as the guest's one worker, printed."""
     argv = ["python3", "-I", "-S", "-c", code, *args]
-    result = pilot_guest.run(argv, payload, timeout=30)
+    result = pilot_guest._launch(argv, payload, timeout=30)
     assert result.status == 0, result
     return json.loads(result.reply)
 
@@ -789,7 +789,7 @@ def test_a_substituted_client_in_a_real_volume_receives_nothing(live_guest, monk
     monkeypatch.setattr(pilot_guest, "CLIENT_DIGEST", sha256(b"the approved release"))
 
     with pytest.raises(containment.ContainmentError, match="guarantee-missing: client"):
-        pilot_guest.run(["python3", "-c", "pass"], PRIVATE, timeout=10)
+        pilot_guest._launch(["python3", "-c", "pass"], PRIVATE, timeout=10)
 
 
 # A synthetic client that uses its one connection, then tries every other way out.
@@ -886,7 +886,7 @@ from agent_runtime import pilot_guest
 
 pilot_guest.CLIENT_VOLUME, pilot_guest.LOGIN_VOLUME, pilot_guest.CLIENT_DIGEST = sys.argv[1:4]
 pilot_guest.dial = lambda _: socket.create_connection(("127.0.0.1", int(sys.argv[4])))
-pilot_guest.run(["python3", "-I", "-S", "-c", sys.argv[5]], b"", timeout=90,
+pilot_guest._launch(["python3", "-I", "-S", "-c", sys.argv[5]], b"", timeout=90,
                 starting=lambda name: print(name, flush=True))
 """
 

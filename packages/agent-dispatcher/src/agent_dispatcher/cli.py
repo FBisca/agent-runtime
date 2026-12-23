@@ -128,7 +128,10 @@ def pilot_command(args: argparse.Namespace) -> int:
                 triage.require_private_route(built)
             return built
 
-        grant = triage_consent.ask(reviewed)
+        def approval(built):  # a live attempt needs the runtime's own record of the approval
+            return (triage.approve_private if live else triage_consent.approved)(built)
+
+        grant = triage_consent.ask(reviewed, approval=approval)
         if grant is None:
             print("Candidate: none")
             return 0

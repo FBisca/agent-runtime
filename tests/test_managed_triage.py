@@ -2,12 +2,14 @@
 
 import hashlib
 import importlib.util
+import json
 import multiprocessing
 import os
 import signal
 import sqlite3
 import subprocess
 import sys
+import termios
 import time
 from contextlib import closing, contextmanager, suppress
 from datetime import datetime
@@ -650,9 +652,42 @@ def rebooted(monkeypatch):
     monkeypatch.setattr(containment, "boot_session", lambda: "a-later-boot")
 
 
-def contain(permit, **changes):
+def approve(permit, argv=None, payload=PACKET, typed=None, terminal=True):
+    """The operator, at a synthetic terminal, answers for what `permit` was admitted to send.
+
+    `typed` stands for any answer but the phrase asked for.
+    """
+    with closing(sqlite3.connect(controls.state_path())) as db:
+        query = "SELECT host,repository,number,subscription FROM reservations WHERE id=?"
+        host, repository, number, recipient = db.execute(
+            query, (permit["reservation_id"],)
+        ).fetchone()
+    answer = f"send {repository}#{number}" if typed is None else typed
+    with (
+        mock.patch.object(os, "isatty", return_value=terminal),
+        mock.patch.object(termios, "tcflush"),
+        mock.patch("builtins.input", return_value=answer),
+    ):
+        return triage.consent(
+            issue={"host": host, "repository": repository, "number": number},
+            argv=list(triage.READINESS_COMMAND if argv is None else argv),
+            payload=payload,
+            recipient=json.loads(recipient),
+        )
+
+
+def contain(permit, approved=True, **changes):
+    """One attempt, with the operator's consent first where it sends more than the fixed example."""
     command = list(triage.READINESS_COMMAND)
     args = {"argv": command, "payload": PACKET, "timeout": 10, **changes}
+    private = (args["payload"], tuple(args["argv"])) != (
+        triage.READINESS_PAYLOAD,
+        triage.READINESS_COMMAND,
+    )
+    if approved and private:
+        # What refuses the consent refuses the attempt too, which is what a test reads.
+        with suppress(controls.ControlError, sqlite3.Error, TypeError):
+            approve(permit, args["argv"], args["payload"])
     return triage.supervise_contained(permit, **args)
 
 
@@ -665,7 +700,7 @@ def elsewhere(state, script, asked=None):
         mock.patch.object(controls, "require_operator"),
         mock.patch.object(triage, "effective_login", return_value=LOGIN),
         mock.patch.object(containment, "boot_session", return_value=BOOT),
-        mock.patch.object(pilot_guest, "run", vm(script, asked)),
+        mock.patch.object(pilot_guest, "_launch", vm(script, asked)),
     ):
         yield
 
@@ -684,7 +719,7 @@ def check(script="returns-ended", *, status=0, admitted=None, **changes):
     fixed = triage.READINESS_PAYLOAD
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(containment, "boot_session", lambda: BOOT)
-        patch.setattr(pilot_guest, "run", vm(script, status=status))
+        patch.setattr(pilot_guest, "_launch", vm(script, status=status))
         digest = triage.evidence_digest(fixed)
         permit = admit(issue=SYNTHETIC, evidence=digest, **(admitted or {}))
         with suppress(admission.AdmissionError):
@@ -742,7 +777,7 @@ def test_an_interrupted_attempt_stays_identifiable_without_its_packet_or_a_repla
         admit()
     if point != "admitted":
         asked = []
-        monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+        monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
         with pytest.raises(admission.AdmissionError, match="not an unstarted attempt"):
             contain(permit)
         assert asked == []
@@ -868,7 +903,7 @@ def test_nothing_reconciles_a_worker_that_ran_without_a_boundary_or_general_work
 def test_a_contained_attempt_settles_only_on_what_is_proven(
     authority, signed_in, boot, proven, monkeypatch, script, state
 ):
-    monkeypatch.setattr(pilot_guest, "run", vm(script))
+    monkeypatch.setattr(pilot_guest, "_launch", vm(script))
     permit = admit()
 
     if script == "returns-ended":
@@ -894,7 +929,7 @@ def test_an_attempt_reconciled_before_its_vm_is_asked_for_never_starts(
         assert triage.reconcile(permit["reservation_id"])["released"]
         return stand_in(*args, **kwargs)
 
-    monkeypatch.setattr(pilot_guest, "run", reconciled_first)
+    monkeypatch.setattr(pilot_guest, "_launch", reconciled_first)
 
     with pytest.raises(admission.AdmissionError, match="attempt-settled"):
         contain(permit)
@@ -909,7 +944,7 @@ def test_a_packet_other_than_the_admitted_one_is_cancelled_before_any_vm(
     authority, signed_in, boot, monkeypatch
 ):
     asked, permit = [], admit()
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
 
     with pytest.raises(admission.AdmissionError, match="evidence-changed"):
         contain(permit, payload=b"a packet nobody admitted")
@@ -974,7 +1009,7 @@ def test_a_login_that_is_not_the_observed_subscription_receives_nothing(
     signed_in_as(monkeypatch, report)
     asked, started = [], []
     monkeypatch.setattr(
-        pilot_guest, "run", vm("returns-ended", asked, meanwhile=lambda: started.append(True))
+        pilot_guest, "_launch", vm("returns-ended", asked, meanwhile=lambda: started.append(True))
     )
     occupy("build")
     permit = admit()
@@ -1059,7 +1094,7 @@ def test_insufficient_quota_at_the_handoff_starts_no_inference_before_an_imminen
     permit = admit()
     asked = []
     meanwhile = arrange(monkeypatch, permit)
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked, meanwhile=meanwhile))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked, meanwhile=meanwhile))
 
     with pytest.raises(admission.AdmissionError, match=refusal):
         contain(permit)
@@ -1116,7 +1151,7 @@ def test_a_change_while_the_guest_boots_withholds_the_evidence(
     permit = admit()
     asked = []
     meanwhile = arrange(monkeypatch, permit)
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked, meanwhile=meanwhile))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked, meanwhile=meanwhile))
 
     with pytest.raises(admission.AdmissionError, match=refusal):
         contain(permit)
@@ -1193,7 +1228,7 @@ def test_a_reading_or_baseline_of_no_single_organization_denies_only_the_pilot(
 ):
     arrange()
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
     monitored = controls.operator_request("status")["providers"]["claude-code"]
     permit = admit()
 
@@ -1232,8 +1267,8 @@ def naming(name, unique):
         (None, None, {}),
         (ORG, None, {}),
         (None, None, NO_LOGIN_ORGANIZATION),
-        (ORG, ORG_ID, NO_LOGIN_ORGANIZATION),
-        (ORG, ORG_ID, {"orgId": None}),
+        (ORG, None, NO_LOGIN_ORGANIZATION),
+        (ORG, None, {"orgId": None}),
         (None, None, {"subscriptionType": "pro"}),
     ],
     ids=[
@@ -1252,7 +1287,7 @@ def test_a_confirmed_single_subscription_is_not_blocked_by_missing_organization_
     signed_in_as(monkeypatch, login(**changes))
     prove(**confirmed())
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
 
     # What is asked before the approval agrees with what the claim decides.
     triage.require_pilot({"account": "local", **confirmed()}, list(triage.READINESS_COMMAND))
@@ -1273,8 +1308,8 @@ def test_a_confirmed_single_subscription_is_not_blocked_by_missing_organization_
         (None, None, login(subscriptionType="team")),
         (None, None, login(subscriptionType="enterprise")),
         (ORG, None, login(orgName=PERSONAL)),
-        (ORG, ORG_ID, login(orgName=PERSONAL, orgId=None)),
-        (ORG, ORG_ID, login(orgName=None, orgId="another-org-id")),
+        (ORG, None, login(orgName=PERSONAL, orgId=None)),
+        (None, ORG_ID, login(orgName=None, orgId="another-org-id")),
         (None, None, login(orgName=[ORG, PERSONAL])),
         (None, None, login(orgId="")),
     ],
@@ -1300,7 +1335,7 @@ def test_the_confirmation_excuses_no_other_route_account_or_organization(
     prove(**confirmed())
     signed_in_as(monkeypatch, report)
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
     permit = admit(**confirmed())
 
     with pytest.raises(admission.AdmissionError, match="login-unverified"):
@@ -1335,7 +1370,7 @@ def test_readings_that_conflict_offer_no_single_subscription_exception(
 ):
     arrange()
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
     offered = confirmed()
     permit = admit(**offered)
 
@@ -1373,7 +1408,7 @@ def test_a_reviewed_identity_that_changes_voids_the_confirmation(
     reviewed = confirmed()
     prove(**reviewed)
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked, meanwhile=change))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked, meanwhile=change))
     permit = admit(**reviewed)
 
     with pytest.raises(admission.AdmissionError, match="organization-mismatched"):
@@ -1389,10 +1424,153 @@ def test_a_reviewed_identity_that_changes_voids_the_confirmation(
 PILOT = pytest.mark.spec("Inactive live triage boundary")
 
 
+@SINGLE
+def test_identified_readings_are_matched_strictly_whatever_was_confirmed(authority):
+    recipient = {"account": "local", **confirmed()}
+
+    with pytest.raises(admission.AdmissionError, match="organization-mismatched.*strictly"):
+        admit(**confirmed())
+    with pytest.raises(admission.AdmissionError, match="organization-mismatched.*strictly"):
+        triage.require_pilot(recipient, list(triage.READINESS_COMMAND))
+
+    assert held() == []
+
+
+def approved_nothing(permit):
+    return None
+
+
+def declined(permit):
+    assert approve(permit, typed="no") is False
+
+
+def approved_other_bytes(permit):
+    approve(permit, payload=b"another packet")
+
+
+def approved_another_command(permit):
+    approve(permit, argv=["claude", "--print"])
+
+
+def approved_then_declined(permit):
+    approve(permit)
+    approve(permit, typed="")
+
+
+def approved_without_a_terminal(permit):
+    with pytest.raises(admission.AdmissionError, match="consent-unverified.*plain terminal"):
+        approve(permit, terminal=False)
+
+
+@HANDOFF
+@pytest.mark.parametrize(
+    "arrange",
+    [
+        approved_nothing,
+        declined,
+        approved_other_bytes,
+        approved_another_command,
+        approved_then_declined,
+        approved_without_a_terminal,
+    ],
+)
+def test_private_bytes_no_one_approved_start_no_guest(proven, boot, monkeypatch, arrange):
+    asked = []
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked), raising=False)
+    permit = admit()
+    arrange(permit)
+
+    with pytest.raises(admission.AdmissionError, match="consent-unverified.*--pilot"):
+        contain(permit, approved=False)
+
+    assert asked == []
+    assert states() == {permit["assignment_id"]: "never-started"}
+    contain(admit())
+    assert asked == [PACKET], "the refusal spent nothing but its own reservation"
+
+
+def guest_requests(monkeypatch, meanwhile=lambda *_: None):
+    """Every guest asked of the runtime's lowest launcher, on a Mac whose guest is prepared."""
+    requests = []
+
+    def run(argv, payload, *, timeout, guest, starting=None, handoff=None, ended=None):
+        requests.append(payload)
+        if len(requests) == 1:
+            meanwhile(argv, payload, starting)
+        return containment.Result(0, b"reply", 4242)
+
+    monkeypatch.setattr(pilot_guest, "_require_prepared", lambda: None)
+    monkeypatch.setattr(containment, "run", run)
+    return requests
+
+
+@PILOT
+def test_a_direct_launch_takes_no_handoff_of_its_callers(authority, monkeypatch):
+    requests = guest_requests(monkeypatch)
+
+    with pytest.raises(TypeError):
+        pilot_guest.run(list(triage.READINESS_COMMAND), PACKET, timeout=10, handoff=lambda *_: None)
+
+    assert requests == []
+
+
+def never_admitted(permit):
+    return {**permit, "reservation_id": "0" * 32}
+
+
+def admitted_only(permit):
+    return permit
+
+
+def claimed_by_a_check_of_the_callers(permit):
+    admission.start_once(permit, owner="triage", check=lambda *_: None)
+    return permit
+
+
+@PILOT
+@pytest.mark.parametrize(
+    "forge", [never_admitted, admitted_only, claimed_by_a_check_of_the_callers]
+)
+def test_a_direct_launch_with_forged_authority_reaches_no_guest(authority, monkeypatch, forge):
+    requests = guest_requests(monkeypatch)
+    permit = forge(admit())
+
+    with pytest.raises(admission.AdmissionError, match="attempt-unauthorized"):
+        pilot_guest.run(
+            permit["reservation_id"], list(triage.READINESS_COMMAND), PACKET, timeout=10
+        )
+
+    assert requests == []
+
+
+@PILOT
+def test_a_claimed_attempt_launches_only_what_it_was_claimed_for_and_once(
+    proven, boot, monkeypatch
+):
+    permit = admit()
+    command = list(triage.READINESS_COMMAND)
+
+    def refused(argv, payload):
+        with pytest.raises(admission.AdmissionError, match="attempt-unauthorized"):
+            pilot_guest.run(permit["reservation_id"], argv, payload, timeout=10)
+
+    def meanwhile(argv, payload, starting):
+        refused(command, b"other bytes")
+        refused(["claude", "--print"], PACKET)
+        starting("triage-stand-in")
+        refused(command, PACKET)  # its one guest was already asked for
+
+    requests = guest_requests(monkeypatch, meanwhile)
+
+    contain(permit)
+
+    assert requests == [PACKET]
+
+
 def private_attempt(monkeypatch, script="returns-ended", **changes):
     """One private attempt through the stand-in VM: its permit, and what reached the guest."""
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm(script, asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm(script, asked))
     permit = admit()
     contain(permit, **changes)
     return permit, asked
@@ -1401,7 +1579,7 @@ def private_attempt(monkeypatch, script="returns-ended", **changes):
 def assert_no_private_attempt_starts(monkeypatch, refusal, **admitted):
     before = states()
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
     permit = admit(**admitted)
     with pytest.raises(admission.AdmissionError, match=refusal):
         contain(permit)
@@ -1445,7 +1623,9 @@ def another_organization_billed(monkeypatch):
 
 
 def confirmation_the_check_never_saw(monkeypatch):
-    prove()
+    naming(None, None)
+    prove(**confirmed())
+    naming(ORG, None)
     return confirmed()
 
 
@@ -1618,7 +1798,7 @@ def test_the_readiness_label_excuses_no_bytes_but_the_fixed_ones(
     sent = {"payload": triage.READINESS_PAYLOAD, **sent}
     labelled = {"issue": SYNTHETIC, "evidence": triage.evidence_digest(sent["payload"])}
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
 
     with pytest.raises(admission.AdmissionError, match="readiness-unverified"):
         contain(admit(**labelled), **sent)
@@ -1632,7 +1812,7 @@ def test_a_check_covers_no_other_command_for_a_private_attempt(
 ):
     another = [*triage.READINESS_COMMAND[:-1], "another-model"]
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
 
     with pytest.raises(admission.AdmissionError, match="readiness-unverified"):
         contain(admit(), argv=another)
@@ -1645,7 +1825,7 @@ def test_private_bytes_under_the_readiness_label_spend_the_one_pilot(
     authority, signed_in, boot, proven, monkeypatch
 ):
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
     contain(admit(issue=SYNTHETIC))
     with controls.control_database(write=True) as db:
         db.execute("DELETE FROM reservations")
@@ -1705,7 +1885,7 @@ def test_a_build_that_changes_while_the_guest_boots_gets_no_input(
 ):
     asked = []
     changed = vm("returns-ended", asked, meanwhile=partial(upgrade, monkeypatch))
-    monkeypatch.setattr(pilot_guest, "run", changed)
+    monkeypatch.setattr(pilot_guest, "_launch", changed)
 
     with pytest.raises(admission.AdmissionError, match="build-changed"):
         contain(admit())
@@ -1794,7 +1974,9 @@ def test_a_check_begun_while_the_private_guest_boots_withholds_the_evidence(
         assert other.exitcode == 0
 
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked, meanwhile=another_terminal))
+    monkeypatch.setattr(
+        pilot_guest, "_launch", vm("returns-ended", asked, meanwhile=another_terminal)
+    )
 
     with pytest.raises(admission.AdmissionError, match="readiness-unverified"):
         contain(admit())
@@ -1840,7 +2022,7 @@ def test_a_session_that_is_not_shown_to_be_restricted_receives_nothing(
 ):
     reporting(monkeypatch, **report)
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
     permit = admit()
 
     with pytest.raises(admission.AdmissionError, match="tools-unverified"):
@@ -1861,7 +2043,7 @@ def test_the_clients_own_plugins_add_no_tool_and_stop_nothing(
 ):
     reporting(monkeypatch, **session(plugins=plugins))
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
 
     contain(admit())
 
@@ -1888,7 +2070,7 @@ def test_a_guest_identity_other_than_the_checked_one_receives_nothing(
     prove(**confirmed())
     signed_in_as(monkeypatch, login(**changed))
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
     permit = admit(**confirmed())
 
     with pytest.raises(admission.AdmissionError, match="readiness-unverified.*by hand"):
@@ -1910,7 +2092,7 @@ def test_a_strict_review_is_never_excused_by_what_the_guest_leaves_out(
 ):
     signed_in_as(monkeypatch, report)
     asked = []
-    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked))
     permit = admit()
 
     with pytest.raises(admission.AdmissionError, match="login-unverified"):

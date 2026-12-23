@@ -71,6 +71,10 @@ Type `send <repository>#<number>` to approve it once, which also confirms the
 assumption when the review states it; anything else cancels. Keys
 typed before the review appears are discarded. The approval lives only in that
 process: no flag, file or environment variable supplies one, and none is stored.
+Where a private attempt can follow, the runtime itself asks
+(`agent_runtime.managed_triage.consent`) and the claim of the attempt spends the
+answer: without it, for those bytes, that command and that recipient, the attempt
+is refused as `consent-unverified`, whoever calls the runtime.
 The same issue is then read again. A change to the issue, its eligibility, the
 evidence, the revision, the account, its organization, what the readings give of
 it or the model voids the
@@ -138,7 +142,8 @@ name, so a pilot needs both the name and the unique id of the one billed. A
 there is nothing to configure. Which review you get follows from the readings
 alone. Where they identify it, matching is **strict**: the review asks you to
 declare nothing, and a login that leaves out or contradicts either field gets
-nothing, with no fallback to the assumption. Without the
+nothing, with no fallback to the assumption. The runtime refuses a confirmation
+on such readings too (`organization-mismatched`). Without the
 [single-subscription assumption](#single-subscription-assumption), a pilot needs today's opening reading, every
 reading since it, the approved destination and the worker's login (`orgName` and
 `orgId`) to identify the same one. A reading that identifies none, or only a
@@ -262,8 +267,10 @@ is filed under excuses nothing: anything else is private. A control store allows
   the same transaction. A failed, refused or interrupted attempt after that point
   stays spent, as does one whose supervisor died or whose Mac restarted. The next
   one is refused as `pilot-spent`; triage that issue by hand.
-- A refusal before the claim (route, review, quota, organization, proof) spends
-  nothing.
+- It needs your typed approval of those very bytes, which the runtime takes at
+  your terminal and spends here (`consent-unverified`).
+- A refusal before the claim (route, review, quota, organization, proof,
+  approval) spends nothing.
 
 ## Pilot containment
 
@@ -321,8 +328,11 @@ error gives both reasons. A private attempt refused here is still
 
 ### The prepared Claude guest
 
-`agent_runtime.pilot_guest.run` is the same contained attempt with Claude Code in
-it. The guest keeps every restriction above but one: its worker can also read
+The prepared guest is the same contained attempt with Claude Code in it.
+`agent_runtime.pilot_guest.run` launches it only for the attempt the pool has
+just claimed for those very bytes and that command, once; it takes no check or
+record of its caller's and otherwise refuses as `attempt-unauthorized` before
+anything of a guest is touched. The guest keeps every restriction above but one: its worker can also read
 `/etc`, `/proc` and `/dev/urandom`, and read and write a temporary directory
 (`/tmp`, lost with the VM) and `/dev/null`. Every other change to a file is
 denied. It gains only:
@@ -411,6 +421,10 @@ refused. **Not yet shown**, and yours to check in the readiness check: a real
 sign-in, the real provider through the guest's connection, that your login
 reports an organization name and id, and that the reply comes back as the JSON
 asked for.
+
+These checks guard the runtime's own entry points. They are no barrier to a
+program running as your macOS user that drives `container` itself, or assembles a
+guest from the runtime's parts, and so can reach the guest's volumes.
 
 To prepare and prove it on your Mac, in this order: install this checkout
 (`uv sync --frozen --all-packages`), [set up the guest](#setup), map and refresh

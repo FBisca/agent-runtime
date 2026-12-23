@@ -217,30 +217,37 @@ def typed(phrase: str, prompt: str) -> bool:
     return answer.strip() == phrase
 
 
-def ask(
-    prepared: Callable[[], Transmission | None], again: Callable[[], Transmission] | None = None
-) -> Grant | None:
-    """Show the operator what would be sent and take one approval from their keyboard.
-
-    Nothing is read or shown before the terminal is proven theirs. Returns None when `prepared`
-    has nothing to send, and raises Refused on any answer but the one asked for.
-    """
-    require_private_terminal()
-    built = prepared()
-    if built is None:
-        return None
-    print(render(built))
+def approved(built: Transmission) -> bool:
+    """Whether the operator, shown `built`, types the phrase that approves it."""
     phrase = f"send {built.repository}#{built.number}"
     confirms = (
         ", confirming it is your only personal Claude subscription"
         if "single_subscription" in built.recipient
         else ""
     )
-    if not typed(
+    return typed(
         phrase,
         f"Type `{phrase}` to approve that text, once, for Claude account "
         f"{inert(built.recipient['account'])}{confirms}; anything else cancels: ",
-    ):
+    )
+
+
+def ask(
+    prepared: Callable[[], Transmission | None],
+    again: Callable[[], Transmission] | None = None,
+    approval: Callable[[Transmission], bool] = approved,
+) -> Grant | None:
+    """Show the operator what would be sent and take one approval from their keyboard.
+
+    Nothing is read or shown before the terminal is proven theirs. Returns None when `prepared`
+    has nothing to send, and raises Refused unless `approval` says they approved what was shown.
+    """
+    require_private_terminal()
+    built = prepared()
+    if built is None:
+        return None
+    print(render(built))
+    if not approval(built):
         raise Refused(
             "the transmission was not approved, so nothing was sent and no approval is kept — "
             f"{REVIEW_AGAIN}"

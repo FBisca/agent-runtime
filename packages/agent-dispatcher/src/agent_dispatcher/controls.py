@@ -55,7 +55,7 @@ def rehearsal_boundary():
 def pilot_boundary():
     """A triage launcher that binds what it sends, to whom, and allows one private attempt."""
     runtime = triage_boundary()
-    needed = ("evidence_digest", "require_route", "require_pilot", "begin_check")
+    needed = ("evidence_digest", "require_route", "require_pilot", "begin_check", "consent")
     if not all(hasattr(runtime, name) for name in needed):
         raise ControlError(
             "The installed runtime would not bind a triage attempt to the bytes it sends and the "
