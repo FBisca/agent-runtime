@@ -450,6 +450,21 @@ The dispatcher SHALL require a trusted one-use decision covering the selected ag
 - WHEN a grant is reused or its selected issue, eligibility, scope, revision, build or recipient changes, including while a session is running
 - THEN the grant cannot authorize further transmission or a replacement assignment
 
+### Requirement: Read-only interactive investigation
+The dispatcher SHALL expose only bounded attributable reads of the approved issue, related issues and permitted committed source through host-controlled operations.
+
+#### Scenario: the agent requests related issues and approved source
+- WHEN the agent requests related open or closed issues and source within approved revisions
+- THEN the response identifies permitted evidence with citations and explicit omissions
+
+#### Scenario: the agent asks for something outside the reads
+- WHEN the agent asks for other repositories, excluded content, secrets, production data, arbitrary URLs, shell execution, tests or GitHub changes
+- THEN no forbidden content or effect reaches the session
+
+#### Scenario: a source is withheld, incomplete or stale
+- WHEN a source is withheld, incomplete or stale
+- THEN the proposal cannot present the missing check as verified
+
 ### Requirement: Interactive triage result
 The dispatcher SHALL finish without routine questions by making a validated, local, read-only recommendation available through Dispatcher.
 
