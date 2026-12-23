@@ -83,8 +83,9 @@ function mount({ dispatcher = status(), queue = null, run } = {}) {
       const node = find(id);
       assert.ok(node?.click, `no button ${id}`);
       return async () => {
+        const earlier = tasks.length;
         node.click({}, cx);
-        await Promise.all(tasks);
+        await Promise.all(tasks.slice(earlier));
       };
     },
     press(id) { return this.button(id)(); },
@@ -165,18 +166,6 @@ test("each control runs its one dispatcher command and shows that it finished", 
   }
 });
 
-test("a second press while a command runs does nothing", async () => {
-  let finish;
-  const section = mount({ run: () => new Promise((resolve) => { finish = resolve; }) });
-  const first = section.press("pause");
-  section.press("drain");
-  assert.deepEqual(section.calls, [["agent-dispatcher", "pause"]]);
-  assert.equal(section.text("dispatcher-outcome"), "Pause: running…");
-  finish({ code: 0, stdout: "", stderr: "" });
-  await first;
-  assert.equal(section.text("dispatcher-outcome"), "Pause: done");
-});
-
 // spec: Panel actions
 test("a refused action shows the dispatcher's own reason", async () => {
   const refusal = "agent-dispatcher: Agent sessions cannot change operator intent. Run operator controls yourself.";
@@ -232,6 +221,30 @@ test("Release reconciles the reservation it was drawn for", async () => {
   await stale();
   assert.equal(section.calls.length, 1);
   assert.equal(section.text("dispatcher-outcome"), "Release: that slot is no longer listed as held, so nothing ran.");
+});
+
+// spec: Panel actions
+test("a control pressed while a quota refresh runs still runs its command", async () => {
+  let finishRefresh;
+  const section = mount({
+    dispatcher: held(hold("r1", "triage", 1)),
+    run: (_command, args) => (args[0] === "quota"
+      ? new Promise((resolve) => { finishRefresh = resolve; })
+      : Promise.resolve({ code: 0, stdout: "", stderr: "" })),
+  });
+  const refreshing = section.press("refresh-quota");
+  const paused = section.press("pause");
+  assert.deepEqual(section.calls.at(-1), ["agent-dispatcher", "pause"]);
+  await paused;
+  // The refresh is still running, so both outcomes show.
+  assert.equal(section.text("dispatcher-outcome"), "Refresh quota: running… Pause: done");
+  await section.press("release-r1");
+  assert.deepEqual(section.calls.at(-1), ["agent-dispatcher", "reconcile", "r1"]);
+  // A finished outcome gives way to the next press; the running one stays until it ends.
+  assert.equal(section.text("dispatcher-outcome"), "Refresh quota: running… Release: done");
+  finishRefresh({ code: 2, stdout: "", stderr: "agent-dispatcher: no route is configured" });
+  await refreshing;
+  assert.equal(section.text("dispatcher-outcome"), "Refresh quota: agent-dispatcher: no route is configured Release: done");
 });
 
 // spec: Dispatcher section

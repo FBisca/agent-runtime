@@ -64,8 +64,8 @@ def test_each_control_runs_its_one_dispatcher_command_and_shows_that_it_finished
 
 
 @pytest.mark.spec("Panel actions")
-def test_a_second_press_while_a_command_runs_does_nothing():
-    node_passes("a second press while a command runs does nothing")
+def test_a_control_pressed_while_a_quota_refresh_runs_still_runs_its_command():
+    node_passes("a control pressed while a quota refresh runs still runs its command")
 
 
 @pytest.mark.spec("Panel actions")

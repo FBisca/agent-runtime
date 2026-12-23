@@ -82,36 +82,37 @@ function queueRows(answer, t) {
 export default class DispatcherSection extends View {
   init(input) {
     this.input = input;
-    this.running = false;
-    this.outcome = null; // { text, failed } of the last press
+    this.outcomes = []; // one { text, failed, running } per press still worth showing
   }
 
   update(input) {
     this.input = input;
   }
 
-  report(text, cx, failed = false) {
-    this.outcome = { text, failed };
+  /** A new press's outcome, in place of the finished ones: a command still running keeps its line. */
+  announce(outcome, cx) {
+    this.outcomes = [...this.outcomes.filter(({ running }) => running), outcome];
     cx.notify();
+    return outcome;
   }
 
-  /** One command at a time, so the outcome shown is the last press's. */
+  /** Every press runs its command: a slow one, such as a quota refresh, never holds back a Pause. */
   act({ label, args, shows = false }, cx) {
-    if (this.running) return;
-    this.running = true;
-    this.report(`${label}: running…`, cx);
+    const outcome = this.announce({ text: `${label}: running…`, failed: false, running: true }, cx);
     cx.spawn(async (cx) => {
+      const settle = (text, failed = false) => {
+        Object.assign(outcome, { text, failed, running: false });
+        cx.notify();
+      };
       try {
         const { code, stdout, stderr } = await this.input.run(COMMAND, args, { timeout: TIMEOUT_MS });
         // The dispatcher's own words: a refusal is on stderr, a quota route's failure on stdout.
         const said = [stderr, stdout].map((text) => text.trim()).filter(Boolean).join("\n");
-        if (code !== 0) this.report(`${label}: ${said || `exit ${code}`}`, cx, true);
+        if (code !== 0) settle(`${label}: ${said || `exit ${code}`}`, true);
         // Pause, Drain and Resume print the whole status, which the section already shows.
-        else this.report(shows && said ? `${label}: done\n${said}` : `${label}: done`, cx);
+        else settle(shows && said ? `${label}: done\n${said}` : `${label}: done`);
       } catch (error) {
-        this.report(`${label}: ${error?.message ?? error} — check \`${COMMAND} status\` in a terminal.`, cx, true);
-      } finally {
-        this.running = false;
+        settle(`${label}: ${error?.message ?? error} — check \`${COMMAND} status\` in a terminal.`, true);
       }
     });
   }
@@ -120,7 +121,7 @@ export default class DispatcherSection extends View {
   release(reservation, cx) {
     const holds = this.input.dispatcher?.unresolved_operations ?? [];
     if (!holds.some((hold) => hold.reservation_id === reservation && hold.step === "triage")) {
-      this.report("Release: that slot is no longer listed as held, so nothing ran.", cx, true);
+      this.announce({ text: "Release: that slot is no longer listed as held, so nothing ran.", failed: true }, cx);
       return;
     }
     this.act({ label: "Release", args: ["reconcile", reservation], shows: true }, cx);
@@ -151,14 +152,14 @@ export default class DispatcherSection extends View {
   render() {
     const t = theme();
     const { dispatcher: status, queue } = this.input;
-    const outcome = this.outcome;
     return v_flex().id("dispatcher").gap(6).px(12).py(8)
       .child(h_flex().gap(8).items_center()
         .child(div().flex_1().text_color(t.muted).child("Dispatcher"))
         .when(Boolean(status && !status.error), (el) => el.child(this.renderState(status, t))))
       .children(this.renderStatus(status, t))
-      .when(Boolean(outcome), (el) => el.child(v_flex().id("dispatcher-outcome")
-        .children(outcome.text.split("\n").map((line) => note(line, t, outcome.failed ? t.blocked : t.dim)))))
+      .when(this.outcomes.length > 0, (el) => el.child(v_flex().id("dispatcher-outcome")
+        .children(this.outcomes.flatMap(({ text, failed }) =>
+          text.split("\n").map((line) => note(line, t, failed ? t.blocked : t.dim))))))
       .when(Boolean(queue), (el) => el.child(queueRows(queue, t)));
   }
 }
