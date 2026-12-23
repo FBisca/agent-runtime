@@ -1,0 +1,233 @@
+"""One interactive proposal from synthetic evidence and a simulated session: checked and kept."""
+
+import json
+import shutil
+import stat
+import subprocess
+from typing import TypedDict
+
+import pytest
+from agent_dispatcher import interactive_result, triage, triage_evidence, triage_sources
+
+pytestmark = [pytest.mark.integration, pytest.mark.spec("Interactive triage result")]
+
+ASSIGNMENT = "triage-0f3a"
+REVISION = "2" * 40
+CODE_ID = f"code:acme/app@{REVISION}:src/export.py:1-2"
+# Private content the conversation was shown; none of it belongs in what is kept.
+SEEN = "SYNTHETIC-ISSUE-BODY"
+
+
+class Scope(TypedDict):
+    route: dict
+    revisions: dict[str, str]
+    terminal: str
+
+
+SCOPE: Scope = {
+    "route": {"provider": "claude-code", "model": "claude-sonnet-5-6", "effort": "high"},
+    "revisions": {"acme/app": REVISION},
+    "terminal": "t-synthetic-child",
+}
+GOOD = {
+    "outcome": "proposal",
+    "labels": ["bug"],
+    "next_step": "Have a specialist reproduce the export with two rows.",
+    "citations": ["thread", CODE_ID],
+    "missing_checks": ["The export was not reproduced; no test ran."],
+    "open_questions": ["Should an empty export still write the header row?"],
+    "handoff": "A test specialist should reproduce the dropped row.",
+}
+
+
+@pytest.fixture(autouse=True)
+def state(tmp_path, monkeypatch):
+    root = tmp_path / "state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(root))
+    return root
+
+
+def kept(state):
+    return sorted(path for path in state.rglob("*") if path.is_file())
+
+
+def served(gaps=(triage_evidence.Gap("duplicates", "acme/other", "bound-reached"),)):
+    """The evidence a conversation was given, as the ids a proposal may cite."""
+    thread = triage_evidence.Thread("Export drops the last row", SEEN, ())
+    stamp = triage_evidence.Stamp("open", (), None)
+    evidence = triage_evidence.Evidence(thread, (), gaps, stamp)
+    excerpt = triage_sources.Excerpt("acme/app", REVISION, "src/export.py", 1, 2, "def export():")
+    code = triage_sources.Code((excerpt,), ())
+    return triage_evidence.model_input(triage_evidence.packet("acme/app", 7, evidence, code))
+
+
+def offer(reply=GOOD, assignment=ASSIGNMENT, evidence=None):
+    response = reply if isinstance(reply, bytes) else json.dumps(reply).encode()
+    return interactive_result.retain(assignment, response, evidence or served(), **SCOPE)
+
+
+def test_what_needs_a_person_is_recorded_and_the_assignment_completes(monkeypatch):
+    def start(*args, **kwargs):
+        raise AssertionError("a proposal starts no specialist and sends nothing")
+
+    monkeypatch.setattr(subprocess, "Popen", start)
+    result = offer()
+    assert {name: result.get(name) for name in ("outcome", "complete")} == {
+        "outcome": "proposal",
+        "complete": False,
+    }, "completed with what is unknown, not waiting for an answer"
+    assert result["missing_checks"] == GOOD["missing_checks"]
+    assert result["open_questions"] == GOOD["open_questions"]
+    assert result["handoff"] == GOOD["handoff"]
+    # The conversation can only record them if it is asked for the fields the check requires.
+    assert all(f'"{name}"' in interactive_result.TASK for name in {*triage.FIELDS, *GOOD})
+
+
+# Every refused reply carries this, so that keeping or echoing one would show.
+RAW = "PRIVATE-RAW"
+MARKED = {**GOOD, "next_step": RAW}
+
+
+def reply(**changes):
+    return {**MARKED, **changes}
+
+
+REFUSALS = {
+    "not-json": (f"{RAW} not json".encode(), "malformed"),
+    "not-an-object": ([RAW], "malformed"),
+    "one-shot-shape": ({name: MARKED[name] for name in triage.FIELDS}, "malformed"),
+    "field-added": (reply(verified=True), "malformed"),
+    "questions-not-a-list": (reply(open_questions=RAW), "malformed"),
+    "question-escapes-the-terminal": (reply(open_questions=[RAW + "\x1b[2J"]), "malformed"),
+    "handoff-not-a-line": (reply(handoff=[RAW]), "malformed"),
+    "too-many-questions": (reply(open_questions=[f"{RAW} {n}" for n in range(11)]), "malformed"),
+    "handoff-over-its-length": (reply(handoff=RAW + "x" * 500), "malformed"),
+    "oversized": (json.dumps(MARKED).encode() + b" " * 40_000, "oversized"),
+    "uncited": (reply(citations=[]), "uncited"),
+    "cites-unseen-source": (reply(citations=["thread", f"code:{RAW}"]), "unknown-evidence"),
+    "claims-completion": (reply(outcome="completed"), "unsupported-completion"),
+    "waits-for-an-answer": (reply(outcome="question"), "unsupported-completion"),
+    "gaps-with-nothing-missing": (reply(missing_checks=[]), "unsupported-completion"),
+}
+
+
+@pytest.mark.parametrize("answer,reason", REFUSALS.values(), ids=REFUSALS)
+def test_an_unacceptable_final_result_completes_nothing(state, answer, reason):
+    with pytest.raises(triage.Refused, match=rf"\({reason}\).*acme/app#7") as refused:
+        offer(answer)
+    assert RAW not in str(refused.value)
+    assert kept(state) == [], "no completed proposal, and no copy of the offer"
+
+
+@pytest.fixture
+def session(tmp_path):
+    """A simulated guest: its conversation and its final reply end with it."""
+    guest = tmp_path / "guest"
+    guest.mkdir()
+    (guest / "transcript").write_text(f"user: {SEEN}\nagent: {json.dumps(GOOD)}\n")
+    (guest / "final").write_text(json.dumps({**GOOD, "open_questions": [], "handoff": None}))
+    return guest
+
+
+def test_a_completed_proposal_outlives_its_guest_as_one_scoped_record(session, state):
+    completed = interactive_result.retain(
+        ASSIGNMENT, (session / "final").read_bytes(), served(), **SCOPE
+    )
+    shutil.rmtree(session)
+
+    result = interactive_result.reopen(ASSIGNMENT)
+
+    assert result == completed
+    assert result == {
+        "assignment": ASSIGNMENT,
+        "route": "claude-code/claude-sonnet-5-6@high",
+        "revisions": {"acme/app": REVISION},
+        # Herdr keeps the conversation; the record only says where.
+        "terminal": "t-synthetic-child",
+        "outcome": "proposal",
+        "issue": {"repository": "acme/app", "number": 7},
+        "labels": ["bug"],
+        "next_step": GOOD["next_step"],
+        "evidence": ["thread", CODE_ID],
+        "missing_checks": GOOD["missing_checks"],
+        "open_questions": [],
+        "handoff": None,
+        "gaps": [{"source": "duplicates", "repository": "acme/other", "reason": "bound-reached"}],
+        "complete": False,
+    }
+    [record] = kept(state)
+    assert SEEN not in record.read_text(), "no transcript and no evidence text"
+    assert stat.S_IMODE(record.stat().st_mode) == 0o600, "private to the operator"
+    assert stat.S_IMODE(record.parent.stat().st_mode) == 0o700
+
+
+def test_the_reopened_result_reads_as_inert_text_that_names_its_history():
+    # A right-to-left letter is printable, so the check lets it by and the display must not.
+    offer(reply(open_questions=["Is \u05d0 a row?"], handoff="Ask the export owner."))
+    drawn = interactive_result.render(interactive_result.reopen(ASSIGNMENT)).splitlines()
+    assert drawn[0] == "Proposal only. Nothing was published."
+    for line in (
+        "Issue: acme/app#7",
+        f"Cites: {CODE_ID}",
+        "Missing check: The export was not reproduced; no test ran.",
+        "Open question: Is \\u05d0 a row?",
+        "Recommended handoff: Ask the export owner.",
+        "Coverage: incomplete",
+        "Investigated by: claude-code/claude-sonnet-5-6@high",
+        f"Revision: acme/app@{REVISION}",
+        "Conversation: Herdr terminal t-synthetic-child",
+    ):
+        assert line in drawn
+
+
+def test_a_later_offer_cannot_replace_the_completed_proposal():
+    first = offer()
+    with pytest.raises(interactive_result.Unavailable, match="already has one"):
+        offer(reply(next_step="Delete the export."))
+    assert interactive_result.reopen(ASSIGNMENT) == first
+
+
+def damaged(path):
+    path.write_text('{"outcome": "proposal"')
+
+
+def of_another_shape(path):
+    path.write_text(json.dumps({"outcome": "proposal"}))
+
+
+@pytest.mark.parametrize("harm", [damaged, of_another_shape])
+def test_a_damaged_record_is_not_shown_as_a_result(state, harm):
+    offer()
+    [record] = kept(state)
+    harm(record)
+    with pytest.raises(interactive_result.Unavailable, match="damaged"):
+        interactive_result.reopen(ASSIGNMENT)
+
+
+@pytest.mark.parametrize("assignment", ["triage-none", "Triage-0F3A"])
+def test_only_an_exact_retained_assignment_reopens(assignment, state):
+    offer()
+    with pytest.raises(interactive_result.Unavailable):
+        interactive_result.reopen(assignment)
+
+
+def test_an_assignment_that_names_no_single_file_keeps_nothing(state):
+    with pytest.raises(interactive_result.Unavailable, match="not an assignment id"):
+        offer(assignment="../escape")
+    assert kept(state) == []
+
+
+def test_an_unusable_store_is_reported_as_that_and_keeps_nothing(state):
+    # A file where the results directory belongs: nothing was retained earlier.
+    (state / "agent-dispatcher").mkdir(parents=True)
+    (state / "agent-dispatcher" / "triage-results").write_text("in the way")
+    with pytest.raises(interactive_result.Unavailable, match="cannot retain .* offer it again"):
+        offer()
+
+
+def test_a_relative_state_directory_keeps_nothing_in_the_checkout(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("XDG_STATE_HOME", "relative")
+    with pytest.raises(interactive_result.Unavailable, match="must be absolute"):
+        offer()
+    assert kept(tmp_path) == []

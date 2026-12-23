@@ -449,3 +449,18 @@ The dispatcher SHALL require a trusted one-use decision covering the selected ag
 #### Scenario: a grant is reused or its scope changes
 - WHEN a grant is reused or its selected issue, eligibility, scope, revision, build or recipient changes, including while a session is running
 - THEN the grant cannot authorize further transmission or a replacement assignment
+
+### Requirement: Interactive triage result
+The dispatcher SHALL finish without routine questions by making a validated, local, read-only recommendation available through Dispatcher.
+
+#### Scenario: the issue needs reproduction, deeper investigation or a product decision
+- WHEN the issue needs reproduction, deeper investigation or a product decision
+- THEN the proposal records the missing evidence, open question or recommended handoff instead of waiting, escalating or starting a specialist
+
+#### Scenario: an uncited, malformed or unsupported success claim is offered as the final result
+- WHEN an uncited, malformed or unsupported success claim is offered as the final result
+- THEN it cannot become a completed proposal
+
+#### Scenario: a valid proposal completes and the guest is destroyed
+- WHEN a valid proposal completes and the guest is destroyed
+- THEN the operator can reopen the scoped structured result and retained Herdr history without keeping a guest or a separate transcript store
