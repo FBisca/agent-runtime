@@ -56,9 +56,26 @@ border is amber while something needs you. It reads what `overview --json` print
 every 20 seconds, and the issue queue from GitHub only when it starts and when
 you press `g`.
 
+A plan being driven has a second line: what its lead does, its live agents and its
+total time since the first launch, waiting included. The dots turn only while the
+lead works.
+
+| The line says | Meaning |
+|---|---|
+| `lead working` | its turn is running |
+| `◇ lead idle` | at rest, with nothing open: normal while its agents build |
+| `◇ lead stopped` | at rest, with a decision or a stopped driver waiting |
+| `✕ lead gone` | its terminal is closed |
+
+**Needs you** lists only what the lead won't take care of: a step that is yours or
+a held slot at once, and a decision or a stopped driver once it is two minutes old
+and the lead isn't working. A pull request to merge and a plan file that doesn't
+load show on the plan's own row instead.
+
 | Key | Does |
 |---|---|
 | `↑` `↓` | select a row, or scroll |
+| `→` `←` | open a plan, a worker or a folded project; go back, or fold the project |
 | `⏎` | open a plan or a live worker's recent output; fold or unfold a project; on a held triage slot, [reconcile it](#releasing-a-held-attempt) |
 | `esc` | go back |
 | `p` `d` `r` `u` | pause, drain, resume, refresh quota; offered only when they apply |

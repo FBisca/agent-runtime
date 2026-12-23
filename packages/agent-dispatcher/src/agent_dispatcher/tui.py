@@ -26,7 +26,7 @@ from types import SimpleNamespace
 from typing import Any, NamedTuple
 
 from agent_orchestrator import plan as yaml_plan
-from agent_orchestrator import workbench
+from agent_orchestrator import workbench, workbench_needs
 
 from . import controls, overview, quota
 
@@ -40,13 +40,27 @@ STEPS = {
     "planning": "plan",
     "backlog-reassessment": "backlog",
 }
+# What each kind of need says under Needs you, and on the running line of its plan.
 NEEDS = {
-    "driver_gone": "driver stopped",
-    "fix_plan": "fix plan",
-    "lead_pending": "lead waiting",
-    "needs_you": "asks you",
-    "triage_approval": "needs approval",
-    "triage_blocked": "blocked",
+    "driver_gone": ("driver stopped", "driver stopped"),
+    "lead_pending": ("decision", "decision open"),
+    "needs_you": ("asks you", "asks you"),
+    "triage_approval": ("needs approval", "needs approval"),
+    "triage_blocked": ("blocked", "blocked"),
+}
+# What a lead that will not act left behind; the operator's own step has no such line.
+UNDONE = {
+    "driver_gone": "without restarting it",
+    "lead_pending": "without answering",
+}
+# The eight outer dots of a three by three grid, clockwise from the top left.
+RING = ((0, 0), (0, 1), (0, 2), (1, 2), (2, 2), (2, 1), (2, 0), (1, 0))
+STEP_SECONDS = 0.2
+# The mark, words and style of a lead that does not work; one at work has the grid.
+LEADS = {
+    "idle": ("◇", "lead idle", "dim"),
+    "stopped": ("◇", "lead stopped", "need"),
+    "gone": ("✕", "lead gone", "bad"),
 }
 # How a triage job's phase reads: its mark, its words and their style.
 JOB_LOOKS = {
@@ -98,6 +112,8 @@ class Row(NamedTuple):
     # What the row names, and what Enter does to it; both None on a row that only informs.
     key: tuple | None = None
     open: Callable[[], None] | None = None
+    # Whether that only shows more, so that Right does it too. Right never runs a control.
+    enters: bool = False
 
 
 @dataclass
@@ -278,26 +294,75 @@ def number_of(pr) -> str:
     return f"#{str(pr).rstrip('/').split('/')[-1]}" if pr else ""
 
 
-def need_word(item: dict) -> str:
-    if item["kind"] == "merge":
-        word = f"merge {number_of(item['pr'])}".strip()
-    else:
-        word = NEEDS.get(item["kind"], item["kind"])
-    return f"{item['ticket']} {word}" if item["ticket"] else word
-
-
-def plan_word(plan: dict, needs: list, live: int) -> str:
-    """Where a plan stands, the thing that waits on the operator first."""
+def plan_word(plan: dict) -> str:
+    """Where a plan that is not being driven stands."""
     if plan.get("error"):
         return "load error"
-    if plan.get("awaiting_merge"):
-        return f"{len(plan['awaiting_merge'])} to merge"
-    if needs:
-        return NEEDS.get(needs[0]["kind"], needs[0]["kind"])
-    if live:
-        return f"{live} live"
+    if merges := plan.get("awaiting_merge"):
+        return f"{len(merges)} to merge"
     state = plan.get("state") or ""
     return STATES.get(state, state.lower())
+
+
+def driven(plan: dict) -> bool:
+    return bool(plan.get("started_at")) and not plan.get("finished_at")
+
+
+def lasted(since: str | None, until: float) -> str:
+    """How long from a moment the ledger names to `until`, in at most two units."""
+    moment = workbench_needs.parsed(since)
+    if moment is None:
+        return ""
+    minutes = max(int(until - moment.timestamp()) // 60, 0)
+    if minutes < 60:
+        return f"{minutes}m" if minutes else "<1m"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02}m" if hours < 24 else f"{hours // 24}d {hours % 24}h"
+
+
+def ended(when: str | None, now: float) -> float:
+    moment = workbench_needs.parsed(when)
+    return moment.timestamp() if moment else now
+
+
+def lead_grid(moment: float) -> str:
+    """Three by three dots, five of the outer eight lit and turning clockwise around the middle.
+
+    Braille draws them: a character is two dots wide, so the third column is a second character."""
+    head = int(moment / STEP_SECONDS) % len(RING)
+    lit = {RING[(head - behind) % len(RING)] for behind in range(5)} | {(1, 1)}
+    cell = [0x2800, 0x2800]
+    for row, column in lit:
+        cell[column // 2] |= 1 << (row + 3 * (column % 2))
+    return "".join(map(chr, cell))
+
+
+def lead_parts(plan: dict, now: float) -> list[tuple[str, str]]:
+    """The mark and words for the plan's lead; none when its state is not known."""
+    state = (plan.get("lead") or {}).get("state")
+    if state == "working":
+        return [(f"{lead_grid(now)} lead working", "next")]
+    if state not in LEADS:
+        return []
+    mark, words, style = LEADS[state]
+    # As wide as the grid, so that the words of every plan start in one column.
+    return [(f"{mark}  {words}", style)]
+
+
+def agents_word(plan: dict) -> str:
+    count = len(live_agents(plan))
+    return f"{count} agent{'s' * (count > 1)}" if count else ""
+
+
+def bar(room: int, plan: dict) -> Line:
+    """The share of the tickets that is done, with its numbers whole at the right."""
+    tickets = plan["tickets"]
+    done, total = tickets["by_state"].get("COMPLETE", 0), tickets["total"]
+    words = f"{done} of {total}"
+    cells_wide = max(room - cells(words) - 2, 1)
+    filled = round(cells_wide * done / total) if total else 0
+    parts = (("━" * filled, "ok"), ("─" * (cells_wide - filled), "dim"))
+    return phrase(room, *parts, right=words, tail="dim")
 
 
 def progress(plan: dict) -> str:
@@ -311,13 +376,37 @@ def live_agents(plan: dict) -> list[dict]:
     return [agent for agent in plan.get("agents", ()) if agent.get("live")]
 
 
-def ticket_rows(room: int, tickets: list) -> list[Row]:
+def ticket_state(ticket: dict, done: set, now: float) -> tuple[str, str]:
+    """(where a ticket stands, its time from its first attempt until it was done)."""
+    state = ticket.get("state") or ""
+    attempts = ticket.get("attempts") or []
+    if not attempts:
+        waits = [blocker for blocker in ticket.get("blocked_by") or () if blocker not in done]
+        waiting = state in ("", "TO-DO") and waits
+        return (f"after {', '.join(waits)}" if waiting else state.lower()), ""
+    if state != "COMPLETE":
+        return state.lower(), lasted(attempts[0]["started_at"], now)
+    finished = attempts[-1]["finished_at"]
+    # A finished ticket whose end nobody wrote down has no time, never a growing one.
+    time_taken = lasted(attempts[0]["started_at"], ended(finished, now)) if finished else ""
+    return "merged", time_taken
+
+
+def ticket_rows(room: int, tickets: list, now: float) -> list[Row]:
     rows = []
+    done = {ticket["id"] for ticket in tickets if ticket.get("state") == "COMPLETE"}
     for ticket in tickets:
-        state = ticket.get("state") or ""
-        mark, style = {"COMPLETE": ("✓", "dim"), "IN PROGRESS": ("●", "work")}.get(state, ("○", ""))
+        state = ticket.get("state")
+        mark, style = {"COMPLETE": ("✓", "ok"), "IN PROGRESS": ("●", "next")}.get(
+            state, ("○", "dim")
+        )
+        word, taken = ticket_state(ticket, done, now)
+        # The times stand in a column of their own, wide enough for the longest.
+        right = f"{word} {taken:>7}" if taken else word
+        name = (ticket["id"], "" if state == "COMPLETE" else "head")
         rows.append(Row(Line()))
-        rows.append(Row(fit(room, f"{mark} {ticket['id']}", state.lower(), style)))
+        line = phrase(room, (f"{mark} ", style), name, right=right)
+        rows.append(Row(line._replace(tail="next" if state == "IN PROGRESS" else "dim")))
         rows += wrapped(room, ticket.get("delivers") or "", "dim", "  ")
     return rows
 
@@ -456,11 +545,11 @@ class Screen:
 
     `start(work, done, keep=...)` runs `work` off the screen's thread and hands `done` its result or
     error back on it; `keep` marks work that leaving must not cut short. `terminal` takes the bytes
-    that report the program status.
+    that report the program status; `clock` is the time every duration and the lead's grid read.
     """
 
-    def __init__(self, start, terminal):
-        self.start, self.terminal = start, terminal
+    def __init__(self, start, terminal, clock=time.time):
+        self.start, self.terminal, self.clock = start, terminal, clock
         self.answer: dict | None = None
         self.failure: str | None = None
         self.loading = self.again = False
@@ -625,7 +714,7 @@ class Screen:
         if view.kind == "triage":
             return self._triage_rows(view, room)
         inner, needs = room - 4, self._needs()
-        need_rows = [self._need_row(inner, item) for item in needs]
+        need_rows = [row for item in needs for row in self._need_rows(inner, item)]
         top = card(
             room,
             self._title(inner),
@@ -698,7 +787,7 @@ class Screen:
         counts = (f"{count} {step_word(step)}" for step, count in found["by_step"].items())
         return rows + wrapped(room, " · ".join(counts), "dim")
 
-    def _need_row(self, room: int, item: dict) -> Row:
+    def _need_rows(self, room: int, item: dict) -> list[Row]:
         if item["kind"] == "held_slot":
             reservation = item["reservation_id"]
             hold = next(
@@ -707,24 +796,35 @@ class Screen:
             name = issue_name(hold) if hold else str(item["project"])
             if hold.get("step") == "triage":
                 row = self._release_row(room, name, "held · release", hold)
-                return row._replace(key=("need", *item.values()))
-            return Row(fit(room, name, "held slot", "head")._replace(tail="need"))
-        name = " · ".join(part for part in (item["project"], item["plan"]) if part)
-        line = fit(room, name, need_word(item), "head")
-        line = line._replace(tail="need")
+                return [row._replace(key=("need", *item.values()))]
+            return [Row(fit(room, name, "held slot", "head")._replace(tail="need"))]
         # Held by the repository: a project's name can pass to another one that shares a folder.
-        repo = next(
+        repo, plan = next(
             (
-                project["repo"]
+                (project["repo"], found[1])
                 for project in self._projects()
-                if project["name"] == item["project"] and self._plan(project["repo"], item["plan"])
+                if project["name"] == item["project"]
+                and (found := self._plan(project["repo"], item["plan"]))
             ),
-            None,
+            (None, {}),
         )
+        kind, name = item["kind"], " · ".join(filter(None, (item["plan"], item["ticket"])))
+        word = NEEDS.get(kind, (kind,))[0]
+        waited = lasted(item["since"], self.clock())
+        word = f"{word} {waited}".strip()
+        if not item["plan"]:
+            # A triage job belongs to a repository's issue, not to a plan.
+            name, word = str(item["project"]), " ".join(filter(None, (item["ticket"], word)))
+        line = fit(room, name, word, "head")._replace(tail="need")
         if repo is None:
-            return Row(line)
-        opened = View("plan", (repo, item["plan"]))
-        return Row(line, ("need", repo, *item.values()), partial(self._open, opened))
+            return [Row(line)]
+        act = partial(self._open, View("plan", (repo, item["plan"])))
+        rows = [Row(line, ("need", repo, kind, name), act, enters=True)]
+        state = (plan.get("lead") or {}).get("state")
+        if kind in UNDONE and state in ("stopped", "gone"):
+            why = "The lead stopped" if state == "stopped" else "The lead's terminal closed"
+            rows += wrapped(room, f"{why} {UNDONE[kind]}", "dim")
+        return rows
 
     def _project_rows(self, room: int) -> list[Row]:
         if not self._projects():
@@ -744,28 +844,47 @@ class Screen:
             toggle = partial(self.folded.symmetric_difference_update, [repo])
             # Folded projects stand together as a list; an open one keeps its plans apart.
             rows += [Row(Line())] if opened else []
-            rows.append(Row(title, ("project", repo), toggle))
+            rows.append(Row(title, ("project", repo), toggle, enters=folded))
             opened = not folded
             if not folded:
-                rows += [self._plan_row(room, project, plan) for plan in plans]
+                rows += [row for plan in plans for row in self._plan_row(room, project, plan)]
         return rows
 
-    def _plan_row(self, room: int, project: dict, plan: dict) -> Row:
-        needs = [
+    def _plan_row(self, room: int, project: dict, plan: dict) -> list[Row]:
+        """One line for a plan; a second one, for its lead and its time, while it is driven."""
+        needs = self._needs_of(project["name"], plan)
+        key = (project["repo"], plan["slug"])
+        named = (("plan", *key), partial(self._open, View("plan", key)), True)
+        count = progress(plan)
+        if driven(plan):
+            style = "need" if needs else "next"
+            line = phrase(room, ("● ", style), (plan["slug"], "head"), right=count)
+            return [Row(line, *named), Row(self._running_line(room, plan, needs))]
+        mark, style = "○", ""
+        if plan.get("error"):
+            mark, style = "✕", "bad"
+        elif needs or plan.get("awaiting_merge"):
+            mark, style = "!", "need"
+        state = f"{plan_word(plan)} {count}".strip()
+        return [Row(fit(room, f"{mark} {plan['slug']}", state, style), *named)]
+
+    def _needs_of(self, project: str, plan: dict) -> list[dict]:
+        return [
             item
             for item in self._needs()
-            if item["project"] == project["name"] and item["plan"] == plan["slug"]
+            if item["project"] == project and item["plan"] == plan["slug"]
         ]
-        live = len(live_agents(plan))
-        hot = bool(needs or plan.get("awaiting_merge"))
-        mark, style = ("!", "need") if hot else ("●", "work") if live else ("○", "")
-        state = f"{plan_word(plan, needs, live)} {progress(plan)}".strip()
-        key = (project["repo"], plan["slug"])
-        return Row(
-            fit(room, f"{mark} {plan['slug']}", state, style),
-            ("plan", *key),
-            partial(self._open, View("plan", key)),
-        )
+
+    def _running_line(self, room: int, plan: dict, needs: list) -> Line:
+        now = self.clock()
+        kind = needs[0]["kind"] if needs else None
+        merges = len(plan.get("awaiting_merge") or ())
+        words = [NEEDS.get(kind, (kind, kind))[1]] if kind else [agents_word(plan)]
+        words += [f"{merges} to merge"] if merges else []
+        said = " · ".join(filter(None, words))
+        lead = lead_parts(plan, now)
+        rest = [(" · " if lead else "", "dim"), (said, "dim")] if said else []
+        return phrase(room, ("  ", ""), *lead, *rest, right=lasted(plan["started_at"], now))
 
     def _error_rows(self, room: int) -> list[Row]:
         errors = (self.answer or {}).get("errors", [])
@@ -778,7 +897,9 @@ class Screen:
         # An old checkout stays unreadable for months, so all of them take one line until opened.
         if count := len([error for error in errors if error["checkout"]]):
             line = fit(room, f"{count} checkout{'s' * (count > 1)} can't be read", style="dim")
-            rows.append(Row(line, ("unread",), partial(self._open, View("unread", ("Not read",)))))
+            rows.append(
+                Row(line, ("unread",), partial(self._open, View("unread", ("Not read",))), True)
+            )
         return rows
 
     def _unread_rows(self, room: int) -> list[Row]:
@@ -793,17 +914,17 @@ class Screen:
         if found is None:
             return wrapped(room, "This plan is no longer listed. Press esc to go back.", "need")
         project, plan = found
-        state = STATES.get(plan.get("state"), (plan.get("state") or "").lower())
-        rows = [Row(fit(room, f"{project} · {state}", progress(plan), "dim"))]
+        rows = self._plan_card(room, project, plan)
         if error := plan.get("error"):
-            rows += wrapped(room, error["message"], "need")
+            rows += wrapped(room, error["message"], "bad")
         for agent in live_agents(plan):
             name, address = agent["name"], agent["address"]
             rows.append(
                 Row(
-                    fit(room, f"● {name}", agent.get("status") or "live", "work"),
+                    fit(room, f"● {name}", agent.get("status") or "live", "next"),
                     ("worker", name, address),
                     partial(self._open, View("worker", (name, address), top=None)),
+                    enters=True,
                 )
             )
         for held in plan.get("awaiting_merge", ()):
@@ -815,7 +936,20 @@ class Screen:
             if view.loading:
                 rows.append(Row(Line("loading the tickets…", style="dim")))
             return rows
-        return rows + ticket_rows(room, view.data)
+        return rows + ticket_rows(room, view.data, self.clock())
+
+    def _plan_card(self, room: int, project: str, plan: dict) -> list[Row]:
+        inner, now, needs = room - 4, self.clock(), self._needs_of(project, plan)
+        said = "needs you" if needs else "running" if driven(plan) else plan_word(plan)
+        title = fit(inner, f"‹ {plan['slug']}", said, "head")
+        rows = []
+        if driven(plan) and (lead := lead_parts(plan, now)):
+            rows.append(Row(phrase(inner, *lead, right=agents_word(plan), tail="dim")))
+        rows += [Row(bar(inner, plan))] if plan.get("tickets") else []
+        if taken := lasted(plan.get("started_at"), ended(plan.get("finished_at"), now)):
+            rows.append(Row(phrase(inner, ("Total time", "dim"), right=taken, tail="head")))
+        tail = "need" if needs else "next" if driven(plan) else "dim"
+        return card(room, title._replace(tail=tail), rows, waiting=bool(needs))
 
     def _triage_rows(self, view: View, room: int) -> list[Row]:
         inner, report = room - 4, view.data
@@ -892,10 +1026,9 @@ class Screen:
         return head, rows, foot, max(height - len(head) - len(foot), 1)
 
     def _head(self, view: View, room: int) -> list[Line]:
-        if view.kind in ("main", "triage"):
+        if view.kind in ("main", "triage", "plan"):
             return []  # their card carries the title, and scrolls with what it holds
-        title = view.target[1] if view.kind == "plan" else view.target[0]
-        return [fit(room, f"‹ {title}", "", "head"), Line()]
+        return [fit(room, f"‹ {view.target[0]}", "", "head"), Line()]
 
     def _foot(self, room: int, height: int) -> list[Line]:
         said = []
@@ -911,11 +1044,11 @@ class Screen:
         if kind == "main" and self._workspace():
             hints.append("t triage")
         keys = {
-            "main": ("↑↓ move", "⏎ open", "g refresh", "q quit"),
-            "plan": ("↑↓ move", "⏎ open", "esc back", "q quit"),
-            "worker": ("↑↓ scroll", "esc back", "q quit"),
-            "unread": ("↑↓ scroll", "esc back", "q quit"),
-            "triage": ("↑↓ scroll", "g again", "esc back", "q quit"),
+            "main": ("↑↓ move", "→ open", "← fold", "g refresh", "q quit"),
+            "plan": ("↑↓ move", "→ worker", "← back", "q quit"),
+            "worker": ("↑↓ scroll", "← back", "q quit"),
+            "unread": ("↑↓ scroll", "← back", "q quit"),
+            "triage": ("↑↓ scroll", "g again", "← back", "q quit"),
         }[kind]
         return [
             *(row.line for row in said[: max(height // 2, 1)]),
@@ -961,10 +1094,14 @@ class Screen:
             return False
         if key in ("up", "down"):
             self._move(-1 if key == "up" else 1)
-        elif key == "enter":
-            self._enter()
-        elif key == "escape" and len(self.views) > 1:
+        elif key in ("enter", "right"):
+            row = self._selected_row()
+            if row and row.open and (key == "enter" or row.enters):
+                row.open()
+        elif key in ("escape", "left") and len(self.views) > 1:
             self.views.pop()
+        elif key == "left":
+            self._leave()
         elif key == "g":
             self.refresh(queue=True)
         elif key == "t" and len(self.views) == 1 and (workspace := self._workspace()):
@@ -974,18 +1111,27 @@ class Screen:
             self._act(label, work)
         return True
 
-    def _enter(self) -> None:
+    def _selected_row(self) -> Row | None:
+        """The row a key acts on; None when it is gone, or out of sight and only brought back."""
         _, rows, _, room = self._layout()
         view = self.views[-1]
         at = self._found(view, rows)
         if view.lost:
             self.notice = "That row is gone, so nothing ran. Move to select another."
-        elif at is None:
-            return
-        elif view.top is not None and not view.top <= at < view.top + room:
+        elif at is not None and view.top is not None and not view.top <= at < view.top + room:
             view.pinned = True  # never act on a row that is out of sight
-        elif act := rows[at].open:
-            act()
+        elif at is not None:
+            return rows[at]
+        return None
+
+    def _leave(self) -> None:
+        """Left on the main screen: from a plan to its project, and an open project folds."""
+        row = self._selected_row()
+        kind, *named = row.key if row and row.key else (None,)
+        if kind == "plan":
+            self.views[-1].selected, self.views[-1].pinned = ("project", named[0]), True
+        elif kind == "project":
+            self.folded.add(named[0])
 
     def _move(self, step: int) -> None:
         """To the next row that opens; past the last one, the screen only scrolls."""
@@ -1028,6 +1174,8 @@ def background(results: queue.SimpleQueue):
 KEYS = {
     curses.KEY_UP: "up",
     curses.KEY_DOWN: "down",
+    curses.KEY_LEFT: "left",
+    curses.KEY_RIGHT: "right",
     curses.KEY_ENTER: "enter",
     10: "enter",
     13: "enter",

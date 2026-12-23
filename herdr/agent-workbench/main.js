@@ -139,7 +139,7 @@ export default class AgentWorkbench extends View {
       return root.child(dispatcher()).child(body().child(homeScreen(homeView(overview, live), shown, t)));
     }
     const plan = state.plan;
-    const view = openedPlan(listed.plan, plan?.status === "ok" ? plan.value : null, { project: listed.project, live });
+    const view = openedPlan(listed.plan, plan?.status === "ok" ? plan.value : null, { project: listed.project, needs: listed.needs, live });
     const content = body().child(planBody(view, { t, onOpen, onLink: openPr }));
     if (!plan || plan.status === "loading") content.child(loadingView("Loading " + listed.plan.slug + "…", t));
     else if (plan.status === "error") content.child(noticeView(notice(plan.error, { plan: listed.plan.slug }), t));

@@ -2,7 +2,7 @@
 // A plan opens over home: the model's navigation. Every word is the model's (`homeView`).
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { colorOf, control } from "../ui.js";
+import { colorOf, control, runningRow } from "../ui.js";
 
 /** The mounted Dispatcher section with the panel's refresh control at the end of its heading. */
 export const dispatcherArea = (section, { t, onRefresh }) => v_flex().flex_none().relative().border_b(1).border_color(t.border)
@@ -22,9 +22,13 @@ function needsSection(needs, onPlan, t) {
   return v_flex().id("needs-you").pb(4).border_b(1).border_color(t.border)
     .child(heading("Needs you", needs.length, t, t.blocked))
     .children(needs.map((item, i) => line(`need-${i}`, item.open, onPlan, t)
-      .child(dot(t.blocked))
-      .child(div().flex_1().min_w(0).truncate().child(item.project ? `${item.name} · ${item.project}` : item.name))
-      .child(div().flex_none().text_size(12).text_color(t.blocked).child(item.word))));
+      .child(v_flex().flex_1().min_w(0).gap(1)
+        .child(h_flex().gap(8).items_center()
+          .child(dot(t.blocked))
+          .child(div().flex_1().min_w(0).truncate().child(item.name))
+          .child(div().flex_none().text_size(12).text_color(t.blocked).child(item.word)))
+        .when(Boolean(item.why), (el) => el.child(div().pl(15).text_size(11).text_color(t.dim).whitespace_normal()
+          .child(item.why))))));
 }
 
 // The name gives way, so where the plan stands stays whole.
@@ -32,13 +36,14 @@ function planLine(repo, plan, onPlan, t) {
   const colour = colorOf(plan.tone, t);
   const top = h_flex().gap(8).items_center()
     .child(dot(colour))
-    .child(div().flex_1().min_w(0).truncate().child(plan.slug))
-    .child(div().flex_none().text_size(12).text_color(colour).child(plan.word))
+    .child(div().flex_1().min_w(0).truncate().when(Boolean(plan.running), (el) => el.font_semibold()).child(plan.slug))
+    .when(Boolean(plan.word), (el) => el.child(div().flex_none().text_size(12).text_color(colour).child(plan.word)))
     .when(Boolean(plan.counts), (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child(plan.counts)));
   return line(`plan-${repo}-${plan.path}`, plan.open, onPlan, t)
     .child(v_flex().flex_1().min_w(0).gap(1)
       .child(top)
-      .when(Boolean(plan.error), (el) => el.child(div().pl(15).text_size(11).text_color(t.blocked).whitespace_normal()
+      .when(Boolean(plan.running), (el) => el.child(div().pl(15).child(runningRow(plan.running, t))))
+      .when(Boolean(plan.error), (el) => el.child(div().pl(15).text_size(11).text_color(colour).whitespace_normal()
         .child(plan.error.message))));
 }
 

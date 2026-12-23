@@ -106,8 +106,14 @@ export const listed = (repo, slug, over = {}) => ({
   tickets: { total: 5, by_state: { COMPLETE: 3, "IN PROGRESS": 2 } }, group: "active",
   last_activity: "2026-11-13T11:00:00+00:00", agents: [], awaiting_merge: [], ...over,
 });
+/** The moment `minutes` before now, as a ledger writes it. */
+export const ago = (minutes) => new Date(Date.now() - minutes * 60000 - 1000).toISOString();
+/** A plan whose drive was launched `minutes` ago, with its lead in the state named. */
+export const driven = (repo, slug, minutes, lead, over = {}) => listed(repo, slug, {
+  started_at: ago(minutes), finished_at: null, lead: lead && { address: "lead", state: lead }, ...over,
+});
 export const need = (kind, project, plan, over = {}) => ({
-  kind, project, plan, ticket: null, pr: null, reservation_id: null, ...over,
+  kind, project, plan, ticket: null, since: null, reservation_id: null, ...over,
 });
 // Two projects in the order the command prints them (newest activity first), which is not the alphabet's.
 export const OVERVIEW = {
@@ -116,7 +122,7 @@ export const OVERVIEW = {
     version: 1, mode: "disabled", operator_intent: "running", slots_held: 0, unresolved_operations: [], providers: {},
   },
   needs_you: [
-    need("merge", "zulu", "chat", { ticket: "T3", pr: GH(3) }),
+    need("needs_you", "zulu", "chat", { ticket: "T3" }),
     need("driver_gone", "alpha", "gone"),
   ],
   projects: [

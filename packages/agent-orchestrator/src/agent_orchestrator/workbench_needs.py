@@ -3,8 +3,8 @@ waits on the person.
 
 Everything here is read-only and prints only kinds, ids and times: an escalation's reason, a report or a message is
 never read into an answer (the read-only rule). A plan's `events.jsonl` can be megabytes, so an older plan costs one read of its tail;
-only an active plan's log is read whole, once, because `needs_me` needs the last start, the last error and every
-unit's last request."""
+only an active plan's log is read whole, once, because `needs_me` needs the last start and the last error. What the
+Lead was asked comes from the ledger: a request can close in more ways than the log has rows for."""
 
 import json
 import os
@@ -107,11 +107,8 @@ def order_key(entry):
 
 def scan(path):
     """What an active plan's event log says, in one pass: the newest `at`, whether the plan was ever driven, the last
-    `start`'s pid, whether it finished or logged an error since, and the units whose last request is unanswered
-    (a unit's last escalation, with no later decision or merged stop), oldest first. None for a log that is not
-    there."""
+    `start`'s pid and whether it finished or logged an error since. None for a log that is not there."""
     found = {"newest": None, "started": False, "pid": None, "finished": False, "error": False}
-    asked = {}
     try:
         with open(path, "rb") as stream:
             for line in stream:
@@ -121,7 +118,7 @@ def scan(path):
                     continue
                 if not isinstance(row, dict):
                     continue
-                kind, unit = row.get("kind"), row.get("unit")
+                kind = row.get("kind")
                 if isinstance(row.get("at"), str) and parsed(row["at"]):
                     found["newest"] = row["at"]
                 if kind == "start":
@@ -130,16 +127,44 @@ def scan(path):
                     found["finished"] = True
                 elif kind == "error":
                     found["error"] = True
-                elif isinstance(unit, str):
-                    if kind == "escalation":
-                        asked.pop(unit, None)
-                        asked[unit] = True
-                    elif kind == "decision" or (kind == "stop" and row.get("why") == "merged"):
-                        asked.pop(unit, None)
     except OSError:
         return None
-    found["asking"] = list(asked)
     return found
+
+
+def answered(path):
+    """Whether the request file at `path` holds its answer. One that is not on disk yet, or is torn, does not."""
+    try:
+        document = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError):
+        return False
+    return isinstance(document, dict) and document.get("status") not in (None, "open")
+
+
+def asking_of(data, ids):
+    """[{ticket, since}] of the requests a ledger holds open for the Lead, oldest first. An answer counts from the
+    moment it is written, before the driver has read it."""
+    by_unit = {ticket_id.lower(): ticket_id for ticket_id in ids}
+    found = []
+    for task in (data.get("tasks") or {}).values():
+        if task.get("gate") != "requested" or answered((task.get("request") or {}).get("path")):
+            continue
+        unit, since = str(task["packet"]["unit"]), (task.get("event") or {}).get("at")
+        found.append({"ticket": by_unit.get(unit.lower(), unit), "since": since})
+    return sorted(found, key=lambda asked: asked["since"] or "")
+
+
+def times_of(data):
+    """(when a plan's drive was first launched, when the plan was finished), each None until it happened."""
+    started = finished = None
+    for move in (data.get("plan") or {}).get("history") or []:
+        if not parsed(move.get("at")):
+            continue
+        if move["state"] == "RUNNING":
+            started = started or move["at"]
+        elif is_final(move["state"]):
+            finished = finished or move["at"]
+    return started, finished
 
 
 def alive(pid):
@@ -156,9 +181,9 @@ def alive(pid):
     return True
 
 
-def needs_of(plan, state, tickets, run):
+def needs_of(plan, state, tickets, run, asking=()):
     """The `{plan, ticket, kind}` items an active plan holds for the person. `state` is None for a plan that does not
-    load; `tickets` are the ledger's rows (id, state); `run` is `scan`'s answer or None."""
+    load; `tickets` are the ledger's rows (id, state); `run` is `scan`'s answer or None; `asking` is `asking_of`'s."""
 
     def item(ticket, kind):
         return {"plan": plan, "ticket": ticket, "kind": kind}
@@ -173,16 +198,16 @@ def needs_of(plan, state, tickets, run):
             items.append(item(ticket["id"], "needs_you"))
     if state == "APPROVED" and not (run and run["started"]):
         items.append(item(None, "ready_to_drive"))
-    if run:
-        if state == "RUNNING" and run["started"] and not run["finished"] and not alive(run["pid"]):
-            items.append(item(None, "driver_gone"))
-        gone = (
-            state == "RUNNING" and run["started"] and not run["finished"] and not alive(run["pid"])
-        )
-        # Only a driver clears an error or an answered-for escalation: with none, they would sit there for good.
-        if run["error"] and not gone:
-            items.append(item(None, "error"))
-        ids = {ticket["id"].lower(): ticket["id"] for ticket in tickets}
-        for unit in [] if gone else run["asking"]:
-            items.append(item(ids.get(unit.lower(), unit), "lead_pending"))
-    return items
+    gone = bool(
+        run
+        and state == "RUNNING"
+        and run["started"]
+        and not run["finished"]
+        and not alive(run["pid"])
+    )
+    if gone:
+        items.append(item(None, "driver_gone"))
+    elif run and run["error"]:
+        items.append(item(None, "error"))
+    # Only a driver clears an error or takes an answer: with none, they would sit there for good.
+    return items + [item(asked["ticket"], "lead_pending") for asked in ([] if gone else asking)]

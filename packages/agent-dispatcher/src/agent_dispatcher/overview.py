@@ -12,6 +12,7 @@ import re
 import subprocess
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,9 +26,13 @@ from . import controls
 SCHEMA_VERSION = 1
 # A repository's directory under the state dir ends with the hash of its git common dir.
 REPO_HOME = re.compile(r"-[0-9a-f]{12}$")
-# What holds a plan up until the operator acts. A plan waiting for approval or its first start is not
-# stuck, and a live driver gets past its own errors.
-STUCK = ("driver_gone", "fix_plan", "lead_pending", "needs_you")
+# What the lead of a plan acts on. The operator is only asked once the lead stopped without doing so.
+LEADS = ("driver_gone", "lead_pending")
+# What holds a plan up. A plan waiting for approval or its first start is not stuck, a live driver
+# gets past its own errors, and the plan's own row says that its file is broken or a merge waits.
+STUCK = (*LEADS, "needs_you")
+# How long a lead has to pick up what it is asked. Three of four past decisions were answered in it.
+LEAD_SECONDS = 120
 # An interactive triage job's phases, the same for every provider: healthy work, what waits on the
 # operator, and how it ended. The dispatcher's status lists the jobs as `interactive_jobs`.
 WORKING_PHASES = ("preparing", "collecting", "investigating")
@@ -218,7 +223,8 @@ def project_plans(checkouts: list[Path], pool, errors: list):
             shown, items = workbench.listing(entry, checkout, args)
             if archiving:
                 held = [{"ticket": ARCHIVE, "pr": archiving}]
-                shown.update(group="active", awaiting_merge=held)
+                run = workbench.run_of(ledger.snapshot(ledger_of(checkout, entry)), [])
+                shown.update(run, group="active", awaiting_merge=held)
         except Exception as error:
             errors.append(failed(checkout, error))
             continue
@@ -227,28 +233,58 @@ def project_plans(checkouts: list[Path], pool, errors: list):
     return sorted(rows, key=lambda row: workbench_needs.order_key(row[0]))
 
 
-def need(kind, project, plan=None, ticket=None, pr=None, reservation_id=None) -> dict:
+def need(kind, project, plan=None, ticket=None, since=None, reservation_id=None) -> dict:
     return {
         "kind": kind,
         "project": project,
         "plan": plan,
         "ticket": ticket,
-        "pr": pr,
+        "since": since,
         "reservation_id": reservation_id,
     }
 
 
 def stuck(shown: dict, items: list) -> list[tuple]:
-    """(kind, ticket, pr) of one plan. A ticket that needs the operator and its escalation are one
-    question."""
+    """(kind, ticket, since when) of one plan. A ticket that needs the operator and its escalation
+    are one question."""
     asked = {item["ticket"] for item in items if item["kind"] == "needs_you"}
-    found = [
-        (item["kind"], item["ticket"], None)
-        for item in items
-        if item["kind"] in STUCK
-        and not (item["kind"] == "lead_pending" and item["ticket"] in asked)
+    since = {row["ticket"]: row["since"] for row in shown["asking"]}
+    # A driver logs as it goes, so a gone one stopped when its plan last moved.
+    return [
+        (kind, ticket, shown["last_activity"] if kind == "driver_gone" else since.get(ticket))
+        for kind, ticket in ((item["kind"], item["ticket"]) for item in items)
+        if kind in STUCK and not (kind == "lead_pending" and ticket in asked)
     ]
-    return found + [("merge", held["ticket"], held["pr"]) for held in shown["awaiting_merge"]]
+
+
+def lead_state(lead: dict | None, live: dict | None) -> str | None:
+    """What the lead's terminal does; None when that cannot be told."""
+    if lead is None or live is None:
+        return None
+    if lead["address"] not in live:
+        return "gone"
+    return "working" if live[lead["address"]] == "working" else "idle"
+
+
+def overdue(since: str | None, now: datetime) -> bool:
+    moment = workbench_needs.parsed(since)
+    return moment is None or (now - moment).total_seconds() >= LEAD_SECONDS
+
+
+def for_operator(shown: dict, items: list, live: dict | None, now: datetime) -> list[tuple]:
+    """The items the lead will not take care of, with the lead's state written on the plan."""
+    lead = shown["lead"]
+    state = lead_state(lead, live)
+    held = [
+        item
+        for item in items
+        if item[0] not in LEADS or (state != "working" and overdue(item[2], now))
+    ]
+    if state == "idle" and any(item[0] in LEADS for item in held):
+        state = "stopped"
+    if lead:
+        lead["state"] = state
+    return held
 
 
 def names(repos) -> dict[Path, str]:
@@ -308,7 +344,7 @@ def overview() -> dict:
     except (ValueError, KeyError) as error:
         errors.append(failed(None, error))
     status = dispatcher_status()
-    projects, needs = [], []
+    projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
         repos = repositories(folders + driven(errors), pool, errors)
         named = names(repos)
@@ -322,7 +358,10 @@ def overview() -> dict:
             for agent in shown["agents"]:
                 agent["live"] = None if live is None else agent["address"] in live
                 agent["status"] = (live or {}).get(agent["address"])
-            needs += [need(kind, name, shown["slug"], ticket, pr) for kind, ticket, pr in items]
+            needs += [
+                need(item[0], name, shown["slug"], *item[1:])
+                for item in for_operator(shown, items, live, now)
+            ]
     # With no listing, whether a slot's worker is alive is unknown, which `errors` already says.
     if live is not None:
         needs += held_slots(status, live)
