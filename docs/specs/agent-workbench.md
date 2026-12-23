@@ -40,6 +40,10 @@ The workbench commands SHALL report a missing repository, a missing plan directo
 - WHEN it runs on an approved YAML plan
 - THEN each ticket carries its `blocked_by` edges and a layer (0 for no blockers, else one more than its deepest blocker), tickets are ordered by layer then plan order, each carries its ledger state and reason, and two runs over the same inputs print byte-identical stdout
 
+#### Scenario: a driven plan
+- WHEN it runs on a plan that has been driven
+- THEN the answer carries no `metrics` and no `run_dir`
+
 ### Requirement: Invalid plan refused
 `workbench plan` SHALL refuse a plan the loader rejects, print no partial view and write nothing.
 
@@ -97,52 +101,12 @@ The workbench commands SHALL write nothing and print no report or message body o
 - WHEN a running plan's driver is gone and its log holds an unanswered escalation and an error
 - THEN `driver_gone` is listed and its `lead_pending` and `error` items are dropped, while `needs_you` stays; a plan whose driver is alive keeps all of them
 
-### Requirement: Run metrics
-`workbench plan --json` SHALL carry `run_dir` and a `metrics` block computed read-only from the run's event log.
-
-#### Scenario: a driven plan
-- WHEN the plan has a run directory
-- THEN `metrics` carries `wall_seconds` (each drive from `start` to its `finish` or last event), `first_pass_rate`, `errors.by_gate` and `errors.last` (at most 120 characters), per ticket `elapsed_seconds`, `phases.work|review|ci|merge`, `fix_rounds`, `review_rounds`, `findings` (by source and kind), `ci_failures`, `escalations` by cause, `model` and `tokens` (null when unmeasured), and `timeline` segments; a plan never driven has null `run_dir` and `metrics`; an open phase has no end and no duration
-
-#### Scenario: the merge wait
-- WHEN a ticket's task waits at the awaiting-merge gate until the driver sees its merge
-- THEN its metrics carry a `merge` phase for that wait, `ci` ends where it starts, and the timeline lane ends with a `merge` segment at the merge
-
 ### Requirement: Ticket agents
 `workbench plan` and `workbench plans` SHALL list the agents the driver started, joined to tickets by the ledger's unit, never by name.
 
 #### Scenario: agents on tickets and plans
 - WHEN the ledger records agents for a ticket's unit
 - THEN each ticket carries `agents` (`{name, role, address}`, `address` null when never bound, `[]` for none, an agent of no ticket on no ticket), and each plan in the listing carries `agents` (`{name, role, ticket, address}`) and `awaiting_merge` (`{ticket, pr}`); an older plan carries both empty
-
-### Requirement: Weekly totals
-`workbench totals --json` SHALL sum the tickets merged in the last seven days into five cards, with last week's cards and the change.
-
-#### Scenario: the cards
-- WHEN it runs over a repository's plans
-- THEN `window.days` is 7 and `cards` carries `merged`, `first_pass_rate` (merged with no fix round), `escalations`, `tokens` `{input, output, measured, tickets}` over the measured merged tickets and `median_ticket_seconds` (dispatch to merge); an archived plan counts what it merged in the window; a plan never driven, an unmerged ticket and anything before the window count for nothing; with nothing merged the rate and median are null and tokens is `{null, null, 0, 0}`, never a guess
-
-#### Scenario: last week
-- WHEN it runs
-- THEN `previous` holds the five cards over the seven days before the window (`window.previous` names them; a plan's log is read even when last written before this window) and `change` per card is `(now - previous) / previous` (tokens over output), null when last week's value is null or 0, so a first week has every change null
-
-#### Scenario: a stable answer
-- WHEN the answer gains fields
-- THEN `schema_version` stays 1 and every field it carried keeps its name, shape and value, but `merged.by_day`, which lists every date with its `by_plan`; it writes nothing and prints no escalation text
-
-### Requirement: Totals dashboards
-`workbench totals --json` SHALL carry each card's dashboard detail.
-
-#### Scenario: the detail
-- WHEN it runs
-- THEN `time` holds `steps` (work, review, ci, merge: each `{median, max, p90}`) and the five slowest tickets (`time.tickets`, at most twelve, each with `plan`, `ticket`, `pr`, `seconds` and `phases`, an unmeasured phase null); `merged` holds `by_day` and its tickets `{plan, ticket, pr, merged_at}`; `first_pass` holds `by_plan`, the `fixed` tickets `{plan, ticket, fix_rounds, findings, reasons}`, `by_reason` and `rounds` (merged tickets by fix rounds `"0"`, `"1"`, `"2"`, `"3+"`); `escalations` holds `by_cause`, `by_plan`, `by_plan_cause` and the ten `latest`, newest first, each with `unit` (the ticket id, or the unit's own name with `ticket` null) and no reason text; `tokens` holds `by_plan`, `by_model` and the ten `top` merged tickets
-
-### Requirement: Totals series
-`workbench totals --json` SHALL carry a per-day series for every card.
-
-#### Scenario: a week with quiet days
-- WHEN it sums a week with merges, escalations and quiet days
-- THEN `merged`, `first_pass`, `escalations`, `tokens` and `time` each carry `by_day`: every UTC date the window touches (eight when it starts mid-day), oldest first, every date present, so the days sum to the card; merged days carry `count` and `by_plan`, escalation days `count` and `by_cause`, and a day with nothing merged has `rate`, `output` and `median` null, never 0
 
 ### Requirement: Driven plan outcome
 The workbench commands SHALL read a plan driven by the real driver exactly, and write nothing.
