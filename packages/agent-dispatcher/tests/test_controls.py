@@ -259,7 +259,7 @@ def test_a_held_slot_names_its_work_and_terminal(tmp_path, monkeypatch, capsys):
     ]
 
 
-@pytest.mark.spec("Held slot detail")
+@pytest.mark.spec("Unreadable terminal records")
 def test_unreadable_terminals_keep_the_slots_listed_and_say_why(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     reservation = hold_slot("worker", "build")
