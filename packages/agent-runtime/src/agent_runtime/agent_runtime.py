@@ -43,8 +43,10 @@ CLAUDE_ENV_MARKERS = ("CLAUDECODE",)
 PI_ENV_MARKERS = ("PI_CODING_AGENT",)
 PI_PACKAGE = "pi-coding-agent"
 MAX_ANCESTOR_HOPS = 15
-ANCESTRY_BUDGET_SECONDS = 0.5
-PS_TIMEOUT_SECONDS = 0.2
+# A lookup takes milliseconds; the limits are for a busy machine, where giving up early refuses a valid
+# session. A hook has 5 s in all, so a walk stops well inside that.
+ANCESTRY_BUDGET_SECONDS = 2.0
+PS_TIMEOUT_SECONDS = 1.0
 # Process evidence grants authority; a caller-controlled PATH cannot supply it.
 PS_EXECUTABLE = "/bin/ps"
 
@@ -137,7 +139,7 @@ def process_start_stamp(pid):
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
-            timeout=CALL_PS_TIMEOUT_SECONDS,
+            timeout=PS_TIMEOUT_SECONDS,
             env=dict(os.environ, LC_ALL="C"),
         )  # locale-stable; the server and hooks differ in env
     except (OSError, subprocess.SubprocessError):
