@@ -116,6 +116,39 @@ def store_path(env):
     return root / "agent-runtime" / "dispatch.sqlite3"
 
 
+def read_only_uri(path):
+    """The URI that opens an existing store without creating or changing it."""
+    return "file:%s?mode=ro" % (
+        path.as_posix().replace("%", "%25").replace("?", "%3f").replace("#", "%23")
+    )
+
+
+def recorded_addresses(env, assignments):
+    """The terminal on record for each of these workers' and sub-Leads' assignments that has one.
+
+    Reads without creating or changing anything: a store or a table that does not exist yet records
+    none. Raises sqlite3.Error or OSError when the store exists but cannot be read."""
+    path = store_path(env)
+    if not path.exists():
+        return {}
+    found = {}
+    db = sqlite3.connect(read_only_uri(path), uri=True, timeout=5, isolation_level=None)
+    try:
+        tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in ("assignment_terminals", "managed_leads"):
+            if table in tables:
+                found.update(
+                    db.execute(
+                        "SELECT assignment,address FROM %s WHERE address IS NOT NULL AND "
+                        "assignment IN (%s)" % (table, ",".join("?" * len(assignments))),
+                        assignments,
+                    )
+                )
+    finally:
+        db.close()
+    return found
+
+
 def started_lead(env, scope, address, name, parent):
     """Whether the terminal hc describes as `name` at `address`, parented to `parent`, is a live
     sub-Lead whose starter leads `parent`. hc parents a sub-Lead to its starter so Herdr shows it in
@@ -130,10 +163,7 @@ def started_lead(env, scope, address, name, parent):
     path = store_path(env)
     if not path.exists():
         return False
-    uri = "file:%s?mode=ro" % (
-        path.as_posix().replace("%", "%25").replace("?", "%3f").replace("#", "%23")
-    )
-    db = sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)
+    db = sqlite3.connect(read_only_uri(path), uri=True, timeout=5, isolation_level=None)
     try:
         tables = {
             row[0]

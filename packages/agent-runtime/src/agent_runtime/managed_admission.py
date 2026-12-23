@@ -1,8 +1,11 @@
 """Atomic managed reservations in the local operator pool."""
 
 import json
+import os
+import sqlite3
 import uuid
 
+from . import dispatch_store
 from . import managed_controls as controls
 from .managed_controls import ControlError
 from .managed_identity import issue_identity
@@ -322,22 +325,54 @@ def resolved_route(cli, profile, model):
 
 def held_assignments():
     """The assignments whose reservations still occupy the pool."""
-    return {row["assignment_id"] for row in status()["unresolved_operations"]}
+    return {row[4] for row in _held_rows()}
+
+
+def _held_rows():
+    with controls.control_database() as db:
+        if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 5:
+            return []
+        return db.execute(
+            "SELECT id,host,repository,number,assignment_id,route,worker_id,step,created_at "
+            "FROM reservations WHERE state='reserved' ORDER BY created_at,id"
+        ).fetchall()
+
+
+def _terminals(assignments):
+    """Each assignment's recorded terminal, and what to add to every entry when none can be read.
+
+    The pool stays readable without them: an operator needs the holds most when something broke.
+    """
+    if not assignments:
+        return {}, {}
+    try:
+        return dispatch_store.recorded_addresses(os.environ, assignments), {}
+    except (OSError, sqlite3.Error):
+        return {}, {
+            "address_error": "Terminal addresses are unreadable; check the private dispatch store "
+            "%s and retry." % dispatch_store.store_path(os.environ)
+        }
 
 
 def status():
     """Read reservations without creating the pool or inferring that uncertain work stopped."""
-    with controls.control_database() as db:
-        if db is None or db.execute("PRAGMA user_version").fetchone()[0] < 5:
-            return {"active_issue": None, "slots_held": 0, "unresolved_operations": []}
-        rows = db.execute(
-            "SELECT id,host,repository,number,assignment_id,route,worker_id FROM reservations "
-            "WHERE state='reserved' ORDER BY created_at,id"
-        ).fetchall()
+    rows = _held_rows()
+    addresses, unread = _terminals([row[4] for row in rows])
     return {
         "active_issue": dict(zip(("host", "repository", "number"), rows[0][1:4])) if rows else None,
         "slots_held": len({row[6] for row in rows}),
         "unresolved_operations": [
-            {"reservation_id": row[0], "assignment_id": row[4], "route": row[5]} for row in rows
+            {
+                "reservation_id": row[0],
+                "assignment_id": row[4],
+                "repository": row[2],
+                "number": row[3],
+                "step": row[7],
+                "route": row[5],
+                "started_at": row[8],
+                "address": addresses.get(row[4]),
+                **unread,
+            }
+            for row in rows
         ],
     }

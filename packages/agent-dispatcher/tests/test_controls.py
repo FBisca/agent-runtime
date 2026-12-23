@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 from agent_dispatcher import cli
 from agent_runtime import agent_runtime as runtime
-from agent_runtime import managed_controls
+from agent_runtime import dispatch_store, managed_admission, managed_controls
+from agent_runtime.dispatch_store import Store
 from agent_runtime_harness import cli_with_process_table
 
 pytestmark = pytest.mark.integration
@@ -201,6 +202,122 @@ def test_new_installation_status_is_disabled_without_creating_a_pool(tmp_path, m
     assert "agent-dispatcher run-once --dry-run" in out
     assert err == ""
     assert not home.exists(), "a status read must not create a pool or its directory"
+
+
+def hold_slot(assignment, step):
+    """Take one shared slot the way an admitted launch does, without the admission checks."""
+    with managed_controls.control_database(write=True) as db:
+        return managed_admission.claim_slots(
+            db,
+            issue={"host": "github.com", "repository": "owner/project", "number": 17},
+            step=step,
+            attempt=assignment + ":1",
+            owner=assignment,
+            route="claude-code",
+            fingerprint=assignment,
+            assignment_id=assignment,
+            worker_id=assignment,
+            subscription="{}",
+        )
+
+
+def described_slot(reservation, assignment, step, started_at, address):
+    return {
+        "reservation_id": reservation,
+        "assignment_id": assignment,
+        "repository": "owner/project",
+        "number": 17,
+        "step": step,
+        "route": "claude-code",
+        "started_at": started_at,
+        "address": address,
+    }
+
+
+def held_slots(capsys):
+    assert cli.main(["status", "--json"]) == 0
+    return json.loads(capsys.readouterr().out)["unresolved_operations"]
+
+
+@pytest.mark.spec("Held slot detail")
+def test_a_held_slot_names_its_work_and_terminal(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    clock = [1000.0]
+    monkeypatch.setattr(managed_controls.time, "time", lambda: clock[0])
+    store = Store(os.environ)
+    # A worker's terminal and a sub-Lead's are recorded in different tables.
+    lead = store.register_lead("team", "lead", ("owner", "build:lead:1", "lead"))["assignment_id"]
+    store.lead_opened(lead, "hc://lead-terminal")
+    store.record_launch("worker", "hc://worker-terminal")
+    first = hold_slot("worker", "build")
+    clock[0] = 2000.0
+    second = hold_slot(lead, "review")
+
+    assert held_slots(capsys) == [
+        described_slot(first, "worker", "build", 1000.0, "hc://worker-terminal"),
+        described_slot(second, lead, "review", 2000.0, "hc://lead-terminal"),
+    ]
+
+
+@pytest.mark.spec("Held slot detail")
+@pytest.mark.parametrize("dispatch", ["absent", "without-this-attempt"])
+def test_a_held_triage_attempt_has_a_null_address(tmp_path, monkeypatch, capsys, dispatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(managed_controls.time, "time", lambda: 1000.0)
+    if dispatch != "absent":
+        Store(os.environ).record_launch("another", "hc://another-terminal")
+    reservation = hold_slot("triage-attempt", "triage")
+
+    assert held_slots(capsys) == [
+        described_slot(reservation, "triage-attempt", "triage", 1000.0, None)
+    ]
+    assert dispatch != "absent" or not dispatch_store.store_path(os.environ).exists(), (
+        "a status read must not create the dispatch store"
+    )
+
+
+@pytest.mark.spec("Held slot detail")
+def test_unreadable_terminals_keep_the_slots_listed_and_say_why(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    reservation = hold_slot("worker", "build")
+    path = dispatch_store.store_path(os.environ)
+    path.write_bytes(b"not a database")
+
+    (hold,) = held_slots(capsys)
+
+    assert hold["reservation_id"] == reservation
+    assert hold.get("address", "missing") is None
+    assert str(path) in hold.get("address_error", ""), "name the store that could not be read"
+    assert "retry" in hold["address_error"], "say the way out"
+
+
+# What Herdr runs on a Mac: the app, the daemon that keeps terminals alive and its launchd parent.
+HERDR_APP = "/Applications/Herdr.app/Contents/MacOS/Herdr"
+HERDR_HOLD = (
+    "/Users/operator/.local/share/herdr-core/active/Herdr Core.app/Contents/MacOS/herdr-core "
+    "hold --socket /Users/operator/.local/state/herdr-core/default/default.holder.sock"
+)
+HERDR_LAUNCHD = "/Users/operator/.local/bin/herdr-core --hc-launchd /tmp/hc-launchd/ready"
+
+
+@pytest.mark.spec("Operator frontends")
+@pytest.mark.parametrize(
+    "chain",
+    [
+        pytest.param(["/bin/sh -c agent-dispatcher pause", HERDR_APP], id="herdr-app"),
+        pytest.param(["/bin/zsh -l", HERDR_HOLD, HERDR_LAUNCHD], id="herdr-core"),
+    ],
+)
+def test_herdr_without_an_agent_passes_the_operator_check(tmp_path, monkeypatch, capsys, chain):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    pids = [os.getppid(), *range(900001, 900000 + len(chain))]
+    table = {
+        pid: (parent, args) for pid, parent, args in zip(pids, [*pids[1:], 1], chain, strict=True)
+    }
+    monkeypatch.setattr(runtime, "ps_entry", table.get)
+
+    assert cli.main(["pause", "--json"]) == 0, capsys.readouterr().err
+    assert json.loads(capsys.readouterr().out)["operator_intent"] == "paused"
 
 
 @pytest.mark.spec("Operator controls")
