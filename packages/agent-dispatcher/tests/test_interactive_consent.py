@@ -66,6 +66,13 @@ def test_no_approval_is_asked_for_a_scope_that_cannot_be_confirmed(
     assert operator.shown() == []
 
 
+def test_an_incomplete_discussion_is_named_in_the_approved_scope(
+    investigation, subscription, operator
+):
+    investigation.answers[COMMENTS] = [None]
+    assert review(investigation).approved()["issue"].get("gaps") == ["read-failed"]
+
+
 @pytest.mark.parametrize("change", ["comment-edited", "paused", "revision-moved", "account"])
 def test_a_change_at_its_source_stops_a_running_assignment(
     investigation, subscription, operator, change
