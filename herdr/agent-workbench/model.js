@@ -250,6 +250,8 @@ const NEEDS = {
   driver_gone: () => "driver stopped",
   fix_plan: () => "plan does not load",
   held_slot: () => "slot held, no live terminal",
+  triage_approval: (issue) => `${issue} needs approval`,
+  triage_blocked: (issue) => `${issue} blocked`,
 };
 
 // The states a person reads as what comes next.

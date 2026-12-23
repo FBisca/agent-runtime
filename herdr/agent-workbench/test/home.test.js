@@ -206,6 +206,18 @@ test("a held slot needs the operator with its repository and opens no plan", asy
   assert.ok(!view.buttons().some(([id]) => id === "need-0"));
 });
 
+// spec: Herdr triage visibility
+test("a triage approval or blocker needs the operator by its issue and opens nothing", async () => {
+  const needs = [
+    need("triage_approval", "acme/app", null, { ticket: "#4", assignment_id: "a" }),
+    need("triage_blocked", "acme/app", null, { ticket: "#5", assignment_id: "b" }),
+  ];
+  const view = await panel({ answers: { overview: overview({ needs_you: needs }) } });
+  assert.equal(view.text("need-0"), "acme/app #4 needs approval", view.text());
+  assert.equal(view.text("need-1"), "acme/app #5 blocked", view.text());
+  assert.ok(!view.buttons().some(([id]) => id.startsWith("need-")));
+});
+
 // spec: Workbench home
 test("with nothing that needs the operator there is no Needs you section", async () => {
   const view = await panel({ answers: { overview: overview({ needs_you: [] }) } });

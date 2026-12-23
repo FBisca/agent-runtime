@@ -28,6 +28,12 @@ REPO_HOME = re.compile(r"-[0-9a-f]{12}$")
 # What holds a plan up until the operator acts. A plan waiting for approval or its first start is not
 # stuck, and a live driver gets past its own errors.
 STUCK = ("driver_gone", "fix_plan", "lead_pending", "needs_you")
+# An interactive triage job's phases, the same for every provider: healthy work, what waits on the
+# operator, and how it ended. The dispatcher's status lists the jobs as `interactive_jobs`.
+WORKING_PHASES = ("preparing", "collecting", "investigating")
+RUNNING_PHASES = (*WORKING_PHASES, "approval")
+TRIAGE_NEEDS = {"approval": "triage_approval", "blocked": "triage_blocked"}
+PHASES = (*RUNNING_PHASES, "completed", "blocked", "failed", "cancelled")
 
 
 def failed(checkout, error):
@@ -264,12 +270,31 @@ def dispatcher_status() -> dict:
         }
 
 
+def triage_jobs(status: dict, phases: tuple = PHASES) -> list[dict]:
+    """The status's interactive jobs in one of `phases`."""
+    return [job for job in status.get("interactive_jobs", ()) if job["phase"] in phases]
+
+
 def held_slots(status: dict, live: dict) -> list[dict]:
-    """A held slot whose worker no live terminal holds. A hold with no address has none."""
+    """A held slot whose worker no live terminal holds. A hold with no address has none.
+
+    A triage job in a known phase speaks for its own slot, matched by assignment and never by name."""
+    spoken = {job["assignment_id"] for job in triage_jobs(status)}
     return [
         need("held_slot", hold.get("repository"), reservation_id=hold["reservation_id"])
         for hold in status.get("unresolved_operations", ())
-        if hold.get("address") not in live
+        if hold.get("address") not in live and hold.get("assignment_id") not in spoken
+    ]
+
+
+def triage_needs(status: dict) -> list[dict]:
+    """One item for each job that waits on a decision or cannot go on, named by its assignment."""
+    return [
+        {
+            **need(TRIAGE_NEEDS[job["phase"]], job["repository"], ticket=f"#{job['number']}"),
+            "assignment_id": job["assignment_id"],
+        }
+        for job in triage_jobs(status, tuple(TRIAGE_NEEDS))
     ]
 
 
@@ -301,6 +326,7 @@ def overview() -> dict:
     # With no listing, whether a slot's worker is alive is unknown, which `errors` already says.
     if live is not None:
         needs += held_slots(status, live)
+    needs += triage_needs(status)
     return {
         "schema_version": SCHEMA_VERSION,
         "dispatcher": status,
