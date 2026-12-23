@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from . import controls, monitor, quota, triage_consent, triage_evidence, triage_sources
+from . import overview as machine
 from .discovery import PreviewError, read_snapshot
 from .discovery import read as read
 from .queue import preview as preview
@@ -214,6 +215,11 @@ def reconcile_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def overview_command(_args: argparse.Namespace) -> int:
+    print(json.dumps(machine.overview()))
+    return 0
+
+
 def command_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-dispatcher", allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -223,6 +229,12 @@ def command_parser() -> argparse.ArgumentParser:
     once.add_argument("--dry-run", action="store_true", help="required: explicitly preview only")
     once.add_argument("--step", choices=("triage",), help="select only a candidate for this step")
     once.add_argument("--json", action="store_true", help="print the proposal as JSON")
+    overview = commands.add_parser(
+        "overview",
+        help="report the dispatcher and every project's active plans",
+        allow_abbrev=False,
+    )
+    overview.add_argument("--json", action="store_true", required=True, help="the only output")
     triage = commands.add_parser(
         "triage-one", help="report local evidence for one triage candidate", allow_abbrev=False
     )
@@ -273,12 +285,10 @@ def command_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = command_parser()
     args, _ = parser.parse_known_args(argv)
-    if args.command == "quota":
+    own = {"quota": quota_command, "reconcile": reconcile_command, "overview": overview_command}
+    if args.command in own:
         parser.parse_args(argv)
-        return quota_command(args)
-    if args.command == "reconcile":
-        parser.parse_args(argv)
-        return reconcile_command(args)
+        return own[args.command](args)
     if args.command == "triage-one" and (args.pilot or args.check_pilot):
         parser.parse_args(argv)
         return pilot_command(args) if args.pilot else check_command(args)

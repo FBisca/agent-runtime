@@ -5,11 +5,14 @@ plans directory (docs/plans, .plans or the config's plans dir) its tracked plan 
 directories refuse, naming each and the explicit-path way out; none is an empty listing.
 """
 
+import functools
 import subprocess
 from pathlib import Path
 
+import yaml
+
 from . import config
-from .plan_document import PlanError, read_yaml
+from .plan_document import PlanError
 from .plan_layout import FOLDER_PLAN, PlanLayout, git
 
 # Where a repository keeps plan files besides the config's plans dir.
@@ -44,11 +47,23 @@ def slug_of(path):
     if not PlanLayout.is_plan_file(path):
         return derived  # a Markdown plan keeps the file-derived slug
     try:
-        data = read_yaml(path)[0]
-    except PlanError:
+        content = Path(path).read_bytes()
+    except OSError:
         return derived
+    return named_slug(content) or derived
+
+
+# Every worktree of a repository holds the same plans, so a listing of all of them parses each text once. The key is
+# the text itself, so an edited plan is read again.
+@functools.lru_cache(maxsize=512)
+def named_slug(content):
+    """The `slug:` a YAML plan's text names, else None."""
+    try:
+        data = yaml.safe_load(content.decode("utf-8"))
+    except (UnicodeError, yaml.YAMLError, TypeError, ValueError):
+        return None
     slug = data.get("slug") if isinstance(data, dict) else None
-    return slug if isinstance(slug, str) and slug else derived
+    return slug if isinstance(slug, str) and slug else None
 
 
 def repo_config(root):
