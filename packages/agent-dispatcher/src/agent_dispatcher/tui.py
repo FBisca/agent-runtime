@@ -55,6 +55,9 @@ UNDONE = {
 }
 # The eight outer dots of a three by three grid, clockwise from the top left.
 RING = ((0, 0), (0, 1), (0, 2), (1, 2), (2, 2), (2, 1), (2, 0), (1, 0))
+# The bits of a braille character's lower three rows, left and right. The words beside the grid are
+# lowercase, so a grid in the upper three would float above them.
+DOTS = ((1, 4), (2, 5), (6, 7))
 STEP_SECONDS = 0.2
 # The mark, words and style of a lead that does not work; one at work has the grid.
 LEADS = {
@@ -333,7 +336,7 @@ def lead_grid(moment: float) -> str:
     lit = {RING[(head - behind) % len(RING)] for behind in range(5)} | {(1, 1)}
     cell = [0x2800, 0x2800]
     for row, column in lit:
-        cell[column // 2] |= 1 << (row + 3 * (column % 2))
+        cell[column // 2] |= 1 << DOTS[row][column % 2]
     return "".join(map(chr, cell))
 
 
