@@ -639,7 +639,15 @@ def test_the_lead_grid_turns_clockwise_one_dot_a_step():
         found = set()
         for place, char in enumerate(tui.lead_grid(moment)):
             bits = ord(char) - 0x2800
-            found |= {(bit % 3, 2 * place + bit // 3) for bit in range(6) if bits & (1 << bit)}
+            assert not bits & 0b1001, "the top row stays empty: letters stand in the lower three"
+            # A character's dots by row, left and right.
+            rows = ((1, 4), (2, 5), (6, 7))
+            found |= {
+                (row, 2 * place + column)
+                for row, pair in enumerate(rows)
+                for column, bit in enumerate(pair)
+                if bits & (1 << bit)
+            }
         return found
 
     clockwise = [(0, 0), (0, 1), (0, 2), (1, 2), (2, 2), (2, 1), (2, 0), (1, 0)]
