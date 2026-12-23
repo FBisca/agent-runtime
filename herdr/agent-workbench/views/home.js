@@ -1,80 +1,70 @@
-// Home: Needs me (a row per item with its glyph and action), the active plans as cards (progress, recency, live agents,
-// the others folded, PRs to merge) and the collapsed older line. A plan opens over home: the model's navigation. Every
-// word and number is the model's.
+// Home: the Dispatcher section, then what needs the operator (nothing when nothing does), then every project's plans.
+// A plan opens over home: the model's navigation. Every word is the model's (`homeView`).
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { olderLabel } from "../model.js";
-import { badge, chip, control, progressBar, progressText } from "../ui.js";
+import { colorOf, control } from "../ui.js";
 
-const heading = (text, t, extra = null) => h_flex().gap(8).items_center().px(4).pt(10).pb(2)
-  .child(div().text_size(10).font_semibold().text_color(t.dim).child(text.toUpperCase()))
-  .when(Boolean(extra), (el) => el.child(extra));
+/** The mounted Dispatcher section with the panel's refresh control at the end of its heading. */
+export const dispatcherArea = (section, { t, onRefresh }) => v_flex().flex_none().relative().border_b(1).border_color(t.border)
+  .child(section)
+  .child(control("refresh", "↻", (_e, cx) => onRefresh(cx), t).absolute().top(6).right(8));
 
-const pill = (text, t) => div().px(6).rounded(8).text_size(10).font_semibold().bg(t.raised).text_color(t.muted).child(text);
+const heading = (text, count, t, colour = t.dim) => h_flex().px(12).pt(8).pb(2).items_center()
+  .child(div().flex_1().text_color(t.muted).child(text))
+  .child(div().text_size(12).text_color(colour).child(String(count)));
 
-// One compact row per item: its glyph, who and what, the way out, and the action that opens the plan.
-function needsRows(needs, onPlan, t) {
-  const items = needs.flatMap((n) => n.items.map((item) => ({ ...item, plan: n.plan, path: n.path })));
-  return v_flex().gap(4).children(items.map((item, i) => h_flex().id(`need-${i}`).gap(10).items_center().pr(10).rounded(8)
-    .bg(t.surface).border_1().border_color(t.border).overflow_hidden()
-    .child(div().w(3).h(44).bg(t.blocked))
-    .child(div().w(24).h(24).flex_none().rounded_full().bg(t.raised).text_color(t.blocked).text_size(12).font_semibold()
-      .flex().items_center().justify_center().child(item.glyph))
-    .child(v_flex().flex_1().min_w(0).py(6).gap(1)
-      .child(h_flex().gap(6).items_center().text_size(12)
-        .child(div().font_semibold().truncate().child(item.plan))
-        .when(Boolean(item.ticket), (el) => el.child(pill(item.ticket, t)))
-        .child(div().text_color(t.foreground).truncate().child(item.title)))
-      .child(div().text_size(11).text_color(t.dim).truncate().child(item.wayOut)))
-    .when(Boolean(item.path), (el) => el.child(chip(item.action, t, (_e, cx) => onPlan(item.path, cx), `need-act-${i}`)))));
+const dot = (color) => div().w(7).h(7).flex_none().rounded_full().bg(color);
+
+const line = (id, open, onPlan, t) => h_flex().id(id).mx(4).px(8).py(4).gap(8).items_center().rounded(7)
+  .when(Boolean(open), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onPlan(open, cx)));
+
+function needsSection(needs, onPlan, t) {
+  return v_flex().id("needs-you").pb(4).border_b(1).border_color(t.border)
+    .child(heading("Needs you", needs.length, t, t.blocked))
+    .children(needs.map((item, i) => line(`need-${i}`, item.open, onPlan, t)
+      .child(dot(t.blocked))
+      .child(div().flex_1().min_w(0).truncate().child(item.project ? `${item.name} · ${item.project}` : item.name))
+      .child(div().flex_none().text_size(12).text_color(t.blocked).child(item.word))));
 }
 
-// A worker of a plan, short: the plan's own name is not repeated in it.
-const shortName = (slug, name) => (name.startsWith(`${slug}-`) ? name.slice(slug.length + 1) : name);
-
-function planCard(row, handlers, t) {
-  const { onPlan, onOpen, onLink } = handlers;
-  const live = row.live ?? [];
-  const idle = row.idle ?? 0;
-  const prs = row.prs ?? [];
-  const detail = row.error ? row.error.message : row.legacy ? "no ticket graph" : progressText(row.progress);
-  return v_flex().id(`plan-${row.path}`).gap(8).p(12).rounded(10).bg(t.surface).border_1().border_color(t.border)
-    .child(h_flex().gap(8).items_center()
-      .when(row.selectable, (el) => el.cursor_pointer().on_click((_e, cx) => onPlan(row.path, cx)))
-      .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(row.selectable ? t.foreground : t.muted).child(row.slug))
-      .when(row.legacy, (el) => el.child(badge("legacy", "muted", t)))
-      .when(Boolean(row.error), (el) => el.child(badge("error", "blocked", t)))
-      .child(badge(row.look.word, row.look.tone, t)))
-    .when(Boolean(row.progress), (el) => el.child(progressBar(row.progress, t)))
-    .child(h_flex().gap(8).text_size(11).text_color(row.error ? t.blocked : t.dim)
-      .child(div().truncate().child(detail))
-      .when(Boolean(row.recency), (el) => el.child(div().child("·")).child(div().flex_none().child(row.recency))))
-    .when(live.length > 0, (el) => el.child(h_flex().flex_wrap().gap(6).children(live.map((w) => h_flex().id(`live-${row.slug}-${w.name}`)
-      .gap(6).items_center().pl(8).pr(4).py(2).rounded(12).bg(t.raised).text_size(11)
-      .child(div().w(7).h(7).rounded_full().bg(t.working))
-      .child(div().text_color(t.foreground).child(shortName(row.slug, w.name)))
-      .child(div().text_color(t.dim).child(w.status ?? "live"))
-      .when(Boolean(w.open), (e) => e.child(control(`open-${row.slug}-${w.name}`, "Open", (_e, cx) => onOpen(w.open, cx), t)))))))
-    .when(idle > 0, (el) => el.child(div().id(`idle-${row.slug}`).text_size(11).text_color(t.dim)
-      .child(`${live.length ? "+ " : ""}${idle} agent${idle === 1 ? "" : "s"} not live`)))
-    .when(prs.length > 0, (el) => el.child(h_flex().flex_wrap().gap(6).items_center()
-      .child(div().text_size(10).text_color(t.dim).child("TO MERGE"))
-      // A PR with no GitHub link is shown and not opened.
-      .children(prs.map((m, i) => (m.link
-        ? chip(`${m.ticket} ${m.linkText}`, t, (_e, cx) => onLink(m.link, cx), `pr-${row.slug}-${i}`)
-        : div().id(`pr-${row.slug}-${i}`).px(6).py(1).text_size(11).text_color(t.dim).child(`${m.ticket} ${m.linkText}`))))));
+// The name gives way, so where the plan stands stays whole.
+function planLine(repo, plan, onPlan, t) {
+  const colour = colorOf(plan.tone, t);
+  const top = h_flex().gap(8).items_center()
+    .child(dot(colour))
+    .child(div().flex_1().min_w(0).truncate().child(plan.slug))
+    .child(div().flex_none().text_size(12).text_color(colour).child(plan.word))
+    .when(Boolean(plan.counts), (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child(plan.counts)));
+  return line(`plan-${repo}-${plan.path}`, plan.open, onPlan, t)
+    .child(v_flex().flex_1().min_w(0).gap(1)
+      .child(top)
+      .when(Boolean(plan.error), (el) => el.child(div().pl(15).text_size(11).text_color(t.blocked).whitespace_normal()
+        .child(plan.error.message))));
 }
 
-/** `home` is the model's `homeView`; `handlers` are `{onPlan, onOlder, onOpen, onLink}`. */
-export function homeScreen(home, olderOpen, handlers, t) {
-  const needCount = home.needs.reduce((total, n) => total + n.items.length, 0);
-  return v_flex().id("home").gap(6).p(12)
-    .when(needCount > 0, (e) => e.child(heading("Needs me", t, badge(`${needCount} waiting`, "blocked", t)))
-      .child(needsRows(home.needs, handlers.onPlan, t)))
-    .child(heading("Plans", t, pill(`${home.active.length} active`, t)))
-    .child(v_flex().id("plans").gap(8).children(home.active.map((row) => planCard(row, handlers, t))))
-    .when(home.older.count > 0, (e) => e
-      .child(div().id("older").px(4).py(6).rounded(6).cursor_pointer().text_size(11).text_color(t.dim)
-        .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => handlers.onOlder(cx)).child(olderLabel(home.older.count, olderOpen)))
-      .when(olderOpen, (o) => o.child(v_flex().id("older-plans").gap(8).children(home.older.rows.map((row) => planCard(row, handlers, t))))));
+function plansSection(projects, onPlan, t) {
+  const count = projects.reduce((total, project) => total + project.plans.length, 0);
+  return v_flex().id("plans").pb(8)
+    .child(heading("Plans", count, t))
+    .when(count === 0, (el) => el.child(div().px(12).py(4).text_size(12).text_color(t.dim).whitespace_normal()
+      .child("No active plans. Write one with /start-planning, and it shows here.")))
+    .children(projects.flatMap((project) => [
+      div().id(`project-${project.repo}`).px(12).pt(8).pb(2).text_size(12).text_color(t.dim).truncate().child(project.name),
+      ...project.plans.map((plan) => planLine(project.repo, plan, onPlan, t)),
+    ]));
+}
+
+// What the overview could not read, so a missing project is never silent.
+function errorsSection(errors, t) {
+  return v_flex().id("overview-errors").gap(4).mx(12).mb(8).pt(8).border_t(1).border_color(t.border).text_size(11)
+    .children(errors.map((error) => div().text_color(t.blocked).whitespace_normal().child(`${error.where}: ${error.reason}`)))
+    .child(div().text_color(t.dim).whitespace_normal().child("Fix what each one names, then refresh with ↻"));
+}
+
+/** `home` is the model's `homeView`; `handlers` are `{onPlan}`. */
+export function homeScreen(home, { onPlan }, t) {
+  return v_flex().id("home")
+    .when(home.needs.length > 0, (el) => el.child(needsSection(home.needs, onPlan, t)))
+    .child(plansSection(home.projects, onPlan, t))
+    .when(home.errors.length > 0, (el) => el.child(errorsSection(home.errors, t)));
 }

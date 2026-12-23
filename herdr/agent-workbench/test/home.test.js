@@ -1,147 +1,230 @@
+// The panel, mounted as Herdr mounts it: the command answers go in, what it draws is read back as text and controls,
+// and a press is a control's click.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { homeView, initialNav, navigate, liveTerminals, olderLabel, relativeTime } from "../model.js";
-import { HOME_PLANS, HOME_TERMINALS, HOME_NOW } from "./fixtures.js";
+import { mount, tick } from "./mount.js";
+import { FALLBACK_MS, FLUSH_MS } from "../data.js";
+import { OVERVIEW, QUEUE, DETAIL, listed, need, ok } from "./fixtures.js";
 
-// Answers as `workbench plans --json` print them; terminals as Herdr's terminals() lists them.
-const PR = "https://example.invalid/pull/3";
+const panel = (over = {}) => mount({
+  ...over,
+  answers: { overview: ok(OVERVIEW), queue: ok(QUEUE), plan: ok(DETAIL), ...over.answers },
+});
+const overview = (over) => ok({ ...OVERVIEW, ...over });
+const oneProject = (...plans) => overview({ needs_you: [], projects: [{ name: "app", repo: "/work/app", plans }] });
+const row = (repo, slug) => `plan-${repo}-${repo}/docs/plans/${slug}/plan.yaml`;
 
-const PLANS = {
-  schema_version: 1,
-  repo: "/r",
-  plans: [
-    {
-      slug: "alpha", format: "yaml", path: "/r/docs/plans/alpha/plan.yaml", legacy: false, state: "RUNNING",
-      tickets: { total: 3, by_state: { COMPLETE: 1, "IN PROGRESS": 2 } }, group: "active",
-      last_activity: "2026-11-13T10:00:00+00:00",
-      agents: [
-        { name: "alpha-t2", role: "worker", ticket: "T2", address: "t9a" },
-        { name: "alpha-t2-review", role: "reviewer", ticket: "T2", address: "t9b" },
-        { name: "alpha-t1", role: "worker", ticket: "T1", address: "t9c" },
-        { name: "alpha-t4", role: "worker", ticket: "T4", address: null },
-      ],
-      awaiting_merge: [{ ticket: "T3", pr: PR }],
+// spec: Mod failure states
+test("an overview that cannot be read shows why with the way out, and no plans", async () => {
+  const cases = [
+    ["missing", () => { throw new Error("No such file or directory: agent-dispatcher"); }, /agent-dispatcher/, /install/i],
+    ["failed", { code: 1, stdout: "", stderr: "agent-dispatcher: storage is unavailable\n" }, /storage is unavailable/, /overview --json/],
+    // A build without the command: argparse prints its usage before the reason.
+    ["old build", { code: 2, stdout: "", stderr: "usage: agent-dispatcher [-h]\n  ...\nagent-dispatcher: error: invalid choice: 'overview'\n" },
+      /invalid choice/, /overview --json/],
+    ["timeout", () => { throw new Error("exec timed out after 20000 ms"); }, /timed out/, /overview --json/],
+    ["no JSON", { code: 0, stdout: "hello", stderr: "" }, /no JSON/, /update agent-dispatcher/],
+    ["wrong JSON", ok({ schema_version: 1 }), /not .*answer/, /update agent-dispatcher/],
+  ];
+  for (const [name, answer, reason, wayOut] of cases) {
+    const view = await panel({ answers: { overview: answer } });
+    const shown = view.text("notice-panel") ?? "";
+    assert.match(shown, reason, `${name}: ${view.text()}`);
+    assert.match(shown, wayOut, name);
+    assert.equal(view.text("plans"), null, name);
+    assert.equal(view.text("needs-you"), null, name);
+  }
+});
+
+// spec: Mod failure states
+test("a dispatcher that cannot be read shows its error in the Dispatcher section and the plans stay usable", async () => {
+  const dispatcher = { error: "storage is unavailable", way_out: "run `agent-dispatcher status`" };
+  const view = await panel({ answers: { overview: overview({ dispatcher }) } });
+  assert.equal(view.text("dispatcher-error"), "storage is unavailable run `agent-dispatcher status`", view.text());
+  await view.press(row("/work/zulu", "runner"));
+  assert.match(view.text("ticket-T1") ?? "", /one, over two lines/, view.text());
+});
+
+// spec: Mod failure states
+test("a plan that does not load is a row with its error and no progress", async () => {
+  const broken = listed("/work/app", "broken", {
+    state: null, tickets: null, error: { kind: "invalid_plan", message: "cycle: T1 -> T2 -> T1" },
+  });
+  const view = await panel({ answers: { overview: oneProject(broken, listed("/work/app", "fine")) } });
+  const shown = view.text(row("/work/app", "broken")) ?? "";
+  assert.match(shown, /broken .*cycle: T1 -> T2 -> T1/, view.text());
+  assert.doesNotMatch(shown, /\d\/\d|\bNaN\b|undefined|null/);
+  assert.match(view.text(row("/work/app", "fine")), /3\/5/);
+});
+
+// spec: Mod failure states
+test("a checkout the overview could not read is named with its reason beside the plans", async () => {
+  const errors = [
+    { checkout: "/work/app.worktrees/old", reason: "unknown config key `runner`" },
+    { checkout: null, reason: "the terminals cannot be listed — run `hc ls --all --json`" },
+  ];
+  const view = await panel({ answers: { overview: overview({ errors }) } });
+  const shown = view.text("overview-errors") ?? "";
+  assert.match(shown, /\/work\/app\.worktrees\/old.*unknown config key `runner`/, view.text());
+  assert.match(shown, /terminals cannot be listed/);
+  assert.ok(view.text(row("/work/zulu", "runner")));
+});
+
+// spec: Mod failure states
+test("a queue that cannot be read says why in the Dispatcher section", async () => {
+  const stderr = "usage: agent-dispatcher [-h]\nagent-dispatcher: error: invalid choice: 'queue'\n";
+  const view = await panel({ answers: { queue: { code: 2, stdout: "", stderr } } });
+  assert.match(view.text("queue") ?? "", /invalid choice: 'queue'.*agent-dispatcher queue --json/, view.text());
+  assert.ok(view.text(row("/work/zulu", "runner")), "the plans are not the queue's");
+});
+
+// spec: Mod refresh
+test("ledger changes while an overview is in flight get one more overview after it, however many they are", async () => {
+  const waiting = [];
+  const view = await panel({ answers: { overview: () => new Promise((resolve) => waiting.push(resolve)) } });
+  assert.equal(view.calls("overview").length, 1);
+  for (let change = 0; change < 3; change += 1) {
+    await view.ledgerChanged();
+    await view.fire(FLUSH_MS);
+  }
+  assert.equal(view.calls("overview").length, 1, "one in flight");
+  waiting[0](ok(OVERVIEW));
+  await tick();
+  assert.equal(view.calls("overview").length, 2, "one follow-up");
+  waiting[1](ok(OVERVIEW));
+  await tick();
+  assert.equal(view.calls("overview").length, 2);
+});
+
+// spec: Mod refresh
+test("the queue is read on start and on refresh, never by a timer or a ledger change", async () => {
+  const view = await panel();
+  assert.equal(view.calls("queue").length, 1, view.commands().join("\n"));
+  assert.match(view.text("queue-next") ?? "", /app #986/);
+  await view.fire(FALLBACK_MS);
+  await view.ledgerChanged();
+  await view.fire(FLUSH_MS);
+  await view.press(row("/work/zulu", "runner"));
+  assert.equal(view.calls("queue").length, 1);
+  assert.equal(view.calls("overview").length, 3, "the timer and the change each read the overview");
+  await view.press("refresh");
+  assert.equal(view.calls("queue").length, 2);
+  await view.press("back");
+  await view.press("refresh");
+  assert.equal(view.calls("queue").length, 3);
+});
+
+// spec: Panel actions
+test("an action is followed by a fresh overview, so the panel offers what applies now", async () => {
+  let intent = "running";
+  const view = await panel({
+    answers: {
+      overview: () => overview({ dispatcher: { ...OVERVIEW.dispatcher, operator_intent: intent } }),
+      pause: () => { intent = "paused"; return { code: 0, stdout: "", stderr: "" }; },
     },
-    {
-      slug: "beta", format: "yaml", path: "/r/docs/plans/beta/plan.yaml", legacy: false, state: "RUNNING",
-      tickets: { total: 1, by_state: { "IN PROGRESS": 1 } }, group: "active",
-      last_activity: "2026-11-13T09:00:00+00:00", agents: [], awaiting_merge: [],
-    },
-    {
-      slug: "old", format: "yaml", path: "/r/docs/plans/old/plan.yaml", legacy: false, state: "ARCHIVED",
-      tickets: { total: 1, by_state: { COMPLETE: 1 } }, group: "older",
-      last_activity: "2026-10-01T09:00:00+00:00", agents: [], awaiting_merge: [],
-    },
-  ],
-  needs_me: [
-    { plan: "beta", ticket: null, kind: "driver_gone" },
-    { plan: "alpha", ticket: "T5", kind: "lead_pending" },
-    { plan: "alpha", ticket: "T2", kind: "lead_pending" },
-  ],
+  });
+  await view.press("pause");
+  await view.fire(FLUSH_MS);
+  assert.ok(view.buttons().some(([id]) => id === "resume"), view.text());
+  assert.equal(view.calls("queue").length, 1);
+});
+
+// spec: Mod refresh
+test("an opened plan is read with its project's repository even when its file is in a plans repository", async () => {
+  const path = "/work/shared plans/chat.plan.yaml";
+  // Two projects list the one file of a shared plans repository: the row pressed says whose run it is.
+  const projects = ["zulu", "alpha"].map((name) => ({
+    name, repo: `/work/${name}`, plans: [listed(`/work/${name}`, "chat", { path })],
+  }));
+  const view = await panel({ answers: { overview: overview({ needs_you: [], projects }) } });
+  await view.press(`plan-/work/alpha-${path}`);
+  const call = view.calls("plan").at(-1);
+  assert.deepEqual(call?.args, ["workbench", "plan", path, "--json", "--repo", "/work/alpha"], view.text());
+  assert.equal(call.options.cwd, "/work/alpha");
+});
+
+const worker = (name, address) => ({ name, role: "worker", ticket: "T1", address });
+const terminal = (address, name, status = "working") => ({ address, state: "live", name, status });
+
+const openedRunner = async (agents, terminals) => {
+  const view = await panel({ terminals, answers: { overview: oneProject(listed("/work/app", "runner", { agents })) } });
+  await view.press(row("/work/app", "runner"));
+  return view;
 };
 
-// alpha-t1's ledger address t9c is not live; a terminal that merely carries its name lives at another address.
-const TERMINALS = [
-  { address: "t9a", state: "live", name: "Claude Code", status: "working", program: { agent: "claude" } },
-  { address: "t9b", state: "live", name: "Claude Code", status: "done", program: { agent: "claude" } },
-  { address: "t77", state: "live", name: "alpha-t1", status: "working", program: { agent: "claude" } },
-];
+// spec: Live terminal join
+test("a live worker's row shows Herdr's status and an Open that focuses its terminal", async () => {
+  const view = await openedRunner([worker("runner-t1", "t9a")], [terminal("t9a", "Claude Code", "blocked")]);
+  assert.match(view.text("worker-runner-t1") ?? "", /runner-t1 blocked Open/, view.text());
+  await view.press("open-runner-t1");
+  assert.deepEqual(view.runs, [["agent.focus", { terminal: "t9a" }]]);
+});
 
-const live = () => liveTerminals(TERMINALS, null);
-
-test("S7 home gives Needs me one row per plan, the active plans with their workers, the PRs to merge and the older count", () => {
-  const home = homeView(PLANS, live());
-  assert.deepEqual(home.needs.map((n) => [n.plan, n.items.map((i) => [i.ticket, i.kind])]), [
-    ["alpha", [["T5", "lead_pending"], ["T2", "lead_pending"]]],
-  ]);
-  assert.equal(home.needs[0].path, "/r/docs/plans/alpha/plan.yaml", "a row opens the plan it names");
-  assert.ok(home.needs[0].items.every((i) => i.title && i.wayOut));
-  assert.deepEqual(home.active.map((p) => p.slug), ["alpha", "beta"]);
-  assert.deepEqual(home.active[1].workers, []);
-  assert.deepEqual(
-    home.active[0].workers.map((w) => [w.name, w.role, w.ticket, w.state, w.status, w.open?.args.terminal ?? null]),
-    [
-      ["alpha-t2", "worker", "T2", "live", "working", "t9a"],
-      ["alpha-t2-review", "reviewer", "T2", "live", "done", "t9b"],
-      ["alpha-t1", "worker", "T1", "not live", null, null],
-      ["alpha-t4", "worker", "T4", "unknown", null, null],
-    ],
+// spec: Live terminal join
+test("a worker with no address or one that is not live offers no Open, even when a terminal has its name", async () => {
+  const view = await openedRunner(
+    [worker("runner-t1", "t9c"), worker("runner-t2", null), worker("runner-t3", "t9a")],
+    [terminal("t77", "runner-t1"), terminal("t78", "runner-t2"), terminal("t9a", "Claude Code")],
   );
-  assert.deepEqual(home.active[0].prs, [{ ticket: "T3", link: null, linkText: "#3" }]);
-  assert.equal(home.older.count, 1);
-  assert.deepEqual(home.older.rows.map((r) => r.slug), ["old"]);
-  assert.equal(olderLabel(1, false), "1 older ▸");
-  assert.equal(olderLabel(1, true), "1 older ▾");
-});
-
-test("S7 without Herdr's terminals every worker is unknown, never not live, and a plan with no needs or older plans has none to show", () => {
-  const home = homeView({ ...PLANS, plans: PLANS.plans.slice(0, 2), needs_me: [] }, null);
-  assert.deepEqual(home.active[0].workers.map((w) => w.state), ["unknown", "unknown", "unknown", "unknown"]);
-  assert.deepEqual(home.needs, []);
-  assert.equal(home.older.count, 0);
-});
-
-test("S8 the mod opens on home, a plan opens over it, and back returns home", () => {
-  const home = initialNav();
-  assert.deepEqual(home, { screen: "home" });
-  const plan = navigate(home, { type: "plan", path: "/r/docs/plans/alpha/plan.yaml" });
-  assert.deepEqual(plan, { screen: "plan", path: "/r/docs/plans/alpha/plan.yaml" });
-  assert.deepEqual(navigate(plan, { type: "back" }), home);
-  assert.deepEqual(navigate(plan, { type: "open" }), home, "reopening the panel lands on home");
-});
-
-test("S8 back on home stays home, and an action the mod does not know changes nothing", () => {
-  assert.deepEqual(navigate({ screen: "home" }, { type: "back" }), { screen: "home" });
-  const plan = { screen: "plan", path: "/p" };
-  assert.deepEqual(navigate(plan, { type: "nonsense" }), plan);
+  assert.deepEqual(view.buttons().filter(([id]) => id?.startsWith("open-")).map(([id]) => id), ["open-runner-t3"], view.text());
 });
 
 // spec: Workbench home
-test("S14 home Needs me shows answer requests, not plan or driver notices", () => {
-  const notices = ["driver_gone", "error", "ready_to_approve", "unverified"].map((kind) =>
-    ({ plan: "alpha", ticket: null, kind }));
-  const plans = { ...HOME_PLANS, needs_me: [...notices, ...HOME_PLANS.needs_me] };
-  const home = homeView(plans, null, HOME_NOW);
-  assert.deepEqual(home.needs.flatMap((n) => n.items).map((i) => [i.kind, i.glyph, i.action]), [
-    ["lead_pending", "⚑", "Answer"], ["needs_you", "?", "Answer"],
+test("home draws Dispatcher, Needs you and every project's plans, in that order and as the command orders them", async () => {
+  const view = await panel();
+  const ids = view.ids();
+  const order = ["dispatcher", "needs-you", "plans"].map((id) => ids.indexOf(id));
+  assert.ok(order[0] >= 0 && order[0] < order[1] && order[1] < order[2], `${order}: ${view.text()}`);
+  assert.deepEqual(ids.filter((id) => /^(project|plan)-/.test(id)), [
+    "project-/work/zulu", row("/work/zulu", "runner"), row("/work/zulu", "chat"),
+    "project-/work/alpha", row("/work/alpha", "gone"),
   ]);
-  const quiet = homeView({ ...plans, needs_me: notices }, null, HOME_NOW);
-  assert.deepEqual(quiet.needs, []);
-  assert.deepEqual(quiet.active.map((p) => p.slug), home.active.map((p) => p.slug));
+  assert.match(view.text("project-/work/zulu"), /zulu/);
+  assert.match(view.text("need-0"), /chat · zulu T3 to merge/);
+  assert.match(view.text("need-1"), /gone · alpha driver stopped/);
+  assert.match(view.text(row("/work/zulu", "runner")), /runner running 3\/5/);
+  assert.match(view.text(row("/work/zulu", "chat")), /chat 1 to merge 3\/5/);
+  assert.match(view.text(row("/work/alpha", "gone")), /gone ready to start/);
+  await view.press("need-0");
+  assert.equal(view.calls("plan").at(-1).args[2], "/work/zulu/docs/plans/chat/plan.yaml");
 });
 
-test("S14 home's plans carry how recently they moved, their live agents, the count of the others and their PRs to merge", () => {
-  const home = homeView(HOME_PLANS, liveTerminals(HOME_TERMINALS, null), HOME_NOW);
-  const alpha = home.active[0];
-  assert.equal(alpha.recency, "active 3m ago");
-  assert.deepEqual(alpha.live.map((w) => w.name), ["alpha-t2"]);
-  assert.equal(alpha.idle, 2);
-  assert.deepEqual(alpha.prs, [
-    { ticket: "T3", link: "https://github.com/acme/repo/pull/3", linkText: "#3" },
-    { ticket: "T4", link: null, linkText: "#4" },
-  ], "a PR opens only when it is a GitHub pull request");
-  // Without Herdr's terminals none is known live: all of them are the others.
-  const blind = homeView(HOME_PLANS, null, HOME_NOW).active[0];
-  assert.deepEqual([blind.live, blind.idle], [[], 3]);
+// spec: Workbench home
+test("a held slot needs the operator with its repository and opens no plan", async () => {
+  const needs = [need("held_slot", "acme/app", null, { reservation_id: "r1" })];
+  const view = await panel({ answers: { overview: overview({ needs_you: needs }) } });
+  assert.match(view.text("need-0") ?? "", /acme\/app .*slot/, view.text());
+  assert.ok(!view.buttons().some(([id]) => id === "need-0"));
 });
 
-test("S14 home's plan with no activity time, no agents and no PR has no recency, none live and nothing to merge", () => {
-  const bare = { ...HOME_PLANS, plans: [{ ...HOME_PLANS.plans[0], last_activity: null, agents: [], awaiting_merge: [] }] };
-  const plan = homeView(bare, null, HOME_NOW).active[0];
-  assert.deepEqual([plan.recency, plan.live, plan.idle, plan.prs], [null, [], 0, []]);
-  const day = { ...HOME_PLANS, plans: [{ ...HOME_PLANS.plans[0], last_activity: "2026-11-10T09:00:00+00:00" }] };
-  assert.equal(homeView(day, null, HOME_NOW).active[0].recency, "last active Tue 10 Nov");
+// spec: Workbench home
+test("with nothing that needs the operator there is no Needs you section", async () => {
+  const view = await panel({ answers: { overview: overview({ needs_you: [] }) } });
+  assert.ok(view.ids().includes("plans"), view.text());
+  assert.equal(view.text("needs-you"), null);
+  assert.doesNotMatch(view.text(), /needs you/i);
+  // With no plan anywhere the section says how one gets there.
+  const none = await panel({ answers: { overview: overview({ needs_you: [], projects: [] }) } });
+  assert.match(none.text("plans"), /\/start-planning/);
 });
 
-// A plan's recency on home and in an open plan's line is read through this.
-test("S14 home reads time as minutes, hours, then the day", () => {
-  const end = "2026-11-13T12:00:00+00:00";
-  assert.equal(relativeTime("2026-11-13T11:59:50+00:00", end), "1m ago");
-  assert.equal(relativeTime("2026-11-13T11:00:01+00:00", end), "59m ago");
-  assert.equal(relativeTime("2026-11-13T11:00:00+00:00", end), "1h ago");
-  assert.equal(relativeTime("2026-11-12T12:00:01+00:00", end), "23h ago");
-  assert.equal(relativeTime("2026-11-12T12:00:00+00:00", end), "Thu 12 Nov");
-  assert.equal(relativeTime("2026-11-11T10:00:00+00:00", null), "Wed 11 Nov");
-  assert.equal(relativeTime(null, end), null);
-  assert.equal(relativeTime("not a time", end), null);
+// spec: Workbench home
+test("switching to another space keeps what the panel shows", async () => {
+  const view = await panel();
+  await view.press(row("/work/zulu", "runner"));
+  const before = view.text();
+  const read = view.commands().length;
+  view.host.spaces = [{ id: "w2", name: "second", folder: "/work/second", machine: null, active: true, tabs: [] }];
+  assert.equal(view.text(), before);
+  await tick();
+  assert.equal(view.commands().length, read, "nothing is read again for a space");
+  assert.match(before, /one, over two lines/);
+});
+
+// spec: Mod refresh
+test("the panel starts nothing while Herdr only checks the mod", async () => {
+  const view = await panel({ checking: true });
+  view.text();
+  await view.fire(FALLBACK_MS);
+  assert.deepEqual(view.commands(), []);
 });

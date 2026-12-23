@@ -154,6 +154,7 @@ export default class DispatcherSection extends View {
     const { dispatcher: status, queue } = this.input;
     return v_flex().id("dispatcher").gap(6).px(12).py(8)
       .child(h_flex().gap(8).items_center()
+        .when(Boolean(this.input.headingInset), (el) => el.pr(this.input.headingInset))
         .child(div().flex_1().text_color(t.muted).child("Dispatcher"))
         .when(Boolean(status && !status.error), (el) => el.child(this.renderState(status, t))))
       .children(this.renderStatus(status, t))
