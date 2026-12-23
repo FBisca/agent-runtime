@@ -234,9 +234,10 @@ coverage gaps. Neither the packet nor the reply is stored or published. A refuse
 or failed attempt is not repeated.
 
 Two commands reach this route: the [readiness check](#readiness-check), with its
-synthetic example, and `--pilot`. An installed build admits no attempt, and the
-approved guest image holds no Claude Code. Its tests use a synthetic issue, a
-synthetic pool and a stand-in for the VM; no provider is called.
+synthetic example, and `--pilot`. An installed build admits no attempt, and these
+commands don't start the [prepared guest](#the-prepared-claude-guest) yet: theirs
+holds no Claude Code. Its tests use a synthetic issue, a synthetic pool and a
+stand-in for the VM; no provider is called.
 
 ### The one private pilot
 
@@ -261,7 +262,8 @@ is filed under excuses nothing: anything else is private. A control store allows
 
 No installed build can send private evidence: the attended Claude pilot can't
 run yet, and `--pilot` above only reviews and approves. What exists to run it is
-its confinement, proven with inert processes:
+its confinement, proven with inert processes, and the
+[prepared Claude guest](#the-prepared-claude-guest):
 `agent_runtime.triage_containment.run` gives one attempt its own Apple Container
 Linux VM, and nothing falls back to running a worker on this Mac.
 
@@ -269,7 +271,8 @@ Linux VM, and nothing falls back to running a worker on this Mac.
 guest image must be the approved ones (Apple Container 1.8.0 and one
 `python:3.11-slim` digest), and the service's description of the new container
 must show no network, mounts, published ports or sockets, SSH agent or nested
-virtualization, a read-only root, an unprivileged user and no capabilities. A
+virtualization, a read-only root, an unprivileged user, no capabilities and only
+the image's environment. A
 guard inside the guest then denies new processes, `vsock` sockets to this Mac,
 `io_uring`, `ptrace` and files held only in memory. Only the worker and the
 dynamic loader can be executed. Because the loader runs any program it can read,
@@ -304,6 +307,79 @@ is released once the VM is proven gone. If shutdown or cleanup also fails, the
 error gives both reasons. No installed build can ask a runner for its login, so
 every build refuses here.
 
+### The prepared Claude guest
+
+`agent_runtime.pilot_guest.run` is the same contained attempt with Claude Code in
+it. The guest keeps every restriction above but one: its worker can also read
+`/etc`, `/proc` and `/dev/urandom`, and read and write a temporary directory
+(`/tmp`, lost with the VM) and `/dev/null`. Every other change to a file is
+denied. It gains only:
+
+- **The client**, Claude Code 2.1.345 for `linux-arm64`, unmodified, on a
+  read-only volume (`agent-runtime-pilot-client`). Its checksum, from the
+  publisher's signed release manifest, is checked inside every guest before the
+  client runs. Anything else on that volume, or anything but login files on the
+  login volume, refuses the launch.
+- **The login** on a second volume (`agent-runtime-pilot-login`). The worker can't
+  read or write it. The guest's first process copies `claudeAiOauth` from
+  `.credentials.json` and `oauthAccount` from `.claude.json` into a temporary
+  configuration directory, and copies those two objects back when the client ends.
+  Transcripts, history, telemetry, settings and the rest of those files vanish
+  with the VM. Nothing comes from your Mac's own login.
+- **One connection.** The guest has no network interface. A relay in it listens on
+  its own loopback (`HTTPS_PROXY`) and carries each connection over an attach held
+  by the supervising process, which dials `api.anthropic.com:443` or
+  `platform.claude.com:443` and nothing else. It passes the bytes through without
+  ending TLS, so it can't read the login. If that process dies, the streams close
+  and the guest has no other way out.
+
+With a writable temporary directory, the client, unlike the plain worker, can
+write a program and run it through the loader. That program is still the one
+process the guard allows, with the same files and the same one connection.
+
+#### Setup
+
+Only you run these, from a plain terminal in the checkout, with the approved
+Apple Container service running and the guest image imported. Both refuse an
+agent session. Neither is engineering work, and signing in is not permission to
+send anything.
+
+1. Get the client. Claude Desktop keeps one at
+   `~/Library/Application Support/Claude/claude-code-vm/2.1.345/claude`; otherwise
+   download `https://downloads.claude.ai/claude-code-releases/2.1.345/linux-arm64/claude`.
+   Preparation refuses any other bytes.
+2. Create the two volumes and install the client:
+
+   ```sh
+   uv run python -c 'import sys; from agent_runtime import pilot_guest; pilot_guest.prepare(sys.argv[1])' \
+     "$HOME/Library/Application Support/Claude/claude-code-vm/2.1.345/claude"
+   ```
+
+3. Sign in. Open the address it prints in your browser and paste the code back:
+
+   ```sh
+   uv run python -c 'from agent_runtime import pilot_guest; pilot_guest.sign_in()'
+   ```
+
+#### Rollback
+
+Deleting the volumes removes the client and the guest's login from this Mac. It
+doesn't revoke that login with Anthropic. Nothing else was changed.
+
+```sh
+container volume delete agent-runtime-pilot-client agent-runtime-pilot-login
+```
+
+#### Provider conditions
+
+Checked on 2026-12-23 against Claude Code's
+[legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) and
+[authentication](https://code.claude.com/docs/en/authentication) pages: you sign
+in with your own subscription, through Anthropic's own flow, to the unmodified
+binary, for ordinary individual use; a proxy and credentials kept in a container
+volume are documented setups. This covers one operator's own use. Offering the
+guest to other people would be a different case, under the commercial terms.
+
 ### Releasing a held attempt
 
 `agent-dispatcher status` lists each held reservation as `Hold: <reservation>
@@ -333,28 +409,26 @@ work is not released here.
 A live route still needs all of these. Until then there is no live check to run:
 
 - The route itself. The runtime reports none, and no option turns one on.
-- A guest image holding Claude Code. None is approved.
-- A way to ask that runner for `claude auth status --json`, which the account
+- The attended commands using the prepared guest. They don't yet.
+- A way to ask that guest for `claude auth status --json`, which the account
   check reads.
 - A quota reading that carries the unique id of the
   [billing organization](#billing-organization), and proof on a real
   subscription that the login reports the same id and name.
 - A check of the tools and servers Claude itself reports in that guest. Today
   only the fixed flags and the guest's own restrictions limit them.
-- A provider channel. The guest has no network; a relay over the attach streams
-  carried a synthetic request to the one destination the supervisor chose, but
-  none is built. A published socket didn't work with a read-only root.
-- Somewhere for the codeowner's sign-in inside the guest to live, since each
-  attempt gets a new VM and shares nothing with this Mac.
+- Your sign-in (above) and proof against the real provider. The prepared guest
+  was tried only against a local stand-in, with certificate checking off.
 
 Opening that route opens contained attempts only. The
 [rehearsal](#proposal-rehearsal) runs its caller's command on this Mac, so it has
 an authority of its own, which no installed build grants either.
 
-The tests that boot VMs are opt-in, create only offline guests and remove them:
+The tests that boot VMs are opt-in, create only offline guests and remove them
+and their test volumes:
 
 ```sh
-AGENT_RUNTIME_LIVE_VM=1 uv run pytest tests/test_triage_containment.py
+AGENT_RUNTIME_LIVE_VM=1 uv run pytest tests/test_triage_containment.py tests/test_pilot_guest.py -m live
 ```
 
 ## Issue evidence collector

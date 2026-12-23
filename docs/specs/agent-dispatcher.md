@@ -336,3 +336,33 @@ The attended pilot SHALL accept missing organization fields only for the operato
 #### Scenario: the assumption is absent or the reviewed identity changes
 - WHEN the personal assumption is absent or the reviewed identity changes before delivery
 - THEN no personal exception can authorize the handoff
+
+### Requirement: Reusable Claude guest preparation
+The runner SHALL reuse only an approved guest image and protected sign-in state across otherwise disposable Apple Container attempts.
+
+#### Scenario: a prepared guest is checked
+- WHEN a prepared guest is checked against the approved unmodified Claude client and confinement settings
+- THEN any unverified or substituted component prevents launch
+
+#### Scenario: a second guest starts after the first shuts down
+- WHEN an offline fixture starts a second guest after the first guest shuts down
+- THEN only dedicated login state survives as writable application state, with no retained packet, response or transcript
+
+#### Scenario: setup asks for this host's access
+- WHEN setup requests host credentials, automated sign-in, a workspace mount or a forwarded agent
+- THEN setup refuses before granting access
+
+### Requirement: Confined Claude connection
+The runner SHALL restrict each guest to the approved provider connection for its current phase without intercepting credentials.
+
+#### Scenario: the permitted provider path is used
+- WHEN a synthetic client uses the permitted provider path in a disposable guest
+- THEN the intended local stand-in alone receives the opaque connection
+
+#### Scenario: the guest asks for anything else
+- WHEN the guest requests a different destination, host service or unrestricted network access
+- THEN the connection is blocked independently of worker cooperation
+
+#### Scenario: the connection supervisor disappears
+- WHEN the connection supervisor disappears
+- THEN the guest loses connectivity without a fallback

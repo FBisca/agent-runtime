@@ -5,7 +5,9 @@ nothing falls back to this host.
 
 The guest has no network, no host share, no forwarded agent or socket and a read-only root, and
 runs as nobody without capabilities. A guard in that guest, supplied from here, then leaves the
-worker one process that can execute only itself and can read no other program. On this host the VM
+worker one process that can execute only itself and can read no other program. A recipe
+(pilot_guest) may add named volumes, a tmpfs and one connection held by this host, and nothing
+else is accepted. On this host the VM
 is a Virtualization.framework process holding the attempt's disk. Only the kernel reporting that this very process exited proves
 the VM ended: not the attach client, a reported state, or a name that can be used again.
 """
@@ -20,7 +22,8 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import suppress
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext, suppress
 from dataclasses import dataclass
 
 # The approved installation: a signed Apple Container release and the imported guest image.
@@ -54,9 +57,10 @@ CLI_SECONDS = 20
 BOOT_SECONDS = 30
 EXIT_SECONDS = 10
 
-# The guest's first process. It restricts itself, tries what it restricted, says whether all of it
-# was refused, and becomes the worker only when told to: nothing private is sent before that.
-GUARD = r"""
+# What the guest's first process is made of. `guard` restricts the process, tries what it
+# restricted, says whether all of it was refused, and becomes the worker only when told to:
+# nothing private is sent before that.
+GUARD_LIBRARY = r"""
 import ctypes, os, re, shutil, socket, struct, sys
 
 libc = ctypes.CDLL(None, use_errno=True)
@@ -110,7 +114,7 @@ def runs(*command):
             os._exit(1)
     return os.waitpid(pid, 0)[1] == 0
 
-def restrict(found):
+def restrict(found, readable, writable):
     worker = shutil.which(sys.argv[1])
     if not worker:
         raise FileNotFoundError(sys.argv[1])
@@ -121,7 +125,11 @@ def restrict(found):
     # can read, so nothing is readable but those two, shared libraries and Python's modules; of
     # the libraries that are programs too, only the C library, which the worker cannot do without.
     execute, read = 1, 4
-    handled = ctypes.c_uint64(execute | read)
+    write = 2
+    # A recipe with writable state has every way of changing a file denied outside `writable`:
+    # write, remove, create, link, move and truncate.
+    change = write | sum(1 << bit for bit in range(4, 15)) if writable else 0
+    handled = ctypes.c_uint64(execute | read | change)
     ruleset = must(libc.syscall(444, ctypes.byref(handled), 8, 0))
 
     def grant(path, access):
@@ -141,6 +149,10 @@ def restrict(found):
                     continue
                 if name == "libc.so.6" or not names_an_interpreter(path):
                     grant(path, read)
+    for path in readable:
+        grant(path, read)
+    for path in writable:  # a single file takes only the rights a file has
+        grant(path, read | change if os.path.isdir(path) else read | write)
     must(libc.syscall(446, ruleset, 0))
     # Tried while a second process is still allowed, since a shell that ran would replace this one.
     if runs(loader, "/bin/sh", "-c", ":"):
@@ -193,19 +205,23 @@ def refused(found):
     tried("vsock", lambda: socket.socket(socket.AF_VSOCK))
     tried("io_uring", ring)
 
-try:
-    found = given()
-    worker = restrict(found)
-    refused(found)
-    verdict = "guarantee-missing: " + ", ".join(found) if found else "guarded"
-except Exception as error:
-    verdict = "guard-failed: " + type(error).__name__
-print(verdict, flush=True)
-# Wait to be told either way, so the VM is still there while the supervisor identifies it.
-if os.read(0, 1) != b"\n" or verdict != "guarded":
-    sys.exit(1)
-os.execv(worker, sys.argv[1:])
+def guard(readable=(), writable=()):
+    try:
+        found = given()
+        worker = restrict(found, readable, writable)
+        refused(found)
+        verdict = "guarantee-missing: " + ", ".join(found) if found else "guarded"
+    except Exception as error:
+        verdict = "guard-failed: " + type(error).__name__
+    print(verdict, flush=True)
+    # Wait to be told either way, so the VM is still there while the supervisor identifies it.
+    if os.read(0, 1) != b"\n" or verdict != "guarded":
+        sys.exit(1)
+    os.execv(worker, sys.argv[1:])
 """
+
+# The guest without a recipe: it has nothing but its read-only root.
+GUARD = GUARD_LIBRARY + "guard()\n"
 
 
 class ContainmentError(RuntimeError):
@@ -219,6 +235,20 @@ class Result:
     status: int  # the worker's exit as the attach client relayed it; proof of nothing
     reply: bytes
     vm: int  # the host process that was the VM
+
+
+@dataclass(frozen=True)
+class Guest:
+    """What a prepared recipe adds to the offline guest; the default adds nothing."""
+
+    program: str = GUARD
+    options: tuple = ()  # further `container create` arguments
+    mounts: tuple = ()  # what the service must then report, each as _mount names it
+    environment: tuple = ()  # NAME=value beside the image's own
+    # Entered while the worker runs, given the container's name.
+    channel: Callable[[str], AbstractContextManager] | None = None
+    # converse(client, data, timeout), in place of one input and one reply.
+    converse: Callable[..., bytes] | None = None
 
 
 def boot_session():
@@ -246,8 +276,11 @@ def run(
     starting=lambda name: None,
     handoff=lambda: None,
     ended=lambda: None,
+    guest=Guest(),
 ):
     """Run `argv` from the approved image in a VM of its own, with `payload` on its stdin.
+
+    `guest` is the recipe, if any.
 
     `starting(name)` is called before the VM is asked to start, and refuses it by raising;
     `handoff()` once the guest is ready, and withholds `payload` by raising; `ended()` once the
@@ -258,9 +291,9 @@ def run(
     Raises ContainmentError otherwise, and whenever the VM's end cannot be proven; an unproven
     attempt keeps its container.
     """
-    app_root = _require_installation()
+    app_root, image_environment = _require_installation()
     name, nonce = "triage-" + uuid.uuid4().hex, uuid.uuid4().hex
-    command = ["python3", "-I", "-S", "-c", GUARD, *argv]
+    command = ["python3", "-I", "-S", "-c", guest.program, *argv]
     created = _container(
         "create",
         "--name",
@@ -268,6 +301,7 @@ def run(
         "--label",
         LABEL + "=" + nonce,
         *CONFINEMENT,
+        *guest.options,
         "--interactive",
         IMAGE,
         *command,
@@ -277,7 +311,7 @@ def run(
             "Triage attempt denied: create-failed; check `container system status` and retry."
         )
     try:
-        _require_configuration(_own(name, nonce), command)
+        _require_configuration(_own(name, nonce), command, guest, image_environment)
         starting(name)
     except BaseException:
         _delete(name, nonce)  # never started
@@ -296,13 +330,14 @@ def run(
         if vm is None:
             raise ContainmentError("Triage attempt denied: vm-unidentified.")
         _require_guard(client.stdout)
-        handoff()  # the last moment `payload` can be withheld: the worker starts when it is sent
-        try:
-            reply = _converse(client, b"\n" + payload, timeout)
-        except subprocess.TimeoutExpired:
-            raise ContainmentError(
-                "Triage attempt ended: timeout; the worker ran past %s seconds." % timeout
-            ) from None
+        with guest.channel(name) if guest.channel else nullcontext():
+            handoff()  # the last moment `payload` can be withheld: the worker starts when it is sent
+            try:
+                reply = (guest.converse or _converse)(client, b"\n" + payload, timeout)
+            except subprocess.TimeoutExpired:
+                raise ContainmentError(
+                    "Triage attempt ended: timeout; the worker ran past %s seconds." % timeout
+                ) from None
         if not vm.exited(EXIT_SECONDS):
             raise ContainmentError(
                 "Triage attempt ended: interrupted; the attach client ended while the VM still "
@@ -463,7 +498,8 @@ def _delete(name, nonce):
 
 
 def _require_installation():
-    """The service's data directory, once everything this design relies on is the approved one."""
+    """The service's data directory and the image's environment, once everything this design relies
+    on is the approved one."""
     if sys.platform != "darwin":
         raise ContainmentError(
             "Triage attempt denied: platform-unsupported; it needs macOS and Apple Container."
@@ -497,16 +533,48 @@ def _require_installation():
             "Triage attempt denied: image-changed; %s is not the approved image. Import that "
             "image again before retrying." % IMAGE
         )
-    return status["paths"]["appRoot"]
+    environment = [
+        variant.get("config", {}).get("config", {}).get("Env", [])
+        for variant in images[0].get("variants", [])
+        if variant.get("platform", {}).get("architecture") == "arm64"
+    ]
+    return status["paths"]["appRoot"], environment[0] if environment else []
 
 
-def _require_configuration(configuration, command):
+def _mount(mount):
+    """A mount the service reports: a tmpfs, a named volume, or something of this host's."""
+    kind, destination = mount.get("type", {}), mount.get("destination")
+    if "tmpfs" in kind:
+        return ("tmpfs", destination)
+    if "volume" in kind:
+        return (
+            "volume",
+            destination,
+            kind["volume"].get("name"),
+            "ro" in mount.get("options", []),
+        )
+    return ("host", mount.get("source"))
+
+
+def _variables(entries):
+    """NAME=value entries by name, a later one replacing an earlier."""
+    return dict(entry.split("=", 1) for entry in entries)
+
+
+def _require_configuration(configuration, command, guest, image_environment):
     """Refuse a guest the service did not configure as asked."""
     configuration = configuration or {}
     process = configuration.get("initProcess", {})
+    mounts = [_mount(mount) for mount in configuration.get("mounts", [{}])]
+    shared = any(mount[0] == "host" for mount in mounts)
+    environment = process.get("environment", [])
+    expected = _variables([*image_environment, *guest.environment])
     missing = {
         "network": configuration.get("networks") != [],
-        "host-share": configuration.get("mounts") != [],
+        "host-share": shared,
+        "mounts": not shared and sorted(map(repr, mounts)) != sorted(map(repr, guest.mounts)),
+        # Exactly the image's and the recipe's, so no variable can carry a credential in.
+        "environment": len(environment) != len(expected) or _variables(environment) != expected,
         "published": configuration.get("publishedPorts") != []
         or configuration.get("publishedSockets") != [],
         "agent": configuration.get("ssh") is not False,
@@ -533,5 +601,6 @@ def _require_guard(stdout):
     if verdict != "guarded":
         raise ContainmentError(
             "Triage attempt denied: %s; the guest could not restrict its worker. Check the "
-            "approved image and worker before retrying." % (verdict or "guard-failed")
+            "approved image, worker and any prepared volumes before retrying."
+            % (verdict or "guard-failed")
         )
