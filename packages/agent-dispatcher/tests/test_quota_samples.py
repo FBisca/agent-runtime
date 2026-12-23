@@ -1,6 +1,7 @@
 """Independent fake collectors through the public runtime observation boundary."""
 
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
@@ -94,6 +95,26 @@ def test_explicit_cli_refresh_reports_only_bounded_failures(collectors, monkeypa
     out, err = capsys.readouterr()
     assert "pi-openai: collector-failed" in out, "text status must explain unavailable routes too"
     assert private not in out + err
+
+
+@pytest.mark.spec("Subscription sampling")
+def test_a_refresh_runs_the_operators_codexbar_before_another_on_the_path(
+    collectors, tmp_path, monkeypatch, capsys
+):
+    # An older release prints no account, so its reply cannot be used.
+    older = deepcopy(collectors)
+    del older[0]["usage"]["identity"]["accountEmail"]
+    for folder, reply in (("home/.local/bin", collectors), ("homebrew", older)):
+        program = tmp_path / folder / "codexbar"
+        program.parent.mkdir(parents=True)
+        program.write_text(f"#!/bin/sh\ncat <<'REPLY'\n{json.dumps(reply)}\nREPLY\n")
+        program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path / 'homebrew'}{os.pathsep}/usr/bin{os.pathsep}/bin")
+
+    code = cli.main(["quota", "refresh", "--provider", "pi-openai", "--json"])
+
+    assert json.loads(capsys.readouterr().out)["attempt_reason"] == "ok"
+    assert code == 0
 
 
 @pytest.mark.spec("Subscription sampling")

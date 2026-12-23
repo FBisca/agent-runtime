@@ -86,6 +86,10 @@ The TUI SHALL open what the operator selects and return, with arrow, Enter and E
 - WHEN the operator presses Enter on a live worker
 - THEN the screen shows that terminal's recent output
 
+#### Scenario: checkouts that cannot be read
+- WHEN the operator presses Enter on the line that counts them
+- THEN the screen shows each checkout with its reason
+
 #### Scenario: going back
 - WHEN the operator presses Escape on an opened screen
 - THEN the previous screen returns with its selection
@@ -289,6 +293,10 @@ The mod SHALL show a failure in its scope with the way out and draw no placehold
 #### Scenario: a plan fails to load
 - WHEN a plan in the overview carries an error
 - THEN it is a row with its error and no progress
+
+#### Scenario: checkouts that cannot be read
+- WHEN the overview names checkouts it could not read
+- THEN one line counts them, and pressing it shows or hides each with its reason
 
 ### Requirement: Mod refresh
 The mod SHALL refresh with at most one overview in flight, drop stale answers and write no file.

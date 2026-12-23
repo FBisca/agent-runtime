@@ -292,8 +292,10 @@ export function homeView(overview, live = null) {
       open: project?.plans.find((p) => p.slug === item.plan)?.open ?? null,
     };
   });
-  const errors = overview.errors.map((e) => ({ where: e.checkout ?? "this machine", reason: e.reason }));
-  return { needs, projects, errors };
+  // An old checkout stays unreadable for months, so all of them take one line until it is opened.
+  const unread = overview.errors.filter((e) => e.checkout).map((e) => `${e.checkout}: ${e.reason}`);
+  const errors = overview.errors.filter((e) => !e.checkout).map((e) => `this machine: ${e.reason}`);
+  return { needs, projects, errors, unread, unreadWord: `${unread.length} checkout${unread.length === 1 ? "" : "s"} can't be read` };
 }
 
 /** The listed plan the person opened, with its project's name and repository; null when it is no longer listed. */

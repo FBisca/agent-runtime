@@ -216,7 +216,7 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
             "! plan-a  1 to merge 1/2",
             "beta",
             "○ plan-b  needs approval 0/2",
-            shown(screen, "bad config"),
+            shown(screen, "1 checkout can't be read"),
         )
     ]
     assert order == sorted(order), lines
@@ -226,6 +226,29 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
     assert shown(screen, "#986").endswith("next verify")
     shown(screen, "8 verify · 32 triage")
     assert "merge #12" in shown(screen, "alpha · plan-a")
+
+
+@pytest.mark.spec("TUI navigation")
+def test_checkouts_that_cannot_be_read_are_one_line_that_opens_to_name_each(world):
+    world.overview = answer(
+        errors=[
+            {"checkout": "/repos/old", "reason": "config: acceptance: unknown key"},
+            {"checkout": "/repos/older", "reason": "config: runner: unknown key"},
+            {"checkout": None, "reason": "the terminals cannot be listed"},
+        ]
+    )
+    screen = world.screen()
+
+    shown(screen, "the terminals cannot be listed")
+    assert "unknown key" not in "\n".join(text(screen))
+
+    select(screen, "2 checkouts can't be read")
+    screen.press("enter")
+
+    shown(screen, "/repos/old: config: acceptance: unknown key", width=80)
+    shown(screen, "/repos/older: config: runner: unknown key", width=80)
+    screen.press("escape")
+    assert "2 checkouts can't be read" in selected(screen)[0]
 
 
 @pytest.mark.spec("Dispatcher TUI")
