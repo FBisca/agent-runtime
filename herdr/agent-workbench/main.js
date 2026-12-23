@@ -50,6 +50,8 @@ export default class AgentWorkbench extends View {
       dispatcher: overview.status === "ok" ? overview.value.dispatcher : null,
       queue: queue.status === "ok" ? queue.value : failed,
       run: this.command,
+      terminals: () => terminals(),
+      open: ({ command, args }) => run(command, args),
       headingInset: 24, // room for the refresh control drawn over the section's heading
     };
   }

@@ -51,13 +51,16 @@ const status = (extra = {}) => ({
 
 // --- the mounted section -------------------------------------------------------------------------------------------
 
-function mount({ dispatcher = status(), queue = null, run } = {}) {
+function mount({ dispatcher = status(), queue = null, run, terminals = [] } = {}) {
   const calls = [];
+  const opened = [];
   const tasks = [];
   const cx = { notify() {}, spawn: (body) => { tasks.push(body(cx)); } };
   const answer = run ?? (async () => ({ code: 0, stdout: "", stderr: "" }));
   const input = {
     dispatcher, queue,
+    terminals: () => terminals,
+    open: (target) => { opened.push(target); },
     run: (command, args, options) => { calls.push([command, ...args]); return answer(command, args, options); },
   };
   const section = new DispatcherSection();
@@ -71,6 +74,9 @@ function mount({ dispatcher = status(), queue = null, run } = {}) {
   const find = (id) => nodes(drawn()).find((node) => node.id === id);
   return {
     calls,
+    opened,
+    /** What Herdr's terminals() lists from now on. */
+    lists(next) { terminals = next; },
     /** The text of the whole section, or of the element with this id (null when it is not drawn). */
     text(id) {
       if (!id) return textOf(drawn());
@@ -293,5 +299,33 @@ test("a finished triage job keeps its own outcome when its name is reused, and o
     "app #7 · Claude ○ cancelled", "app #7 · Claude ◉ investigating",
   ]);
   // No job row is a button. A slot still held after the end keeps its Release.
+  assert.deepEqual(section.buttons(), ["Release", "Pause", "Drain", "Refresh quota"]);
+});
+
+// spec: Herdr triage visibility
+test("a running job opens only its verified address, for as long as its own child is there", async () => {
+  const running = { ...job("a", "investigating"), address: "t9", child: "claude-app-7-abc123" };
+  const child = { address: "t9", name: "claude-app-7-abc123", state: "live" };
+  const legacy = { ...hold("r1", "triage", 8) }; // its address is null
+  const answer = (...jobs) => ({ ...status({ slots_held: 1, unresolved_operations: [legacy] }), interactive_jobs: jobs });
+  const section = mount({ dispatcher: answer(running), terminals: [child] });
+  assert.equal(section.text("job-a"), "app #7 · Claude ◉ investigating");
+  assert.deepEqual(section.buttons(), ["app #7 · Claude ◉ investigating", "Release", "Pause", "Drain", "Refresh quota"]);
+  await section.press("job-a");
+  assert.deepEqual(section.opened, [{ command: "agent.focus", args: { terminal: "t9" } }]);
+
+  // Drawn while it was there, pressed after its address passed to another terminal, ended or went.
+  const open = section.button("job-a");
+  for (const terminals of [[{ ...child, name: "a-replacement" }], [{ ...child, state: "exited" }],
+    [{ ...child, address: "t8" }], []]) {
+    section.lists(terminals);
+    await open();
+    assert.equal(section.opened.length, 1, JSON.stringify(terminals));
+    assert.match(section.text("dispatcher-outcome"), /nothing was opened/);
+  }
+  section.lists([child]);
+  section.update({ dispatcher: answer({ ...running, phase: "completed", address: null, child: null }) });
+  await open();
+  assert.equal(section.opened.length, 1);
   assert.deepEqual(section.buttons(), ["Release", "Pause", "Drain", "Refresh quota"]);
 });

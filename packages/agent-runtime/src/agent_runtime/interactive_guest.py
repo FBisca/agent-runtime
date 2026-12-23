@@ -16,11 +16,13 @@ Nothing installed calls this module.
 import inspect
 import os
 import threading
+import time
 from contextlib import suppress
 from dataclasses import replace
+from functools import partial
 
+from . import guest_terminal, managed_samples, managed_triage, pilot_guest
 from . import managed_controls as controls
-from . import managed_samples, managed_triage, pilot_guest
 from . import triage_containment as containment
 
 # The unmodified Claude Code release for the guest, by the checksum in the publisher's signed
@@ -214,17 +216,19 @@ def run(
     effort,
     *,
     stop,
-    converse,
+    converse=None,
+    terminal=(0, 1),
     timeout=SESSION_SECONDS,
     handoff=lambda account: None,
     **journal,
 ):
     """One conversation in a disposable guest, returned only once its VM is proven gone.
 
-    `converse(client, data, timeout)` sends `data`, then carries what is typed to
-    `client.stdin` and what the guest's terminal shows from `client.stdout`, which is the client's
-    own output and not yet safe to display, until that ends. Setting `stop`, from any thread, cuts
-    the provider connection and ends the guest.
+    `terminal` is the descriptors (keyboard, screen) it is held between, through guest_terminal,
+    which decides what of either side reaches the other. The caller sets up its own terminal.
+    `converse(client, data, timeout)` takes their place in checks against stand-ins: it gets the
+    client's own streams, which are not safe to display. Setting `stop`, from any thread, cuts the
+    provider connection and ends the guest.
 
     `handoff(account)` is called with the email of the guest's own subscription login before
     anything is typed, and withholds it all by raising. `journal` is containment.run's `starting`
@@ -233,8 +237,13 @@ def run(
     """
     _require_cleared()
     _require_prepared()
-    said = []
-    guest = _guest(dial=pilot_guest.dial, stop=stop, converse=converse)
+    said, size = [], (ROWS, COLUMNS)
+    if converse is None:
+        keyboard, screen = terminal
+        with suppress(OSError):  # the client draws for the terminal it is joined to
+            size = tuple(reversed(os.get_terminal_size(screen)))
+        converse = partial(_converse, keyboard=keyboard, screen=screen, stop=stop)
+    guest = _guest(dial=pilot_guest.dial, stop=stop, converse=converse, size=size)
 
     def withheld():
         if stop.is_set():
@@ -252,6 +261,15 @@ def run(
         guest=replace(guest, report=said.append),
         **journal,
     )
+
+
+def _converse(client, data, timeout, *, keyboard, screen, stop):
+    deadline = time.monotonic() + timeout
+    guest_terminal.converse(
+        client, data, timeout, keyboard=keyboard, screen=screen, stopped=stop.is_set
+    )
+    client.wait(max(0, deadline - time.monotonic()))
+    return b""
 
 
 def _require_cleared():
@@ -299,16 +317,16 @@ def _program():
     return containment.GUARD_LIBRARY + pilot_guest.KEEPER + settings + functions + TERMINAL
 
 
-def _keeper(attest=True):
+def _keeper(attest=True, size=(ROWS, COLUMNS)):
     """The first process of a conversation's guest. Without `attest` it reports no session."""
     unasked = "" if attest else "report = lambda: None\n"
-    call = "keep_terminal(%r, %r, %r)\n" % (CLIENT_DIGEST, FIRST_RUN, (ROWS, COLUMNS))
+    call = "keep_terminal(%r, %r, %r)\n" % (CLIENT_DIGEST, FIRST_RUN, size)
     return _program() + unasked + call
 
 
-def _guest(*, dial, stop, converse, attest=True):
+def _guest(*, dial, stop, converse, attest=True, size=(ROWS, COLUMNS)):
     return containment.Guest(
-        program=_keeper(attest),
+        program=_keeper(attest, size),
         options=(
             "--tmpfs",
             "/tmp",

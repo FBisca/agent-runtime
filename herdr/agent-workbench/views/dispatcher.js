@@ -3,12 +3,14 @@
 // It draws the answers it is handed and holds no timer. The actions are clicks only, never mod commands, so
 // `herdr-app do` cannot press them.
 //
-// Input: `dispatcher` is what `status --json` printed (or `{error, way_out}`), `queue` what `queue --json` printed
-// (null until read) and `run(command, args, options)` runs one command, as Herdr's `exec` does.
+// Input: `dispatcher` is the overview's dispatcher status (or `{error, way_out}`), `queue` what `queue --json` printed
+// (null until read) and `run(command, args, options)` runs one command, as Herdr's `exec` does. `terminals()` lists
+// Herdr's terminals and `open(target)` takes the operator to one.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme } from "herdr";
 import { colorOf } from "../ui.js";
+import { openTerminal } from "../model.js";
 
 const COMMAND = "agent-dispatcher";
 // A quota refresh waits up to a minute for the slowest collector.
@@ -66,10 +68,13 @@ function quotaRow(route, provider, t) {
     .child(div().h(3).rounded(2).bg(t.raised).child(div().h(3).rounded(2).bg(colour).w(`${Math.max(left, 0)}%`)));
 }
 
-/** One triage job by its issue and provider. It is no button: no name leads to a terminal. */
-function jobRow(job, t) {
+/** One triage job by its issue and provider. It is a button only with an address the overview verified as the job's
+ *  own child. */
+function jobRow(job, onOpen, t) {
   const [glyph, word, tone] = PHASES[job.phase] ?? ["·", job.phase, "muted"];
   return h_flex().id(`job-${job.assignment_id}`).gap(8).items_center()
+    .when(Boolean(job.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_event, cx) => onOpen(job.assignment_id, cx)))
     .child(div().flex_1().min_w(0).truncate().font_semibold().child(`${issueName(job)} · ${ROUTES[job.route] ?? job.route}`))
     .child(div().flex_none().text_size(12).text_color(colorOf(tone, t)).child(`${glyph} ${word}`));
 }
@@ -156,6 +161,19 @@ export default class DispatcherSection extends View {
     this.act({ label: "Release", args: ["reconcile", reservation], shows: true }, cx);
   }
 
+  /** The job is held by its assignment and checked again at the press: since it was drawn it may have ended, and its
+   *  address may hold another terminal. */
+  open(assignment, cx) {
+    const job = (this.input.dispatcher?.interactive_jobs ?? []).find((one) => one.assignment_id === assignment);
+    const there = job?.address && (this.input.terminals?.() ?? [])
+      .some((one) => one.state === "live" && one.address === job.address && one.name === job.child);
+    if (!there) {
+      this.announce({ text: "Open: this job's own terminal is no longer there, so nothing was opened.", failed: true }, cx);
+      return;
+    }
+    this.input.open(openTerminal(job.address));
+  }
+
   renderState(status, t) {
     const halted = HALTED.has(status.operator_intent);
     const slots = status.slots_held ? ` · ${status.slots_held} held` : "";
@@ -172,7 +190,7 @@ export default class DispatcherSection extends View {
     const onRelease = (reservation, cx) => this.release(reservation, cx);
     return [
       ...Object.entries(status.providers ?? {}).map(([route, provider]) => quotaRow(route, provider, t)),
-      ...(status.interactive_jobs ?? []).map((job) => jobRow(job, t)),
+      ...(status.interactive_jobs ?? []).map((job) => jobRow(job, (assignment, cx) => this.open(assignment, cx), t)),
       ...slotsOf(status).map((hold) => slotRow(hold, onRelease, t)),
       h_flex().id("dispatcher-actions").gap(6).flex_wrap().children(actions.map((action) =>
         button(action.id, action.label, (_event, cx) => this.act(action, cx), t))),

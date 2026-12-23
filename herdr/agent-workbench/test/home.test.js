@@ -218,6 +218,19 @@ test("a triage approval or blocker needs the operator by its issue and opens not
   assert.ok(!view.buttons().some(([id]) => id.startsWith("need-")));
 });
 
+// spec: Herdr triage visibility
+test("a running triage job in the panel takes the operator to its own child", async () => {
+  const running = {
+    assignment_id: "a", repository: "acme/app", number: 7, route: "claude-code", phase: "investigating",
+    address: "t9", child: "claude-app-7-abc123",
+  };
+  const dispatcher = { ...OVERVIEW.dispatcher, interactive_jobs: [running] };
+  const terminals = [{ address: "t9", name: running.child, state: "live" }];
+  const view = await panel({ answers: { overview: overview({ dispatcher }) }, terminals });
+  await view.press("job-a");
+  assert.deepEqual(view.runs, [["agent.focus", { terminal: "t9" }]]);
+});
+
 // spec: Workbench home
 test("with nothing that needs the operator there is no Needs you section", async () => {
   const view = await panel({ answers: { overview: overview({ needs_you: [] }) } });

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import yaml
-from agent_dispatcher import cli, controls
+from agent_dispatcher import cli, controls, triage_terminal
 from agent_orchestrator import plan_layout
 from agent_orchestrator.driver.state import repo_key
 
@@ -544,6 +544,64 @@ def job(assignment, phase, number=7):
         "route": "claude-code",
         "phase": phase,
     }
+
+
+@pytest.mark.spec("Herdr triage visibility")
+def test_a_job_keeps_its_address_only_while_hc_lists_its_own_child_there(
+    machine, shown, monkeypatch
+):
+    def at(assignment, address, phase="investigating"):
+        return {**job(assignment, phase), "address": address}
+
+    jobs = [
+        at("own", "t9"),
+        at("replaced", "t8"),  # another child now holds the address
+        at("gone", "t7"),
+        at("ended", "t6", "completed"),  # its own child, after the job ended
+        at("unlaunched", None),
+    ]
+    names = {each["assignment_id"]: triage_terminal.child_name(each) for each in jobs}
+    # The names alone lead nowhere: an unlaunched job's is live, at an address it never had.
+    listed = [
+        ("t9", names["own"]),
+        ("t8", "someone-else"),
+        ("t6", names["ended"]),
+        ("t5", names["unlaunched"]),
+    ]
+    rows = [
+        {"address": address, "name": name, "cwd": str(machine.root), "state": "live"}
+        for address, name in listed
+    ]
+    machine.terminals.write_text(json.dumps({"terminals": rows}), encoding="utf-8")
+    holds = [
+        {
+            "reservation_id": "r-legacy",
+            "assignment_id": "legacy",
+            "repository": "acme/app",
+            "address": None,
+        }
+    ]
+    status = {**IDLE, "unresolved_operations": holds, "interactive_jobs": jobs}
+    monkeypatch.setattr(controls, "request", lambda _action: status)
+
+    answer = shown()
+
+    found = {
+        each["assignment_id"]: (each["address"], each.get("child"))
+        for each in answer["dispatcher"]["interactive_jobs"]
+    }
+    nowhere = (None, None)
+    assert found == {
+        "own": ("t9", names["own"]),
+        "replaced": nowhere,
+        "gone": nowhere,
+        "ended": nowhere,
+        "unlaunched": nowhere,
+    }
+    # A legacy hold has no address, and is still the operator's to reconcile.
+    assert answer["needs_you"] == [
+        item("held_slot", None, project="acme/app", reservation="r-legacy")
+    ]
 
 
 @pytest.mark.spec("Herdr triage visibility")

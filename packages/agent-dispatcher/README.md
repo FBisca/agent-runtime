@@ -589,6 +589,27 @@ it until the guest shows a subscription login and such a session. Its one way
 out is the same relay to the provider. The only state a guest leaves is that
 login. Its supervisor can cut the connection and end the guest at any moment.
 
+### The conversation's terminal
+
+Others can type into an HC terminal, and what a guest prints is text a model
+wrote, so both guests are joined to it through one filter
+(`agent_runtime.guest_terminal`):
+
+- **Typing** reaches the client as message text only. You can type, erase, press
+  Enter and Ctrl+C. Escape, arrows, Tab and every other key or escape sequence
+  are dropped. So is a punctuation mark before the first letter or digit of a
+  message, or of what is left after erasing (the client's `/`, `!`, `#` and `&`
+  commands), and every `@` (it reads a file into the prompt). Pasted lines stay
+  one message.
+- **Output** reaches the screen as text, colour and cursor drawing. No control
+  string passes, so the client cannot set a status, write your clipboard or
+  leave a command behind, and nothing passes that your terminal would answer.
+- **Status** (OSC 7501) is reported by the host alone.
+
+The dispatcher's job row opens a conversation only while `hc` lists that job's
+own child, `<provider>-<repository>-<issue>-<suffix>`, at the address its launch
+verified. No command launches one yet.
+
 ### Releasing a held attempt
 
 `agent-dispatcher status` lists each held reservation as `Hold: <reservation>
