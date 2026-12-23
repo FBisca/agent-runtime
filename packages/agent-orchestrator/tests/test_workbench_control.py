@@ -175,20 +175,19 @@ class AgentTests(PanelFixture):
 class NeedsMeTests(PanelFixture):
     def escalated(self, slug, pid):
         self.approved(slug, [], [])
-        self.ledger(slug, {"T1": "needs you: sign off", "T2": "IN PROGRESS"}, "RUNNING")
+        asked = {
+            "packet": {"unit": "t2"},
+            "gate": "requested",
+            "event": {"at": self.at(2), "kind": "gate", "reason": "x"},
+            "request": {"path": str(self.root / "request.json"), "kind": "gate"},
+        }
+        statuses = {"T1": "needs you: sign off", "T2": "IN PROGRESS"}
+        self.ledger(slug, statuses, "RUNNING", tasks={"t2": asked})
         self.events(
             slug,
             [
                 {"at": self.at(0), "kind": "start", "pid": pid},
                 self.state(1, "t2"),
-                {
-                    "at": self.at(2),
-                    "kind": "escalation",
-                    "unit": "t2",
-                    "task": "t2",
-                    "cause": "gate",
-                    "reason": "x",
-                },
                 {"at": self.at(3), "kind": "error", "unit": "t2", "task": "t2", "error": "boom"},
             ],
         )
