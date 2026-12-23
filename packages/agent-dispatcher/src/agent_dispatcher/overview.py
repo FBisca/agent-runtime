@@ -80,15 +80,21 @@ def places(path: str):
             yield holder.with_name(holder.name.removesuffix(".worktrees"))
 
 
-def ledger_folder(home: Path, path: Path) -> Path | None:
-    """A folder of the repository `home` keeps state for, as one of its ledgers names it."""
+def ledger_folder(home: Path, path: Path, refused: dict) -> Path | None:
+    """A folder of the repository `home` keeps state for, as one of its ledgers names it. A folder
+    that cannot be asked about is noted in `refused` and not asked again."""
     for task in ledger.snapshot(path)["tasks"].values():
         packet = task["packet"]
         for named in (packet.get("checkout"), packet.get("plan")):
             for place in places(named) if named else ():
-                # The key proves the folder is this repository's and no neighbour's.
-                if place.is_dir() and is_keyed(place, home.name):
-                    return place
+                if place in refused:
+                    continue
+                try:
+                    # The key proves the folder is this repository's and no neighbour's.
+                    if place.is_dir() and is_keyed(place, home.name):
+                        return place
+                except (OSError, subprocess.SubprocessError) as error:
+                    refused[place] = error
     return None
 
 
@@ -99,31 +105,41 @@ def is_keyed(folder: Path, key: str) -> bool:
         return False
 
 
+def home_folder(home: Path, errors: list) -> Path | None:
+    """A folder of the repository `home` keeps state for. None when its ledgers lead to none, with
+    why in `errors` when one of them, or a folder it names, could not be read."""
+    unread, refused = [], {}
+    for path in sorted(home.glob("*.json"), key=os.path.getmtime, reverse=True):
+        try:
+            folder = ledger_folder(home, path, refused)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            unread.append(failed(path, f"unreadable run ledger: {error}"))
+            continue
+        if folder:
+            return folder
+    # One home is one repository: the first folder that refused stands for it.
+    errors.extend(failed(place, error) for place, error in list(refused.items())[:1])
+    errors.extend(unread)
+    return None
+
+
 def driven(errors: list) -> list[str]:
     """One folder of each repository the run ledgers lead to. A repository that is gone has none."""
     state = Path(yaml_plan.DEFAULT_STATE).expanduser()
-    homes = sorted(state.iterdir()) if state.is_dir() else []
+    try:
+        homes = sorted(state.iterdir()) if state.is_dir() else []
+    except OSError as error:
+        errors.append(failed(state, error))
+        return []
     found = []
     for home in homes:
-        if not (REPO_HOME.search(home.name) and home.is_dir()):
-            continue
-        unread = []
         try:
-            newest = sorted(home.glob("*.json"), key=os.path.getmtime, reverse=True)
+            if REPO_HOME.search(home.name) and home.is_dir():
+                folder = home_folder(home, errors)
+                if folder:
+                    found.append(str(folder))
         except OSError as error:
             errors.append(failed(home, error))
-            continue
-        for path in newest:
-            try:
-                folder = ledger_folder(home, path)
-            except (ValueError, KeyError, TypeError, AttributeError) as error:
-                unread.append(failed(path, f"unreadable run ledger: {error}"))
-                continue
-            if folder:
-                found.append(str(folder))
-                break
-        else:
-            errors.extend(unread)
     return found
 
 

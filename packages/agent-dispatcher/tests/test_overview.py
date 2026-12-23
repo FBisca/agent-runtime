@@ -7,6 +7,7 @@ import subprocess
 import pytest
 import yaml
 from agent_dispatcher import cli, controls
+from agent_orchestrator import plan_layout
 from agent_orchestrator.driver.state import repo_key
 
 pytestmark = pytest.mark.integration
@@ -212,6 +213,61 @@ def test_an_unreadable_checkout_is_named_and_the_rest_is_listed(machine, shown):
     assert list(plans_of(answer)) == ["healthy"]
     assert [error["checkout"] for error in answer["errors"]] == [str(config.parents[1])]
     assert "surprise: unknown key" in answer["errors"][0]["reason"]
+
+
+def known_only_by_ledger(machine, repo, *slugs):
+    for slug in slugs:
+        machine.plan(repo, slug)
+        task = {"packet": {"unit": "t1", "checkout": str(repo)}}
+        machine.ledger(repo, slug, state="RUNNING", tasks={"t1": task})
+    # Writing the ledger asked git for the repository's identity; a new process has not.
+    plan_layout._identity.cache_clear()
+
+
+@pytest.mark.spec("Partial overview")
+def test_git_not_answering_for_a_ledger_repository_leaves_the_others(machine, shown, monkeypatch):
+    healthy = machine.repository("healthy")
+    machine.plan(healthy, "alpha")
+    hung = machine.repository("hung")
+    known_only_by_ledger(machine, hung, "beta", "gamma")
+    machine.open(healthy)
+    run, asked = subprocess.run, []
+
+    def stuck_in_the_hung_one(argv, *args, **kwargs):
+        if argv[:3] == ["git", "-C", str(hung)]:
+            asked.append(argv)
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", stuck_in_the_hung_one)
+
+    answer = shown()
+
+    assert list(plans_of(answer)) == ["healthy"]
+    assert [error["checkout"] for error in answer["errors"]] == [str(hung)]
+    assert "timed out" in answer["errors"][0]["reason"]
+    # A repository many ledgers name costs one timeout, not one per ledger.
+    assert len(asked) == 1
+
+
+@pytest.mark.spec("Partial overview")
+@pytest.mark.parametrize("closed", ["checkout", "state dir"])
+def test_a_permission_refusal_on_the_ledger_route_leaves_the_others(machine, shown, closed):
+    healthy = machine.repository("healthy")
+    machine.plan(healthy, "alpha")
+    repo = machine.repository("locked/app")
+    known_only_by_ledger(machine, repo, "beta")
+    machine.open(healthy)
+    locked, named = (repo.parent, repo) if closed == "checkout" else (machine.state, machine.state)
+    locked.chmod(0)
+    try:
+        answer = shown()
+    finally:
+        locked.chmod(0o755)
+
+    assert list(plans_of(answer)) == ["healthy"]
+    assert [error["checkout"] for error in answer["errors"]] == [str(named)]
+    assert "Permission denied" in answer["errors"][0]["reason"]
 
 
 @pytest.mark.spec("Partial overview")
