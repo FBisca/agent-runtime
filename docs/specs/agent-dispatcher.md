@@ -181,7 +181,7 @@ The runtime SHALL enforce one operator-authorized triage attempt within the shar
 
 #### Scenario: the selected Claude subscription is mismatched, stale, below reserve or lacks daily allowance evidence
 - WHEN the selected Claude subscription is mismatched, stale, below reserve or lacks daily allowance evidence
-- THEN no worker starts and no alternate provider is tried
+- THEN no worker starts and no alternate provider is tried, except that **Attended discontinuity exception** excuses a missing daily allowance once
 
 #### Scenario: two eligible requests race for the same issue or compete with occupied capacity
 - WHEN two eligible requests race for the same issue or compete with occupied capacity
@@ -275,7 +275,7 @@ The runtime SHALL bind a pilot to the verified Claude subscription and existing 
 
 #### Scenario: the last read failed or freshness, weekly reserve, daily baseline or remaining allowance is insufficient
 - WHEN the last read failed or freshness, weekly reserve, daily baseline or remaining allowance is insufficient
-- THEN no inference starts even when the weekly reset is imminent
+- THEN no inference starts even when the weekly reset is imminent, except that **Attended discontinuity exception** excuses a broken daily baseline once
 
 #### Scenario: operator intent, capacity, login or authority changes before evidence delivery
 - WHEN operator intent, capacity, login or authority changes before evidence delivery
@@ -321,6 +321,37 @@ The installed dispatcher SHALL permit an attended synthetic readiness check only
 #### Scenario: a required fact cannot be established
 - WHEN the exact build, identity, containment or effective tool restrictions cannot be established
 - THEN readiness remains unproven and private handoff is denied
+
+### Requirement: Attended discontinuity exception
+The runtime SHALL let the operator spend one synthetic readiness attempt, on the Europe/Madrid date 2026-12-23 alone, when a daily discontinuity is all that refuses the Claude route's configured 15 point daily limit and 30 percent reserve.
+
+#### Scenario: the readiness check runs on a day broken only by a discontinuity, with a reading at most 300 seconds old
+- WHEN the readiness check runs on a day broken only by a discontinuity, with a reading at most 300 seconds old
+- THEN it warns that unknown spend can exceed the daily allowance and that the exception is consumed even on failure, and only its own typed phrase sends the fixed example once
+
+#### Scenario: the answer is anything else or comes from no plain terminal
+- WHEN the answer is anything else, the normal approval phrase included, or comes from no plain terminal
+- THEN nothing starts and the exception stays unused
+
+#### Scenario: anything else refuses or the organization cannot be left to the single-subscription confirmation
+- WHEN another date, limit, reading age, read result, reserve, account, operator intent or capacity refuses, or the organization readings across the Madrid day conflict or identify the organization
+- THEN nothing is sent and the exception stays unused
+
+#### Scenario: a condition changes between the answer and delivery
+- WHEN a condition changes between the answer and delivery
+- THEN before the claim nothing launches and the exception stays unused, and after it the guest receives nothing and the exception is consumed
+
+#### Scenario: private bytes, another command or an uncontained worker would use the exception
+- WHEN private bytes, another command or an uncontained worker would use the exception
+- THEN they are refused as without it
+
+#### Scenario: the exception's attempt was claimed, however it ended
+- WHEN the exception's attempt was claimed, however it ended
+- THEN no second one starts in any process, build or after a restart
+
+#### Scenario: the operator verifies its successful check
+- WHEN the operator verifies its successful check
+- THEN it is readiness proof like any other, while the private pilot still needs a proven daily allowance and its own approval
 
 ### Requirement: Single-subscription pilot matching
 The attended pilot SHALL accept missing organization fields only for the operator's confirmed single personal Claude subscription.

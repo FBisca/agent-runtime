@@ -17,6 +17,9 @@ The private pilot also needs the operator's approval of those very bytes, taken 
 terminal and spent by the claim. The guest is launched only for an attempt so claimed, whoever asks.
 
 The uncontained rehearsal has an authority of its own, which opening the pilot's never grants.
+
+One exception to the daily allowance exists, for one readiness check on one date: EXCEPTION_DAY.
+It excuses a daily discontinuity and nothing else, and the pool records its one claim for good.
 """
 
 import hashlib
@@ -31,7 +34,9 @@ import termios
 import time
 import uuid
 from contextlib import ExitStack, suppress
+from datetime import datetime
 from functools import partial
+from zoneinfo import ZoneInfo
 
 from . import managed_admission as admission
 from . import managed_build, pilot_guest
@@ -40,9 +45,12 @@ from . import triage_containment as containment
 from .managed_identity import issue_identity
 from .managed_samples import (
     billed_organization_at,
+    decode_state,
     organization_evidence_at,
     organization_identity,
+    organizations_since,
     personal_login_within,
+    provider_status_at,
     subscription_login,
 )
 
@@ -97,6 +105,14 @@ READINESS_COMMAND = (
 # The operator's approval of one private transmission. It lives only in this process, and the first
 # private claim to ask for it spends it, whatever it was for.
 _approved: list[str] = []
+# The one attended exception the codeowner approved: a readiness check whose spend no one can know,
+# on this date alone, under these limits and on a reading this recent.
+EXCEPTION_DAY = "2026-12-23"
+EXCEPTION_ZONE = "Europe/Madrid"
+EXCEPTION_LIMITS = {"daily_limit_percent": 15, "reserve_percent": 30, "timezone": EXCEPTION_ZONE}
+EXCEPTION_SECONDS = 300
+# The operator's answer to the exception's own question; like _approved, one process, one claim.
+_excepted: list[str] = []
 
 
 def admit(  # noqa: PLR0913
@@ -130,8 +146,15 @@ def admit(  # noqa: PLR0913
     issue = issue_identity(issue)
     admission.require_identity(evidence, account)
     permit = {"assignment_id": "triage-" + uuid.uuid4().hex, "worker_id": uuid.uuid4().hex}
+    excepted = evidence == evidence_digest(READINESS_PAYLOAD) and _excepted == [
+        _exception_key(account, single_subscription)
+    ]
+    reviewed = single_subscription if excepted else None
     with controls.control_database(write=True) as db:
-        subscription = _eligible_subscription(db, account)
+        subscription = _eligible_subscription(db, account, reviewed)
+        if excepted:
+            _require_unused(db)
+            subscription["exception"] = EXCEPTION_DAY
         # Recorded for the handoff of a contained attempt, which needs one.
         subscription["organization"] = billed_organization_at(db, ROUTE)
         mismatched = organization is not None and organization != subscription["organization"]
@@ -139,7 +162,8 @@ def admit(  # noqa: PLR0913
             if subscription["organization"] is not None:
                 _refuse_confirmation()
             # The operator confirmed exactly what was reviewed, a missing organization included.
-            subscription["single_subscription"] = organization_evidence_at(db, ROUTE)
+            # A broken day has no opening to read from; _eligible_subscription compared it.
+            subscription["single_subscription"] = reviewed or organization_evidence_at(db, ROUTE)
             mismatched = (organization, single_subscription) != (
                 subscription["organization"],
                 subscription["single_subscription"],
@@ -229,6 +253,141 @@ def consent(*, issue, argv, payload, recipient):
         return False
     _approved.append(key)
     return True
+
+
+def attended_exception():
+    """The organization evidence the attended exception's review shows, or None.
+
+    None means the exception has nothing to say and the normal rules decide. Where a daily
+    discontinuity of its date refuses but the exception cannot be used, it refuses and says why.
+    """
+    _require_authority()
+    with controls.control_database() as db:
+        found = _discontinuity(db) if db else None
+        if found is None:
+            return None
+        _require_unused(db)
+    return found[1]
+
+
+def consent_exception(recipient):
+    """Take the operator's own approval of the one attempt whose spend is unknown.
+
+    `recipient` is who was reviewed, with attended_exception's evidence as single_subscription.
+    Returns whether they typed the exception's phrase, which admits and claims one readiness check
+    in this process. Nothing is spent here.
+    """
+    _require_authority()
+    if not (os.isatty(0) and os.isatty(1)):
+        raise admission.AdmissionError(
+            "Managed triage denied: consent-unverified; only you can approve spending past the "
+            "daily allowance, in a plain terminal with input and output not redirected."
+        )
+    _excepted.clear()
+    account, reviewed = recipient.get("account"), recipient.get("single_subscription")
+    if reviewed is None or recipient.get("organization") is not None:
+        _refuse_exception("the review does not carry your single-subscription confirmation")
+    with controls.control_database() as db:
+        if db is None:
+            _refuse_exception("there is no managed pool to claim it in")
+        _require_unused(db)
+        _eligible_subscription(db, account, reviewed)
+    print(
+        "WARNING: today's Claude usage cannot be proven (daily-discontinuity). What this synthetic "
+        "check spends is unknown and can exceed the %d point daily allowance.\n"
+        "This exception exists on %s (%s) only, for one attempt. It is consumed even if the attempt "
+        "fails." % (EXCEPTION_LIMITS["daily_limit_percent"], EXCEPTION_DAY, EXCEPTION_ZONE)
+    )
+    phrase = "exceed the daily allowance on " + EXCEPTION_DAY
+    try:
+        # Keys pressed before the question was shown are no answer to it.
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+        answer = input(
+            "Type `%s` to send the fixed example once, for Claude account %s, confirming it is your "
+            "only personal Claude subscription; anything else cancels: "
+            % (phrase, json.dumps(account)[1:-1])
+        )
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    if answer.strip() != phrase:
+        return False
+    _excepted.append(_exception_key(account, reviewed))
+    return True
+
+
+def _exception_key(account, reviewed):
+    return json.dumps([account, reviewed], sort_keys=True)
+
+
+def _discontinuity(db):
+    """(provider, organization evidence) while a daily discontinuity of EXCEPTION_DAY refuses Claude.
+
+    None on any other date or for any other quota reason. Refuses what else the exception needs and
+    does not hold. The quota decision puts a reached reserve and an unusable reading before the
+    discontinuity, so this reason means neither refuses.
+    """
+    now = controls.time.time()
+    local = datetime.fromtimestamp(now, ZoneInfo(EXCEPTION_ZONE))
+    if local.date().isoformat() != EXCEPTION_DAY:
+        return None
+    provider = provider_status_at(db, now).get(ROUTE, {})
+    if provider.get("quota", {}).get("reason") != "daily-discontinuity":
+        return None
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    configured = db.execute("SELECT config FROM quota WHERE route=?", (ROUTE,)).fetchone()
+    if decode_state(configured[0]) != EXCEPTION_LIMITS:
+        _refuse_exception(
+            "it needs exactly a %(daily_limit_percent)d point daily limit in %(timezone)s and a "
+            "%(reserve_percent)d percent reserve" % EXCEPTION_LIMITS
+        )
+    if provider["observation"]["observed_at"] < midnight:
+        _refuse_exception("there is no reading of today; refresh claude-code's quota")
+    if provider["age_seconds"] > EXCEPTION_SECONDS:
+        _refuse_exception(
+            "the reading is older than %d seconds; refresh claude-code's quota" % EXCEPTION_SECONDS
+        )
+    # No opening survived the discontinuity, so the whole local day's readings answer for it.
+    evidence = organizations_since(db, ROUTE, midnight)
+    if evidence is None or None not in evidence.values():
+        raise admission.AdmissionError(
+            "Managed triage denied: organization-unverified; today's readings conflict, or they "
+            "identify the billing organization, which only strict matching against a proven opening "
+            "may spend. Run the check again once the daily allowance is proven."
+        )
+    return provider, evidence
+
+
+def _excepted_provider(db, reviewed):
+    """Claude's provider while the exception still stands for what was reviewed, or a refusal."""
+    found = _discontinuity(db)
+    if found is None:
+        admission.eligible_provider(db, ROUTE)  # names whatever else refuses now
+        _refuse_exception("no daily discontinuity of %s remains" % EXCEPTION_DAY)
+    provider, evidence = found
+    if evidence != reviewed:
+        raise admission.AdmissionError(
+            "Managed triage denied: organization-mismatched; today's readings no longer show what "
+            "was reviewed, so its single-subscription confirmation is void. Review it again."
+        )
+    return provider
+
+
+def _require_unused(db):
+    found = db and db.execute("SELECT 1 FROM sqlite_master WHERE name='attended_exception'")
+    if found and found.fetchone() and db.execute("SELECT 1 FROM attended_exception").fetchone():
+        raise admission.AdmissionError(
+            "Managed triage denied: exception-spent; the one attended exception was already claimed "
+            "and is not repeated, however it ended. Run agent-dispatcher triage-one --check-pilot "
+            "once agent-dispatcher status shows the claude-code daily allowance proven."
+        )
+
+
+def _refuse_exception(why):
+    raise admission.AdmissionError(
+        "Managed triage denied: exception-inapplicable; %s. Otherwise wait until the daily "
+        "allowance is proven and run agent-dispatcher triage-one --check-pilot." % why
+    )
 
 
 def _consent_key(issue, evidence, argv, recipient):
@@ -423,8 +582,12 @@ def _require_authority():
         )
 
 
-def _eligible_subscription(db, account):
-    """The subscription this account may spend on a new triage launch now, or a refusal."""
+def _eligible_subscription(db, account, reviewed=None):
+    """The subscription this account may spend on a new triage launch now, or a refusal.
+
+    `reviewed` is the organization evidence of the attended exception's attempt. Without it, the
+    daily allowance has to be proven.
+    """
     # A new attempt is never a continuation, so draining refuses it too.
     intent = admission.operator_intent(db)
     if intent != "running":
@@ -432,7 +595,10 @@ def _eligible_subscription(db, account):
             "Managed triage denied: operator-%s; inspect local operator status before retrying."
             % intent
         )
-    provider = admission.eligible_provider(db, ROUTE)
+    if reviewed is None:
+        provider = admission.eligible_provider(db, ROUTE)
+    else:
+        provider = _excepted_provider(db, reviewed)
     subscription = admission.subscription_of(db, ROUTE)
     # A login found on another account outlives no reading, however fresh the last one is.
     if subscription["account"] != account or provider["last_read_reason"] == "identity-mismatch":
@@ -447,7 +613,7 @@ def _eligible_subscription(db, account):
             "Managed triage denied: latest-read-failed (%s); run agent-dispatcher quota refresh "
             "--provider claude-code and retry once it succeeds." % provider["last_read_reason"]
         )
-    if provider["quota"]["daily_used_percent"] is None:
+    if reviewed is None and provider["quota"]["daily_used_percent"] is None:
         raise admission.AdmissionError(
             "Managed triage denied: daily-allowance-unproven; configure daily_limit_percent for "
             "claude-code and publish local-midnight evidence before retrying."
@@ -463,14 +629,20 @@ def _eligible_subscription(db, account):
     return subscription
 
 
-def _require_unchanged(evidence, db, admitted, subscription):
-    """The admission still stands at the last check before a launch."""
+def _require_unchanged(evidence, db, admitted, subscription, *, contained=False):
+    """The admission still stands at the last check before a launch.
+
+    Only a `contained` one honors the attended exception its admission recorded.
+    """
     if evidence != admitted:
         raise admission.AdmissionError(
             "Managed triage denied: evidence-changed; collect the evidence again and admit a "
             "new attempt."
         )
-    _eligible_subscription(db, json.loads(subscription)["account"])
+    recorded = json.loads(subscription)
+    excepted = contained and "exception" in recorded
+    reviewed = recorded["single_subscription"] if excepted else None
+    _eligible_subscription(db, recorded["account"], reviewed)
 
 
 def require_rehearsal():
@@ -499,9 +671,14 @@ def _require_handoff(reservation_id, evidence, report):
                 "Managed triage denied: attempt-settled; its reservation is no longer held, so it "
                 "has no capacity to spend. Admit a new attempt."
             )
-        _require_unchanged(evidence, db, *row)
+        _require_unchanged(evidence, db, *row, contained=True)
         billed = billed_organization_at(db, ROUTE)
-        readings = organization_evidence_at(db, ROUTE)
+        recorded = json.loads(row[1])
+        # The exception has no opening to read from; the check above compared the day's evidence.
+        if "exception" in recorded:
+            readings = recorded["single_subscription"]
+        else:
+            readings = organization_evidence_at(db, ROUTE)
         claimed = "SELECT private,binding FROM pilot WHERE reservation_id=?"
         private, binding = db.execute(claimed, (reservation_id,)).fetchone()
         if private:  # a check begun since the claim voids the proof it was claimed on
@@ -621,11 +798,23 @@ def supervise_contained(permit, *, argv, payload, timeout, check=None):
     reservation, evidence = permit["reservation_id"], evidence_digest(payload)
 
     def claim(db, admitted, subscription):
-        _require_unchanged(evidence, db, admitted, subscription)
         spending = json.loads(subscription)
+        excepted = "exception" in spending
+        # The first claim to ask spends the answer, whatever becomes of it.
+        answered = _excepted.pop() if excepted and _excepted else None
+        _require_unchanged(evidence, db, admitted, subscription, contained=True)
         if spending.get("organization") is None and spending.get("single_subscription") is None:
             _refuse_organization()
         binding = _binding(argv, spending)
+        if excepted:
+            if private:
+                _refuse_exception("it sends only the fixed example, as the fixed command")
+            _require_unused(db)
+            if answered != _exception_key(spending["account"], spending["single_subscription"]):
+                raise admission.AdmissionError(
+                    "Managed triage denied: consent-unverified; you have not approved this attempt "
+                    "past the daily allowance. Run agent-dispatcher triage-one --check-pilot."
+                )
         if private:
             _require_unspent(db, binding)
             _spend_consent(db, reservation, evidence, argv, spending)
@@ -635,6 +824,9 @@ def supervise_contained(permit, *, argv, payload, timeout, check=None):
             )
         else:
             _claim_check(db, reservation, binding, check)
+        # After every refusal: what start_once rejects above still commits.
+        if excepted:
+            db.execute("INSERT INTO attended_exception VALUES (?,?)", (EXCEPTION_DAY, reservation))
         db.execute(
             "INSERT INTO containment (reservation_id,state) VALUES (?,'unstarted')", (reservation,)
         )
