@@ -1,4 +1,5 @@
-// The Dispatcher section: its state, the weekly quota left, the held slots, the queue and the operator's actions.
+// The Dispatcher section: its state, the weekly quota left, the triage jobs, the held slots, the queue and the
+// operator's actions.
 // It draws the answers it is handed and holds no timer. The actions are clicks only, never mod commands, so
 // `herdr-app do` cannot press them.
 //
@@ -7,6 +8,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme } from "herdr";
+import { colorOf } from "../ui.js";
 
 const COMMAND = "agent-dispatcher";
 // A quota refresh waits up to a minute for the slowest collector.
@@ -24,6 +26,18 @@ const STEPS = {
   "release-verification": "verify", "build-eligibility-check": "build", planning: "plan", "backlog-reassessment": "backlog",
 };
 const stepWord = (step) => STEPS[step] ?? step;
+// An interactive triage job's phase as [glyph, word, tone], the same for every provider.
+const PHASES = {
+  preparing: ["◉", "preparing", "working"],
+  collecting: ["◉", "collecting evidence", "working"],
+  investigating: ["◉", "investigating", "working"],
+  approval: ["!", "needs approval", "blocked"],
+  completed: ["✓", "completed", "done"],
+  blocked: ["✕", "blocked", "blocked"],
+  failed: ["✕", "failed", "blocked"],
+  cancelled: ["○", "cancelled", "muted"],
+};
+const RUNNING = new Set(["preparing", "collecting", "investigating", "approval"]);
 const issueName = ({ repository, number }) => `${repository.split("/").pop()} #${number}`;
 
 /** The percentage of the week left, or null: only a reading the dispatcher itself trusts is shown, and never as 0. */
@@ -50,6 +64,21 @@ function quotaRow(route, provider, t) {
     .child(head.child(div().text_size(12).text_color(t.muted).child(`${left}% left`))
       .child(div().text_size(12).text_color(colour).child(eligible ? "ok" : state ?? "unknown")))
     .child(div().h(3).rounded(2).bg(t.raised).child(div().h(3).rounded(2).bg(colour).w(`${Math.max(left, 0)}%`)));
+}
+
+/** One triage job by its issue and provider. It is no button: no name leads to a terminal. */
+function jobRow(job, t) {
+  const [glyph, word, tone] = PHASES[job.phase] ?? ["·", job.phase, "muted"];
+  return h_flex().id(`job-${job.assignment_id}`).gap(8).items_center()
+    .child(div().flex_1().min_w(0).truncate().font_semibold().child(`${issueName(job)} · ${ROUTES[job.route] ?? job.route}`))
+    .child(div().flex_none().text_size(12).text_color(colorOf(tone, t)).child(`${glyph} ${word}`));
+}
+
+/** The held slots drawn as slots. A running job's slot is its own row: releasing it is no substitute for a shutdown. */
+function slotsOf(status) {
+  const running = new Set((status?.interactive_jobs ?? []).filter((job) => RUNNING.has(job.phase))
+    .map((job) => job.assignment_id));
+  return (status?.unresolved_operations ?? []).filter((hold) => !running.has(hold.assignment_id));
 }
 
 /** Release is the triage attempt's alone: no other step's slot can be reconciled. */
@@ -119,7 +148,7 @@ export default class DispatcherSection extends View {
 
   /** The slot is held by its id and looked up again at the press: the list may have changed since it was drawn. */
   release(reservation, cx) {
-    const holds = this.input.dispatcher?.unresolved_operations ?? [];
+    const holds = slotsOf(this.input.dispatcher);
     if (!holds.some((hold) => hold.reservation_id === reservation && hold.step === "triage")) {
       this.announce({ text: "Release: that slot is no longer listed as held, so nothing ran.", failed: true }, cx);
       return;
@@ -143,7 +172,8 @@ export default class DispatcherSection extends View {
     const onRelease = (reservation, cx) => this.release(reservation, cx);
     return [
       ...Object.entries(status.providers ?? {}).map(([route, provider]) => quotaRow(route, provider, t)),
-      ...(status.unresolved_operations ?? []).map((hold) => slotRow(hold, onRelease, t)),
+      ...(status.interactive_jobs ?? []).map((job) => jobRow(job, t)),
+      ...slotsOf(status).map((hold) => slotRow(hold, onRelease, t)),
       h_flex().id("dispatcher-actions").gap(6).flex_wrap().children(actions.map((action) =>
         button(action.id, action.label, (_event, cx) => this.act(action, cx), t))),
     ];

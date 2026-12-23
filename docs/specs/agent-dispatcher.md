@@ -479,3 +479,25 @@ The dispatcher SHALL finish without routine questions by making a validated, loc
 #### Scenario: a valid proposal completes and the guest is destroyed
 - WHEN a valid proposal completes and the guest is destroyed
 - THEN the operator can reopen the scoped structured result and retained Herdr history without keeping a guest or a separate transcript store
+
+### Requirement: Herdr triage visibility
+The existing Dispatcher panel and terminal UI SHALL identify a live triage conversation by its verified HC child without changing legacy addressless holds.
+
+#### Scenario: a healthy job advances or awaits approval
+- WHEN a healthy job advances through preparation, collection and investigation or awaits mandatory approval
+- THEN the panel shows preparation, collection or investigation as working and only mandatory approval as Needs you
+
+#### Scenario: a job ends, including when a name is reused
+- WHEN a job completes, fails, blocks or is cancelled, including when a name is reused
+- THEN the view shows the true outcome without opening or controlling a replacement terminal
+
+### Requirement: Quiet triage notifications
+Interactive triage SHALL avoid routine external notifications and duplicate alerts.
+
+#### Scenario: an ordinary conversation
+- WHEN a conversation progresses, raises ordinary uncertainties or completes
+- THEN no Telegram alert is sent
+
+#### Scenario: a decision or blocker recurs
+- WHEN a genuine decision or unrecoverable blocker recurs in an enabled notification channel
+- THEN at most one content-free alert for that event directs the operator to Herdr
