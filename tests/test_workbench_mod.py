@@ -75,38 +75,10 @@ def scenario(sid, at_least):
     )
 
 
-def dashboard(sid, name, at_least):
-    """The dashboard's node tests for one scenario: `<sid> dashboard ...` (the control plan's own `<sid> ...` tests share the
-    ID, so the prefix names these)."""
-    passed, failed, output = node_tests(pattern=r"^%s dashboard" % sid)
-    assert failed == 0, output
-    assert passed >= at_least, "%s %s: %d node tests passed, expected at least %d\n%s" % (
-        sid,
-        name,
-        passed,
-        at_least,
-        output,
-    )
-
-
 def home_tests(sid, name, at_least):
     """Home's node tests for one scenario: `<sid> home ...` (the control plan's own `<sid> ...` tests share the ID, so the
     prefix names these)."""
     passed, failed, output = node_tests(pattern=r"^%s home" % sid)
-    assert failed == 0, output
-    assert passed >= at_least, "%s %s: %d node tests passed, expected at least %d\n%s" % (
-        sid,
-        name,
-        passed,
-        at_least,
-        output,
-    )
-
-
-def plan_tests(sid, name, at_least):
-    """An open plan's node tests for one scenario: `<sid> plan ...` (the control plan's own `<sid> ...` tests share the ID,
-    so the prefix names these)."""
-    passed, failed, output = node_tests(pattern=r"^%s plan" % sid)
     assert failed == 0, output
     assert passed >= at_least, "%s %s: %d node tests passed, expected at least %d\n%s" % (
         sid,
@@ -122,18 +94,25 @@ def source(name):
 
 
 @pytest.mark.spec("Mod plans and tickets")
-def test_S12_the_mod_lists_plans_and_shows_layered_tickets_with_one_inspector():
-    scenario("S12", 4)
+def test_S40_an_opened_plan_lists_every_ticket_and_its_live_workers():
+    scenario("S40", 2)
+    view = source("views/plan.js")
+    assert "view.tickets" in view and "view.workers" in view
+
+
+@pytest.mark.spec("Mod plans and tickets")
+def test_S41_a_pull_request_to_merge_is_a_row_that_opens_only_a_github_pull_request():
+    scenario("S41", 1)
+    assert "view.merges" in source("views/plan.js")
+    main = source("main.js")
+    # The one thing the mod opens is a GitHub pull request, and the mod checks it again before it opens it.
+    assert main.count("open_url(") == 1
+    assert re.search(r"if \(prLink\(url\)\) cx\.open_url\(url\)", main)
 
 
 @pytest.mark.spec("Mod failure states")
 def test_S13_a_failure_is_shown_in_its_scope_with_the_way_out_and_no_placeholder_data():
     scenario("S13", 6)
-
-
-@pytest.mark.spec("Mod narrow layout")
-def test_S14_a_narrow_mod_shows_one_column_and_a_drill_in_inspector():
-    scenario("S14", 3)
 
 
 @pytest.mark.spec("Mod refresh")
@@ -162,21 +141,23 @@ def test_S16_an_attempt_offers_Open_only_for_a_live_terminal_at_its_address():
 
 
 @pytest.mark.spec("Workbench home")
-def test_S7_home_gives_the_cards_needs_me_per_plan_the_active_plans_with_workers_the_prs_and_the_older_count():
-    scenario("S7", 7)
+def test_S7_home_gives_needs_me_per_plan_the_active_plans_with_workers_the_prs_and_the_older_count():
+    scenario("S7", 2)
 
 
 @pytest.mark.spec("Workbench home")
-def test_S8_the_mod_opens_on_home_a_plan_or_a_card_opens_over_it_and_back_returns_home():
-    scenario("S8", 4)
+def test_S8_the_mod_opens_on_home_a_plan_opens_over_it_and_back_returns_home():
+    scenario("S8", 3)
     assert not (MOD / "views" / "plans.js").exists(), "there is no plan picker"
     assert "pickPlan" not in source("model.js")
     assert "pickerOpen" not in source("main.js")
 
 
 @pytest.mark.spec("Plan header")
-def test_S9_a_plans_header_is_a_way_back_its_name_and_its_whole_goal():
-    scenario("S9", 1)
+def test_S57_an_open_plans_header_is_a_way_back_its_name_and_where_it_stands():
+    scenario("S57", 2)
+    header = source("views/header.js")
+    assert "plan.title" in header and "plan.line" in header
 
 
 @pytest.mark.spec("Live terminal join")
@@ -192,13 +173,12 @@ def test_S11_there_is_no_Runtime_section():
         assert "Runtime" not in file.read_text(), file.name
 
 
-# Open, the tab bar's panel button, and the header's expand over the terminals (S33).
+# Open, and the tab bar's panel button.
 ALLOWED_COMMANDS = {
     '"agent.focus"',
     '"layout.select"',
     '"layout.show"',
     '"layout.hide"',
-    '"layout.resize"',
 }
 
 
@@ -270,29 +250,9 @@ def test_S24_the_workbench_layout_puts_the_button_beside_herdrs_tabs():
     assert (MOD / "workbench.svg").is_file()
 
 
-@pytest.mark.spec("Panel expand")
-def test_S33_the_header_expands_the_panel_over_the_terminals_and_collapses_it_back():
-    scenario("S33", 4)
-
-
 @pytest.mark.spec("Workbench home")
 def test_S30_the_mod_opens_on_needs_me_the_active_plans_and_a_collapsed_older_line():
     scenario("S30", 3)
-
-
-@pytest.mark.spec("Mod focus section")
-def test_S35_home_shows_the_focus_report_with_its_citations_queue_count_gaps_and_as_of():
-    scenario("S35", 9)
-
-
-@pytest.mark.spec("Mod focus section")
-def test_S36_a_focus_only_tab_reads_rastro_alone_and_shows_its_failures():
-    scenario("S36", 3)
-
-
-@pytest.mark.spec("Mod focus section")
-def test_S37_home_switches_plans_and_focus_under_the_weeks_cards():
-    scenario("S37", 3)
 
 
 @pytest.mark.spec("Panel size")
@@ -310,77 +270,13 @@ def test_S34_the_shipped_workbench_panel_keeps_520_and_280_with_no_max_so_weight
     assert "max" not in panel
 
 
-@pytest.mark.spec("Plan measures")
-def test_S31_the_header_and_inspector_show_a_plans_measures_unknown_never_zero():
-    scenario("S31", 3)
-
-
-@pytest.mark.spec("Plan measures")
-def test_S32_a_timeline_shows_one_lane_per_ticket_when_wide():
-    scenario("S32", 2)
-
-
-@pytest.mark.spec("Card dashboard")
-def test_S7_a_dashboard_opens_on_its_value_its_change_against_last_week_and_its_sparkline_with_axes_on_every_scaled_chart():
-    dashboard("S7", "headline and axes", 3)
-
-
-@pytest.mark.spec("Card dashboard")
-def test_S8_each_cards_dashboard_draws_its_charts_and_no_chart_for_a_section_the_answer_lacks():
-    dashboard("S8", "charts", 7)
-
-
-@pytest.mark.spec("Dashboard filters")
-def test_S9_a_click_filters_the_dashboards_rows_the_same_click_clears_it_and_back_clears_it():
-    dashboard("S9", "filters", 3)
-
-
-@pytest.mark.spec("Dashboard rows")
-def test_S10_rows_name_their_unit_read_relative_time_and_open_only_a_github_pull_request():
-    dashboard("S10", "rows", 3)
-    main = source("main.js")
-    # The one thing the mod opens is a GitHub pull request, and the mod checks it again before it opens it.
-    assert main.count("open_url(") == 1
-    assert re.search(r"if \(prLink\(url\)\) cx\.open_url\(url\)", main)
-
-
-@pytest.mark.spec("Dashboard colours")
-def test_S11_data_colours_are_the_fixed_palette_by_slot_and_no_chart_is_coloured_with_a_state_colour():
-    dashboard("S11", "palette", 2)
-    ui = source("ui.js")
-    palette = [ui.index(hex_) for hex_ in ("#199e70", "#9085e9", "#d55181", "#008300")]
-    assert palette == sorted(palette), "aqua, violet, magenta, green, in that order"
-    for name in ("charts.js", "dashboard.js"):
-        text = (MOD / "views" / name).read_text()
-        assert not re.search(r"\bt\.(done|working|blocked)\b", text), name
-        assert not re.search(r"#[0-9a-fA-F]{6}", text), name
-
-
-@pytest.mark.spec("Mod narrow layout")
-def test_S15_a_narrow_dashboard_is_one_column_of_shorter_charts_and_home_has_two_cards_to_a_row():
-    dashboard("S15", "narrow", 1)
-
-
-@pytest.mark.spec("Home card pictures")
-def test_S12_each_home_card_carries_a_picture_of_its_dashboard_and_a_card_with_no_data_has_none():
-    home_tests("S12", "pictures", 3)
-    # The picture draws the model's slots from the data palette, never a state colour.
-    charts = (MOD / "views" / "charts.js").read_text()
-    assert "pictureView" in charts
-    assert "pictureView" in (MOD / "views" / "home.js").read_text()
-
-
 @pytest.mark.spec("Workbench home")
-def test_S13_home_draws_the_header_with_expand_and_refresh_as_a_plan_and_a_dashboard_do():
+def test_S13_home_draws_the_header_with_refresh_as_a_plan_does():
     main = source("main.js")
-    # The header closure carries both buttons; home's branch adds it before its body, as the plan's and the dashboard's do.
-    header = re.search(
-        r"const header = \(head, back = null\) => headerView\(head, \{(.*?)\}\);", main, re.S
-    )
-    assert header, "main.js builds one header for every screen"
-    assert "onRefresh" in header.group(1) and "expand: this.expandFor()" in header.group(1)
-    assert re.search(r"root\.child\(header\(null\)\);\s*return show\(homeScreen\(", main), (
-        "home draws the header"
+    # One header closure carries refresh; home's branch adds it before its body, as the plan's does.
+    assert re.search(r"onRefresh: \(cx\) => this\.fetch\(cx\)", main)
+    assert re.search(
+        r"return root\.child\(header\(null\)\)\.child\(body\(\)\.child\(homeScreen\(", main
     )
 
 
@@ -390,17 +286,3 @@ def test_S14_home_lists_needs_me_with_a_glyph_and_an_action_and_each_plan_with_r
     home = (MOD / "views" / "home.js").read_text()
     assert "item.glyph" in home and "item.action" in home
     assert "row.recency" in home and "row.prs" in home and "row.live" in home
-
-
-@pytest.mark.spec("Plan cards")
-def test_S16_an_open_plan_has_five_cards_from_its_own_metrics_and_a_value_it_does_not_carry_reads_unknown():
-    plan_tests("S16", "five cards", 3)
-
-
-@pytest.mark.spec("Plan cards")
-def test_S17_each_ticket_is_a_card_of_its_measures_phases_agents_and_pr_and_the_timeline_marks_each_merge():
-    plan_tests("S17", "ticket cards and timeline", 5)
-
-
-def test_S18_an_open_plans_cards_pictures_and_timeline_are_the_ones_the_prototype_drew():
-    plan_tests("S18", "pictures and timeline", 2)
