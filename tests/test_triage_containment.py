@@ -36,6 +36,17 @@ open(os.path.join(root, "calls"), "a").write(args[0] + "\n")
 def path(*parts):
     return os.path.join(root, *parts)
 
+def values(option, until):
+    return [args[at + 1] for at, arg in enumerate(args[:until]) if arg == option]
+
+def volumes():
+    return json.load(open(path("volumes.json"))) if os.path.exists(path("volumes.json")) else {}
+
+def mounted(spec):
+    name, destination, *options = spec.split(":")
+    return {"destination": destination, "options": options, "source": path(name + ".img"),
+            "type": {"volume": {"name": name, "format": "ext4"}}}
+
 def end_vm():
     if os.path.exists(path("vm")):
         try:
@@ -49,22 +60,49 @@ if args[:2] == ["system", "status"]:
 elif args[:2] == ["image", "inspect"]:
     if not mode["image"]:
         sys.exit(1)
-    print(json.dumps([{"configuration": {"descriptor": {"digest": mode["image"]}}}]))
+    print(json.dumps([{"configuration": {"descriptor": {"digest": mode["image"]}},
+                       "variants": [{"platform": {"architecture": "arm64"},
+                                     "config": {"config": {"Env": mode["environment"]}}}]}]))
+elif args[:2] == ["volume", "inspect"]:
+    if args[2] not in volumes():
+        sys.exit(1)
+    print(json.dumps([{"configuration": {"name": args[2], "labels": volumes()[args[2]]}}]))
+elif args[:2] == ["volume", "create"]:
+    labels = dict(value.split("=") for value in values("--label", len(args)))
+    json.dump({**volumes(), args[-1]: labels}, open(path("volumes.json"), "w"))
+elif args[0] == "run":
+    open(path("installed"), "wb").write(sys.stdin.buffer.read())
+    print("installed")
+elif args[0] == "exec":
+    open(path("exec.json"), "w").write(json.dumps(args[:-3]))
+    os.execv(sys.executable, [sys.executable, "-I", "-S", "-c", args[-2], "0"])
 elif args[0] == "create":
     name = args[args.index("--name") + 1]
     label = args[args.index("--label") + 1].split("=") if "--label" in args else ["", ""]
-    command = args[args.index(mode["reference"]) + 1:]
+    at = args.index(mode["reference"])
+    command = args[at + 1:]
     json.dump(command, open(path("command.json"), "w"))
+    environment = dict(value.split("=", 1) for value in mode["environment"] + values("--env", at))
+    mounts = [{"destination": value, "options": [], "source": "tmpfs", "type": {"tmpfs": {}}}
+              for value in values("--tmpfs", at)]
+    mounts += [mounted(value) for value in values("--volume", at)]
     configuration = {
-        "id": name, "labels": {label[0]: label[1]}, "networks": [], "mounts": [],
+        "id": name, "labels": {label[0]: label[1]}, "networks": [], "mounts": mounts,
         "publishedPorts": [], "publishedSockets": [], "ssh": False, "virtualization": False,
         "readOnly": True, "capAdd": [], "capDrop": ["ALL"],
         "image": {"descriptor": {"digest": mode["image"]}},
         "initProcess": {"executable": command[0], "arguments": command[1:], "terminal": False,
-                        "user": {"raw": {"userString": "65534:65534"}}},
+                        "user": {"raw": {"userString": "65534:65534"}},
+                        "environment": ["%s=%s" % pair for pair in environment.items()]},
     }
     for key, value in mode["drift"].items():
-        (configuration["initProcess"] if key == "user" else configuration)[key] = value
+        process = configuration["initProcess"]
+        if key == "add-mount":
+            configuration["mounts"].append(value)
+        elif key == "add-environment":
+            process["environment"].append(value)
+        else:
+            (process if key == "user" else configuration)[key] = value
     os.makedirs(path("containers", name))
     open(path("containers", name, "rootfs.ext4"), "w").close()
     json.dump(configuration, open(path("container.json"), "w"))
@@ -148,6 +186,7 @@ class Machine:
             "delete": "works",
             "lookup": "works",
             "reply": "reply",
+            "environment": ["PATH=/usr/bin", "LANG=C.UTF-8"],
         }
         (self.root / "mode.json").write_text(json.dumps({**mode, **changes}))
 
@@ -166,6 +205,11 @@ class Machine:
 
     def vm(self):
         return int((self.root / "vm").read_text())
+
+    def volumes(self):
+        """The volumes the stand-in was asked to keep, in the order they were created."""
+        kept = self.root / "volumes.json"
+        return list(json.loads(kept.read_text())) if kept.exists() else []
 
 
 @pytest.fixture
@@ -369,10 +413,16 @@ def test_a_changed_installation_receives_nothing(machine, changes, reason):
         ("capDrop", [], "privilege"),
         ("capAdd", ["ALL"], "privilege"),
         ("user", {"raw": {"userString": "0:0"}}, "privilege"),
+        ("add-environment", "ANTHROPIC_API_KEY=synthetic", "environment"),
         ("image", {"descriptor": {"digest": "sha256:other"}}, "image"),
         (
             "initProcess",
-            {"executable": "sh", "arguments": [], "user": {"raw": {"userString": "65534:65534"}}},
+            {
+                "executable": "sh",
+                "arguments": [],
+                "user": {"raw": {"userString": "65534:65534"}},
+                "environment": ["PATH=/usr/bin", "LANG=C.UTF-8"],
+            },
             "command",
         ),
     ],
