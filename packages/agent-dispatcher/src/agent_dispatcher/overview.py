@@ -38,6 +38,9 @@ LEAD_SECONDS = 120
 WORKING_PHASES = ("preparing", "collecting", "investigating")
 RUNNING_PHASES = (*WORKING_PHASES, "approval")
 TRIAGE_NEEDS = {"approval": "triage_approval", "blocked": "triage_blocked"}
+# While in these a job accounts for its own slot. An outcome is published once its supervisor has
+# settled, so a slot held past one is a shutdown nobody has proven.
+SLOT_PHASES = (*WORKING_PHASES, *TRIAGE_NEEDS)
 PHASES = (*RUNNING_PHASES, "completed", "blocked", "failed", "cancelled")
 
 
@@ -331,8 +334,8 @@ def with_children(status: dict, terminals: list) -> dict:
 def held_slots(status: dict, live: dict) -> list[dict]:
     """A held slot whose worker no live terminal holds. A hold with no address has none.
 
-    A triage job in a known phase speaks for its own slot, matched by assignment and never by name."""
-    spoken = {job["assignment_id"] for job in triage_jobs(status)}
+    A triage job in a slot phase speaks for its own, matched by assignment and never by name."""
+    spoken = {job["assignment_id"] for job in triage_jobs(status, SLOT_PHASES)}
     return [
         need("held_slot", hold.get("repository"), reservation_id=hold["reservation_id"])
         for hold in status.get("unresolved_operations", ())

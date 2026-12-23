@@ -240,6 +240,9 @@ class Shown:
 def converse(client, data, timeout, *, keyboard, screen, stopped):
     """Join `keyboard` and `screen` to the guest until its client ends or `stopped()` is true.
 
+    Once stopped, a client that has not ended is left to the caller, which ends the guest and has
+    to prove that it did: an attach that hangs is not waited for.
+
     `data` is the host's own and goes to the guest as it is; only what is typed and what the client
     prints is filtered. No read or write here waits on the other side, so a terminal that is
     silent, detached or full cannot delay a stop.
@@ -262,6 +265,13 @@ def converse(client, data, timeout, *, keyboard, screen, stopped):
     finally:
         joined.restore()
         os.set_blocking(screen, blocking)
+    # The attach can stay open with nothing left to show.
+    while not stopped():
+        with suppress(subprocess.TimeoutExpired):
+            client.wait(pilot_guest.POLL_SECONDS)
+            return
+        if time.monotonic() > deadline:
+            raise subprocess.TimeoutExpired(client.args, timeout)
 
 
 class _Joined:

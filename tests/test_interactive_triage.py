@@ -2,20 +2,37 @@
 
 import io
 import json
+import os
+import pty
 import re
+import select
+import signal
 import socket
+import struct
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from dataclasses import replace
+from fcntl import ioctl
+from functools import partial
+from termios import TIOCSWINSZ
 from threading import Event
 
 import pytest
+from agent_dispatcher import triage_terminal
 from agent_runtime import agent_runtime as runtime
+from agent_runtime import interactive_guest, managed_build, pilot_guest
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_admission as admission
-from agent_runtime import managed_build, pilot_guest
 from agent_runtime import managed_controls as controls
-from test_pilot_guest import StandIn, relay_command, through
+from agent_runtime import managed_triage as triage
+from agent_runtime import triage_containment as containment
+from test_interactive_guest import LOGIN, cleared, prepared, reported  # noqa: F401
+from test_managed_admission import request
+from test_pilot_guest import StandIn, relay_command, stand_in, through  # noqa: F401
+from test_triage_containment import MAC, alive, machine  # noqa: F401
 
 pytest_plugins = ["test_managed_admission"]
 pytestmark = pytest.mark.integration
@@ -23,6 +40,7 @@ pytestmark = pytest.mark.integration
 CONSENT = pytest.mark.spec("Assignment scope consent")
 SPENDING = pytest.mark.spec("Supervised interactive assignment spending")
 ELIGIBILITY = pytest.mark.spec("Interactive assignment eligibility")
+SETTLEMENT = pytest.mark.spec("Interactive assignment settlement")
 PROVIDERS = {"claude-code": "claude", "pi-openai": "codex"}
 
 ID = "triage-synthetic"
@@ -319,6 +337,12 @@ class Provider:
 
 
 @pytest.fixture
+def boot(monkeypatch):
+    """This boot of the Mac, wherever the suite runs."""
+    monkeypatch.setattr(containment, "boot_session", lambda: "this-boot")
+
+
+@pytest.fixture
 def provider(monkeypatch):
     for name in ("CHECK_SECONDS", "SCOPE_SECONDS", "POLL_SECONDS"):
         monkeypatch.setattr(interactive, name, 0.02, raising=False)
@@ -430,11 +454,12 @@ def release_the_hold(route, monkeypatch):
     ],
 )
 def test_losing_eligibility_cuts_the_detached_channel_and_stops_the_guest_once(
-    pool, operator, provider, monkeypatch, cause, reason
+    pool, boot, operator, provider, monkeypatch, cause, reason
 ):
     now, release = [scoped()], None
     grant, guest = interactive.review(lambda: now[0]), Guest()
     with interactive.supervise(grant, stop=guest.stop, dial=provider.dial) as held:
+        held.starting("triage-guest")
         connection = held.dial("api.anthropic.com:443")
         held.require()
         # Nothing below comes from the client or a viewer: the supervisor finds it by itself.
@@ -459,10 +484,11 @@ def test_losing_eligibility_cuts_the_detached_channel_and_stops_the_guest_once(
 
 @SPENDING
 def test_a_drain_leaves_the_admitted_assignment_running_and_a_loss_keeps_what_it_completed(
-    pool, operator, provider
+    pool, boot, operator, provider
 ):
     grant, guest = interactive.review(scoped), Guest()
     with interactive.supervise(grant, stop=guest.stop, dial=provider.dial) as held:
+        held.starting("triage-guest")
         controls.operator_request("drain")
         held.require()
         held.dial("api.anthropic.com:443").close()
@@ -481,11 +507,12 @@ def test_a_drain_leaves_the_admitted_assignment_running_and_a_loss_keeps_what_it
 @ELIGIBILITY
 @pytest.mark.parametrize("cause", [reach_the_reserve, age_the_reading], ids=["reading", "deadline"])
 def test_a_reused_connection_is_blocked_without_any_further_client_event(
-    pool, operator, provider, monkeypatch, cause
+    pool, boot, operator, provider, monkeypatch, cause
 ):
-    stand_in, guest = StandIn(), Guest()
+    far_end, guest = StandIn(), Guest()
     grant = interactive.review(scoped)
-    with interactive.supervise(grant, stop=guest.stop, dial=stand_in.dial) as held:
+    with interactive.supervise(grant, stop=guest.stop, dial=far_end.dial) as held:
+        held.starting("triage-guest")
         with pilot_guest.Relay(relay_command(), held.dial) as relay:
             line, tunnel = through(relay.port, "api.anthropic.com:443")
             assert line == "HTTP/1.1 200 Connection established"
@@ -497,12 +524,12 @@ def test_a_reused_connection_is_blocked_without_any_further_client_event(
             tunnel.close()
             line, _ = through(relay.port, "api.anthropic.com:443")
             assert line == "HTTP/1.1 403 Forbidden"
-    stand_in.listener.close()
-    assert stand_in.asked == ["api.anthropic.com:443"], "a retry reached the provider"
+    far_end.listener.close()
+    assert far_end.asked == ["api.anthropic.com:443"], "a retry reached the provider"
 
 
 @SPENDING
-def test_a_failed_or_uncertain_transmission_is_never_resent_or_relaunched(pool, operator):
+def test_a_failed_or_uncertain_transmission_is_never_resent_or_relaunched(pool, boot, operator):
     dialled, guest = [], Guest(failure=OSError("synthetic: the shutdown did not answer"))
 
     def dial(destination):
@@ -512,6 +539,7 @@ def test_a_failed_or_uncertain_transmission_is_never_resent_or_relaunched(pool, 
     grant = interactive.review(scoped)
     with pytest.raises(RuntimeError, match="uncertain"):
         with interactive.supervise(grant, stop=guest.stop, dial=dial) as held:
+            held.starting("triage-guest")
             with pytest.raises(ConnectionResetError):
                 held.dial("api.anthropic.com:443")
             assert len(dialled) == 1, "the supervisor sent it again"
@@ -535,7 +563,8 @@ def test_a_failed_or_uncertain_transmission_is_never_resent_or_relaunched(pool, 
 
 
 @SPENDING
-def test_a_proven_non_start_may_be_approved_and_run_again(pool, operator, provider):
+@SETTLEMENT
+def test_a_proven_non_start_is_released_and_may_be_approved_and_run_again(pool, operator, provider):
     guest = Guest()
 
     def current():
@@ -555,4 +584,314 @@ def test_a_proven_non_start_may_be_approved_and_run_again(pool, operator, provid
         interactive.review(scoped), stop=guest.stop, dial=provider.dial
     ) as held:
         held.require()
-    assert (held.lost, guest.times) == ("", 1), "a completed assignment stops its guest once"
+        # No connection for a guest the pool has no record of, so no record proves no transmission.
+        with pytest.raises(OSError, match="no guest"):
+            held.dial("api.anthropic.com:443")
+    assert (held.lost, held.unsettled, guest.times) == ("", "", 1)
+    assert provider.asked == []
+    assert states(ID) == ["never-started", "never-started"]
+    with interactive.supervise(
+        interactive.review(scoped), stop=guest.stop, dial=provider.dial
+    ) as held:
+        held.require()
+
+
+ISSUE = {"host": "github.com", "repository": SCOPE.repository, "number": SCOPE.number}
+
+
+def states(assignment):
+    """The state of each reservation `assignment` was given, oldest first."""
+    with controls.control_database() as db:
+        query = "SELECT state FROM reservations WHERE assignment_id=? ORDER BY created_at,rowid"
+        return [row[0] for row in db.execute(query, (assignment,))]
+
+
+def held_id():
+    """The reservation id the operator is shown for the assignment's hold."""
+    holds = admission.status()["unresolved_operations"]
+    return next(hold["reservation_id"] for hold in holds if hold["assignment_id"] == ID)
+
+
+def reconciled(reservation):
+    """What the operator's Release answers: the settled state, or why the hold stays."""
+    try:
+        result = triage.reconcile(reservation)
+    except controls.ControlError as error:
+        return str(error)
+    return result["state"], result["released"]
+
+
+def assignment():
+    """The assignment's own program: supervised, attended at its terminal and run in its guest."""
+    stop, said = threading.Event(), ""
+    with interactive.supervise(interactive.review(scoped), stop=stop.set) as held:
+        run = partial(
+            interactive_guest.run,
+            "claude-sonnet-5-6",
+            "high",
+            stop=stop,
+            handoff=lambda account: held.require(),
+            starting=held.starting,
+            ended=held.ended,
+        )
+        try:
+            triage_terminal.attend(lambda terminal: run(terminal=terminal))
+        except (containment.ContainmentError, controls.ControlError) as error:
+            said = str(error)
+    return {"said": said, "lost": held.lost, "unsettled": held.unsettled}
+
+
+class Terminal:
+    """A terminal of its own running `program`, as `hc` holds one; this test is its viewer."""
+
+    def __init__(self, program):
+        self.report_from, report_to = os.pipe()
+        self.pid, self.screen = pty.fork()
+        if not self.pid:
+            os.close(self.report_from)
+            try:
+                said = program()
+            except BaseException as error:
+                said = repr(error)
+            finally:
+                with suppress(BaseException):
+                    os.write(report_to, json.dumps(said).encode())
+                os._exit(0)
+        os.close(report_to)
+        self.shown, self.open, self.ended = b"", True, False
+
+    def until(self, text, seconds=8):
+        deadline = time.monotonic() + seconds
+        while text not in self.shown:
+            left = max(0, deadline - time.monotonic())
+            found = b""
+            if select.select([self.screen], [], [], left)[0]:
+                with suppress(OSError):
+                    found = os.read(self.screen, 4096)
+            assert found, "never showed %r: %r" % (text, self.shown)
+            self.shown += found
+
+    def type(self, data):
+        os.write(self.screen, data)
+
+    def close(self):
+        """The owning terminal closes: the kernel hangs up on its program."""
+        if self.open:
+            self.open = False
+            os.close(self.screen)
+
+    def report(self, seconds=8):
+        """What the program returned, the signal that killed it, or that it is still running."""
+        said, deadline = b"", time.monotonic() + seconds
+        while True:
+            left = max(0, deadline - time.monotonic())
+            watched = [self.report_from, *([self.screen] if self.open else [])]
+            ready = select.select(watched, [], [], left)[0]
+            if not ready:
+                return "still waiting after %s seconds" % seconds
+            if self.open and self.screen in ready:  # a viewer keeps reading, or closing blocks
+                try:
+                    self.shown += os.read(self.screen, 4096)
+                except OSError:
+                    self.close()
+            if self.report_from in ready:
+                if not (found := os.read(self.report_from, 65536)):
+                    break
+                said += found
+        self.ended = True
+        status = os.waitpid(self.pid, 0)[1]
+        if said:
+            return json.loads(said)
+        return "killed by " + signal.Signals(os.waitstatus_to_exitcode(status) * -1).name
+
+    def discard(self):
+        self.close()
+        os.close(self.report_from)
+        if not self.ended:
+            with suppress(ProcessLookupError, ChildProcessError):
+                os.kill(self.pid, signal.SIGKILL)
+                os.waitpid(self.pid, 0)
+
+
+@pytest.fixture
+def attended(pool, operator, cleared):  # noqa: F811
+    """The assignment at its own terminal, ready to be launched against a stand-in machine."""
+    opened = []
+
+    def launch(**machine_changes):
+        cleared.configure(**{"report": reported(), **machine_changes})
+        opened.append(Terminal(assignment))
+        return opened[-1]
+
+    launch.stood_in = cleared
+    yield launch
+    for each in opened:
+        each.discard()
+
+
+@MAC
+@SETTLEMENT
+def test_a_returning_viewer_finds_the_same_session_and_a_closed_terminal_ends_it(attended):
+    owning = attended(reply="echo", vm="outlives-client")
+    stood_in = attended.stood_in
+    owning.until(b"ready")
+    owning.type(b"first\r")
+    owning.until(b"heard first")
+    guest = stood_in.vm()
+
+    # The viewer detaches, so nothing is read or typed, and returns in a window of another size.
+    ioctl(owning.screen, TIOCSWINSZ, struct.pack("HHHH", 30, 90, 0, 0))
+    owning.type(b"follow-up\r")
+    owning.until(b"heard follow-up")
+
+    assert (stood_in.vm(), alive(guest), stood_in.calls().count("start")) == (guest, True, 1)
+    assert states(ID) == ["reserved"]
+
+    owning.close()
+
+    said = owning.report()
+    assert states(ID) == ["stopped"], said
+    assert (alive(guest), "SIGHUP" in said["lost"], said["unsettled"]) == (False, True, ""), said
+
+
+def cancel(owning, number=signal.SIGTERM):
+    owning.until(b"ready")
+    os.kill(owning.pid, number)
+
+
+@MAC
+@SETTLEMENT
+@pytest.mark.parametrize(
+    ("changes", "end", "settled", "said"),
+    [
+        pytest.param({"reply": "finishes"}, None, "stopped", "", id="completes"),
+        pytest.param(
+            {"report": reported(login={**LOGIN, "loggedIn": False})},
+            None,
+            "stopped",
+            "login-unverified",
+            id="fails",
+        ),
+        pytest.param(
+            {"drift": {"ssh": True}}, None, "never-started", "guarantee-missing", id="never-starts"
+        ),
+        pytest.param(
+            {"reply": "echo", "vm": "outlives-client"},
+            cancel,
+            "stopped",
+            "stopped",
+            id="cancelled",
+        ),
+        pytest.param(
+            {"reply": "echo", "vm": "outlives-client"},
+            partial(cancel, number=signal.SIGINT),
+            "stopped",
+            "stopped",
+            id="interrupted",
+        ),
+    ],
+)
+def test_the_exact_reservation_is_released_once_when_an_assignment_ends(
+    attended, monkeypatch, changes, end, settled, said
+):
+    # Other work of the same issue, which this assignment's end is not to release.
+    monkeypatch.setattr(controls, "dispatch_available", lambda: True)
+    admission.reserve(**request("bystander", issue=ISSUE))
+    owning = attended(**changes)
+    if end:
+        end(owning)
+
+    report = owning.report()
+
+    assert (states(ID), states("bystander")) == ([settled], ["reserved"]), report
+    assert said in report["said"] and report["unsettled"] == "", report
+    if "vm" in os.listdir(attended.stood_in.root):
+        assert not alive(attended.stood_in.vm())
+
+
+@MAC
+@SETTLEMENT
+def test_a_stop_that_fails_is_not_waited_for_and_keeps_the_hold_until_reconciled(
+    attended, monkeypatch
+):
+    # The kill does nothing and the attach client never returns.
+    owning = attended(reply="echo", vm="survives")
+    cancel(owning)
+
+    report = owning.report(seconds=6)
+
+    stood_in = attended.stood_in
+    assert isinstance(report, dict) and "termination-unproven" in report["unsettled"], report
+    assert "cancelled" in report["lost"] and alive(stood_in.vm()), report
+    assert states(ID) == ["reserved"]
+    reservation = held_id()
+    assert "termination-unproven" in reconciled(reservation)
+    assert states(ID) == ["reserved"]
+    # A restart of this Mac ends every VM.
+    monkeypatch.setattr(containment, "boot_session", lambda: "a-later-boot")
+    assert reconciled(reservation) == ("stopped", True)
+    assert reconciled(reservation) == ("stopped", False)
+    assert stood_in.calls().count("start") == 1
+
+
+def lose_the_supervisor(step):
+    """A supervisor gone at `step`, as a crash leaves it: nothing of it runs afterwards."""
+    if step == "unlaunched":
+        admission.admit_assignment(
+            issue=ISSUE,
+            assignment_id=ID,
+            route="claude-code",
+            recipient=scoped().recipient,
+            fingerprint="synthetic",
+        )
+        return
+    pid = os.fork()
+    if not pid:
+        try:
+            with interactive.supervise(interactive.review(scoped), stop=lambda: None) as held:
+                if step != "before-the-guest":
+                    held.starting("triage-guest")
+                if step == "guest-ended":
+                    held.ended()
+                os._exit(0)
+        finally:
+            os._exit(1)
+    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+
+
+@SETTLEMENT
+@pytest.mark.parametrize(
+    ("step", "settled"),
+    [
+        ("unlaunched", "never-started"),
+        ("before-the-guest", "never-started"),
+        ("guest-running", "stopped"),
+        ("guest-ended", "stopped"),
+    ],
+)
+def test_a_restarted_supervisor_keeps_the_hold_until_it_is_reconciled_and_replays_nothing(
+    pool, boot, operator, monkeypatch, step, settled
+):
+    lose_the_supervisor(step)
+    reservation = held_id()
+
+    def relaunch():
+        try:
+            with interactive.supervise(interactive.review(scoped), stop=lambda: None):
+                return "relaunched"
+        except controls.ControlError as error:
+            return str(error)
+
+    assert "assignment-already-started" in relaunch()
+    assert states(ID) == ["reserved"]
+    if step == "guest-running":
+        # Neither elapsed time nor asking proves anything about a VM of this boot.
+        assert "termination-unproven" in reconciled(reservation)
+        assert states(ID) == ["reserved"]
+        monkeypatch.setattr(containment, "boot_session", lambda: "a-later-boot")
+
+    assert reconciled(reservation) == (settled, True)
+    assert reconciled(reservation) == (settled, False)
+    assert states(ID) == [settled], "reconciling started something"
+    if settled == "stopped":
+        assert "assignment-already-started" in relaunch()

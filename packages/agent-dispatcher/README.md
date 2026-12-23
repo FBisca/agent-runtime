@@ -619,8 +619,8 @@ verified. No command launches one yet.
 agent-dispatcher reconcile <reservation> [--json]
 ```
 
-This releases one triage attempt, once, and starts nothing. It releases only on
-what the pool can show:
+This releases one triage attempt or interactive assignment, once, and starts
+nothing. It releases only on what the pool can show:
 
 | What the pool shows | Outcome |
 |---|---|

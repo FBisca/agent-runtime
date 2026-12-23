@@ -857,11 +857,13 @@ def supervise_contained(permit, *, argv, payload, timeout, check=None):
 def reconcile(reservation_id):
     """Release one triage attempt's reservation on proof that it launched nothing or all of it ended.
 
+    An interactive assignment's hold is one too, on the same record and the same proof.
+
     Only an operator may ask, and asking proves nothing. Releasing starts no work, so it needs
     neither authority to spend nor a running pool.
     """
     controls.require_operator()
-    state, released = _settle_proven(reservation_id)
+    state, released = _settle_proven(reservation_id, _owner(reservation_id))
     with controls.control_database() as db:
         query = "SELECT container FROM containment WHERE reservation_id=?"
         record = db.execute(query, (reservation_id,)).fetchone() if db else None
@@ -874,9 +876,17 @@ def reconcile(reservation_id):
     }
 
 
-def _settle_proven(reservation_id):
+def _owner(reservation_id):
+    """Which of triage's two launchers holds this reservation."""
+    with controls.control_database() as db:
+        query = "SELECT owner FROM reservations WHERE id=?"
+        row = db.execute(query, (reservation_id,)).fetchone() if db else None
+    return "interactive" if row and row[0].partition(":")[0] == "interactive" else "triage"
+
+
+def _settle_proven(reservation_id, owner="triage"):
     return admission.settle_proven(
-        reservation_id, step="triage", owner="triage", proof=partial(_proof, reservation_id)
+        reservation_id, step="triage", owner=owner, proof=partial(_proof, reservation_id)
     )
 
 
