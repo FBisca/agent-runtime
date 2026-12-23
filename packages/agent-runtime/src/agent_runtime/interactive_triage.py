@@ -1,27 +1,44 @@
-"""One operator's approval of one interactive triage assignment: its scope, taken once.
+"""One interactive triage assignment: the operator's approval of its scope and its supervised channel.
 
 The operator answers in a macOS dialog this module opens itself. HC clients drive terminals, not
 the window server, so nothing typed at a terminal stands for the answer, and no argument,
 environment variable, configuration or issue text is read for one. The approval lives only in the
-process that asked for it. Nothing here launches a guest or sends anything.
+process that asked for it.
 
 The scope is read again from its sources before the assignment starts and before each later
 transmission. The first reading that is not exactly the approved one, on the approved build, voids
 the approval for good.
+
+supervise() takes the approved assignment through the shared managed pool and holds the only
+connections its guest can use. It supervises the assignment, not each encrypted request: the native
+client may resend one itself, and it can spend between two readings.
 """
 
+import hashlib
 import json
+import socket
 import subprocess
 import threading
 from collections.abc import Callable
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 
-from . import managed_build
+from . import managed_admission as admission
+from . import managed_build, pilot_guest
 from . import managed_controls as controls
 
 # By its own path, so that no PATH decides who answers for the operator.
 OSASCRIPT = "/usr/bin/osascript"
 APPROVAL_SECONDS = 300
+# How often a running assignment's quota evidence and controls are read again, and its whole scope,
+# which asks GitHub.
+CHECK_SECONDS = 1.0
+SCOPE_SECONDS = 30.0
+# How long past its turn a reading may still be awaited before the channel closes.
+LAPSE_SECONDS = 10.0
+SCOPE_LAPSE_SECONDS = 120.0
+# How often a lapsed reading is looked for.
+POLL_SECONDS = 0.1
 # Cancel is the default button, so that a Return meant for another window approves nothing.
 DIALOG = "\n".join(
     (
@@ -250,3 +267,177 @@ def review(prepare: Callable[[], Scope]) -> Grant:
             "nothing was sent and no approval is kept. To approve it, " + REVIEW_AGAIN
         )
     return Grant(scope, build, prepare)
+
+
+class Supervised:
+    """The one channel of a running assignment, open only while it stays eligible.
+
+    Every connection of the guest is dialled through `dial`. Threads of this process read the
+    evidence and the scope again by themselves, so a silent, reused or unwatched connection is cut
+    like any other, and a reading that does not come back ends the channel too. Cutting it sends
+    nothing again and settles nothing: the reservation stays held until the guest's end is proven.
+    """
+
+    def __init__(self, grant, reservation_id, since, *, stop, dial):
+        scope = grant.approved()
+        self.lost = ""  # why eligibility was lost, once it was
+        self.shutdown_error: Exception | None = None
+        self._grant, self._reservation, self._since = grant, reservation_id, since
+        self._assignment, self._route = scope["assignment_id"], scope["provider"]
+        self._recipient, self._dial = scope["recipient"], dial
+        self._lock, self._over, self._connections = threading.Lock(), threading.Event(), []
+        self._stopper = threading.Thread(target=self._shut_down, args=(stop,))
+        # Until when the last reading of each kind stands; the claim has just read the scope.
+        self._until = {"scope": controls.time.time() + SCOPE_SECONDS + SCOPE_LAPSE_SECONDS}
+        self._until["eligibility"] = 0.0
+        self._read("eligibility", self._eligibility, CHECK_SECONDS + LAPSE_SECONDS)
+        readers = (
+            ("eligibility", self._eligibility, CHECK_SECONDS, LAPSE_SECONDS),
+            ("scope", self._scope, SCOPE_SECONDS, SCOPE_LAPSE_SECONDS),
+        )
+        self._threads = [threading.Thread(target=self._expire, daemon=True)]
+        self._threads += [
+            threading.Thread(target=self._monitor, args=reader, daemon=True) for reader in readers
+        ]
+        for thread in self._threads:
+            thread.start()
+
+    def dial(self, destination):
+        """A connection for the guest while the assignment is eligible; one attempt, never a retry.
+
+        A refusal is an OSError, which the guest's relay answers as a connection that did not open.
+        """
+        self._read("eligibility", self._eligibility, CHECK_SECONDS + LAPSE_SECONDS)
+        if self._over.is_set():
+            raise ConnectionRefusedError(self._refusal())
+        connection = self._dial(destination)
+        with self._lock:
+            if self._over.is_set():
+                connection.close()
+                raise ConnectionRefusedError(self._refusal())
+            self._connections = [open_ for open_ in self._connections if open_.fileno() != -1]
+            self._connections.append(connection)
+        return connection
+
+    def require(self):
+        """Read everything again now, before anything is handed to the guest, or refuse."""
+        self._read("eligibility", self._eligibility, CHECK_SECONDS + LAPSE_SECONDS)
+        self._read("scope", self._scope, SCOPE_SECONDS + SCOPE_LAPSE_SECONDS)
+        if self._over.is_set():
+            raise Refused(self._refusal())
+
+    def close(self):
+        """The assignment is over: cut the channel, stop the guest and end the approval."""
+        self._cut()
+        self._grant.end()
+        self._stopper.join()
+        for thread in self._threads:
+            thread.join(POLL_SECONDS * 10)  # one stuck in a reading changes nothing any more
+
+    def _refusal(self):
+        return (
+            "Interactive triage denied: channel-closed; %s. Nothing more is sent for this "
+            "assignment and it is not relaunched; " + REVIEW_AGAIN + " for another."
+        ) % (self.lost or "the assignment ended")
+
+    def _eligibility(self) -> float:
+        with controls.control_database() as db:
+            if db is None:
+                raise Refused("monitoring-lost; the managed controls are gone")
+            if not admission.holds(db, self._reservation):
+                raise Refused("reservation-settled; the assignment no longer holds its capacity")
+            # A drain leaves the admitted issue's work running; a pause does not leave this one.
+            intent = admission.operator_intent(db)
+            if intent not in ("running", "draining"):
+                raise Refused("operator-%s" % intent)
+            provider = admission.require_evidence(
+                db, self._route, self._recipient, since=self._since
+            )
+            return admission.evidence_until(db, self._route, provider)
+
+    def _scope(self) -> float:
+        self._grant.authorize(self._assignment)
+        return float("inf")
+
+    def _read(self, name, check, lapse):
+        if self._over.is_set():
+            return
+        try:
+            until = check()
+        except Exception as error:  # a check that cannot be made is as bad as one that fails
+            self._cut(str(error))
+        else:
+            self._until[name] = min(until, controls.time.time() + lapse)
+
+    def _monitor(self, name, check, every, lapse):
+        while not self._over.wait(max(0, min(every, self._until[name] - controls.time.time()))):
+            self._read(name, check, every + lapse)
+
+    def _expire(self):
+        """Cut at the deadline even while a reading is stuck or its thread is gone."""
+        while not self._over.wait(POLL_SECONDS):
+            if controls.time.time() >= min(self._until.values()):
+                self._cut(
+                    "eligibility-lapsed; the last reading no longer stands and no newer one came"
+                )
+
+    def _cut(self, lost=""):
+        with self._lock:
+            if self._over.is_set():
+                return
+            self.lost = lost
+            self._over.set()
+            for connection in self._connections:
+                with suppress(OSError):
+                    connection.shutdown(socket.SHUT_RDWR)
+            self._stopper.start()
+
+    def _shut_down(self, stop):
+        try:
+            stop()
+        except Exception as error:
+            self.shutdown_error = error
+
+
+@contextmanager
+def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial):
+    """Launch the approved assignment once and yield its supervised channel.
+
+    Reserves shared capacity, claims the approval and checks everything once more before the
+    caller's block, which runs the guest: it dials through `dial` and calls `require` before it
+    hands the guest anything. `stop` initiates the guest's verified shutdown and is called once,
+    when eligibility is lost or the block ends. It can come before the guest is up, so a guest
+    `require` refuses is shut down by whoever started it. Its failure is left in `shutdown_error`.
+    Nothing here releases the reservation of a launch.
+    """
+    scope = grant.approved()
+    route, recipient = scope["provider"], scope["recipient"]
+    assignment = scope["assignment_id"]
+    permit = admission.admit_assignment(
+        issue={"host": "github.com", "repository": scope["repository"], "number": scope["number"]},
+        assignment_id=assignment,
+        route=route,
+        recipient=recipient,
+        fingerprint="sha256:" + hashlib.sha256(json.dumps(scope).encode()).hexdigest(),
+    )
+    readings = []
+
+    def check(db, *_):  # the last one before the launch, inside the transaction that records it
+        provider = admission.require_launch(db, route, recipient)
+        readings.append(provider["observation"]["observed_at"])
+
+    claimed = False
+    try:
+        grant.claim(assignment)
+        claimed = True
+        admission.start_once(permit, owner="interactive", check=check)
+    except BaseException:
+        if claimed:  # nothing started, and nothing may be read on a claim that did not launch
+            grant.end()
+        admission.release(assignment, permit["worker_id"], evidence="never-started")
+        raise
+    held = Supervised(grant, permit["reservation_id"], readings[0], stop=stop, dial=dial)
+    try:
+        yield held
+    finally:
+        held.close()
