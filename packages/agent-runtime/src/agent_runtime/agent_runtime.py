@@ -137,7 +137,7 @@ def process_start_stamp(pid):
             capture_output=True,
             text=True,
             stdin=subprocess.DEVNULL,
-            timeout=PS_TIMEOUT_SECONDS,
+            timeout=CALL_PS_TIMEOUT_SECONDS,
             env=dict(os.environ, LC_ALL="C"),
         )  # locale-stable; the server and hooks differ in env
     except (OSError, subprocess.SubprocessError):
