@@ -14,6 +14,7 @@ REMOTES = {
     "app": "https://github.com/acme/app.git",
     "lib": "git@github.com:acme/lib.git",
 }
+GIT_ROOT = ["git", "rev-parse", "--show-toplevel"]
 
 
 def issue(number, *labels, title="private issue title", created_at="2026-01-01T00:00:00Z"):
@@ -36,40 +37,64 @@ def machine(monkeypatch, tmp_path):
 
 @pytest.fixture
 def github(monkeypatch, machine):
-    """Git, gh and hc answers by directory name; a directory whose name is no repository is not a checkout."""
+    """Git, gh and hc answers. A worktree maps to its repository's main checkout, as git reports it."""
     issues = {}
     calls = []
+    worktrees = {}  # a linked worktree's resolved path -> its main checkout's resolved path
+
+    def owner(cwd):
+        return worktrees.get(cwd, cwd)
 
     def run(command, **kwargs):
-        calls.append(command)
-        cwd = kwargs["cwd"]
-        if command == ["git", "rev-parse", "--show-toplevel"]:
-            if cwd.name not in REMOTES:
+        calls.append((command, kwargs["cwd"]))
+        cwd = kwargs["cwd"].resolve()
+        if command == GIT_ROOT:
+            if cwd.name not in REMOTES and cwd not in worktrees:
                 return SimpleNamespace(returncode=128, stdout=b"", stderr=b"not a git repository")
-            output = str(cwd.resolve())
+            output = str(cwd)
+        elif command == ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]:
+            main = owner(cwd)
+            if main.name not in REMOTES:
+                return SimpleNamespace(returncode=128, stdout=b"", stderr=b"not a git repository")
+            output = str(main / ".git")
+        elif command == ["git", "remote", "get-url", "origin"]:
+            output = REMOTES[owner(cwd).name]
         elif command == ["hc", "ls", "--all", "--json"]:
             output = json.dumps({"terminals": machine.terminals})
-        elif command == ["git", "remote", "get-url", "origin"]:
-            output = REMOTES[cwd.name]
         elif command[0:4] == ["gh", "api", "--method", "GET"]:
-            output = json.dumps([issues[cwd.name]])
+            output = json.dumps([issues[owner(cwd).name]])
         else:
             pytest.fail(f"unexpected external request: {command}")
         return SimpleNamespace(returncode=0, stdout=output.encode("utf-8"), stderr=b"")
 
     monkeypatch.setattr(subprocess, "run", run)
-    return issues, calls
+    return issues, calls, worktrees
 
 
 def workspace(tmp_path, config):
     """A plans checkout at tmp_path/plans with the given config, beside the code checkouts."""
     for name in REMOTES:
-        (tmp_path / name).mkdir()
+        if name != "plans":
+            (tmp_path / name).mkdir()
     root = tmp_path / "plans"
+    root.mkdir()
     if config is not None:
         (root / ".orchestrate").mkdir()
         (root / ".orchestrate" / "config.yaml").write_text(config, encoding="utf-8")
     return root
+
+
+def worktree_of(tmp_path, root, worktrees, name="feature"):
+    """A linked worktree of the plans checkout, beside it as git places it."""
+    folder = tmp_path / "plans.worktrees" / name
+    folder.mkdir(parents=True)
+    # A worktree holds the committed config too: the same file, read from the worktree's own root.
+    (folder / ".orchestrate").mkdir()
+    (folder / ".orchestrate" / "config.yaml").write_text(
+        (root / ".orchestrate" / "config.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    worktrees[folder.resolve()] = root.resolve()
+    return folder
 
 
 def elsewhere(tmp_path):
@@ -99,33 +124,16 @@ def queue(monkeypatch, cwd, capsys):
     return json.loads(capsys.readouterr().out)
 
 
-@pytest.mark.spec("Issue queue on request")
-@pytest.mark.parametrize("source", ["the checkout it runs in", "an open terminal", "a run ledger"])
-def test_a_workspace_known_to_the_machine_prints_its_next_issue_and_counts(
-    github, machine, tmp_path, monkeypatch, capsys, source
-):
-    issues, calls = github
-    issues["plans"] = []
-    issues["app"] = [issue(1), issue(2, "status:verify", title="never printed")]
-    issues["lib"] = [
-        issue(3, "status:ready-to-plan"),
-        issue(4, "status:building"),
+def rev_parse_calls(calls, cwd):
+    return [
+        call
+        for call in calls
+        if call[0][:2] == ["git", "rev-parse"] and call[1].resolve() == cwd.resolve()
     ]
-    root = workspace(
-        tmp_path,
-        f"repos:\n  app: {tmp_path / 'app'}\n  lib: {tmp_path / 'lib'}\n",
-    )
-    run_from = root
-    if source == "an open terminal":
-        machine.terminals.append({"cwd": str(root)})
-        run_from = elsewhere(tmp_path)
-    elif source == "a run ledger":
-        ledger(machine, root)
-        run_from = elsewhere(tmp_path)
 
-    result = queue(monkeypatch, run_from, capsys)
 
-    assert result == {
+def expected_queue(root):
+    return {
         "queue": {
             "workspace": str(root.resolve()),
             "next": {
@@ -143,8 +151,61 @@ def test_a_workspace_known_to_the_machine_prints_its_next_issue_and_counts(
         },
         "way_out": None,
     }
+
+
+def fill_issues(issues):
+    issues["plans"] = []
+    issues["app"] = [issue(1), issue(2, "status:verify", title="never printed")]
+    issues["lib"] = [
+        issue(3, "status:ready-to-plan"),
+        issue(4, "status:building"),
+    ]
+
+
+@pytest.mark.spec("Issue queue on request")
+@pytest.mark.parametrize("source", ["the checkout it runs in", "an open terminal", "a run ledger"])
+def test_a_workspace_known_to_the_machine_prints_its_next_issue_and_counts(
+    github, machine, tmp_path, monkeypatch, capsys, source
+):
+    issues, calls, _ = github
+    fill_issues(issues)
+    root = workspace(
+        tmp_path,
+        f"repos:\n  app: {tmp_path / 'app'}\n  lib: {tmp_path / 'lib'}\n",
+    )
+    run_from = root
+    if source == "an open terminal":
+        machine.terminals.append({"cwd": str(root)})
+        run_from = elsewhere(tmp_path)
+    elif source == "a run ledger":
+        ledger(machine, root)
+        run_from = elsewhere(tmp_path)
+
+    result = queue(monkeypatch, run_from, capsys)
+
+    assert result == expected_queue(root)
     assert "never printed" not in json.dumps(result)
-    assert any(command[0:3] == ["gh", "api", "--method"] for command in calls)
+    assert any(command[0:3] == ["gh", "api", "--method"] for command, _ in calls)
+
+
+@pytest.mark.spec("Issue queue on request")
+@pytest.mark.parametrize("source", ["the worktree it runs in", "a run ledger naming the worktree"])
+def test_a_workspace_known_only_through_a_worktree_reads_its_relative_repositories(
+    github, machine, tmp_path, monkeypatch, capsys, source
+):
+    issues, _, worktrees = github
+    fill_issues(issues)
+    # The map's relative entries resolve against the main checkout; from the worktree they would not.
+    root = workspace(tmp_path, "repos:\n  app: ../app\n  lib: ../lib\n")
+    worktree = worktree_of(tmp_path, root, worktrees)
+    run_from = worktree
+    if source == "a run ledger naming the worktree":
+        ledger(machine, worktree)
+        run_from = elsewhere(tmp_path)
+
+    result = queue(monkeypatch, run_from, capsys)
+
+    assert result == expected_queue(root)
 
 
 @pytest.mark.spec("Issue queue on request")
@@ -156,7 +217,7 @@ def test_a_workspace_known_to_the_machine_prints_its_next_issue_and_counts(
 def test_no_workspace_listing_its_repositories_prints_a_null_queue_with_its_way_out(
     github, tmp_path, monkeypatch, capsys, config
 ):
-    issues, calls = github
+    issues, calls, _ = github
     issues["plans"] = [issue(1)]
     root = workspace(tmp_path, config)
 
@@ -165,14 +226,14 @@ def test_no_workspace_listing_its_repositories_prints_a_null_queue_with_its_way_
     assert result["queue"] is None
     # The way out names the config that may hold the map: a plans repository's, which holds only repos.
     assert "holds only `repos`" in result["way_out"]
-    assert not any(command[0:3] == ["gh", "api", "--method"] for command in calls)
+    assert not any(command[0:3] == ["gh", "api", "--method"] for command, _ in calls)
 
 
 @pytest.mark.spec("Issue queue on request")
-def test_a_known_checkout_with_an_unreadable_config_prints_a_null_queue_naming_it(
+def test_a_known_checkout_with_an_unreadable_config_is_named_and_the_way_out_stays(
     github, machine, tmp_path, monkeypatch, capsys
 ):
-    issues, calls = github
+    issues, calls, _ = github
     issues["plans"] = [issue(1)]
     root = workspace(
         tmp_path,
@@ -183,5 +244,63 @@ def test_a_known_checkout_with_an_unreadable_config_prints_a_null_queue_naming_i
     result = queue(monkeypatch, elsewhere(tmp_path), capsys)
 
     assert result["queue"] is None
-    assert ".orchestrate/config.yaml" in result["way_out"]
-    assert not any(command[0:3] == ["gh", "api", "--method"] for command in calls)
+    assert str(root.resolve()) in result["way_out"]
+    assert "holds only `repos`" in result["way_out"]
+    assert not any(command[0:3] == ["gh", "api", "--method"] for command, _ in calls)
+
+
+@pytest.mark.spec("Issue queue on request")
+def test_a_checkout_known_many_times_is_asked_of_git_at_most_twice(
+    github, machine, tmp_path, monkeypatch, capsys
+):
+    issues, calls, _ = github
+    fill_issues(issues)
+    root = workspace(tmp_path, f"repos:\n  app: {tmp_path / 'app'}\n  lib: {tmp_path / 'lib'}\n")
+    ledger(machine, *([root] * 20))
+
+    result = queue(monkeypatch, elsewhere(tmp_path), capsys)
+
+    assert result == expected_queue(root)
+    # Once to find the repository it belongs to, and once to read that workspace's checkouts.
+    assert len(rev_parse_calls(calls, root)) <= 2
+
+
+@pytest.mark.spec("Issue queue on request")
+def test_the_search_stops_at_the_checkout_it_runs_in(
+    github, machine, tmp_path, monkeypatch, capsys
+):
+    issues, calls, _ = github
+    fill_issues(issues)
+    root = workspace(tmp_path, f"repos:\n  app: {tmp_path / 'app'}\n  lib: {tmp_path / 'lib'}\n")
+    outside = elsewhere(tmp_path)
+    machine.terminals.append({"cwd": str(outside)})
+    ledger(machine, outside)
+
+    result = queue(monkeypatch, root, capsys)
+
+    assert result == expected_queue(root)
+    assert not any(command[0] == "hc" for command, _ in calls)
+
+
+@pytest.mark.spec("Issue queue on request")
+def test_a_refusal_names_each_unreadable_checkout_and_keeps_the_way_out(
+    github, machine, tmp_path, monkeypatch, capsys
+):
+    issues, _, _ = github
+    issues["plans"] = [issue(1)]
+    broken = workspace(
+        tmp_path,
+        f"repos:\n  app: {tmp_path / 'app'}\nplans:\n  dir: docs/plans\n",
+    )
+    other = tmp_path / "lib"
+    other.mkdir(exist_ok=True)
+    (other / ".orchestrate").mkdir()
+    (other / ".orchestrate" / "config.yaml").write_text("rulebook: docs/rulebook.md\nrepos: {}\n")
+    ledger(machine, broken, other)
+
+    result = queue(monkeypatch, elsewhere(tmp_path), capsys)
+
+    assert result["queue"] is None
+    assert str(broken.resolve()) in result["way_out"]
+    assert str(other.resolve()) in result["way_out"]
+    assert "holds only `repos`" in result["way_out"]
