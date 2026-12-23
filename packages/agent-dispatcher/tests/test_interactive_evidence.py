@@ -4,7 +4,7 @@ import json
 import subprocess
 
 import pytest
-from agent_dispatcher import interactive_consent, interactive_evidence, triage
+from agent_dispatcher import interactive_consent, interactive_evidence, interactive_result, triage
 from agent_runtime import interactive_triage
 from test_cli import HEAD, SEARCH, TOKEN
 from test_interactive_consent import ROUTE
@@ -228,23 +228,32 @@ def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
 
     assert gap(*reason) in served["gaps"]
 
-    def propose(citation, missing):
+    def offer(citation, missing):
         reply = {
             "outcome": "proposal",
             "labels": ["bug"],
             "next_step": "Reproduce it.",
             "citations": [citation],
             "missing_checks": missing,
+            "open_questions": [],
+            "handoff": None,
         }
-        return triage.proposal(0, json.dumps(reply).encode(), served, "ask again")
+        return interactive_result.retain(
+            ID,
+            json.dumps(reply).encode(),
+            served,
+            route=ROUTE,
+            revisions={APP: investigation.revision},
+            terminal="synthetic-terminal",
+        )
 
     with pytest.raises(triage.Refused, match="unsupported-completion"):
-        propose(f"issue:{APP}#3", [])
-    result = propose(f"issue:{APP}#3", ["The whole discussion"])
+        offer(f"issue:{APP}#3", [])
+    result = offer(f"issue:{APP}#3", ["The whole discussion"])
     assert result["complete"] is False and gap(*reason) in result["gaps"]
     if shortfall == "withheld":
         with pytest.raises(triage.Refused, match="unknown-evidence"):
-            propose("thread", ["The whole discussion"])
+            offer("thread", ["The whole discussion"])
     if shortfall == "stale-revision":
         with pytest.raises(interactive_triage.Refused, match="void"):
             reader.serve(read("source", path="src/export.py", first_line=1))
