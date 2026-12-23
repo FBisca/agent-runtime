@@ -170,7 +170,7 @@ def check_command(args: argparse.Namespace) -> int:
         print(
             triage_consent.inert(
                 f"Synthetic attempt completed on account {recipient['account']}, organization "
-                f"{recipient['organization']}, model {result['model']}."
+                f"{recipient['organization'] or 'unverified'}, model {result['model']}."
             )
         )
         recorded = triage.verify_readiness(result["reservation"])

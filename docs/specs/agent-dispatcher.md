@@ -321,3 +321,18 @@ The installed dispatcher SHALL permit an attended synthetic readiness check only
 #### Scenario: a required fact cannot be established
 - WHEN the exact build, identity, containment or effective tool restrictions cannot be established
 - THEN readiness remains unproven and private handoff is denied
+
+### Requirement: Single-subscription pilot matching
+The attended pilot SHALL accept missing organization fields only for the operator's confirmed single personal Claude subscription.
+
+#### Scenario: the single-subscription assumption is confirmed for a matching personal subscription
+- WHEN the operator confirms the single-subscription assumption in the existing review for a matching configured, sampled and signed-in email with an eligible first-party personal subscription
+- THEN missing organization metadata alone does not prevent that attempt
+
+#### Scenario: the billing route, email or organization evidence does not hold
+- WHEN the effective billing route is unverified, the email differs or available organization evidence conflicts
+- THEN the runtime refuses delivery despite personal confirmation
+
+#### Scenario: the assumption is absent or the reviewed identity changes
+- WHEN the personal assumption is absent or the reviewed identity changes before delivery
+- THEN no personal exception can authorize the handoff

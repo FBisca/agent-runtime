@@ -7,6 +7,10 @@ A contained attempt that sends anything but the readiness check's fixed bytes an
 private pilot. A pool allows one, and only while the newest readiness check is one the operator
 verified, of the same loaded code, account and billing organization.
 
+The handoff needs the billing organization identified by the readings and the login alike. Only the
+operator's confirmation, on the review, of a single personal subscription excuses fields either one
+leaves out; it never excuses a conflicting one.
+
 The uncontained rehearsal has an authority of its own, which opening the pilot's never grants.
 """
 
@@ -27,7 +31,13 @@ from . import managed_build
 from . import managed_controls as controls
 from . import triage_containment as containment
 from .managed_identity import issue_identity
-from .managed_samples import billed_organization_at, organization_identity, subscription_login
+from .managed_samples import (
+    billed_organization_at,
+    organization_evidence_at,
+    organization_identity,
+    personal_login_within,
+    subscription_login,
+)
 
 API_VERSION = 1
 # Declares that a worker inherits no variable, directory or stream of its caller; the dispatcher
@@ -88,11 +98,14 @@ def admit(  # noqa: PLR0913
     profile=None,
     model=None,
     organization=None,
+    single_subscription=None,
     version=API_VERSION,
 ):
     """Reserve shared capacity for this exact issue, evidence and account, or refuse.
 
     `organization` is the billing organization the operator approved, when one was shown.
+    `single_subscription` is the organization evidence on the review where the operator confirmed
+    they have one personal subscription; without it, strict matching holds.
     The caller settles the returned reservation with managed_admission.release.
     """
     if type(version) is not int or version != API_VERSION:
@@ -111,7 +124,15 @@ def admit(  # noqa: PLR0913
         subscription = _eligible_subscription(db, account)
         # Recorded for the handoff of a contained attempt, which needs one.
         subscription["organization"] = billed_organization_at(db, ROUTE)
-        if organization is not None and organization != subscription["organization"]:
+        mismatched = organization is not None and organization != subscription["organization"]
+        if single_subscription is not None:
+            # The operator confirmed exactly what was reviewed, a missing organization included.
+            subscription["single_subscription"] = organization_evidence_at(db, ROUTE)
+            mismatched = (organization, single_subscription) != (
+                subscription["organization"],
+                subscription["single_subscription"],
+            )
+        if mismatched:
             raise admission.AdmissionError(
                 "Managed triage denied: organization-mismatched; the approved billing organization "
                 "is not the one the quota readings name now. Review the transmission again."
@@ -142,7 +163,7 @@ def require_route(recipient):
     It starts, reserves and spends nothing, and passing it proves nothing about an attempt.
     """
     _require_authority()
-    if not recipient.get("organization"):
+    if not recipient.get("organization") and recipient.get("single_subscription") is None:
         _refuse_organization()
 
 
@@ -212,8 +233,15 @@ def _loaded_build():
 
 def _binding(argv, subscription):
     """What a readiness check proves, so that a change to any part of it voids the proof."""
-    proven = [_loaded_build(), list(argv), subscription["account"], subscription["organization"]]
-    return "sha256:" + hashlib.sha256(json.dumps(proven).encode()).hexdigest()
+    proven = [
+        _loaded_build(),
+        list(argv),
+        subscription["account"],
+        subscription["organization"],
+        subscription.get("single_subscription"),
+    ]
+    # Sorted, because the pool stores the evidence sorted and the review builds it unsorted.
+    return "sha256:" + hashlib.sha256(json.dumps(proven, sort_keys=True).encode()).hexdigest()
 
 
 def _newest_check(db):
@@ -268,9 +296,10 @@ def _refuse_organization():
     raise admission.AdmissionError(
         "Managed triage denied: organization-unverified; two organizations can share a name, so "
         "the current quota reading and today's opening one must both identify the same billing "
-        "organization by name and id. Run agent-dispatcher quota refresh --provider claude-code; "
-        "a reading with no id cannot prove it, and if the opening one identified none or another, "
-        "only a new local day's readings can."
+        "organization by name and id. Only your single-subscription confirmation on the review "
+        "excuses missing fields, and it is offered only while today's readings exist and do not "
+        "conflict. Run agent-dispatcher quota refresh --provider claude-code and review again; if "
+        "today's readings conflict, only a new local day's can."
     )
 
 
@@ -363,6 +392,7 @@ def _require_handoff(reservation_id, evidence):
             )
         _require_unchanged(evidence, db, *row)
         billed = billed_organization_at(db, ROUTE)
+        readings = organization_evidence_at(db, ROUTE)
         claimed = "SELECT private,binding FROM pilot WHERE reservation_id=?"
         private, binding = db.execute(claimed, (reservation_id,)).fetchone()
         if private:  # a check begun since the claim voids the proof it was claimed on
@@ -370,18 +400,38 @@ def _require_handoff(reservation_id, evidence):
     _loaded_build()
     admitted = json.loads(row[1])
     organization = admitted.get("organization")
-    if organization is None or organization != billed:
-        _refuse_organization()
-    if (
-        subscription_login(report) != admitted["account"]
-        or organization_identity(report.get("orgName"), report.get("orgId")) != organization
+    reviewed = admitted.get("single_subscription")
+    if reviewed is None:
+        if organization is None or organization != billed:
+            _refuse_organization()
+    elif (organization, reviewed) != (billed, readings):
+        raise admission.AdmissionError(
+            "Managed triage denied: organization-mismatched; the quota readings no longer show the "
+            "billing identity that was reviewed, so its single-subscription confirmation is void. "
+            "Review the transmission again."
+        )
+    if subscription_login(report) != admitted["account"] or not _billed_as_admitted(
+        report, organization, reviewed
     ):
         raise admission.AdmissionError(
             "Managed triage denied: login-unverified; the worker's login is not shown to be the "
             "admitted Claude account and billing organization on its own subscription. Sign in to "
             "that account and organization where the worker runs, with no API key, token or cloud "
-            "provider selected, and admit a new attempt."
+            "provider selected, and admit a new attempt. A confirmed single subscription excuses "
+            "missing organization fields only on a Pro or Max plan, never another organization's."
         )
+
+
+def _billed_as_admitted(report, organization, reviewed):
+    """Whether this subscription login names the admitted organization.
+
+    A confirmed single personal subscription may leave fields out: `reviewed` holds what the
+    readings gave.
+    """
+    identity = organization_identity(report.get("orgName"), report.get("orgId"))
+    if organization is not None and identity == organization:
+        return True
+    return reviewed is not None and personal_login_within(report, reviewed)
 
 
 def supervise(
@@ -446,7 +496,7 @@ def supervise_contained(permit, *, argv, payload, timeout, check=None):
     def claim(db, admitted, subscription):
         _require_unchanged(evidence, db, admitted, subscription)
         spending = json.loads(subscription)
-        if spending.get("organization") is None:
+        if spending.get("organization") is None and spending.get("single_subscription") is None:
             _refuse_organization()
         binding = _binding(argv, spending)
         if private:

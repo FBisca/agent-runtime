@@ -19,6 +19,8 @@ READ_REASONS = {
     "invalid-sample",
     "response-too-large",
 }
+# The plans a person holds alone; a team or enterprise one belongs to an organization.
+PERSONAL_PLANS = ("pro", "max")
 
 
 def number(value) -> TypeGuard[int | float]:
@@ -103,6 +105,7 @@ def configure_sampling(routes: dict, *, version: int = 1) -> dict:
             if previous is None or previous[0] != config:
                 db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
                 db.execute("DELETE FROM billing WHERE route=?", (route,))
+                db.execute("DELETE FROM organization_seen WHERE route=?", (route,))
             if route not in configured:
                 db.execute("DELETE FROM sampling WHERE route=?", (route,))
                 continue
@@ -132,15 +135,19 @@ def sampling_routes(*, version: int = 1) -> dict:
         }
 
 
+def organization_field(value) -> bool:
+    """Whether `value` can be read as an organization's name or id."""
+    return isinstance(value, str) and 1 <= len(value) <= 320 and value.strip() == value
+
+
 def organization_identity(name, unique) -> str | None:
     """The one string for one billing organization, or None.
 
     Two organizations can share a name, so a name identifies none without the provider's id. An id
     holds no space, so two different pairs never read alike.
     """
-    for value in (name, unique):
-        if not isinstance(value, str) or not 1 <= len(value) <= 320 or value.strip() != value:
-            return None
+    if not (organization_field(name) and organization_field(unique)):
+        return None
     return f"{name} (id {unique})" if unique.split() == [unique] else None
 
 
@@ -181,12 +188,64 @@ def billed_organization_at(db, route: str) -> str | None:
     return organization
 
 
+def note_organization(db, route: str, sample: dict, observed_at: float) -> None:
+    """Keep each organization name and id a reading gave, and whether one could not be trusted.
+
+    Billing above forgets a partial identity, and so could not tell a missing field from a
+    conflicting one.
+    """
+    given = (("name", sample.get("organization")), ("id", sample.get("organization_id")))
+    seen = [(field, value) for field, value in given if value is not None]
+    if sample.get("organizations_disagree") or not all(organization_field(v) for _, v in seen):
+        seen = [("conflict", "")]
+    for field, value in seen:
+        db.execute(
+            "INSERT INTO organization_seen VALUES (?,?,?,?) ON CONFLICT(route,field,value) "
+            "DO UPDATE SET latest=max(latest,excluded.latest)",
+            (route, field, value, observed_at),
+        )
+
+
+def organization_evidence_at(db, route: str) -> dict | None:
+    """The organization name and id today's readings give, each None when none of them gives it.
+
+    None when they conflict, or when there is no reading and daily opening one to judge by.
+    """
+    query = "SELECT 1 FROM sqlite_master WHERE name='organization_seen'"
+    if db is None or not db.execute(query).fetchone():
+        return None
+    row = db.execute(
+        "SELECT sampling.sample,quota.history FROM sampling JOIN quota USING (route) WHERE route=?",
+        (route,),
+    ).fetchone()
+    if row is None or row[0] is None or row[1] is None:
+        return None
+    opened = decode_state(row[1]).get("baseline_at")
+    if opened is None:
+        return None
+    seen = db.execute(
+        "SELECT field,value FROM organization_seen WHERE route=? AND latest>=?", (route, opened)
+    ).fetchall()
+    found = dict(seen)
+    if "conflict" in found or len(found) != len(seen):  # a field with two values
+        return None
+    return {"name": found.get("name"), "id": found.get("id")}
+
+
 def billed_organization(route: str, *, version: int = 1) -> str | None:
     from . import managed_controls as controls
 
     operator(version)
     with controls.control_database() as db:
         return billed_organization_at(db, route)
+
+
+def organization_evidence(route: str, *, version: int = 1) -> dict | None:
+    from . import managed_controls as controls
+
+    operator(version)
+    with controls.control_database() as db:
+        return organization_evidence_at(db, route)
 
 
 def checked_sample(sample: dict | None, config: dict, now: float) -> dict | None:
@@ -238,6 +297,23 @@ def subscription_login(report) -> str | None:
     return report["email"]
 
 
+def personal_login_within(report: dict, evidence: dict) -> bool:
+    """Whether a subscription login is on a personal plan and contradicts no organization field.
+
+    Each field it gives must be readable and, where `evidence` has one, the same; one it leaves out
+    contradicts nothing.
+    """
+    if report.get("subscriptionType") not in PERSONAL_PLANS:
+        return False
+    for key, field in (("orgName", "name"), ("orgId", "id")):
+        value = report.get(key)
+        if value is not None and (
+            not organization_field(value) or evidence[field] not in (None, value)
+        ):
+            return False
+    return True
+
+
 def publish_observation(
     route: str,
     sample: dict | None,
@@ -281,6 +357,7 @@ def publish_observation(
         )
         if normalized is not None and sample is not None:
             note_billing(db, route, checked_organization(sample), normalized["observed_at"])
+            note_organization(db, route, sample, normalized["observed_at"])
         attempt_reason = (
             accept_observation(db, route, normalized, previous_sample, decode_state(config))
             if normalized is not None

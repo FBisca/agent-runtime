@@ -92,6 +92,7 @@ SAMPLING_ACTIONS = (
     "sampling_routes",
     "publish_observation",
     "billed_organization",
+    "organization_evidence",
 )
 
 

@@ -26,7 +26,18 @@ from agent_dispatcher import (
 from agent_dispatcher.discovery import PreviewError
 from agent_runtime import managed_controls, managed_triage, triage_containment
 from test_cli import tree
-from test_managed_triage import IDENTITY, LOGIN, prove, publish, states, upgrade, vm
+from test_managed_triage import (
+    IDENTITY,
+    LOGIN,
+    ORG,
+    confirmed,
+    prove,
+    publish,
+    reopen_day,
+    states,
+    upgrade,
+    vm,
+)
 from test_triage_containment import MAC
 
 pytest_plugins = ["test_managed_triage", "test_cli", "test_triage_containment"]
@@ -384,13 +395,15 @@ RULE = "-" * 40
 def keyboard(monkeypatch):
     """A synthetic terminal whose operator types the phrase each prompt asks for.
 
-    `asked` holds those phrases in order; `says` what the operator types instead of one.
+    `asked` holds those phrases in order and `prompts` the whole questions; `says` what the
+    operator types instead of one.
     """
-    keys = SimpleNamespace(asked=[], says={})
+    keys = SimpleNamespace(asked=[], prompts=[], says={})
 
     def typed(prompt):
         phrase = prompt.split("`")[1]
         keys.asked.append(phrase)
+        keys.prompts.append(prompt)
         return keys.says.get(phrase, phrase)
 
     monkeypatch.setattr(triage_consent, "require_private_terminal", lambda: None)
@@ -416,8 +429,8 @@ def exchange(grant, sources):
 
 @pytest.fixture
 def pilot_proven(authority):
-    """A verified readiness check of the very command a pilot runs."""
-    prove()
+    """A verified readiness check of the very command a pilot runs, confirmed on its review."""
+    prove(**confirmed())
 
 
 # A synthetic pool that admits, a runner signed in to its account and a boot with a name.
@@ -683,19 +696,35 @@ def test_a_readiness_check_sends_only_the_fixed_example_and_unlocks_nothing(
 
 
 PILOT = pytest.mark.spec("Inactive live triage boundary")
+SINGLE = pytest.mark.spec("Single-subscription pilot matching")
+CONFIRMS = "confirming it is your only personal Claude subscription"
+
+
+def readings_name_no_organization():
+    """What the collector gives today: no organization name and no id."""
+    reopen_day(None, None, unique=None)
 
 
 @PILOT
+@SINGLE
 @ADMITTED
 @MAC
+@pytest.mark.parametrize(
+    "arrange,organization",
+    [(lambda: None, IDENTITY), (readings_name_no_organization, "unverified")],
+    ids=["organization-identified", "organization-missing"],
+)
 def test_the_private_command_makes_one_attempt_only_after_a_verified_check(
-    sources, keyboard, machine, monkeypatch, capsys
+    sources, keyboard, machine, monkeypatch, capsys, arrange, organization
 ):
+    arrange()
     monkeypatch.chdir(sources.repo)
     machine.configure(reply=json.dumps({**GOOD, "citations": ["thread"]}))
 
     assert cli.main(["triage-one", "--check-pilot"]) == 0
-    assert "Readiness recorded" in capsys.readouterr().out
+    checked = capsys.readouterr().out
+    assert "Readiness recorded" in checked
+    assert f"account local, organization {organization}, model" in checked
     status = cli.main(["triage-one", "--pilot"])
 
     out, err = capsys.readouterr()
@@ -703,6 +732,9 @@ def test_the_private_command_makes_one_attempt_only_after_a_verified_check(
     assert machine.received() == out.split(f"\n{RULE}\n")[1].encode(), "what was shown, no more"
     assert "Proposal only. Nothing was published.\nIssue: acme/app#7\n" in out
     assert "The one private pilot is spent" in out
+    assert "Assumption: account local is your only personal Claude subscription." in out
+    sends = [prompt for prompt in keyboard.prompts if "Type `send " in prompt]
+    assert len(sends) == 2 and all(CONFIRMS in prompt for prompt in sends), sends
     keyboard.asked.clear()
     assert cli.main(["triage-one", "--pilot"]) == 2
     assert "pilot-spent" in capsys.readouterr().err
@@ -711,16 +743,19 @@ def test_the_private_command_makes_one_attempt_only_after_a_verified_check(
     assert list(states().values()) == ["stopped", "stopped"]
 
 
-def no_organization_reading(monkeypatch):
-    publish("claude-code", time.time(), organization_id=None)
+def conflicting_organization_readings(monkeypatch):
+    publish("claude-code", time.time(), organization="Another Organization")
 
 
 @PILOT
 @ADMITTED
 @pytest.mark.parametrize(
     "arrange,refusal",
-    [(empty_evidence, "no-citable-evidence"), (no_organization_reading, "organization-unverified")],
-    ids=["unsendable-evidence", "organization-named-only"],
+    [
+        (empty_evidence, "no-citable-evidence"),
+        (conflicting_organization_readings, "organization-unverified"),
+    ],
+    ids=["unsendable-evidence", "organization-conflicting"],
 )
 def test_the_private_command_asks_no_approval_for_what_could_not_be_sent(
     pilot_proven, sources, keyboard, monkeypatch, capsys, arrange, refusal
@@ -761,8 +796,8 @@ def another_organization(machine, monkeypatch):
     monkeypatch.setattr(managed_triage, "effective_login", lambda: report)
 
 
-def organization_unreported(machine, monkeypatch):
-    publish("claude-code", time.time(), organization=None)
+def organization_conflicting(machine, monkeypatch):
+    publish("claude-code", time.time(), organization="Another Organization")
 
 
 @pytest.mark.usefixtures("pilot_proven")
@@ -778,7 +813,7 @@ def organization_unreported(machine, monkeypatch):
         (a_network_configured, "guarantee-missing: network"),
         (login_unreadable, "login-unverified"),
         (another_organization, "login-unverified"),
-        (organization_unreported, "organization-unverified"),
+        (organization_conflicting, "organization-unverified"),
     ],
     ids=[
         "build",
@@ -787,7 +822,7 @@ def organization_unreported(machine, monkeypatch):
         "containment",
         "identity",
         "organization",
-        "organization-unreported",
+        "organization-conflicting",
     ],
 )
 def test_what_cannot_be_established_leaves_readiness_unproven_and_private_evidence_unsent(
@@ -828,14 +863,24 @@ def test_a_refused_handoff_still_reports_the_cleanup_it_could_not_finish(
 
 
 @pytest.mark.spec("Attended evidence consent")
+@SINGLE
 @ADMITTED
+@pytest.mark.parametrize(
+    "arrange,later",
+    [
+        (lambda: None, "Another Organization"),
+        (readings_name_no_organization, ORG),
+    ],
+    ids=["another-organization", "confirmed-then-named"],
+)
 def test_a_billing_organization_that_changes_after_the_review_voids_the_approval(
-    approve, sources, monkeypatch
+    approve, sources, monkeypatch, arrange, later
 ):
+    arrange()
     asked = []
     monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked))
     grant, _ = approve()
-    publish("claude-code", time.time(), organization="Another Organization")
+    publish("claude-code", time.time(), organization=later)
 
     with pytest.raises(PreviewError, match="recipient changed"):
         exchange(grant, sources)

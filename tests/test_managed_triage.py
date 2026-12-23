@@ -48,6 +48,7 @@ def publish(
     organization=ORG,
     organization_id=ORG_ID,
     account="local",
+    **extra,
 ):
     controls.publish_observation(
         route,
@@ -59,6 +60,7 @@ def publish(
             "observed_at": observed_at,
             "short": {"used_percent": short, "window_minutes": 300, "resets_at": observed_at + 300},
             "weekly": {"used_percent": weekly, "window_minutes": 10080, "resets_at": WEEK_ENDS},
+            **extra,
         },
         started_at=observed_at,
     )
@@ -660,22 +662,23 @@ def contain_elsewhere(state, permit, script):
 SYNTHETIC = {"host": "github.com", "repository": "synthetic-example/readiness-check", "number": 1}
 
 
-def check(script="returns-ended", *, status=0, **changes):
+def check(script="returns-ended", *, status=0, admitted=None, **changes):
     """A readiness check through the stand-in VM, and its permit; nothing is verified."""
     fixed = triage.READINESS_PAYLOAD
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(triage, "effective_login", lambda: dict(LOGIN))
         patch.setattr(containment, "boot_session", lambda: BOOT)
         patch.setattr(containment, "run", vm(script, status=status))
-        permit = admit(issue=SYNTHETIC, evidence=triage.evidence_digest(fixed))
+        digest = triage.evidence_digest(fixed)
+        permit = admit(issue=SYNTHETIC, evidence=digest, **(admitted or {}))
         with suppress(admission.AdmissionError):
             contain(permit, payload=fixed, **changes)
     return permit
 
 
-def prove():
+def prove(**admitted):
     """A verified readiness check, leaving no reservation behind in this pool."""
-    permit = check()
+    permit = check(admitted=admitted)
     triage.verify_readiness(permit["reservation_id"])
     with controls.control_database(write=True) as db:
         db.execute("DELETE FROM reservations WHERE id=?", (permit["reservation_id"],))
@@ -1097,7 +1100,7 @@ def test_a_change_while_the_guest_boots_withholds_the_evidence(
     assert states() == {"build": "reserved", permit["assignment_id"]: "stopped"}
 
 
-def reopen_day(opening=ORG, current=ORG, account="local", **rules):
+def reopen_day(opening=ORG, current=ORG, account="local", unique=ORG_ID, **rules):
     """The day's history anew: a midnight reading naming `opening`, a current one `current`."""
     configure(**{"daily_limit_percent": 16, **rules})  # a changed daily rule discards the history
     now = time.time()
@@ -1108,8 +1111,8 @@ def reopen_day(opening=ORG, current=ORG, account="local", **rules):
     controls.configure_sampling(
         {"claude-code": {"provider": "claude", "account": account, "max_age_seconds": 121}}
     )
-    publish("claude-code", midnight.timestamp(), organization=opening, account=account)
-    publish("claude-code", now, organization=current, account=account)
+    for at, name in ((midnight.timestamp(), opening), (now, current)):
+        publish("claude-code", at, organization=name, organization_id=unique, account=account)
 
 
 def read(*organizations, organization_id=ORG_ID):
@@ -1178,6 +1181,187 @@ def test_a_reading_or_baseline_of_no_single_organization_denies_only_the_pilot(
     assert "Organization" not in str(monitored), "status prints no organization name"
 
 
+SINGLE = pytest.mark.spec("Single-subscription pilot matching")
+PERSONAL = "Another Organization"
+NOTHING_NAMED = {"opening": None, "current": None, "unique": None}
+NO_LOGIN_ORGANIZATION = {"orgName": None, "orgId": None}
+
+
+def confirmed():
+    """What approving the review that states the single-subscription assumption hands to admit."""
+    return {
+        "organization": controls.billed_organization("claude-code"),
+        "single_subscription": controls.organization_evidence("claude-code"),
+    }
+
+
+def naming(name, unique):
+    """The day's readings, each naming this much of one organization."""
+    reopen_day(name, name, unique=unique)
+
+
+@SINGLE
+@pytest.mark.parametrize(
+    "name,unique,changes",
+    [
+        (None, None, {}),
+        (ORG, None, {}),
+        (None, None, NO_LOGIN_ORGANIZATION),
+        (ORG, ORG_ID, NO_LOGIN_ORGANIZATION),
+        (ORG, ORG_ID, {"orgId": None}),
+        (None, None, {"subscriptionType": "pro"}),
+    ],
+    ids=[
+        "readings-name-none",
+        "readings-name-no-id",
+        "neither-names-any",
+        "login-names-none",
+        "login-names-no-id",
+        "pro-plan",
+    ],
+)
+def test_a_confirmed_single_subscription_is_not_blocked_by_missing_organization_fields(
+    authority, boot, monkeypatch, name, unique, changes
+):
+    naming(name, unique)
+    monkeypatch.setattr(triage, "effective_login", login(**changes))
+    prove(**confirmed())
+    asked = []
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
+
+    # What is asked before the approval agrees with what the claim decides.
+    triage.require_pilot({"account": "local", **confirmed()}, list(triage.READINESS_COMMAND))
+    contain(admit(**confirmed()))
+
+    assert asked == [PACKET]
+
+
+@SINGLE
+@pytest.mark.parametrize(
+    "name,unique,report",
+    [
+        (None, None, None),
+        (None, None, login(apiKeySource="ANTHROPIC_API_KEY")),
+        (None, None, login(authMethod="oauth_token")),
+        (None, None, login(apiProvider="bedrock")),
+        (None, None, login(email="someone-else")),
+        (None, None, login(subscriptionType="team")),
+        (None, None, login(subscriptionType="enterprise")),
+        (ORG, None, login(orgName=PERSONAL)),
+        (ORG, ORG_ID, login(orgName=PERSONAL, orgId=None)),
+        (ORG, ORG_ID, login(orgName=None, orgId="another-org-id")),
+        (None, None, login(orgName=[ORG, PERSONAL])),
+        (None, None, login(orgId="")),
+    ],
+    ids=[
+        "installed-build",
+        "api-key",
+        "token",
+        "cloud-provider",
+        "another-email",
+        "team-plan",
+        "enterprise-plan",
+        "another-name",
+        "another-name-and-no-id",
+        "another-id-and-no-name",
+        "several-names",
+        "blank-id",
+    ],
+)
+def test_the_confirmation_excuses_no_other_route_account_or_organization(
+    authority, boot, monkeypatch, name, unique, report
+):
+    naming(name, unique)
+    prove(**confirmed())
+    if report:
+        monkeypatch.setattr(triage, "effective_login", report)
+    asked = []
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
+    permit = admit(**confirmed())
+
+    with pytest.raises(admission.AdmissionError, match="login-unverified"):
+        contain(permit)
+
+    assert asked == []
+    assert states() == {permit["assignment_id"]: "stopped"}
+
+
+@SINGLE
+@pytest.mark.parametrize(
+    "arrange",
+    [
+        read("Another Organization", ORG),
+        contradicted,
+        partial(reopen_day, "Another Organization"),
+        read(ORG, organization_id="another-org-id"),
+        lambda: publish("claude-code", time.time(), organization=None, organizations_disagree=True),
+        read([ORG, "Another Organization"]),
+    ],
+    ids=[
+        "switched-and-back",
+        "late-contradiction",
+        "opening-names-another",
+        "another-id",
+        "one-reading-names-two",
+        "unreadable-name",
+    ],
+)
+def test_readings_that_conflict_offer_no_single_subscription_exception(
+    authority, signed_in, boot, monkeypatch, arrange
+):
+    arrange()
+    asked = []
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked))
+    offered = confirmed()
+    permit = admit(**offered)
+
+    with pytest.raises(admission.AdmissionError, match="organization-unverified"):
+        contain(permit)
+
+    assert offered["single_subscription"] is None
+    assert asked == []
+
+
+@SINGLE
+def test_without_the_confirmation_a_missing_organization_still_denies(
+    authority, signed_in, boot, monkeypatch
+):
+    naming(None, None)
+    prove(**confirmed())
+
+    assert_no_private_attempt_starts(monkeypatch, "organization-unverified")
+
+
+@SINGLE
+@pytest.mark.parametrize(
+    "change",
+    [
+        read(ORG),
+        read(PERSONAL, organization_id=None),
+        lambda: publish("claude-code", time.time(), organization=None, organizations_disagree=True),
+    ],
+    ids=["now-identified", "now-named", "now-conflicting"],
+)
+def test_a_reviewed_identity_that_changes_voids_the_confirmation(
+    authority, signed_in, boot, monkeypatch, change
+):
+    naming(None, None)
+    reviewed = confirmed()
+    prove(**reviewed)
+    asked = []
+    monkeypatch.setattr(containment, "run", vm("returns-ended", asked, meanwhile=change))
+    permit = admit(**reviewed)
+
+    with pytest.raises(admission.AdmissionError, match="organization-mismatched"):
+        contain(permit)
+
+    assert asked == [], "a change while the guest boots withholds the evidence"
+    assert states() == {permit["assignment_id"]: "stopped"}
+    with pytest.raises(admission.AdmissionError, match="organization-mismatched"):
+        admit(**reviewed)
+    assert held() == [], "nor does it admit another attempt"
+
+
 PILOT = pytest.mark.spec("Inactive live triage boundary")
 
 
@@ -1236,6 +1420,11 @@ def another_organization_billed(monkeypatch):
     monkeypatch.setattr(triage, "effective_login", login(orgName="Another Organization"))
 
 
+def confirmation_the_check_never_saw(monkeypatch):
+    prove()
+    return confirmed()
+
+
 def another_account_of_the_organization(monkeypatch):
     prove()
     reopen_day(account="another")
@@ -1253,6 +1442,7 @@ def another_account_of_the_organization(monkeypatch):
         another_build_of("agent_dispatcher"),
         another_organization_billed,
         another_account_of_the_organization,
+        confirmation_the_check_never_saw,
     ],
     ids=[
         "no-check",
@@ -1261,6 +1451,7 @@ def another_account_of_the_organization(monkeypatch):
         "another-dispatcher-build",
         "another-organization",
         "another-account",
+        "unchecked-confirmation",
     ],
 )
 def test_a_private_attempt_needs_a_verified_check_of_exactly_what_it_would_run(

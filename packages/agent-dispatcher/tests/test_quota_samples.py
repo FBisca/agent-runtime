@@ -327,16 +327,18 @@ ORGANIZATION = "Synthetic Organization"
 
 
 @pytest.mark.spec("Pilot subscription verification")
+@pytest.mark.spec("Single-subscription pilot matching")
 @pytest.mark.parametrize(
     "identity,usage,reported",
     [
-        ({"accountOrganization": ORGANIZATION}, {}, ORGANIZATION),
-        ({}, {}, None),
-        ({"accountOrganization": ORGANIZATION}, {"accountOrganization": "Another"}, None),
+        ({"accountOrganization": ORGANIZATION}, {}, (ORGANIZATION, False)),
+        ({}, {}, (None, False)),
+        ({"accountOrganization": ORGANIZATION}, {"accountOrganization": "Another"}, (None, True)),
+        ({}, {"accountOrganization": ORGANIZATION}, (ORGANIZATION, False)),
     ],
-    ids=["reported", "unreported", "contradicted"],
+    ids=["reported", "unreported", "contradicted", "reported-by-usage-alone"],
 )
-def test_a_reading_carries_the_one_organization_it_names_and_stays_usable_without_one(
+def test_a_reading_tells_a_missing_organization_from_a_contradicted_one(
     collectors, identity, usage, reported
 ):
     row = deepcopy(collectors[0])
@@ -347,4 +349,5 @@ def test_a_reading_carries_the_one_organization_it_names_and_stays_usable_withou
     sample, reason = quota.parse_reply(json.dumps([row]).encode(), config)
 
     assert reason == "ok", "ordinary monitoring does not depend on an organization"
-    assert sample is not None and sample.get("organization") == reported
+    assert sample is not None
+    assert (sample.get("organization"), sample.get("organizations_disagree", False)) == reported

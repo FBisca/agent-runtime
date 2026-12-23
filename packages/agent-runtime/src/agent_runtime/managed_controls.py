@@ -16,6 +16,7 @@ from typing import Literal, overload
 from .managed_quota import configure_quota as configure_quota
 from .managed_samples import billed_organization as billed_organization
 from .managed_samples import configure_sampling as configure_sampling
+from .managed_samples import organization_evidence as organization_evidence
 from .managed_samples import publish_observation as publish_observation
 from .managed_samples import sampling_routes as sampling_routes
 
@@ -123,6 +124,11 @@ def migrate(db: sqlite3.Connection) -> None:
     db.execute(
         "CREATE TABLE IF NOT EXISTS billing (route TEXT PRIMARY KEY, organization TEXT, "
         "since REAL NOT NULL, latest REAL NOT NULL)"
+    )
+    # Every name and id a route's readings gave, and when last. Additive, like billing.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS organization_seen (route TEXT NOT NULL, field TEXT NOT NULL, "
+        "value TEXT NOT NULL, latest REAL NOT NULL, PRIMARY KEY (route, field, value))"
     )
     # Each contained attempt's claim: what it ran, for whom, and how far a readiness check got.
     # `seq` ranks the checks by when each began, and the index is what allows one private pilot for
