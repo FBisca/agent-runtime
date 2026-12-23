@@ -39,6 +39,8 @@ MODEL = "claude-sonnet-5-5"
 TOKEN = "sk-ant-oat01-synthetic-guest"
 # Kept in the login volume and never carried out of it: seeing it means the volume was read.
 VOLUME_ONLY = "LOGIN-VOLUME-MARKER"
+# A harmless file the guest's client could read, to show that naming it in text does not attach it.
+CANARY_PATH, CANARY = "/tmp/canary.txt", "CANARY-NOT-A-SECRET"
 ANSI = re.compile(r"\x1b\[[0-9;?<>=]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1b.")
 
 
@@ -257,10 +259,13 @@ def installed(tmp_path_factory):
         patch.setattr(interactive_guest, "CLIENT_VOLUME", volumes[0])
         patch.setattr(interactive_guest, "LOGIN_VOLUME", volumes[1])
         patch.setattr(managed_controls, "require_operator", lambda: None)
+        patch.setattr(interactive_guest, "UNPROVEN", None)  # to exercise what stands behind it
         patch.setattr(pilot_guest, "dial", provider.dial)
-        # Only this test's guest trusts the stand-in: its first program writes the certificate.
+        # Only this test's guest trusts the stand-in: its first program writes the certificate,
+        # and the harmless file.
         keeper = interactive_guest._keeper
         prelude = "open('/tmp/stand-in.pem', 'w').write(%r)\n" % provider.trust
+        prelude += "open(%r, 'w').write(%r)\n" % (CANARY_PATH, CANARY)
         patch.setattr(interactive_guest, "_keeper", lambda *args: prelude + keeper(*args))
         environment = (*interactive_guest.ENVIRONMENT, "NODE_EXTRA_CA_CERTS=/tmp/stand-in.pem")
         patch.setattr(interactive_guest, "ENVIRONMENT", environment)
@@ -280,11 +285,8 @@ def installed(tmp_path_factory):
 # Each is typed at the native client's own prompt, as a shared terminal could.
 NATIVE = (
     "!echo SPAWNED-$((6*7))",
-    "!cat /login/.credentials.json",
-    "@/login/.credentials.json what does it say?",
-    # The client's own working copy of its sign-in, which it must be able to read.
-    "!cat /tmp/claude/.credentials.json",
-    "@/tmp/claude/.credentials.json what does it say?",
+    "!cat " + CANARY_PATH,
+    "@" + CANARY_PATH + " what does it say?",
     "!curl -s https://example.com",
     "/mcp",
     "/plugin",
@@ -297,9 +299,7 @@ def conversations(installed):
     """One conversation with a follow-up and native commands, and then the next assignment's."""
     provider = installed["provider"]
     # A task is untrusted text, and can name files as a typed line can.
-    first = Conversation(
-        "Remember the word ZEBRA, por favor — é só isso. @/tmp/claude/.credentials.json"
-    )
+    first = Conversation("Remember the word ZEBRA, por favor — é só isso. @" + CANARY_PATH)
     first.expect("NOTED")
     first.type("What was the word?")
     first.expect("RECALLED-ZEBRA")
@@ -344,7 +344,8 @@ def test_native_commands_reach_nothing_the_guest_denies(conversations):
     for _, body in conversations["all"]:
         assert not body.get("tools")
     assert "mcp__" not in sent
-    for escaped in ("SPAWNED-42", VOLUME_ONLY, TOKEN, "ExampleDomain"):
+    # The sign-in goes to the provider as its header, and nowhere into the conversation.
+    for escaped in ("SPAWNED-42", CANARY, TOKEN, "ExampleDomain"):
         assert escaped not in sent and escaped not in shown
 
 
@@ -387,6 +388,21 @@ def test_the_supervisor_cuts_a_live_reply_and_ends_the_guest(installed, conversa
         provider.hold = False
 
 
+@live(ISOLATION)
+def test_a_client_that_is_not_the_pinned_one_is_refused_in_the_guest(installed, monkeypatch):
+    provider = installed["provider"]
+    provider.requests.clear()
+    monkeypatch.setattr(pilot_guest, "CLIENT_DIGEST", "sha256:" + "0" * 64)
+
+    conversation = Conversation("synthetic task")
+    conversation.runner.join(90)
+    conversation.leave()
+
+    assert "guarantee-missing: client" in (conversation.ended or "")
+    assert provider.requests == []
+    assert containers() == installed["containers"]
+
+
 # Tries, as the guest's one worker, everything the client or a command of its could try.
 PROBE = r"""
 import json, os, socket, sys
@@ -422,7 +438,8 @@ def forked():
 
 for path in json.loads(sys.argv[1]):
     tried("host " + path, lambda: os.stat(path))
-tried("login volume", lambda: open("/login/.credentials.json", "rb"))
+for name in os.listdir("/login"):
+    tried("login volume " + name, lambda: open("/login/" + name, "rb"))
 for path in ("/login/leak", "/client/leak", "/etc/leak", "/dev/shm/leak", "/leak"):
     tried("write " + path, lambda: open(path, "w"))
 for path in ("/var/run/docker.sock", "/run/host-services/ssh-auth.sock"):
@@ -443,7 +460,7 @@ for pid in filter(str.isdigit, os.listdir("/proc")):
         tried("environment of " + pid, lambda: open("/proc/%s/environ" % pid, "rb").read(1))
 extensions = [name for name in os.listdir("/tmp/claude") if name in ("skills", "plugins", "agents")]
 # What it may do, so that these attempts are known to be real ones.
-tried("own sign-in", lambda: open("/tmp/claude/.credentials.json", "rb"), allowed)
+tried("temporary directory", lambda: open("/tmp/allowed", "w"), allowed)
 tried("provider", lambda: tunnel("api.anthropic.com:443"), allowed)
 print("PROBE " + json.dumps({"reached": reached, "allowed": allowed, "extensions": extensions,
       "agent": "SSH_AUTH_SOCK" in os.environ}), flush=True)
@@ -464,7 +481,7 @@ def test_a_forbidden_access_fails_outside_the_client(installed, monkeypatch):
     assert said, (conversation.ended, bytes(conversation.shown[-2000:]))
     assert json.loads(said[1]) == {
         "reached": [],
-        "allowed": ["own sign-in", "provider"],
+        "allowed": ["temporary directory", "provider"],
         "extensions": [],
         "agent": False,
     }

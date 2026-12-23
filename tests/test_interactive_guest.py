@@ -70,10 +70,11 @@ time.sleep(0.3)
 """
 
 
-def keeper(tmp_path, source, *command):
+def keeper(tmp_path, source, *command, checked=False):
     """The guest's own first program on this host, running `source` as its client.
 
-    Only the confinement, which needs the guest's Linux, is stood in.
+    Only the confinement, which needs the guest's Linux, is stood in. `checked` keeps the guest's
+    check of its two volumes, with `tmp_path` standing for the client's.
     """
     client, carried = tmp_path / "claude", tmp_path / "carried"
     client.write_text("#!%s\n%s" % (sys.executable, source))
@@ -87,6 +88,13 @@ def keeper(tmp_path, source, *command):
         "carry_login = lambda source, target: open(%r, 'a').write(source + '>' + target + ' ')\n"
         % (str(client), str(carried))
     )
+    if checked:
+        stubs += (
+            "from_volumes = unverified_\n"
+            "unverified = lambda _, __, digest: from_volumes(%r, %r, digest)\n"
+            % (str(tmp_path), str(tmp_path / "empty"))
+        )
+        head += "unverified_ = unverified\n"
     guest = subprocess.Popen(
         [sys.executable, "-I", "-S", "-c", head + stubs + "converse(" + call, *command],
         stdin=subprocess.PIPE,
@@ -155,9 +163,47 @@ def flood(stream):
             stream.write(b"typed ahead of the client\r" * 100)
 
 
+@ISOLATION
+def test_a_guest_whose_client_is_not_the_pinned_one_goes_no_further(tmp_path):
+    (tmp_path / "empty").mkdir()
+    guest, carried = keeper(tmp_path, FAKE_CLIENT, "claude", checked=True)
+    assert guest.stdin and guest.stdout
+    try:
+        assert read_until(guest.stdout, b"\n") == b"guarantee-missing: client\n"
+        guest.stdin.write(b"\n")
+
+        assert guest.wait(5) == 1
+        assert not carried.exists()  # the sign-in was never brought in
+    finally:
+        guest.kill()
+        guest.wait(5)
+        guest.stdout.close()
+
+
+@CONVERSATION
+def test_the_route_stays_closed_while_its_isolation_is_unproven(machine):  # noqa: F811
+    refusals = (
+        interactive_guest.unavailable() or "",
+        outcome(
+            interactive_guest._launch,
+            "synthetic task",
+            model=MODEL,
+            control=interactive_guest.Control(),
+            timeout=5,
+        ),
+        outcome(interactive_guest.sign_in, timeout=5),
+    )
+
+    for refusal in refusals:
+        assert "Claude interactive route unavailable: isolation-unproven" in refusal
+    assert machine.calls() == []
+
+
 @pytest.fixture
 def prepared(machine, monkeypatch, tmp_path):  # noqa: F811
-    """A stand-in installation whose interactive guest was prepared."""
+    """A stand-in installation whose interactive guest was prepared, with the closed route opened
+    so that what stands behind it can be exercised."""
+    monkeypatch.setattr(interactive_guest, "UNPROVEN", None)
     client = tmp_path / "approved-client"
     client.write_bytes(CLIENT)
     monkeypatch.setattr(pilot_guest, "CLIENT_DIGEST", sha256(CLIENT))
@@ -400,6 +446,18 @@ def test_only_the_client_and_the_sign_in_volume_outlive_the_guest():
         ("volume", "/client", interactive_guest.CLIENT_VOLUME, True),
         ("volume", "/login", interactive_guest.LOGIN_VOLUME, False),
     )
+
+
+@MAC
+@ISOLATION
+def test_a_guest_configured_with_other_settings_is_refused_before_it_starts(prepared, operator):
+    prepared.configure(drift={"add-environment": "CLAUDE_CODE_MAX_RETRIES=9"})
+
+    refusal = operator(b"typed").finished()
+
+    assert "guarantee-missing" in refusal
+    assert prepared.received() == b""
+    assert "start" not in prepared.calls()
 
 
 @MAC

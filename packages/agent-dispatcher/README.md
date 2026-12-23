@@ -556,30 +556,24 @@ it, `agent-dispatcher pause` and follow the [rollback](#rollback).
 
 ### Interactive Claude route
 
-The guest for a two-way conversation with Claude Code is built and proven offline.
-**No command starts it**: its launch is private until a claimed assignment stands
-in front of it. `agent_runtime.interactive_guest.unavailable()` says why it can't
-start on this installation, and a launch refuses before anything is sent when the
-guest can't show a subscription login, a session without tools, MCP servers,
-plugins other than the client's own or an API key, or a virtual machine the host
-can identify and end.
+**Closed.** `agent_runtime.interactive_guest.unavailable()` answers
+`isolation-unproven`, and nothing starts an interactive conversation or signs its
+guest in. The guest is built and exercised offline with stand-ins, but its
+isolation is not all enforced from outside the client:
 
-It is the pilot's confinement with volumes of its own, so it has its own client
-and sign-in and never mounts the pilot's. One conversation runs at a time,
-because a volume attaches to one virtual machine. Its connection is opaque: the
-client's TLS ends at the provider and nothing of ours reads the sign-in. The host
-holds the connection and the virtual machine instead, and takes both away
-(`Control.stop`), whatever the terminal is doing.
+- **Enforced outside the client:** one disposable virtual machine with no network
+  interface; kernel rules that deny host files, sockets, new processes and the
+  stored sign-in volume; a relay that reaches only the two provider hosts; volumes
+  of its own, never the pilot's; and a host stop that cuts the connection and ends
+  the machine whatever the terminal is doing.
+- **Resting on the pinned client:** what else it does inside the guest is limited
+  by its own flags and settings, and shown only by its own account of the session.
+  The guest refuses another client binary, and the host refuses a guest configured
+  with other settings. Neither makes a setting confinement.
 
-Limits to know before relying on it:
-
-- **Requests are not counted.** The client may send several requests for one
-  prompt, and send one again after a failure.
-- **The client can read its own sign-in**, as it must. The two ways a typed line
-  or a task would have it sent on, an `@` mention and `!cat`, are switched off by
-  settings of the pinned client, not by the confinement.
-- Folders in the guest can be listed, as in the pilot's; their files can't be
-  read.
+Opening it takes a reviewed change that demonstrates the isolation from outside
+the client. Requests are also not counted: the client may send several for one
+prompt, and send one again after a failure.
 
 Measured on 2026-12-23 with Claude Code 2.1.345, offline, through an opaque
 `CONNECT` tunnel to a local stand-in with a made-up sign-in:

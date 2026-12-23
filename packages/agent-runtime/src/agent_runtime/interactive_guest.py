@@ -6,7 +6,9 @@ the provider, so nothing of ours sees the sign-in. The host therefore counts no 
 client may send several, or send one again, down one connection. What the host holds instead is the
 connection and the VM, and `Control.stop` takes both away whatever the terminal is doing.
 
-Nothing here spends on its own authority: the launch is private until a claim stands in front of it.
+The route is closed (`UNPROVEN`): part of what would keep a conversation isolated is the pinned
+client's own settings, and a client's settings are not confinement. Nothing here spends on its own
+authority either: the launch is private until a claim stands in front of it.
 """
 
 import os
@@ -28,8 +30,7 @@ ENVIRONMENT = (
     *pilot_guest.ENVIRONMENT,
     "TERM=xterm-256color",
     "CLAUDE_CODE_DISABLE_TERMINAL_TITLE=1",  # a model request of its own
-    # The client has to read its own sign-in, so no confinement can keep that file from it: these
-    # close the two ways a typed line would have it sent on, an @ mention and `!cat`.
+    # Typed text and task text stay text: the client reads no file they name.
     "CLAUDE_CODE_DISABLE_FILE_MENTIONS=1",
     "CLAUDE_CODE_DISABLE_IN_PROCESS_SHELL_READS=1",
     # Fewer re-sends, not none: the client's cooperation is nothing the host can rely on.
@@ -39,6 +40,13 @@ ENVIRONMENT = (
 # Typed and shown bytes held for a side that is slow to take them, before the other is left waiting.
 HELD_BYTES = 65536
 UNAVAILABLE = "Claude interactive route unavailable: "
+# Why the route stays closed, whatever is installed; None once a reviewed change has shown the
+# isolation from outside the client.
+UNPROVEN: str | None = (
+    "isolation-unproven; part of what would keep a conversation isolated is the pinned client's own "
+    "settings, which are not confinement outside the client. Nothing on this installation changes "
+    "that: the route opens only with a reviewed change that demonstrates it."
+)
 
 # The guest's first process for a conversation, after the pilot keeper's functions. It opens the
 # terminal before anything is restricted, confines one child, and hands that child the terminal and
@@ -179,6 +187,8 @@ def unavailable():
     The login and the client's restrictions can only be shown by the guest itself, so a launch
     checks them again before it sends anything.
     """
+    if UNPROVEN:
+        return UNAVAILABLE + UNPROVEN
     try:
         pilot_guest._require_prepared((CLIENT_VOLUME, LOGIN_VOLUME))
     except containment.ContainmentError as error:
@@ -192,7 +202,12 @@ def prepare(client):
 
 
 def sign_in(*, timeout=pilot_guest.SIGN_IN_SECONDS):
-    """Let the operator sign the interactive guest in, at their own terminal."""
+    """Let the operator sign the interactive guest in, at their own terminal.
+
+    Refused while the route is closed: no real sign-in belongs in a guest nothing may use.
+    """
+    if UNPROVEN:
+        raise containment.ContainmentError(UNAVAILABLE + UNPROVEN)
     pilot_guest._sign_in(timeout, (CLIENT_VOLUME, LOGIN_VOLUME))
 
 
