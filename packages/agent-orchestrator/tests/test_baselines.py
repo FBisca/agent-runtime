@@ -149,7 +149,8 @@ class BaselineTests(GateFixture, unittest.TestCase):
         """P3.T1/S0 — the driver died with the report on disk; the restart finishes the ticket, nobody is asked."""
         self.prs(["OPEN", "MERGED"])
         self.waits([self.worker_turn_ended(stall=["sleep", "60"])])
-        first = self.drive(budget=10.0, label="S0-restart-killed")
+        # The stalled run always spends its whole budget, out of the time the suite gives one test.
+        first = self.drive(budget=6.0, label="S0-restart-killed")
         self.assertEqual(
             first["outcome"], "failure", "the stalled run should have overrun its budget"
         )
