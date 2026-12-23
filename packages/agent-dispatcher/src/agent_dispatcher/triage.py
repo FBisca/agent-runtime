@@ -170,7 +170,11 @@ def proposal(status: int, response: bytes, model: dict, remedy: str) -> dict:
         raise Refused("worker-failed", remedy)
     if len(response) > OUTPUT_BYTES:
         raise Refused("oversized", remedy)
-    reply = parsed(response)
+    return checked(parsed(response), model, remedy)
+
+
+def checked(reply, model: dict, remedy: str) -> dict:
+    """A parsed reply as a proposal about the evidence `model` lists, or a refusal."""
     cited_from = {item["id"] for item in model["evidence"]}
     if reason := fault(reply, cited_from, bool(model["gaps"])):
         raise Refused(reason, remedy)

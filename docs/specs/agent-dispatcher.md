@@ -434,3 +434,33 @@ The dispatcher SHALL resolve one supported eligible route before review from ope
 #### Scenario: an override is invalid, an effort is unsupported on the requested route or no eligible candidate remains
 - WHEN an override is invalid, an effort is unsupported on the requested route or no eligible candidate remains
 - THEN no substitute or guest starts and the refusal names the limiting condition
+
+### Requirement: Assignment scope consent
+The dispatcher SHALL require a trusted one-use decision covering the selected agent, issue, provider account, model, effort, allowed repository revisions and conversation exposure before interactive transmission.
+
+#### Scenario: the operator approves the displayed scope through a channel other HC clients cannot drive
+- WHEN the operator approves the displayed scope through a channel other HC clients cannot drive
+- THEN only the approved assignment can investigate inside that scope without per-file approval until it ends, with shared history visibility, possible client retries and spending between observations disclosed first
+
+#### Scenario: an approval or decision is supplied another way
+- WHEN a second HC client types approval or supplies a decision through an agent, flag, configuration or issue text
+- THEN no private assignment is authorized
+
+#### Scenario: a grant is reused or its scope changes
+- WHEN a grant is reused or its selected issue, eligibility, scope, revision, build or recipient changes, including while a session is running
+- THEN the grant cannot authorize further transmission or a replacement assignment
+
+### Requirement: Interactive triage result
+The dispatcher SHALL finish without routine questions by making a validated, local, read-only recommendation available through Dispatcher.
+
+#### Scenario: the issue needs reproduction, deeper investigation or a product decision
+- WHEN the issue needs reproduction, deeper investigation or a product decision
+- THEN the proposal records the missing evidence, open question or recommended handoff instead of waiting, escalating or starting a specialist
+
+#### Scenario: an uncited, malformed or unsupported success claim is offered as the final result
+- WHEN an uncited, malformed or unsupported success claim is offered as the final result
+- THEN it cannot become a completed proposal
+
+#### Scenario: a valid proposal completes and the guest is destroyed
+- WHEN a valid proposal completes and the guest is destroyed
+- THEN the operator can reopen the scoped structured result and retained Herdr history without keeping a guest or a separate transcript store
