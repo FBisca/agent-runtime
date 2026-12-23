@@ -223,8 +223,13 @@ def organization_evidence_at(db, route: str) -> dict | None:
     opened = decode_state(row[1]).get("baseline_at")
     if opened is None:
         return None
+    return organizations_since(db, route, opened)
+
+
+def organizations_since(db, route: str, since: float) -> dict | None:
+    """The one organization name and id the readings since `since` gave, or None if they conflict."""
     seen = db.execute(
-        "SELECT field,value FROM organization_seen WHERE route=? AND latest>=?", (route, opened)
+        "SELECT field,value FROM organization_seen WHERE route=? AND latest>=?", (route, since)
     ).fetchall()
     found = dict(seen)
     if "conflict" in found or len(found) != len(seen):  # a field with two values

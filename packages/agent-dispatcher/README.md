@@ -649,6 +649,25 @@ only; omitting a window removes its protection. A daily rule always needs
 weekly evidence. Changing the source or window set clears previous readings
 and daily history. Use matching dispatcher and runtime builds for these options.
 
+### Daily allowance across a weekly reset
+
+A weekly reset during the local day keeps daily accounting only when all of this
+holds: the day already has a trustworthy opening; the readings before and after
+the reset are less than `max_age_seconds` apart; the new window resets exactly
+seven days after the old one; and the readings since the opening name no two
+billing organizations. A field a reading omits contradicts nothing.
+
+Nothing shows what was spent after the last reading of the old window, so the
+whole of it since the opening counts as used: `100 - opening + current`. A day
+opened at 90% with 2% used since the reset counts 12 points; one opened at 20%
+counts 82. `daily_used_percent` is then an upper bound and can exceed 100.
+
+Otherwise the day stays unknown until a later local day has a proven opening.
+That includes a day already lost before this accounting was installed, a window
+that the provider starts or reports late, and any reading from the ended window
+that arrives after the reset was accepted. The monitor reads every 180 seconds,
+so a shorter `max_age_seconds` will usually miss the reset.
+
 ## Fixture provenance
 
 `tests/fixtures/codexbar-0.60.5.json` is synthesized from the usage JSON fields
