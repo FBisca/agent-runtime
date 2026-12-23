@@ -57,7 +57,9 @@ agent session or with input or output redirected, and it takes no other option.
 It picks and investigates the same issue as the evidence report, then shows the
 issue and when it was last updated, the code revision, the destination (Claude,
 the model, the account mapped for `claude-code` quota and its
-[billing organization](#billing-organization)), every omission, and
+[billing organization](#billing-organization)), the
+[single-subscription assumption](#single-subscription-assumption) when it is
+offered, every omission, and
 the exact text that would be sent: the instructions and the evidence. Only
 printable ASCII and accented Latin letters and symbols are drawn. Every other
 character, including emoji, curly quotes, dashes and other scripts, is written
@@ -65,11 +67,13 @@ as a `\uXXXX` escape, so nothing can move the cursor, hide or reorder text.
 This text holds issue and source content and stays in your terminal's
 scrollback; don't copy it into chats or notifications.
 
-Type `send <repository>#<number>` to approve it once; anything else cancels. Keys
+Type `send <repository>#<number>` to approve it once, which also confirms the
+assumption when the review states it; anything else cancels. Keys
 typed before the review appears are discarded. The approval lives only in that
 process: no flag, file or environment variable supplies one, and none is stored.
 The same issue is then read again. A change to the issue, its eligibility, the
-evidence, the revision, the account, its organization or the model voids the
+evidence, the revision, the account, its organization, what the readings give of
+it or the model voids the
 approval, and no other issue is selected.
 
 **On an installed build nothing is sent.** No live route is installed, so the
@@ -102,7 +106,8 @@ no hold. Any other answer records nothing.
 
 What is recorded in the private control store is a digest of the
 `agent_runtime` and `agent_dispatcher` sources, the guest command with its model,
-the account and the billing organization. It lets a pilot through only while all
+the account, the billing organization and what you confirmed about it. It lets a
+pilot through only while all
 of them are unchanged, holds no content, and only a check that succeeded and
 whose VM is proven gone can be verified. No flag, file or environment variable
 records it.
@@ -131,20 +136,41 @@ route is installed, which a mapped subscription's operator sees as
 One email can belong to several organizations, and two organizations can share a
 name, so a pilot needs both the name and the unique id of the one billed. A
 `claude-code` reading identifies it with `organization` and `organization_id`;
-there is nothing to configure. A pilot needs today's opening reading, every
+there is nothing to configure. Without the
+[single-subscription assumption](#single-subscription-assumption), a pilot needs today's opening reading, every
 reading since it, the approved destination and the worker's login (`orgName` and
 `orgId`) to identify the same one. A reading that identifies none, or only a
 name, or contradicts another leaves the organization unverified: review shows
-`organization unverified`, and no attempt can send anything until a new local
+`organization unverified`, and strict matching sends nothing until a new local
 day's readings agree. Preview, status, quota rules and general work don't depend
 on it. The identity is kept in the private control store and status never prints
 it.
 
 **No collector reports an id**: `quota refresh` records only the name CodexBar
-gives, so on every installed build the organization stays unverified. Whether
-`claude auth status --json` reports `orgId`, and whether it matches any id a
-subscription reading could give, hasn't been checked against a real
-subscription.
+gives, when it gives one, so on every installed build the organization stays
+unverified and only the assumption below can let an attempt through.
+
+### Single-subscription assumption
+
+For an operator with one personal Claude subscription. The review states the
+assumption whenever there is a reading and a daily opening one to judge by and
+today's readings don't conflict; typing the approval confirms it for that attempt
+only. Nothing is configured or remembered.
+
+With it, an organization name or id that the readings or the login leave out no
+longer stops the attempt. Everything else still does:
+
+- the login must be a first-party claude.ai `pro` or `max` subscription (a team
+  or enterprise login needs strict matching) on the reviewed email;
+- every name or id that today's readings or the login do give must agree: two
+  names or two ids, a reading that names two, or an unreadable field refuses;
+- a change to what the readings give, between the review and delivery, voids the
+  confirmation.
+
+**Accepted risk:** two subscriptions under one email that report no organization
+look the same, so this can't tell them apart. Stop confirming it before adding
+a second one. The exception goes away once the readings and the login both report
+reliable ids. To go back, don't approve a review that states the assumption.
 
 ## Proposal rehearsal
 
@@ -220,7 +246,8 @@ is filed under excuses nothing: anything else is private. A control store allows
 **one** private attempt, ever:
 
 - The [readiness check](#readiness-check) asked for last must be verified, and be
-  of the same loaded and installed code, account and billing organization, or the
+  of the same loaded and installed code, account, billing organization and
+  confirmation, or the
   attempt is refused as `readiness-unverified`. A check begun while its guest
   boots withholds the input.
 - It is spent when the attempt is claimed, before its VM is asked to start, in
@@ -264,7 +291,9 @@ held or leftover container keeps that log, so treat it as private.
 
 **The account is checked last**, once the guest is guarded and before the input
 is sent (`agent_runtime.managed_triage.supervise_contained`). The runner's login
-must be the admitted account and [billing organization](#billing-organization) on
+must be the admitted account and [billing organization](#billing-organization),
+short only of what a confirmed
+[single subscription](#single-subscription-assumption) excuses, on
 its own claude.ai subscription: an API key, a
 token, a cloud provider or a login that can't be read is refused. The operator's
 intent and authority, the held reservation, the latest quota read, the reserves
@@ -480,7 +509,9 @@ in the private local-user control store so subsequent refreshes can verify it.
 A published sample may carry `organization` and `organization_id`.
 The additive runtime API is version 1: `configure_sampling(routes)`,
 `sampling_routes()`, `publish_observation(route, sample, started_at=...,
-reason=...)` and `billed_organization(route)` on `agent_runtime.managed_controls`. Publication returns the bounded
+reason=...)`, `billed_organization(route)` and `organization_evidence(route)` on
+`agent_runtime.managed_controls`. A sample whose reply names two organizations
+carries `organizations_disagree`. Publication returns the bounded
 `attempt_reason` alongside durable observation status. This per-attempt outcome
 is not stored: status's `last_read_reason` still describes the newest invocation,
 not whichever result arrived last. These are local operator APIs, not model tools.

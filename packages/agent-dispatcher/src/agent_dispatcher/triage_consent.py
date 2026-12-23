@@ -45,8 +45,8 @@ class Transmission:
     # The exact outbound bytes. Content stays out of reprs, so a traceback cannot carry it.
     evidence: bytes = field(repr=False)
     revision: str | None
-    # The operator's whole mapping of the subscription and the organization its readings name, so
-    # that no part of it can change unnoticed.
+    # The operator's whole mapping of the subscription, the organization its readings identify and
+    # the fields they give, so that no part of it can change unnoticed.
     recipient: dict = field(repr=False)
     model: str
     # Already inside `evidence`; kept apart only to be listed in the review.
@@ -73,7 +73,13 @@ def destination() -> dict:
             f"{ROUTE} with agent-dispatcher quota configure --file, then {REVIEW_AGAIN}"
         )
     organization = controls.sampling_request("billed_organization", ROUTE)
-    return {**recipient, "organization": organization}
+    recipient = {**recipient, "organization": organization}
+    # Offered only on readings that do not conflict. The review states the assumption wherever
+    # this is present, so approving the review confirms it, for that one attempt.
+    evidence = controls.sampling_request("organization_evidence", ROUTE)
+    if evidence is not None:
+        recipient["single_subscription"] = evidence
+    return recipient
 
 
 def transmission(
@@ -120,6 +126,7 @@ def render(built: Transmission) -> str:
         f"Code revision: {revision}",
         f"Destination: Claude, model {built.model}, account {built.recipient['account']}, "
         f"organization {built.recipient['organization'] or 'unverified'}",
+        *_assumption(built.recipient),
         *(omitted or ["Omitted: nothing recorded"]),
         "Outbound text, exactly as it would be sent, between the two rules:",
         RULE,
@@ -128,6 +135,19 @@ def render(built: Transmission) -> str:
         RULE,
     ]
     return "\n".join(map(inert, lines))
+
+
+def _assumption(recipient: dict) -> list[str]:
+    """What approving the review confirms beyond the text, when the readings allow it."""
+    named = recipient.get("single_subscription")
+    if named is None:
+        return []
+    return [
+        f"Assumption: account {recipient['account']} is your only personal Claude subscription. "
+        "Approving confirms it, so organization fields the readings or the login leave out do "
+        f"not stop this attempt. The readings give organization name: {named['name'] or 'none'}, "
+        f"id: {named['id'] or 'none'}."
+    ]
 
 
 def require_private_terminal() -> None:
@@ -209,10 +229,15 @@ def ask(
         return None
     print(render(built))
     phrase = f"send {built.repository}#{built.number}"
+    confirms = (
+        ", confirming it is your only personal Claude subscription"
+        if "single_subscription" in built.recipient
+        else ""
+    )
     if not typed(
         phrase,
         f"Type `{phrase}` to approve that text, once, for Claude account "
-        f"{inert(built.recipient['account'])}; anything else cancels: ",
+        f"{inert(built.recipient['account'])}{confirms}; anything else cancels: ",
     ):
         raise Refused(
             "the transmission was not approved, so nothing was sent and no approval is kept — "

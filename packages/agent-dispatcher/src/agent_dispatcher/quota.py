@@ -70,10 +70,16 @@ def parse_reply(raw: bytes, config: dict) -> tuple[dict | None, str]:
             "observed_at": timestamp(usage["updatedAt"]),
         }
         # Only a pilot needs the billing organization: a reading that names none, or two, stays
-        # usable and carries none.
-        organization = identity.get("accountOrganization")
-        if organization and usage.get("accountOrganization", organization) == organization:
-            sample["organization"] = organization
+        # usable. Two are marked, since a contradiction is not a missing field.
+        named = [
+            value
+            for value in (identity.get("accountOrganization"), usage.get("accountOrganization"))
+            if value
+        ]
+        if named and all(value == named[0] for value in named):
+            sample["organization"] = named[0]
+        elif named:
+            sample["organizations_disagree"] = True
         for name, key in (("short", "primary"), ("weekly", "secondary")):
             if name not in config.get("windows", ("weekly", "short")):
                 continue

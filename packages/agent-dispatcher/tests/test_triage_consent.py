@@ -135,6 +135,7 @@ def test_the_review_shows_the_destination_and_every_outbound_character_as_inert_
         "Omitted: code acme/app source-omitted",
     ):
         assert f"\n{line}\n" in screen
+    assert "only personal Claude subscription" not in screen, "nothing sampled to confirm it for"
     assert r"\ufe0f\udb40\udd00\u034f\u115f\u3164\uffa0\u2800\u05d0" in screen
     assert not {c for c in screen if not (" " <= c <= "~" or c in "\né")}, "nothing else is drawn"
     assert "é" in screen, "accented Latin stays readable"

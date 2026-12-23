@@ -305,6 +305,7 @@ def _attempt(
             evidence=runtime.evidence_digest(payload),
             account=approved.recipient["account"],
             organization=approved.recipient["organization"],
+            single_subscription=approved.recipient.get("single_subscription"),
             version=1,
         )
         result = runtime.supervise_contained(
