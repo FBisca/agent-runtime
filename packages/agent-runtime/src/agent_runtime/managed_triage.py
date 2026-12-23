@@ -1,7 +1,7 @@
 """One operator-authorized triage attempt inside the shared managed pool.
 
-No installed build has a triage route: the one thing an installed command does here is release an
-attempt's reservation on proof.
+A triage route exists only where the operator prepared the pilot's guest (pilot_guest); everywhere
+else the one thing an installed command does here is release an attempt's reservation on proof.
 
 A contained attempt that sends anything but the readiness check's fixed bytes and command is the
 private pilot. A pool allows one, and only while the newest readiness check is one the operator
@@ -9,7 +9,12 @@ verified, of the same loaded code, account and billing organization.
 
 The handoff needs the billing organization identified by the readings and the login alike. Only the
 operator's confirmation, on the review, of a single personal subscription excuses fields either one
-leaves out; it never excuses a conflicting one.
+leaves out; it never excuses a conflicting one. The login is the one the client reports inside the
+very guest that would receive the input, with a session that has no tool, and a private attempt's is
+also the one the verified readiness check ran on.
+
+The private pilot also needs the operator's approval of those very bytes, taken here at their
+terminal and spent by the claim. The guest is launched only for an attempt so claimed, whoever asks.
 
 The uncontained rehearsal has an authority of its own, which opening the pilot's never grants.
 """
@@ -20,14 +25,16 @@ import os
 import select
 import signal
 import subprocess
+import sys
 import tempfile
+import termios
 import time
 import uuid
 from contextlib import ExitStack, suppress
 from functools import partial
 
 from . import managed_admission as admission
-from . import managed_build
+from . import managed_build, pilot_guest
 from . import managed_controls as controls
 from . import triage_containment as containment
 from .managed_identity import issue_identity
@@ -87,6 +94,9 @@ READINESS_COMMAND = (
     "--model",
     "claude-sonnet-5-6",
 )
+# The operator's approval of one private transmission. It lives only in this process, and the first
+# private claim to ask for it spends it, whatever it was for.
+_approved: list[str] = []
 
 
 def admit(  # noqa: PLR0913
@@ -126,6 +136,8 @@ def admit(  # noqa: PLR0913
         subscription["organization"] = billed_organization_at(db, ROUTE)
         mismatched = organization is not None and organization != subscription["organization"]
         if single_subscription is not None:
+            if subscription["organization"] is not None:
+                _refuse_confirmation()
             # The operator confirmed exactly what was reviewed, a missing organization included.
             subscription["single_subscription"] = organization_evidence_at(db, ROUTE)
             mismatched = (organization, single_subscription) != (
@@ -163,8 +175,11 @@ def require_route(recipient):
     It starts, reserves and spends nothing, and passing it proves nothing about an attempt.
     """
     _require_authority()
-    if not recipient.get("organization") and recipient.get("single_subscription") is None:
-        _refuse_organization()
+    if not recipient.get("organization"):
+        if recipient.get("single_subscription") is None:
+            _refuse_organization()
+    elif recipient.get("single_subscription") is not None:
+        _refuse_confirmation()
 
 
 def require_pilot(recipient, argv):
@@ -177,6 +192,64 @@ def require_pilot(recipient, argv):
     binding = _binding(argv, recipient)
     with controls.control_database() as db:
         _require_unspent(db, binding)
+
+
+def consent(*, issue, argv, payload, recipient):
+    """Take the operator's approval, at their own terminal, to send these very bytes once.
+
+    `recipient` is who was reviewed: account, organization and any single_subscription. Returns
+    whether they typed `send <repository>#<number>`, which the claim of a private attempt in this
+    process spends. The caller shows the text before asking.
+    """
+    _require_authority()
+    if not (os.isatty(0) and os.isatty(1)):
+        raise admission.AdmissionError(
+            "Managed triage denied: consent-unverified; only you can approve a private "
+            "transmission, in a plain terminal with input and output not redirected."
+        )
+    _approved.clear()
+    key = _consent_key(issue_identity(issue), evidence_digest(payload), argv, recipient)
+    phrase = "send %s#%d" % (issue["repository"], issue["number"])
+    confirms = (
+        ", confirming it is your only personal Claude subscription"
+        if recipient.get("single_subscription") is not None
+        else ""
+    )
+    try:
+        # Keys pressed before the question was shown are no answer to it.
+        termios.tcflush(sys.stdin, termios.TCIFLUSH)
+        answer = input(
+            "Type `%s` to approve that text, once, for Claude account %s%s; anything else "
+            "cancels: " % (phrase, json.dumps(recipient["account"])[1:-1], confirms)
+        )
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    if answer.strip() != phrase:
+        return False
+    _approved.append(key)
+    return True
+
+
+def _consent_key(issue, evidence, argv, recipient):
+    """Everything one approval is for, so that it covers nothing else."""
+    named = [recipient.get(key) for key in ("account", "organization", "single_subscription")]
+    whole = json.dumps([issue, evidence, list(argv), named], sort_keys=True)
+    return "sha256:" + hashlib.sha256(whole.encode()).hexdigest()
+
+
+def _spend_consent(db, reservation_id, evidence, argv, recipient):
+    query = "SELECT host,repository,number FROM reservations WHERE id=?"
+    issue = dict(
+        zip(("host", "repository", "number"), db.execute(query, (reservation_id,)).fetchone())
+    )
+    wanted = _consent_key(issue, evidence, argv, recipient)
+    if (_approved.pop() if _approved else None) != wanted:
+        raise admission.AdmissionError(
+            "Managed triage denied: consent-unverified; you have not approved sending these very "
+            "bytes to this recipient, or that approval is already spent, so nothing was sent. "
+            "Review them with agent-dispatcher triage-one --pilot."
+        )
 
 
 def begin_check():
@@ -292,6 +365,14 @@ def _claim_check(db, reservation, binding, check):
         )
 
 
+def _refuse_confirmation():
+    raise admission.AdmissionError(
+        "Managed triage denied: organization-mismatched; the quota readings identify the billing "
+        "organization, so it is matched strictly and no single-subscription confirmation applies. "
+        "Review the transmission again."
+    )
+
+
 def _refuse_organization():
     raise admission.AdmissionError(
         "Managed triage denied: organization-unverified; two organizations can share a name, so "
@@ -303,9 +384,34 @@ def _refuse_organization():
     )
 
 
-def effective_login():
-    """What `claude auth status --json` reports where the worker will run; no build can ask yet."""
-    return None
+def effective_login(report):
+    """What `claude auth status --json` said in the very guest that is about to receive the input."""
+    return report.get("login") if isinstance(report, dict) else None
+
+
+def _restricted(report):
+    """Whether the client's own account of the session it would run leaves it nothing to act with.
+
+    Its flags are not taken for it, and neither is anything a model says: no tool, no MCP server,
+    no plugin but the client's own and no API key.
+    """
+    session = report.get("session") if isinstance(report, dict) else None
+    if not isinstance(session, dict):
+        return False
+    plugins = session.get("plugins")
+    return (
+        session.get("tools") == []
+        and session.get("mcp_servers") == []
+        and session.get("apiKeySource") == "none"
+        and isinstance(plugins, list)
+        and all(isinstance(plugin, dict) and plugin.get("path") == "builtin" for plugin in plugins)
+    )
+
+
+def _login_digest(login):
+    """Who a guest's client is signed in as, kept only as a digest."""
+    named = [login.get(key) for key in ("email", "orgName", "orgId")]
+    return "sha256:" + hashlib.sha256(json.dumps(named).encode()).hexdigest()
 
 
 def _require_authority():
@@ -378,9 +484,12 @@ def require_rehearsal():
         )
 
 
-def _require_handoff(reservation_id, evidence):
-    """What admitted this attempt still holds now that its guest is ready for the evidence."""
-    report = effective_login()  # outside the transaction: asking a runner takes time
+def _require_handoff(reservation_id, evidence, report):
+    """What admitted this attempt still holds now that its guest is ready for the evidence.
+
+    `report` is what the client in that guest said of itself.
+    """
+    login = effective_login(report)
     _require_authority()
     query = "SELECT fingerprint,subscription FROM reservations WHERE id=? AND state='reserved'"
     with controls.control_database() as db:
@@ -397,6 +506,8 @@ def _require_handoff(reservation_id, evidence):
         private, binding = db.execute(claimed, (reservation_id,)).fetchone()
         if private:  # a check begun since the claim voids the proof it was claimed on
             _require_proof(db, binding)
+            seen = "SELECT login FROM attested WHERE reservation_id=?"
+            checked = db.execute(seen, (_newest_check(db)[0],)).fetchone()
     _loaded_build()
     admitted = json.loads(row[1])
     organization = admitted.get("organization")
@@ -410,8 +521,8 @@ def _require_handoff(reservation_id, evidence):
             "billing identity that was reviewed, so its single-subscription confirmation is void. "
             "Review the transmission again."
         )
-    if subscription_login(report) != admitted["account"] or not _billed_as_admitted(
-        report, organization, reviewed
+    if subscription_login(login) != admitted["account"] or not _billed_as_admitted(
+        login, organization, reviewed
     ):
         raise admission.AdmissionError(
             "Managed triage denied: login-unverified; the worker's login is not shown to be the "
@@ -419,6 +530,22 @@ def _require_handoff(reservation_id, evidence):
             "that account and organization where the worker runs, with no API key, token or cloud "
             "provider selected, and admit a new attempt. A confirmed single subscription excuses "
             "missing organization fields only on a Pro or Max plan, never another organization's."
+        )
+    if not _restricted(report):
+        raise admission.AdmissionError(
+            "Managed triage denied: tools-unverified; the worker's client did not report a session "
+            "with no tool, MCP server, added plugin or API key for the command it would run, so "
+            "nothing was sent. Check the prepared guest and its approved client."
+        )
+    if not private:
+        with controls.control_database(write=True) as db:
+            row = (reservation_id, _login_digest(login))
+            db.execute("INSERT OR REPLACE INTO attested VALUES (?,?)", row)
+    elif checked != (_login_digest(login),):
+        raise admission.AdmissionError(
+            "Managed triage denied: readiness-unverified; the worker's login is not the one the "
+            "verified readiness check ran on, so nothing was sent. The one private pilot is spent; "
+            "triage the issue by hand on GitHub."
         )
 
 
@@ -501,6 +628,7 @@ def supervise_contained(permit, *, argv, payload, timeout, check=None):
         binding = _binding(argv, spending)
         if private:
             _require_unspent(db, binding)
+            _spend_consent(db, reservation, evidence, argv, spending)
             db.execute(
                 "INSERT INTO pilot (reservation_id,private,binding,state) VALUES (?,1,?,'claimed')",
                 (reservation, binding),
@@ -514,14 +642,7 @@ def supervise_contained(permit, *, argv, payload, timeout, check=None):
     admission.start_once(permit, owner="triage", check=claim)
     held = ""
     try:
-        result = containment.run(
-            argv,
-            payload,
-            timeout=timeout,
-            starting=partial(_starting, reservation),
-            ended=partial(_ended, reservation),
-            handoff=partial(_require_handoff, reservation, evidence),
-        )
+        result = pilot_guest.run(reservation, argv, payload, timeout=timeout)
         if result.status == 0:
             _succeeded(reservation)
         return result
@@ -596,19 +717,46 @@ def _proof(reservation_id, db, launched):
     )
 
 
+def _claimed_journal(reservation_id, argv, payload):
+    """The record and handoff check of the attempt claimed for exactly this, or a refusal."""
+    _require_authority()
+    evidence = evidence_digest(payload)
+    query = (
+        "SELECT reservations.subscription,pilot.binding FROM reservations "
+        "JOIN pilot ON pilot.reservation_id=reservations.id "
+        "JOIN containment ON containment.reservation_id=reservations.id "
+        "WHERE reservations.id=? AND reservations.fingerprint=? "
+        "AND reservations.state='reserved' AND reservations.owner='triage:launched' "
+        "AND pilot.state='claimed' AND containment.state='unstarted'"
+    )
+    with controls.control_database() as db:
+        row = db.execute(query, (reservation_id, evidence)).fetchone() if db else None
+    if row is None or row[1] != _binding(argv, json.loads(row[0])):
+        raise admission.AdmissionError(
+            "Managed triage denied: attempt-unauthorized; the guest runs only the attempt the pool "
+            "claimed for these very bytes and this command, once. Start it with agent-dispatcher "
+            "triage-one --check-pilot or --pilot."
+        )
+    return {
+        "starting": partial(_starting, reservation_id),
+        "ended": partial(_ended, reservation_id),
+        "handoff": partial(_require_handoff, reservation_id, evidence),
+    }
+
+
 def _starting(reservation_id, container):
     """Record the boot and container of a VM before it is asked for."""
     boot = containment.boot_session()
     with controls.control_database(write=True) as db:
         recorded = db.execute(
             "UPDATE containment SET state='started',boot=?,container=? WHERE reservation_id=? "
-            "AND EXISTS (SELECT 1 FROM reservations WHERE id=? AND state='reserved')",
+            "AND state='unstarted' AND EXISTS (SELECT 1 FROM reservations WHERE id=? AND state='reserved')",
             (boot, container, reservation_id, reservation_id),
         ).rowcount
         if not recorded:
             raise admission.AdmissionError(
-                "Managed triage denied: attempt-settled; it was reconciled before its VM was asked "
-                "to start. Admit a new attempt."
+                "Managed triage denied: attempt-settled; it was reconciled, or its one VM already "
+                "asked for, before this start. Admit a new attempt."
             )
 
 

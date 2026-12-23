@@ -75,6 +75,7 @@ elif args[0] == "run":
     print("installed")
 elif args[0] == "exec":
     open(path("exec.json"), "w").write(json.dumps(args[:-3]))
+    open(path("channel"), "w").write(str(os.getpid()))  # kept by the relay that replaces this
     os.execv(sys.executable, [sys.executable, "-I", "-S", "-c", args[-2], "0"])
 elif args[0] == "create":
     name = args[args.index("--name") + 1]
@@ -129,6 +130,8 @@ elif args[0] == "start":
         vm = subprocess.Popen(["/bin/sleep", "30"], stdin=disk, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, start_new_session=True)
     open(path("vm"), "w").write(str(vm.pid))
+    if mode["report"] is not None:  # what a prepared guest's client says of itself
+        print("report " + mode["report"], flush=True)
     print(mode["guard"], flush=True)
     if os.read(0, 1):
         open(path("started"), "w").close()
@@ -136,6 +139,8 @@ elif args[0] == "start":
         if mode["reply"] == "flood":  # far past the bound, and the stream never ends
             sys.stdout.write("x" * 200_000)
             sys.stdout.flush()
+            time.sleep(60)
+        if mode["reply"] == "hang":
             time.sleep(60)
         sys.stdout.write(mode["reply"])
     if mode["vm"] == "ends":
@@ -186,6 +191,7 @@ class Machine:
             "delete": "works",
             "lookup": "works",
             "reply": "reply",
+            "report": None,
             "environment": ["PATH=/usr/bin", "LANG=C.UTF-8"],
         }
         (self.root / "mode.json").write_text(json.dumps({**mode, **changes}))

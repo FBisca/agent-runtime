@@ -142,6 +142,11 @@ def migrate(db: sqlite3.Connection) -> None:
     db.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS one_private_pilot ON pilot(private) WHERE private"
     )
+    # A digest of the login each readiness check's guest reported, which the private pilot's guest
+    # has to report too. Additive, like the tables above.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS attested (reservation_id TEXT PRIMARY KEY, login TEXT NOT NULL)"
+    )
     db.execute("PRAGMA user_version=6")
 
 
@@ -207,8 +212,14 @@ def dispatch_available() -> bool:
 
 
 def triage_available() -> bool:
-    """No installed build has a live triage route; the general switch never grants one either."""
-    return False
+    """A live triage route exists only where the operator prepared its guest on an approved Mac.
+
+    Every attempt is still the operator's own and passes each check of managed_triage; the general
+    switch never grants one.
+    """
+    from . import pilot_guest
+
+    return pilot_guest.ready()
 
 
 def rehearsal_available() -> bool:

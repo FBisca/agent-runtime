@@ -244,7 +244,7 @@ triage.propose(built, account='local', argv=[sys.argv[1]], timeout=5)
 PILOT_LAUNCH = """
 import sys
 from agent_dispatcher import triage, triage_consent, triage_evidence
-from agent_runtime import agent_runtime as runtime, managed_triage
+from agent_runtime import agent_runtime as runtime, managed_triage, pilot_guest
 runtime.ps_entry = lambda _pid: (1, '/bin/sh')
 recipient = {'provider': 'claude', 'account': 'local', 'organization': 'Synthetic (id 1)'}
 stamp = triage_evidence.Stamp('open', (), None)
@@ -258,6 +258,9 @@ for attempt in (
     lambda: managed_triage.supervise_contained(permit, argv=[sys.argv[1]], payload=b'x', timeout=5),
     lambda: managed_triage.require_pilot(recipient, [sys.argv[1]]),
     lambda: managed_triage.verify_readiness('0' * 32),
+    lambda: managed_triage.consent(issue=issue, argv=[sys.argv[1]], payload=b'x', recipient=recipient),
+    lambda: pilot_guest.run('0' * 32, [sys.argv[1]], b'x', timeout=5),
+    lambda: pilot_guest.run([sys.argv[1]], b'x', timeout=5, handoff=lambda *_: None),
     lambda: triage.exchange(triage_consent.Grant(forged, lambda: forged), None, timeout=5),
     lambda: triage.check_readiness(timeout=5),
 ):
@@ -311,9 +314,11 @@ def test_no_installed_path_launches_a_worker_or_changes_permission(installed, da
         timeout=10,
     )
     refusals = pilot.stdout.splitlines()
-    assert pilot.returncode == 0 and len(refusals) == 8, (pilot.stdout, pilot.stderr)
-    assert all("pool-disabled" in refusal for refusal in refusals[:7]), refusals
-    assert "private review" in refusals[7], "a check is approved only at a terminal"
+    assert pilot.returncode == 0 and len(refusals) == 11, (pilot.stdout, pilot.stderr)
+    *routed, handed, exchanged, checked = refusals
+    assert all("pool-disabled" in refusal for refusal in [*routed, exchanged]), refusals
+    assert "unexpected keyword argument 'handoff'" in handed, "the guest takes no caller's check"
+    assert "private review" in checked, "a check is approved only at a terminal"
     for arguments in (
         ["run-once"],
         ["run-once", "--dry-run", "--worker", str(fake)],

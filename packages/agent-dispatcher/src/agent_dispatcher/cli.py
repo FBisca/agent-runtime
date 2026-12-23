@@ -1,6 +1,7 @@
 """Read-only issue previews, evidence reviews and local operator controls, and the attended pilot.
 
-Only the two pilot commands can start anything, and an installed build refuses both.
+Only the two pilot commands can start anything, and only where the operator has prepared the
+pilot's guest.
 """
 
 import argparse
@@ -107,12 +108,14 @@ def pilot_command(args: argparse.Namespace) -> int:
         return 2
     from . import triage  # which imports this module
 
-    root = Path.cwd()
+    root, live = Path.cwd(), False
     try:
-        # A runtime that cannot say has no route.
-        live = getattr(controls.runtime_boundary(), "triage_available", bool)()
 
         def reviewed():
+            nonlocal live
+            # Asked once the terminal is proven the operator's, since it reads this Mac's
+            # installation. A runtime that cannot say has no route.
+            live = getattr(controls.runtime_boundary(), "triage_available", bool)()
             if not live:
                 print(
                     "No live triage route is installed: you can approve, but nothing will be sent."
@@ -125,7 +128,10 @@ def pilot_command(args: argparse.Namespace) -> int:
                 triage.require_private_route(built)
             return built
 
-        grant = triage_consent.ask(reviewed)
+        def approval(built):  # a live attempt needs the runtime's own record of the approval
+            return (triage.approve_private if live else triage_consent.approved)(built)
+
+        grant = triage_consent.ask(reviewed, approval=approval)
         if grant is None:
             print("Candidate: none")
             return 0

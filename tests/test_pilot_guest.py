@@ -32,6 +32,7 @@ from test_triage_containment import (  # noqa: F401
 pytestmark = pytest.mark.integration
 
 CONNECTION = pytest.mark.spec("Confined Claude connection")
+HANDOFF = pytest.mark.spec("Attended Claude runner handoff")
 PREPARATION = pytest.mark.spec("Reusable Claude guest preparation")
 CLIENT = b"inert stand-in for the client"
 
@@ -334,6 +335,56 @@ def test_a_guest_that_refuses_stays_until_the_supervisor_has_identified_it(stub,
         guest.stdout.close()
 
 
+# A stand-in client that answers the two questions the guest asks, and stays on after the second, as
+# one retrying a request it cannot send would.
+ANSWERS = r"""
+import json, sys, time
+if sys.argv[1:] == ["auth", "status", "--json"]:
+    print(json.dumps({"loggedIn": True, "email": "person@example.invalid"}))
+elif sys.argv[1:] == ["--print", "--tools", "", "--output-format", "stream-json", "--verbose"]:
+    print(json.dumps({"type": "system", "subtype": "ui_invalidate"}))
+    session = {"tools": [], "mcp_servers": [], "plugins": [], "apiKeySource": "none", "cwd": "/"}
+    print(json.dumps({"type": "system", "subtype": "init", **session}), flush=True)
+    time.sleep(60)
+"""
+SAID = {
+    "login": {"loggedIn": True, "email": "person@example.invalid"},
+    "session": {"tools": [], "mcp_servers": [], "plugins": [], "apiKeySource": "none"},
+}
+
+
+@HANDOFF
+@pytest.mark.parametrize(
+    ("answers", "said"),
+    [(ANSWERS, SAID), ("raise SystemExit(1)", {"login": None, "session": None})],
+    ids=["answered", "client-fails"],
+)
+def test_the_guest_reports_what_its_client_says_of_the_command_about_to_run(
+    tmp_path, answers, said
+):
+    client = tmp_path / "client"
+    client.write_text("#!%s\n%s" % (sys.executable, answers))
+    client.chmod(0o755)
+    # The guest's own first program. Only the confinement, which needs its Linux, is stood in.
+    head, call = pilot_guest._keeper(attest=True).rsplit("keep(", 1)
+    stubs = (
+        "restrict = lambda *_: %r\n"
+        "unverified, carry_login = lambda *_: [], lambda *_: None\n"
+        "guard, os.mkdir = lambda **_: os._exit(0), lambda *_: None\n" % str(client)
+    )
+    program = head + stubs + "keep(" + call
+
+    guest = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", program, "claude", "--print", "--tools", ""],
+        capture_output=True,
+        text=True,
+        timeout=8,
+    )
+
+    marker, _, line = guest.stdout.partition(" ")
+    assert (marker, json.loads(line or "null")) == ("report", said), guest.stderr
+
+
 @PREPARATION
 def test_a_missing_client_is_unverified(tmp_path):
     client, login = volumes(tmp_path)
@@ -453,7 +504,7 @@ def outcome(action, *args, **kwargs):
 
 
 def refusal():
-    return outcome(pilot_guest.run, ["claude", "--print"], PRIVATE, timeout=10)
+    return outcome(pilot_guest._launch, ["claude", "--print"], PRIVATE, timeout=10)
 
 
 @MAC
@@ -500,7 +551,7 @@ def test_a_volume_that_was_not_prepared_prevents_launch(prepared, foreign):
 def test_the_prepared_guest_runs_the_worker_with_its_one_connection(prepared, stand_in):
     journal = Journal(prepared)
 
-    result = pilot_guest.run(["claude", "--print"], PRIVATE, timeout=10, **journal.callbacks())
+    result = pilot_guest._launch(["claude", "--print"], PRIVATE, timeout=10, **journal.callbacks())
 
     assert result, "the worker was not run"
     assert (result.reply, prepared.received()) == (b"reply", PRIVATE)
@@ -654,7 +705,7 @@ def live_guest(monkeypatch, stand_in, tmp_path):
 def in_guest(code, *args, payload=b""):
     """What `code`, run as the guest's one worker, printed."""
     argv = ["python3", "-I", "-S", "-c", code, *args]
-    result = pilot_guest.run(argv, payload, timeout=30)
+    result = pilot_guest._launch(argv, payload, timeout=30)
     assert result.status == 0, result
     return json.loads(result.reply)
 
@@ -738,7 +789,7 @@ def test_a_substituted_client_in_a_real_volume_receives_nothing(live_guest, monk
     monkeypatch.setattr(pilot_guest, "CLIENT_DIGEST", sha256(b"the approved release"))
 
     with pytest.raises(containment.ContainmentError, match="guarantee-missing: client"):
-        pilot_guest.run(["python3", "-c", "pass"], PRIVATE, timeout=10)
+        pilot_guest._launch(["python3", "-c", "pass"], PRIVATE, timeout=10)
 
 
 # A synthetic client that uses its one connection, then tries every other way out.
@@ -835,7 +886,7 @@ from agent_runtime import pilot_guest
 
 pilot_guest.CLIENT_VOLUME, pilot_guest.LOGIN_VOLUME, pilot_guest.CLIENT_DIGEST = sys.argv[1:4]
 pilot_guest.dial = lambda _: socket.create_connection(("127.0.0.1", int(sys.argv[4])))
-pilot_guest.run(["python3", "-I", "-S", "-c", sys.argv[5]], b"", timeout=90,
+pilot_guest._launch(["python3", "-I", "-S", "-c", sys.argv[5]], b"", timeout=90,
                 starting=lambda name: print(name, flush=True))
 """
 

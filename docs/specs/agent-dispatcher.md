@@ -337,6 +337,13 @@ The attended pilot SHALL accept missing organization fields only for the operato
 - WHEN the personal assumption is absent or the reviewed identity changes before delivery
 - THEN no personal exception can authorize the handoff
 
+### Requirement: Strict matching of identified organizations
+The runtime SHALL match a billing organization that the readings identify strictly, accepting no single-subscription confirmation for it.
+
+#### Scenario: a personal confirmation is offered for an identified organization
+- WHEN today's opening reading and every reading since it identify the same organization by name and id
+- THEN the runtime refuses a single-subscription confirmation, and a login that leaves out either field receives nothing
+
 ### Requirement: Reusable Claude guest preparation
 The runner SHALL reuse only an approved guest image and protected sign-in state across otherwise disposable Apple Container attempts.
 
@@ -366,3 +373,18 @@ The runner SHALL restrict each guest to the approved provider connection for its
 #### Scenario: the connection supervisor disappears
 - WHEN the connection supervisor disappears
 - THEN the guest loses connectivity without a fallback
+
+### Requirement: Attended Claude runner handoff
+The installed dispatcher SHALL use the qualified guest only through the existing operator-authorized readiness and single private pilot gates.
+
+#### Scenario: the authorized readiness command runs
+- WHEN the authorized readiness command runs against the synthetic provider fixture
+- THEN the receiver gets only the fixed example once through the confined runner
+
+#### Scenario: a required fact cannot be established at handoff
+- WHEN the actual login, effective tool restrictions, budget, current build proof or one-use consent required for a private attempt cannot be established at handoff
+- THEN no private bytes reach the receiver
+
+#### Scenario: an approved private attempt completes or is interrupted
+- WHEN an approved synthetic private fixture completes or is interrupted
+- THEN the reservation releases once only on proof the original guest and channel have ended
