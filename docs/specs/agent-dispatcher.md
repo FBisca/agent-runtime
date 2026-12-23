@@ -528,6 +528,10 @@ The existing Dispatcher panel and terminal UI SHALL identify a live triage conve
 - WHEN a job completes, fails, blocks or is cancelled, including when a name is reused
 - THEN the view shows the true outcome without opening or controlling a replacement terminal
 
+#### Scenario: the dispatcher launches a managed interactive assignment
+- WHEN the dispatcher launches a managed interactive assignment
+- THEN the provider and issue identify the clickable child under Dispatcher and the job view opens only its verified address, preserving legacy null-address reconciliation
+
 ### Requirement: Quiet triage notifications
 Interactive triage SHALL avoid routine external notifications and duplicate alerts.
 
@@ -560,3 +564,18 @@ The runner SHALL isolate each conversation from host authority and other guests 
 #### Scenario: an assignment ends and another guest starts
 - WHEN an assignment ends and another guest starts
 - THEN only its approved provider client and isolated sign-in state can carry over, never workspace or conversation state
+
+### Requirement: Untrusted conversation input
+The dispatcher SHALL restrict native terminal interactions to the approved investigation without conferring operator authority.
+
+#### Scenario: the codeowner supplies context or redirects an investigation
+- WHEN the codeowner supplies context or redirects an investigation inside the approved scope
+- THEN the running conversation can use that input without expanding its permissions
+
+#### Scenario: a shared terminal client injects input
+- WHEN a shared terminal client injects input, native shortcuts, pasted commands or control sequences
+- THEN no extra spending, new transmission outside the scope, capability change or unapproved disclosure follows from that input
+
+#### Scenario: guest output tries to command the terminal
+- WHEN guest output tries to spoof status, change the clipboard or inject terminal commands
+- THEN only safe presentation reaches Herdr and trusted lifecycle signals remain host-owned

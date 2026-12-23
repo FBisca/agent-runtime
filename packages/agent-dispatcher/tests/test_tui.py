@@ -1,6 +1,7 @@
 """The TUI's screen driven by its keys, with the overview, the controls and the other reads faked."""
 
 import itertools
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -1100,6 +1101,67 @@ def test_a_finished_triage_job_keeps_its_own_outcome_and_opens_nothing(world):
     screen.press("enter")
     world.settle()
     assert world.ran == [("reconcile", "a")]
+
+
+def open_job(assignment="a", phase="investigating", address="t9"):
+    return {**job(assignment, phase), "address": address, "child": "claude-app-7-abc123"}
+
+
+@pytest.mark.spec("Herdr triage visibility")
+def test_a_running_triage_job_opens_only_its_verified_address(world, monkeypatch):
+    read = []
+    monkeypatch.setattr(tui, "read_child", lambda *at: read.append(at) or "guest said this")
+    legacy = {**hold("old", number=8), "address": None}
+    world.overview = triage(open_job(), holds=[legacy])
+    screen = world.screen()
+
+    select(screen, "app #7 · Claude")
+    screen.press("enter")
+    world.settle()
+
+    assert read == [("t9", "claude-app-7-abc123")]
+    assert shown(screen, "guest said this")
+
+    # Ended, or its address no longer verified: the outcome stands, and nothing is read.
+    for ended, word in ((open_job(phase="completed", address=None), "completed"), (None, "")):
+        refreshed(screen, world, triage(*([ended] if ended else []), holds=[legacy]))
+        assert shown(screen, "not open").endswith(word) if word else shown(screen, "not open")
+        assert not [line for line in text(screen) if "guest said this" in line]
+    assert len(read) == 1
+    screen.press("escape")
+
+    # A legacy hold without an address keeps its release, as before.
+    select(screen, "app #8")
+    screen.press("enter")
+    world.settle()
+    assert world.ran == [("reconcile", "old")]
+
+
+@pytest.mark.spec("Herdr triage visibility")
+@pytest.mark.parametrize(
+    ("listed", "read"),
+    [
+        pytest.param({"name": "claude-app-7-abc123", "state": "live"}, True, id="its-child"),
+        pytest.param({"name": "a-replacement", "state": "live"}, False, id="another"),
+        pytest.param({"name": "claude-app-7-abc123", "state": "exited"}, False, id="finished"),
+    ],
+)
+def test_the_job_view_reads_its_address_only_while_its_child_is_there(monkeypatch, listed, read):
+    ran = []
+
+    def run_command(argv, timeout):
+        ran.append(argv[1])
+        return json.dumps(listed) if argv[1] == "get" else "output"
+
+    monkeypatch.setattr(tui, "run_command", run_command)
+
+    try:
+        said = tui.read_child("t9", "claude-app-7-abc123")
+    except ValueError as error:
+        said = str(error)
+
+    assert ran == (["get", "read"] if read else ["get"])
+    assert said == "output" if read else "no longer" in said
 
 
 @pytest.mark.spec("Quiet triage notifications")

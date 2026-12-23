@@ -78,6 +78,21 @@ def interactive_boundary():
     return interactive_triage
 
 
+def child_boundary():
+    """The runtime's calls into hc for an interactive assignment's child, and their call types."""
+    runtime_boundary()
+    try:
+        from agent_runtime import hc_boundary, tool_call
+    except ImportError:
+        hc_boundary = tool_call = None
+    if not hasattr(hc_boundary, "open_child"):
+        raise ControlError(
+            "The installed runtime cannot open a verified child terminal; upgrade agent-runtime "
+            "and agent-dispatcher together and retry."
+        )
+    return hc_boundary, tool_call
+
+
 def request(action: str) -> dict:
     runtime = runtime_boundary()
     try:

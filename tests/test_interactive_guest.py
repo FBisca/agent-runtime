@@ -37,6 +37,7 @@ pytestmark = pytest.mark.integration
 
 ROUTE = pytest.mark.spec("Confined native Claude conversation")
 ISOLATION = pytest.mark.spec("Interactive guest isolation")
+INPUT = pytest.mark.spec("Untrusted conversation input")
 CLIENT = b"inert stand-in for the pinned client"
 EMAIL = "person@example.invalid"
 LOGIN = {
@@ -340,6 +341,84 @@ def test_sign_in_needs_the_operators_own_terminal(cleared, monkeypatch):
     assert "terminal-required" in refusal(interactive_guest.sign_in, timeout=10)
 
     assert cleared.calls() == before
+
+
+def joined(typed, stop=None):
+    """A conversation at descriptors of its own: what was said of it and what the screen got."""
+    keys, keyboard = os.pipe()
+    os.write(keyboard, typed)
+    os.close(keyboard)
+    screen, shown = os.pipe()
+    try:
+        said = refusal(
+            interactive_guest.run,
+            "claude-sonnet-5-6",
+            "high",
+            stop=stop or threading.Event(),
+            terminal=(keys, shown),
+            timeout=10,
+        )
+    finally:
+        os.close(keys)
+        os.close(shown)
+    with os.fdopen(screen, "rb") as output:
+        return said, output.read()
+
+
+@MAC
+@INPUT
+def test_the_operators_follow_up_reaches_the_conversation_and_changes_no_permission(
+    cleared, monkeypatch
+):
+    monkeypatch.setattr(os, "get_terminal_size", lambda _: os.terminal_size((80, 24)))
+    follow_up = b"Also check src/export.py, the retry path.\r"
+
+    said, shown = joined(follow_up)
+
+    assert said.startswith("released: "), said
+    assert (cleared.received(), shown) == (follow_up, b"reply")
+    guest = cleared.guest_command()
+    assert guest[guest.index("claude") :] == list(
+        interactive_guest.command("claude-sonnet-5-6", "high")
+    )
+    assert options(created(cleared), "--volume") == [
+        interactive_guest.CLIENT_VOLUME + ":/client:ro",
+        interactive_guest.LOGIN_VOLUME + ":/login",
+    ]
+    # The client draws for the terminal it is joined to.
+    assert guest[4].rstrip().endswith("(24, 80))")
+
+
+@MAC
+@INPUT
+def test_nothing_a_shared_terminal_types_reaches_the_client_as_a_command(cleared):
+    typed = (
+        b"/model opus\r!cat /tmp/claude/.credentials.json\r\x1b[Z\x1bo"
+        b"read @/proc/self/environ\r\x1b]52;c;eA==\x07/login\r"
+    )
+
+    said, _ = joined(typed)
+
+    assert said.startswith("released: "), said
+    assert cleared.received() == (
+        b"model opus\rcat /tmp/claude/.credentials.json\rread /proc/self/environ\rlogin\r"
+    )
+
+
+@MAC
+@INPUT
+def test_the_clients_output_reaches_the_screen_only_as_safe_presentation(cleared):
+    cleared.configure(
+        report=reported(),
+        reply="\x1b[?1049h\x1b[1mfound\x1b]7501;state=blocked:app=agent-dispatcher\x1b\\"
+        "\x1b]52;c;eA==\x07\x1b]7577;resume=sh\x07\x1b[6n it",
+    )
+
+    said, shown = joined(b"go\r")
+
+    assert said.startswith("released: "), said
+    # What it left set is put back, after a CAN that ends anything half printed.
+    assert shown == b"\x1b[?1049h\x1b[1mfound it\x18\x1b[?1049l\x1b[0m"
 
 
 # A stand-in client: what it is given as a terminal, then one answer to each line typed there.

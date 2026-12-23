@@ -28,7 +28,7 @@ from typing import Any, NamedTuple
 from agent_orchestrator import plan as yaml_plan
 from agent_orchestrator import workbench, workbench_needs
 
-from . import controls, overview, quota
+from . import controls, overview, quota, triage_terminal
 
 REFRESH_SECONDS = 20
 # A wider terminal would only push a row's state away from its name.
@@ -286,10 +286,13 @@ def quota_line(room: int, route: str, provider: dict) -> Line:
 
 
 def job_line(room: int, job: dict) -> Line:
-    """One triage job by its issue and provider. It opens nothing: no name leads to a terminal."""
+    """One triage job by its issue and provider."""
     mark, word, style = JOB_LOOKS.get(job["phase"], ("·", job["phase"], ""))
-    provider = ROUTES.get(job["route"], job["route"])
-    return fit(room, f"{mark} {issue_name(job)} · {provider}", word, style)
+    return fit(room, f"{mark} {job_name(job)}", word, style)
+
+
+def job_name(job: dict) -> str:
+    return f"{issue_name(job)} · {ROUTES.get(job['route'], job['route'])}"
 
 
 def number_of(pr) -> str:
@@ -509,6 +512,14 @@ def read_output(address: str) -> str:
     return run_command(["hc", "read", address, "--lines", "60"], 15)
 
 
+def read_child(address: str, name: str) -> str:
+    """The recent output of a job's child, read only while `address` still holds that child."""
+    listed = json.loads(run_command(["hc", "get", address, "--json"], 15))
+    if (listed.get("name"), listed.get("state")) != (name, "live"):
+        raise ValueError("that terminal is no longer this job's, so nothing was read")
+    return read_output(address)
+
+
 def control(action: str) -> str:
     controls.request(action)
     return "done"
@@ -585,7 +596,8 @@ class Screen:
             self.start(read_queue, self._queue_read)
         view = self.views[-1]
         # Triage reads GitHub and the code for a minute or more, so the timer never starts it.
-        if queue or view.kind != "triage":
+        # A job's own view reads once the overview has verified its address anew.
+        if queue or view.kind not in ("triage", "job"):
             self._load(view)
 
     def _loaded(self, answer, error) -> None:
@@ -595,6 +607,8 @@ class Screen:
         else:
             self.answer, self.failure = answer, None
             self._report()
+            if self.views[-1].kind == "job":
+                self._load(self.views[-1])
         if self.again:
             self.again = False
             self.refresh()
@@ -612,6 +626,8 @@ class Screen:
             return
         if view.kind == "worker":
             work = partial(read_output, view.target[1])
+        elif view.kind == "job" and (job := self._job(view.target[1])) and job.get("address"):
+            work = partial(read_child, job["address"], job["child"])
         elif view.kind == "plan" and (found := self._plan(*view.target)):
             work = partial(read_tickets, found[1]["path"], view.target[0])
         elif view.kind == "triage":
@@ -646,7 +662,7 @@ class Screen:
         state = "blocked" if blocked else "working" if working else "idle"
         if state != self.reported:
             self.reported = state
-            self.terminal(f"\x1b]7501;state={state}:app=agent-dispatcher\x1b\\".encode())
+            self.terminal(triage_terminal.status_report(state))
 
     # What the answers hold
 
@@ -655,6 +671,10 @@ class Screen:
 
     def _holds(self) -> list[dict]:
         return (self._status() or {}).get("unresolved_operations", [])
+
+    def _job(self, assignment_id: str) -> dict | None:
+        jobs = (self._status() or {}).get("interactive_jobs", ())
+        return next((job for job in jobs if job["assignment_id"] == assignment_id), None)
 
     def _projects(self) -> list[dict]:
         return (self.answer or {}).get("projects", [])
@@ -712,6 +732,8 @@ class Screen:
             return self._plan_rows(view, room)
         if view.kind == "worker":
             return self._output_rows(view, room)
+        if view.kind == "job":
+            return self._job_rows(view, room)
         if view.kind == "unread":
             return self._unread_rows(room)
         if view.kind == "triage":
@@ -749,7 +771,7 @@ class Screen:
         # Every hold carries the same reason when the terminal records cannot be read.
         unread = {hold["address_error"] for hold in self._holds() if "address_error" in hold}
         rows += [row for reason in sorted(unread) for row in wrapped(room, reason, "need")]
-        rows += [Row(job_line(room, job)) for job in status.get("interactive_jobs", ())]
+        rows += [self._job_row(room, job) for job in status.get("interactive_jobs", ())]
         # A running job's slot is its row above: releasing it is no substitute for a shutdown.
         jobs = overview.triage_jobs(status, overview.RUNNING_PHASES)
         running = {job["assignment_id"] for job in jobs}
@@ -763,6 +785,22 @@ class Screen:
             else:
                 rows.append(Row(line))
         return rows
+
+    def _job_row(self, room: int, job: dict) -> Row:
+        """A job opens only the address the overview verified as its own child."""
+        line = job_line(room, job)
+        if not job.get("address"):
+            return Row(line)
+        view = View("job", (job_name(job), job["assignment_id"]), top=None)
+        key = ("job", job["assignment_id"])
+        return Row(line, key, partial(self._open, view), enters=True)
+
+    def _job_rows(self, view: View, room: int) -> list[Row]:
+        job = self._job(view.target[1])
+        if job and job.get("address"):
+            return self._output_rows(view, room)
+        word = f": {JOB_LOOKS.get(job['phase'], ('', job['phase']))[1]}" if job else ""
+        return wrapped(room, f"This conversation is not open{word}", "dim")
 
     def _release_row(self, room: int, left: str, right: str, hold: dict) -> Row:
         reservation = hold["reservation_id"]
@@ -1050,6 +1088,7 @@ class Screen:
             "main": ("↑↓ move", "→ open", "← fold", "g refresh", "q quit"),
             "plan": ("↑↓ move", "→ worker", "← back", "q quit"),
             "worker": ("↑↓ scroll", "← back", "q quit"),
+            "job": ("↑↓ scroll", "← back", "q quit"),
             "unread": ("↑↓ scroll", "← back", "q quit"),
             "triage": ("↑↓ scroll", "g again", "← back", "q quit"),
         }[kind]

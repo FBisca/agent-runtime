@@ -1,0 +1,73 @@
+"""The terminal of one interactive triage assignment: a child of the dispatcher's own, named by its
+provider and issue, where the guest's client is conversed with.
+
+Nothing installed calls this module. What is typed and shown there passes the guest's filter
+(agent_runtime.guest_terminal), and the program status of the terminal is this host's alone.
+"""
+
+import hashlib
+import os
+import re
+import termios
+import tty
+from contextlib import contextmanager
+
+from . import controls
+
+PROVIDERS = {"claude-code": "claude", "pi-openai": "openai"}
+NAME_CHARS = 32  # the longest name hc takes
+
+
+def child_name(job: dict) -> str:
+    """The name of this assignment's child; another assignment of the same issue has another."""
+    provider = PROVIDERS.get(job["route"], job["route"])
+    suffix = hashlib.sha256(job["assignment_id"].encode()).hexdigest()[:6]
+    ending = f"-{job['number']}-{suffix}"
+    repository = re.sub("[^a-z0-9_-]", "-", job["repository"].split("/")[-1].lower())
+    return f"{provider}-{repository[: NAME_CHARS - len(provider) - len(ending) - 1]}{ending}"
+
+
+def launch(job: dict, program: list[str], *, env=None, cwd=None) -> dict:
+    """Open `program` as the assignment's child of this terminal; the job with the address that was
+    verified to be that child, which is all a view may open."""
+    boundary, calls = controls.child_boundary()
+    name = child_name(job)
+    env = dict(os.environ) if env is None else env
+    try:
+        address = boundary.open_child(name, program, cwd or os.getcwd(), env, calls.Context())
+    except calls.ToolError as error:
+        raise controls.ControlError(
+            f"Interactive triage denied: child-unverified; {error}. Run it from a terminal that "
+            "`hc run` opened, and check `hc ls` before trying again."
+        ) from error
+    return {**job, "address": address, "child": name}
+
+
+def status_report(state: str) -> bytes:
+    """OSC 7501: what Herdr lists this terminal's program as."""
+    return f"\x1b]7501;state={state}:app=agent-dispatcher\x1b\\".encode()
+
+
+@contextmanager
+def _as_typed(keyboard: int):
+    """The terminal hands on each key as it is, and echoes and edits none of them itself."""
+    before = termios.tcgetattr(keyboard)
+    tty.setraw(keyboard, termios.TCSANOW)  # waiting for the screen to drain could wait for good
+    try:
+        yield
+    finally:
+        termios.tcsetattr(keyboard, termios.TCSANOW, before)
+
+
+def attend(converse, *, terminal=(0, 1)):
+    """Hold `converse((keyboard, screen))` at this terminal and report its status around it.
+
+    `converse` is one of the runtime's guests, which alone read and write the descriptors.
+    """
+    keyboard, screen = terminal
+    os.write(screen, status_report("working"))
+    try:
+        with _as_typed(keyboard):
+            return converse(terminal)
+    finally:
+        os.write(screen, status_report("idle"))

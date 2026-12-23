@@ -21,7 +21,7 @@ from agent_orchestrator import plan as yaml_plan
 from agent_orchestrator.driver.book import ARCHIVE
 from agent_orchestrator.driver.state import repo_key, state_layout
 
-from . import controls
+from . import controls, triage_terminal
 
 SCHEMA_VERSION = 1
 # A repository's directory under the state dir ends with the hash of its git common dir.
@@ -311,6 +311,23 @@ def triage_jobs(status: dict, phases: tuple = PHASES) -> list[dict]:
     return [job for job in status.get("interactive_jobs", ()) if job["phase"] in phases]
 
 
+def with_children(status: dict, terminals: list) -> dict:
+    """The status with each job's address kept only while hc lists that job's own child there.
+
+    The address is the one the launch verified; a name alone never gives a job a terminal. A job
+    that ended, or whose address holds another terminal or none, has nothing to open."""
+    if "interactive_jobs" not in status:
+        return status
+    listed = {row["address"]: row.get("name") for row in terminals}
+    jobs = []
+    for job in status["interactive_jobs"]:
+        child, address = triage_terminal.child_name(job), job.get("address")
+        if job["phase"] not in RUNNING_PHASES or listed.get(address) != child:
+            child = address = None
+        jobs.append({**job, "address": address, "child": child})
+    return {**status, "interactive_jobs": jobs}
+
+
 def held_slots(status: dict, live: dict) -> list[dict]:
     """A held slot whose worker no live terminal holds. A hold with no address has none.
 
@@ -336,14 +353,14 @@ def triage_needs(status: dict) -> list[dict]:
 
 def overview() -> dict:
     errors: list = []
-    live, folders = None, []
+    live, folders, terminals = None, [], []
     try:
         terminals = live_terminals()
         live = {row["address"]: row.get("status") for row in terminals}
         folders = [row["cwd"] for row in terminals if row.get("cwd")]
     except (ValueError, KeyError) as error:
         errors.append(failed(None, error))
-    status = dispatcher_status()
+    status = with_children(dispatcher_status(), terminals)
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
         repos = repositories(folders + driven(errors), pool, errors)

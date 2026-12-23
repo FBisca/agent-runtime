@@ -107,6 +107,29 @@ def require_child(name, env, ctx):
     return raw
 
 
+def open_child(name, program, cwd, env, ctx):
+    """Start `program` in a new child of the caller's terminal and return its address, only once hc
+    shows the terminal there to be that child."""
+    worker_name(name)
+    _, caller = require_hc(env)
+    argv = ["hc", "run", "--bg", "--json", "--no-notify", "--name", name, "--cwd", cwd]
+    code, out, err = run(argv + ["--parent", caller, *program], env, ctx)
+    if code != 0:
+        raise ToolError(err.strip() or out.strip() or "hc run failed")
+    try:
+        address = json.loads(out)["address"]
+        shown = json.loads(hc(["get", address, "--json"], env, ctx))
+    except (ValueError, KeyError, TypeError):
+        raise ToolError("%s started, but hc does not say where; find it with `hc ls`" % name)
+    found = tuple(map(shown.get, ("address", "parent", "name"))) if isinstance(shown, dict) else ()
+    if found != (address, caller, name):
+        raise ToolError(
+            "%s at %s is not shown to be the child just started; look at `hc ls` and close it "
+            "yourself if it is there" % (name, address)
+        )
+    return address
+
+
 def send(args_before, target, text, env, ctx, timeout=SHORT_SECONDS):
     worker_name(target)
     require_child(target, env, ctx)

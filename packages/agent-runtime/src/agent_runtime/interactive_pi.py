@@ -20,17 +20,15 @@ import hashlib
 import inspect
 import json
 import os
-import select
 import stat
-import subprocess
 import threading
 import time
 from contextlib import contextmanager, suppress
 from dataclasses import replace
 from functools import partial
 
+from . import guest_terminal, managed_samples, pilot_guest
 from . import managed_controls as controls
-from . import managed_samples, pilot_guest
 from . import triage_containment as containment
 
 # The publisher's linux-arm64 release archive (github.com/earendil-works/pi, v1.11.0 SHA256SUMS),
@@ -73,8 +71,6 @@ WRITABLE = ("/tmp", "/dev/null")
 PERSONAL_PLANS = ("plus", "pro")
 # The client renews a login this close to its expiry, which a conversation cannot.
 RENEWAL_SECONDS = 300
-# Typed and shown bytes held for a side that is slow to take them, before the other is left waiting.
-HELD_BYTES = 65536
 UNAVAILABLE = "Pi interactive route unavailable: "
 REFUSALS = {
     "route-mismatched": "this guest runs openai-codex models on the OpenAI subscription and nothing "
@@ -499,81 +495,11 @@ def _launch(task, *, model, effort=None, control, keyboard=0, screen=1, timeout,
 
 
 def _converse(client, data, timeout, *, keyboard, screen, control):
-    """Join `keyboard` and `screen` to the guest until its client ends or `control` stops it.
-
-    No read or write here waits on the other side, so a terminal that is silent, detached or full
-    cannot delay a stop.
-    """
-    deadline, ending = time.monotonic() + timeout, None
-    joined = _Joined(client, data, keyboard, screen)
-    blocking = os.get_blocking(screen)
-    os.set_blocking(screen, False)
-    try:
-        while joined.showing or (joined.shown and not control.reason):
-            now = time.monotonic()
-            if now > deadline:
-                raise subprocess.TimeoutExpired(client.args, timeout)
-            if control.reason and ending is None:
-                ending = now + containment.EXIT_SECONDS
-                joined.end()
-            elif ending and now > ending:
-                break
-            joined.pump(pilot_guest.POLL_SECONDS)
-    finally:
-        os.set_blocking(screen, blocking)
+    """Join `keyboard` and `screen` to the guest until its client ends or `control` stops it."""
+    deadline = time.monotonic() + timeout
+    guest_terminal.converse(
+        client, data, timeout, keyboard=keyboard, screen=screen, stopped=lambda: control.reason
+    )
     _refuse_stopped(control)
     client.wait(max(0, deadline - time.monotonic()))
     return b""
-
-
-class _Joined:
-    """What is on its way between the operator's descriptors and the guest, in both directions."""
-
-    def __init__(self, client, data, keyboard, screen):
-        self.client, self.keyboard, self.screen = client, keyboard, screen
-        self.typed, self.shown = bytearray(data), bytearray()
-        self.typing, self.showing, self.ended = True, True, False
-
-    def end(self):
-        """Take no more from the operator and show them no more, while the guest finishes."""
-        self.ended = True
-        self.typed.clear()
-        self.client.stdin.close()
-
-    def pump(self, wait):
-        """Move what can be moved without waiting, after at most `wait` seconds for something."""
-        sources = []
-        if self.typing and not self.ended and len(self.typed) < HELD_BYTES:
-            sources.append(self.keyboard)
-        if self.showing and (self.ended or len(self.shown) < HELD_BYTES):
-            sources.append(self.client.stdout)
-        sinks = [self.client.stdin] if self.typed else []
-        sinks += [self.screen] if self.shown and not self.ended else []
-        readable, writable, _ = select.select(sources, sinks, [], wait)
-        self._take(readable)
-        self._give(writable)
-
-    def _take(self, readable):
-        if self.keyboard in readable:
-            data = os.read(self.keyboard, 4096)
-            self.typing = bool(data)
-            self.typed += data
-        if self.client.stdout in readable:
-            data = os.read(self.client.stdout.fileno(), HELD_BYTES)
-            self.showing = bool(data)
-            if not self.ended:
-                self.shown += data
-
-    def _give(self, writable):
-        # No more than a writable pipe takes without blocking.
-        if self.client.stdin in writable and self.typed:
-            try:
-                sent = os.write(self.client.stdin.fileno(), self.typed[: select.PIPE_BUF])
-                del self.typed[:sent]
-            except BrokenPipeError:
-                self.typed.clear()
-        if self.screen in writable and self.shown:
-            with suppress(BlockingIOError):
-                del self.shown[: os.write(self.screen, self.shown[: select.PIPE_BUF])]
-        if not self.typing and not self.typed and not self.client.stdin.closed:
-            self.client.stdin.close()
