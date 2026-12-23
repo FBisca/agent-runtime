@@ -211,6 +211,40 @@ def test_fresh_admission_is_durable_before_the_first_launch_effect(
     assert before["unresolved_operations"][0]["route"] == route
 
 
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("gap,admitted", [(60, True), (120, False)], ids=["bracketed", "stale"])
+def test_admission_follows_the_weekly_rollover_evidence(pool, monkeypatch, gap, admitted):
+    monkeypatch.setattr(controls, "dispatch_available", lambda: True)
+    midnight = (time.time() // 86400 + 1) * 86400
+    reset = midnight + 3600
+    clock = [midnight]
+    monkeypatch.setattr(controls.time, "time", lambda: clock[0])
+    controls.configure_quota({"claude-code": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    for at, used, window in (
+        (midnight, 90, reset),
+        (reset - 30, 96, reset),
+        (reset - 30 + gap, 2, reset + 604800),
+    ):
+        clock[0] = at
+        controls.publish_observation(
+            "claude-code",
+            {
+                "provider": "claude",
+                "account": "local",
+                "observed_at": at,
+                "short": {"used_percent": 10, "window_minutes": 300, "resets_at": at + 300},
+                "weekly": {"used_percent": used, "window_minutes": 10080, "resets_at": window},
+            },
+            started_at=at,
+        )
+    if admitted:
+        assert admission.reserve(**request("after-reset"))
+    else:
+        with pytest.raises(admission.AdmissionError, match="daily-discontinuity"):
+            admission.reserve(**request("after-reset"))
+
+
 @pytest.mark.spec("Last safe boundary")
 @pytest.mark.parametrize("entrypoint", ["mcp", "cli"])
 def test_selected_subscription_cannot_borrow_another_routes_quota(
