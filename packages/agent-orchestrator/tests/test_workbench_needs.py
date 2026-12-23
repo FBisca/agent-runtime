@@ -1,6 +1,7 @@
 """`workbench plans` says what waits on the person: a `needs_me` list of {plan, ticket, kind} for the active plans, built
 from the ledger and the run's events, without printing a word a worker or the driver wrote."""
 
+import json
 import os
 
 import pytest
@@ -84,48 +85,51 @@ class NeedsMeTests(WorkbenchFixture):
         self.running("new", [start(0), error])
         self.assertEqual(self.kinds(self.listing()), {("new", None, "error")})
 
+    def holding(self, slug, rows, *, gate="requested", document=None, statuses=None):
+        """A running plan whose first ticket's task stands at `gate`, with its request's file."""
+        self.running(slug, rows, statuses)
+        request = self.root / f"{slug}-request.json"
+        if document is not None:
+            request.write_text(document, encoding="utf-8")
+        task = {
+            "packet": {"unit": "t1"},
+            "gate": gate,
+            "event": {"at": at(1), "kind": "blocked", "reason": "REPORT-BODY-MARKER"},
+            "request": {"path": str(request), "kind": "blocked"},
+        }
+        path = self.write_ledger(
+            slug, statuses or {"T1": "IN PROGRESS"}, plan_state="RUNNING", tasks={"t1": task}
+        )
+        return path
+
     @pytest.mark.spec("Needs me list")
-    def test_S28_the_last_escalation_of_a_unit_with_no_later_decision_or_merge_is_lead_pending(
-        self,
-    ):
-        self.running("asked", [start(), escalation(1)])
-        self.running(
-            "answered",
-            [start(), escalation(1), {"at": at(2), "kind": "decision", "unit": "t1"}],
-        )
-        self.running(
-            "merged",
-            [
-                start(),
-                escalation(1),
-                {"at": at(2), "kind": "stop", "unit": "t1", "name": "w", "why": "merged"},
-            ],
-        )
-        self.running(
-            "other",
-            [start(), escalation(1), {"at": at(2), "kind": "stop", "unit": "t1", "why": "swap"}],
-        )
-        self.running(
-            "again",
-            [
-                start(),
-                escalation(1),
-                {"at": at(2), "kind": "decision", "unit": "t1"},
-                escalation(3),
-            ],
-        )
+    def test_a_request_is_lead_pending_while_the_ledger_holds_it_open_and_nobody_answered(self):
+        open_request = json.dumps({"status": "open"})
+        self.holding("asked", [start(), escalation(1)], document=open_request)
+        # The driver books a request before its file is on disk.
+        self.holding("unwritten", [start(), escalation(1)])
+        self.holding("torn", [start(), escalation(1)], document="{")
+        # Answered, and the driver has not read the answer yet.
+        answered = json.dumps({"status": "resolved"})
+        self.holding("answered", [start(), escalation(1)], document=answered)
+        shown = self.listing()
         self.assertEqual(
-            self.kinds(self.listing()),
-            {
-                ("asked", "T1", "lead_pending"),
-                ("other", "T1", "lead_pending"),
-                ("again", "T1", "lead_pending"),
-            },
+            self.kinds(shown),
+            {(slug, "T1", "lead_pending") for slug in ("asked", "unwritten", "torn")},
         )
+        entries = self.by_slug(shown)
+        self.assertEqual(entries["asked"]["asking"], [{"ticket": "T1", "since": at(1)}])
+        self.assertEqual(entries["answered"]["asking"], [])
+
+    @pytest.mark.spec("Needs me list")
+    def test_a_request_the_driver_closed_without_a_decision_is_not_lead_pending(self):
+        closed = {"at": at(2), "kind": "request-resolved", "unit": "t1", "by": "driver"}
+        self.holding("amended", [start(), escalation(1), closed], gate="superseded")
+        self.assertEqual(self.kinds(self.listing()), set())
 
     @pytest.mark.spec("Needs me list")
     def test_S28_needs_me_prints_no_escalation_or_report_text(self):
-        self.running("live", [start(), escalation(1, reason="REPORT-BODY-MARKER the worker wrote")])
+        self.holding("live", [start(), escalation(1, reason="REPORT-BODY-MARKER the worker wrote")])
         code, out, err = self.workbench("plans")
         self.assertEqual(code, 0, err)
         self.assertNotIn("REPORT-BODY-MARKER", out)
@@ -143,8 +147,9 @@ class NeedsMeTests(WorkbenchFixture):
     ):
         error = {"at": at(5), "kind": "error", "unit": "t1", "gate": "poll", "error": "boom"}
         rows = [start(0, dead_pid()), escalation(1), error]
-        self.running("gone", rows, {"T1": "needs you: sign off"})
-        self.running("alive", [start(), escalation(1), error], {"T1": "needs you: sign off"})
+        signing = {"T1": "needs you: sign off"}
+        self.holding("gone", rows, statuses=signing)
+        self.holding("alive", [start(), escalation(1), error], statuses=signing)
         self.assertEqual(
             self.kinds(self.listing()),
             {

@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from datetime import datetime, timedelta, timezone
 
 import pytest
 import yaml
@@ -36,15 +37,16 @@ class Machine:
         path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         path.chmod(0o755)
 
-    def open(self, *folders, live=()):
-        """One live terminal in each folder, plus the live addresses named."""
+    def open(self, *folders, live=(), resting=()):
+        """One live terminal in each folder, plus the live addresses named: at work, or `resting`."""
         rows = [
             {"address": f"dir{number}", "cwd": str(folder), "state": "live", "status": "idle"}
             for number, folder in enumerate(folders)
         ]
         rows += [
-            {"address": address, "cwd": str(self.root), "state": "live", "status": "working"}
-            for address in live
+            {"address": address, "cwd": str(self.root), "state": "live", "status": status}
+            for status, addresses in (("working", live), ("done", resting))
+            for address in addresses
         ]
         self.terminals.write_text(json.dumps({"terminals": rows}), encoding="utf-8")
 
@@ -115,6 +117,12 @@ class Machine:
             (run / "events.jsonl").write_text(
                 "".join(json.dumps(row) + "\n" for row in events), encoding="utf-8"
             )
+
+    def amend(self, repo, slug, **fields):
+        """Sets fields of a ledger already written: who leads the drive, or the plan's moves."""
+        path = self.state / repo_key(repo) / f"{slug}.json"
+        data = {**json.loads(path.read_text(encoding="utf-8")), **fields}
+        path.write_text(json.dumps(data), encoding="utf-8")
 
 
 @pytest.fixture
@@ -338,13 +346,17 @@ def test_an_unreadable_terminal_list_is_an_error_and_claims_nothing_about_slots(
     assert answer["needs_you"] == []
 
 
-def item(kind, plan, *, ticket=None, pr=None, project="app", reservation=None):
+def ago(seconds):
+    return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+
+
+def item(kind, plan, *, ticket=None, since=None, project="app", reservation=None):
     return {
         "kind": kind,
         "project": project,
         "plan": plan,
         "ticket": ticket,
-        "pr": pr,
+        "since": since,
         "reservation_id": reservation,
     }
 
@@ -353,67 +365,141 @@ def started(pid):
     return {"at": "2026-12-01T10:00:00+00:00", "kind": "start", "pid": pid}
 
 
-@pytest.mark.spec("Overview needs you")
-def test_what_is_stuck_needs_you_once_each(machine, shown):
-    repo = machine.repository("app")
-    for slug in ("merging", "stopped", "asking"):
-        machine.plan(repo, slug)
-    merge = {"packet": {"unit": "t2"}, "gate": "awaiting-merge", "pr": PULL}
-    machine.ledger(
-        repo, "merging", state="RUNNING", tasks={"t2": merge}, events=[started(os.getpid())]
-    )
-    # A process that has been waited for is no longer running.
+def asking(since, unit="t2"):
+    """A task whose request nobody has answered."""
+    return {
+        "packet": {"unit": unit},
+        "gate": "requested",
+        "event": {"at": since, "kind": "blocked", "reason": "which one?"},
+        "request": {"path": "/nonexistent", "kind": "blocked"},
+    }
+
+
+@pytest.fixture
+def dead():
+    """The pid of a process that has been waited for, so it is no longer running."""
     finished = subprocess.Popen(["true"])
     finished.wait(timeout=10)
-    machine.ledger(repo, "stopped", state="RUNNING", events=[started(finished.pid)])
-    # The escalation and the ticket's status ask the same question: one item.
+    return finished.pid
+
+
+@pytest.mark.spec("Overview needs you")
+@pytest.mark.spec("Overview lead")
+@pytest.mark.parametrize(
+    ("waited", "terminals", "state", "needed"),
+    [
+        (600, {"live": ["lead"]}, "working", False),
+        (30, {"resting": ["lead"]}, "idle", False),
+        (30, {}, "gone", False),
+        (600, {"resting": ["lead"]}, "stopped", True),
+        (600, {}, "gone", True),
+    ],
+)
+def test_a_decision_or_a_stopped_driver_needs_you_once_the_lead_stopped_acting(
+    machine, shown, dead, waited, terminals, state, needed
+):
+    repo = machine.repository("app")
+    since = ago(waited)
+    for slug, pid, tasks in (("asking", os.getpid(), {"t2": asking(since)}), ("stopped", dead, {})):
+        machine.plan(repo, slug)
+        event = {"at": since, "kind": "start", "pid": pid}
+        machine.ledger(repo, slug, state="RUNNING", tasks=tasks, events=[event])
+        machine.amend(repo, slug, lead_terminal="lead")
+    machine.open(repo, **terminals)
+
+    answer = shown()
+
+    expected = [
+        item("driver_gone", "stopped", since=since),
+        item("lead_pending", "asking", ticket="T2", since=since),
+    ]
+    needs = sorted(answer["needs_you"], key=lambda row: row["kind"])
+    assert needs == (expected if needed else [])
+    leads = [plan["lead"] for plan in listed(answer)]
+    assert leads == [{"address": "lead", "state": state}] * 2
+
+
+@pytest.mark.spec("Overview needs you")
+def test_the_operators_own_step_needs_you_at_once_and_is_one_item_with_its_question(machine, shown):
+    repo = machine.repository("app")
+    machine.plan(repo, "alpha")
+    since = ago(5)
     machine.ledger(
         repo,
-        "asking",
+        "alpha",
         state="RUNNING",
         statuses={"T1": "needs you: which one?"},
-        events=[
-            started(os.getpid()),
-            {"at": "2026-12-01T10:01:00+00:00", "kind": "escalation", "unit": "t1"},
-            {"at": "2026-12-01T10:02:00+00:00", "kind": "escalation", "unit": "t2"},
-            {"at": "2026-12-01T10:03:00+00:00", "kind": "error", "error": "retried"},
-        ],
+        tasks={"t1": asking(since, "t1")},
+        events=[started(os.getpid())],
     )
+    machine.amend(repo, "alpha", lead_terminal="lead")
+    machine.open(repo, live=["lead"])
+
+    assert shown()["needs_you"] == [item("needs_you", "alpha", ticket="T1", since=since)]
+
+
+@pytest.mark.spec("Overview needs you")
+def test_a_merge_and_a_broken_file_are_said_by_their_plan_and_need_nothing(machine, shown):
+    repo = machine.repository("app")
+    waiting = {"gate": "awaiting-merge", "pr": PULL}
+    for slug, state, unit in (
+        ("merging", "RUNNING", "t2"),
+        ("archiving", "ACCEPTED", "archive"),
+        ("archived", "ARCHIVED", "archive"),
+    ):
+        machine.plan(repo, slug)
+        machine.ledger(repo, slug, state=state, tasks={unit: {**waiting, "packet": {"unit": unit}}})
     broken = repo / "docs" / "plans" / "broken" / "plan.yaml"
     broken.parent.mkdir()
     broken.write_text("schema: plan/2\nslug: broken\n", encoding="utf-8")
     machine.open(repo)
 
-    needs = shown()["needs_you"]
+    answer = shown()
 
-    assert sorted(needs, key=lambda row: (row["plan"], row["ticket"] or "")) == [
-        item("needs_you", "asking", ticket="T1"),
-        item("lead_pending", "asking", ticket="T2"),
-        item("fix_plan", "broken"),
-        item("merge", "merging", ticket="T2", pr=PULL),
-        item("driver_gone", "stopped"),
-    ]
+    assert answer["needs_you"] == []
+    plans = {plan["slug"]: plan for plan in listed(answer)}
+    assert {slug: plan["awaiting_merge"] for slug, plan in plans.items()} == {
+        "merging": [{"ticket": "T2", "pr": PULL}],
+        "archiving": [{"ticket": "archive", "pr": PULL}],
+        "broken": [],
+    }
+    assert plans["broken"]["error"]["kind"] == "invalid_plan"
 
 
-@pytest.mark.spec("Overview needs you")
-def test_the_pull_request_that_archives_a_plan_needs_you_until_it_is_archived(machine, shown):
+@pytest.mark.spec("Overview lead")
+def test_no_state_is_claimed_for_a_lead_nobody_can_tell(machine, shown):
     repo = machine.repository("app")
-    waiting = {"packet": {"unit": "archive"}, "gate": "awaiting-merge", "pr": PULL}
-    for slug, state, tasks in (
-        ("archiving", "ACCEPTED", {"archive": waiting}),
-        ("accepted", "ACCEPTED", {}),
-        ("archived", "ARCHIVED", {"archive": waiting}),
-    ):
+    since = ago(600)
+    packet = {"unit": "t2", "checkout": str(repo), "plan": "/none"}
+    waiting = {"t2": {**asking(since), "packet": packet}}
+    for slug, lead in (("led", "lead"), ("unled", None)):
         machine.plan(repo, slug)
-        machine.ledger(repo, slug, state=state, tasks=tasks)
-    machine.open(repo)
+        machine.ledger(repo, slug, state="RUNNING", tasks=waiting, events=[started(os.getpid())])
+        machine.amend(repo, slug, lead_terminal=lead)
+    machine.program("hc", "exit 3")
 
     answer = shown()
 
-    assert answer["needs_you"] == [item("merge", "archiving", ticket="archive", pr=PULL)]
-    assert [(plan["slug"], plan["awaiting_merge"]) for plan in listed(answer)] == [
-        ("archiving", [{"ticket": "archive", "pr": PULL}])
-    ]
+    leads = {plan["slug"]: plan["lead"] for plan in listed(answer)}
+    assert leads == {"led": {"address": "lead", "state": None}, "unled": None}
+    # A question that may be missed is worse than one shown too often.
+    assert sorted(need["plan"] for need in answer["needs_you"]) == ["led", "unled"]
+
+
+@pytest.mark.spec("Plan running line")
+def test_a_plan_whose_archive_waits_says_when_it_started_and_finished(machine, shown):
+    repo = machine.repository("app")
+    machine.plan(repo, "alpha")
+    begun, done = ago(900), ago(300)
+    waiting = {"packet": {"unit": "archive"}, "gate": "awaiting-merge", "pr": PULL}
+    machine.ledger(repo, "alpha", state="ACCEPTED", tasks={"archive": waiting})
+    moves = [{"state": "RUNNING", "at": begun}, {"state": "ACCEPTED", "at": done}]
+    machine.amend(repo, "alpha", plan={"state": "ACCEPTED", "history": moves})
+    machine.open(repo)
+
+    [plan] = listed(shown())
+
+    assert (plan["started_at"], plan["finished_at"]) == (begun, done)
 
 
 @pytest.mark.spec("Overview needs you")

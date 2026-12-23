@@ -216,6 +216,17 @@ export function relativeTime(iso, end) {
   return dayName(at);
 }
 
+/** How long from `since` to `until` (ms), in at most two units; empty for a moment nothing recorded. */
+export function lasted(since, until) {
+  const at = Date.parse(since ?? "");
+  if (!Number.isFinite(at)) return "";
+  const minutes = Math.max(0, Math.floor((until - at) / 60000));
+  if (minutes < 60) return minutes ? `${minutes}m` : "<1m";
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+}
+
 /** The URL of a GitHub pull request, only when it is exactly `https://github.com/<owner>/<repo>/pull/<n>`: the one thing
  *  a chip opens. Anything else is shown and never opened. */
 export function prLink(url) {
@@ -244,22 +255,50 @@ function recencyOf(iso, now) {
 
 // What each kind of `needs_you` item says. A kind the mod does not know is shown as its own text.
 const NEEDS = {
-  merge: (ticket) => `${ticket} to merge`,
-  needs_you: (ticket) => `${ticket} needs you`,
-  lead_pending: (ticket) => `${ticket} waits on its Lead`,
-  driver_gone: () => "driver stopped",
-  fix_plan: () => "plan does not load",
-  held_slot: () => "slot held, no live terminal",
+  needs_you: "asks you",
+  lead_pending: "decision",
+  driver_gone: "driver stopped",
+  held_slot: "slot held, no live terminal",
 };
+// What a lead that will not act left behind; the operator's own step has no such line.
+const UNDONE = { lead_pending: "without answering", driver_gone: "without restarting it" };
+
+// How a lead's state reads. Only one at work moves.
+const LEADS = {
+  working: { word: "lead working", tone: "lead", glyph: null, moves: true },
+  idle: { word: "lead idle", tone: "muted", glyph: "◇", moves: false },
+  stopped: { word: "lead stopped", tone: "blocked", glyph: "◇", moves: false },
+  gone: { word: "lead gone", tone: "broken", glyph: "✕", moves: false },
+};
+const mergeWord = (n) => `${n} to merge`;
+
+/** A driven plan's line: what its lead does, what is open or who works, and the time since its first launch. Null for a
+ *  plan that was never driven or is finished. */
+export function runningLine(listed, needs, live, now) {
+  if (!listed.started_at || listed.finished_at) return null;
+  const working = workersOf(listed.agents, live).filter((w) => w.state === "live").length;
+  const merges = list(listed.awaiting_merge).length;
+  const kind = needs[0]?.kind;
+  const open = kind === "lead_pending" ? "decision open" : kind && (NEEDS[kind] ?? kind);
+  const said = [
+    open ?? (working ? `${working} agent${working === 1 ? "" : "s"}` : null),
+    merges ? mergeWord(merges) : null,
+  ].filter(Boolean).join(" · ");
+  return { lead: LEADS[listed.lead?.state] ?? null, said, time: lasted(listed.started_at, now) };
+}
+
+const needsOf = (overview, project, slug) => overview.needs_you.filter((n) => n.project === project && n.plan === slug);
 
 // The states a person reads as what comes next.
 const STATE_WORDS = { DRAFT: "needs approval", APPROVED: "ready to start" };
 
-/** A plan's one word on home: its pull requests to merge, else its live workers, else its state. */
-function standing(listed, row, live) {
+/** A plan's one word on home: its pull requests to merge, else its live workers, else its state. A driven plan has none:
+ *  its running line says it. */
+function standing(listed, row, live, running, needs) {
   const merges = list(listed.awaiting_merge).length;
-  if (row.error) return { word: "error", tone: "blocked" };
-  if (merges) return { word: `${merges} to merge`, tone: "blocked" };
+  if (row.error) return { word: "error", tone: "broken" };
+  if (running) return { word: null, tone: needs.length ? "blocked" : "lead" };
+  if (merges) return { word: mergeWord(merges), tone: "blocked" };
   const working = workersOf(listed.agents, live).filter((w) => w.state === "live").length;
   if (working) return { word: `${working} live`, tone: "working" };
   return { word: STATE_WORDS[row.state] ?? String(row.state ?? "unknown").toLowerCase(), tone: "muted" };
@@ -268,16 +307,20 @@ function standing(listed, row, live) {
 /** `overview` is the command's answer and `live` is `liveTerminals(...)`. Projects, plans and needs keep the command's
  *  order. A plan is opened by its repository and its path together: a shared plans repository lists one file under
  *  several projects. */
-export function homeView(overview, live = null) {
+export function homeView(overview, live = null, now = Date.now()) {
   const projects = overview.projects.map((project) => ({
     name: project.name,
     repo: project.repo,
     plans: project.plans.map((listed) => {
       const row = planRow(listed);
       const { done, total } = row.progress ?? {};
+      const waiting = needsOf(overview, project.name, listed.slug);
+      const running = runningLine(listed, waiting, live, now);
       return {
         ...row,
-        ...standing(listed, row, live),
+        ...standing(listed, row, live, running, waiting),
+        running,
+        lead: listed.lead?.state ?? null,
         counts: row.progress ? `${done}/${total}` : null,
         open: row.selectable ? { repo: project.repo, path: listed.path } : null,
       };
@@ -285,11 +328,13 @@ export function homeView(overview, live = null) {
   }));
   const needs = overview.needs_you.map((item) => {
     const project = projects.find((p) => p.name === item.project);
+    const plan = project?.plans.find((p) => p.slug === item.plan);
+    const left = { stopped: "The lead stopped", gone: "The lead's terminal closed" }[plan?.lead];
     return {
-      name: item.plan ?? item.project ?? "unknown repository",
-      project: item.plan ? item.project : null,
-      word: (NEEDS[item.kind] ?? (() => item.kind))(item.ticket ?? "a ticket"),
-      open: project?.plans.find((p) => p.slug === item.plan)?.open ?? null,
+      name: item.plan ? [item.plan, item.ticket].filter(Boolean).join(" · ") : item.project ?? "unknown repository",
+      word: [NEEDS[item.kind] ?? item.kind, lasted(item.since, now)].filter(Boolean).join(" "),
+      why: left && UNDONE[item.kind] ? `${left} ${UNDONE[item.kind]}` : null,
+      open: plan?.open ?? null,
     };
   });
   // An old checkout stays unreadable for months, so all of them take one line until it is opened.
@@ -302,16 +347,30 @@ export function homeView(overview, live = null) {
 export function listedPlan(overview, { repo, path }) {
   const project = overview.projects.find((p) => p.repo === repo);
   const plan = project?.plans.find((p) => p.path === path);
-  return plan ? { plan, project: project.name } : null;
+  return plan ? { plan, project: project.name, needs: needsOf(overview, project.name, plan.slug) } : null;
 }
 
 // ---- an open plan: where it stands, its live workers, its pull requests to merge and every ticket ----------------
 
+/** A ticket's time from its first attempt until it is done, and what an unstarted one comes after. */
+function ticketTime(ticket, done, now) {
+  const attempts = list(ticket.attempts);
+  if (!attempts.length) {
+    const after = list(ticket.blocked_by).filter((id) => !done.has(id));
+    return { time: "", after: stateLook(ticket.state).key === "todo" && after.length ? `after ${after.join(", ")}` : null };
+  }
+  const finished = Date.parse(attempts.at(-1).finished_at ?? "");
+  const until = done.has(ticket.id) ? finished : now;
+  // A finished ticket whose end nobody wrote down has no time, never a growing one.
+  return { time: Number.isFinite(until) ? lasted(attempts[0].started_at, until) : "", after: null };
+}
+
 /** `listed` is the plan's entry in the plans answer and `detail` its own `workbench plan` answer, null until it is read
  *  (the tickets are null too: none are drawn from a guess). The header line, the workers and the pull requests are the
  *  listing's; the tickets are the detail's, in the order the command printed them. */
-export function openedPlan(listed, detail, { project, live = null, now = Date.now() }) {
+export function openedPlan(listed, detail, { project, live = null, now = Date.now(), needs = [] }) {
   const progress = progressOf(listed.tickets);
+  const done = new Set(list(detail?.tickets).filter((t) => stateLook(t.state).key === "done").map((t) => t.id));
   const line = [
     project,
     listed.state ? String(listed.state).toLowerCase() : "unknown",
@@ -321,9 +380,12 @@ export function openedPlan(listed, detail, { project, live = null, now = Date.no
   return {
     title: listed.slug,
     line,
+    running: runningLine(listed, needs, live, now),
     workers: workersOf(listed.agents, live).filter((w) => w.state === "live"),
     merges: mergesOf(listed),
-    tickets: detail && detail.tickets.map((t) => ({ id: t.id, look: stateLook(t.state), delivers: summaryOf(t.delivers) })),
+    tickets: detail && detail.tickets.map((t) => ({
+      id: t.id, look: stateLook(t.state), delivers: summaryOf(t.delivers), ...ticketTime(t, done, now),
+    })),
   };
 }
 

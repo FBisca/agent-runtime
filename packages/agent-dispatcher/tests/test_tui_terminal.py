@@ -123,9 +123,11 @@ def test_the_tui_command_draws_reports_and_follows_the_keys_in_a_terminal(tmp_pa
         terminal.expect("ZZQQXX")
         # Enter opens the plan again only if Escape went back to it, still selected.
         terminal.press("\x1b")
-        terminal.expect("╯")  # the card, which only the first screen has
-        terminal.press("\r")
+        terminal.expect("Next")  # which only the first screen's card has
+        terminal.press("\x1bOC")  # Right opens it too, and Left goes back
         terminal.expect("ZZQQXX")
+        terminal.press("\x1bOD")
+        terminal.expect("Next")
         terminal.press("q")
         assert terminal.finish() == 0
     finally:

@@ -482,6 +482,39 @@ class PlanListTests(WorkbenchFixture):
         )
         self.assertEqual([entry["slug"] for entry in shown["plans"]], ["late", "early", "done"])
 
+    def driven(self, slug, *moves, lead="term-9"):
+        """A plan whose ledger went through `moves`, each a (state, minutes) pair."""
+        self.approved(slug)
+        path = self.write_ledger(slug, {"T1": "IN PROGRESS"}, plan_state=moves[-1][0])
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["plan"]["history"] = [{"state": state, "at": at(minutes)} for state, minutes in moves]
+        data["lead_terminal"] = lead
+        path.write_text(json.dumps(data), encoding="utf-8")
+
+    @pytest.mark.spec("Workbench plan list")
+    def test_a_driven_plan_says_who_leads_it_and_when_it_started_and_finished(self):
+        # Its scope changed after the launch: the time counts from the first launch all the same.
+        self.driven("live", ("APPROVED", 0), ("RUNNING", 5), ("APPROVED", 9), ("RUNNING", 12))
+        self.driven("orphan", ("RUNNING", 5), lead=None)
+        self.driven("over", ("RUNNING", 5), ("ACCEPTED", 60), ("ARCHIVED", 70))
+        self.approved("waiting")
+        self.draft("sketch")
+        entries = self.by_slug(self.listing())
+        found = {
+            slug: (entry["lead"], entry["started_at"], entry["finished_at"], entry["asking"])
+            for slug, entry in entries.items()
+        }
+        self.assertEqual(
+            found,
+            {
+                "live": ({"address": "term-9"}, at(5), None, []),
+                "orphan": (None, at(5), None, []),
+                "over": (None, None, None, []),
+                "waiting": (None, None, None, []),
+                "sketch": (None, None, None, []),
+            },
+        )
+
     @pytest.mark.spec("Workbench plan list")
     def test_S27_without_events_the_plan_files_mtime_is_the_last_activity(self):
         path = self.approved("quiet")

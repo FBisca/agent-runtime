@@ -25,6 +25,7 @@ export function planBody(view, ctx) {
     .children((view.tickets ?? []).map((k) => h_flex().id(`ticket-${k.id}`).gap(8).items_start().px(4).py(5).text_size(12)
       .child(div().w(14).flex_none().text_color(colorOf(k.look.tone, t)).child(k.look.glyph))
       .child(v_flex().flex_1().min_w(0).gap(1)
-        .child(h_flex().gap(6).child(div().font_semibold().child(k.id)).child(div().text_color(t.dim).child(k.look.word)))
+        .child(h_flex().gap(6).child(div().font_semibold().child(k.id)).child(div().flex_1().text_color(t.dim).child(k.after ?? k.look.word))
+          .when(Boolean(k.time), (el) => el.child(div().flex_none().text_color(t.dim).child(k.time))))
         .child(div().whitespace_normal().text_color(k.look.key === "done" ? t.dim : t.foreground).child(k.delivers)))));
 }

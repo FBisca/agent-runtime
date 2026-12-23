@@ -1,6 +1,7 @@
 """The TUI's screen driven by its keys, with the overview, the controls and the other reads faked."""
 
 import itertools
+from datetime import datetime, timezone
 
 import pytest
 from agent_dispatcher import controls, overview, quota, tui
@@ -46,6 +47,23 @@ def agent(name, address, *, live=True, state="working"):
     return {"name": name, "address": address, "live": live, "status": state, "ticket": "T1"}
 
 
+NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc).timestamp()
+
+
+def ago(minutes):
+    return datetime.fromtimestamp(NOW - 60 * minutes, timezone.utc).isoformat()
+
+
+def driven(slug, minutes, lead="working", **over):
+    """A plan whose drive was launched `minutes` ago, with its lead in the state named."""
+    return {
+        **plan(slug, **over),
+        "started_at": ago(minutes),
+        "finished_at": None,
+        "lead": {"address": "lead", "state": lead} if lead else None,
+    }
+
+
 def plan(slug, *, agents=(), merges=(), state="RUNNING", done=0, total=2):
     return {
         "slug": slug,
@@ -61,13 +79,13 @@ def plan(slug, *, agents=(), merges=(), state="RUNNING", done=0, total=2):
     }
 
 
-def need(kind, project, slug=None, *, ticket=None, pr=None, reservation=None):
+def need(kind, project, slug=None, *, ticket=None, since=None, reservation=None):
     return {
         "kind": kind,
         "project": project,
         "plan": slug,
         "ticket": ticket,
-        "pr": pr,
+        "since": since,
         "reservation_id": reservation,
     }
 
@@ -89,6 +107,7 @@ class World:
     """What the screen reads, and every command it runs; `jobs` holds what runs off its thread."""
 
     def __init__(self):
+        self.now = NOW
         self.overview = answer()
         self.queue = {"queue": None, "way_out": "no workspace lists its repositories"}
         self.tickets = []
@@ -148,7 +167,7 @@ class World:
         ]
 
     def screen(self):
-        built = tui.Screen(self.start, self.written.append)
+        built = tui.Screen(self.start, self.written.append, lambda: self.now)
         built.refresh(queue=True)
         self.settle()
         return built
@@ -204,7 +223,7 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
             ("alpha", [plan("plan-a", merges=[("T2", 12)], done=1)]),
             ("beta", [plan("plan-b", state="DRAFT")]),
         ],
-        needs=[need("merge", "alpha", "plan-a", ticket="T2", pr="https://github.com/a/b/pull/12")],
+        needs=[need("needs_you", "beta", "plan-b", ticket="T2", since=ago(6))],
         errors=[{"checkout": "/repos/gamma", "reason": "bad config"}],
     )
     world.queue = {
@@ -229,7 +248,7 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
             "▾ alpha",
             "! plan-a  1 to merge 1/2",
             "▾ beta",
-            "○ plan-b  needs approval 0/2",
+            "! plan-b  needs approval 0/2",
             shown(screen, "1 checkout can't be read"),
         )
     ]
@@ -239,7 +258,7 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
     assert shown(screen, "OpenAI").endswith("  no reading")
     assert shown(screen, "#986") == "app #986  verify"
     shown(screen, "8 verify · 32 triage")
-    assert "merge #12" in shown(screen, "alpha · plan-a")
+    assert shown(screen, "plan-b · T2") == "plan-b · T2  asks you 6m"
 
 
 def borders(screen):
@@ -569,6 +588,192 @@ def test_enter_opens_a_plan_then_a_worker_and_escape_returns_to_each_selection(w
 
 
 @pytest.mark.spec("TUI navigation")
+def test_right_opens_and_left_goes_back_to_the_same_row_then_its_project_then_folds_it(world):
+    world.overview = answer(
+        projects=[("alpha", [plan("plan-a"), plan("plan-b", agents=[agent("worker", "t1")])])]
+    )
+    world.output = "the worker's last line"
+    screen = world.screen()
+    select(screen, "plan-b")
+
+    for part, seen in (("plan-b", "worker"), ("worker", "the worker's last line")):
+        select(screen, part)
+        screen.press("right")
+        world.settle()
+        shown(screen, seen)
+    for back in ("● worker", "○ plan-b", "▾ alpha"):
+        screen.press("left")
+        assert selected(screen) == [back]
+
+    screen.press("right")
+    shown(screen, "plan-a")  # an open project stays open
+    screen.press("left")
+    assert selected(screen) == ["▸ alpha"]
+    assert not [line for line in text(screen) if "plan-a" in line]
+    screen.press("left")
+    assert selected(screen) == ["▸ alpha"]
+    screen.press("right")
+    shown(screen, "plan-a")
+
+
+@pytest.mark.spec("TUI navigation")
+def test_right_never_runs_a_control(world):
+    needs = [need("held_slot", "acme/app", reservation="2")]
+    world.overview = answer(needs=needs, dispatcher=status(hold("1"), hold("2")))
+    screen = world.screen()
+
+    for _ in range(3):
+        assert "app #7" in selected(screen)[0]
+        screen.press("right")
+        screen.press("left")
+        world.settle()
+        screen.press("down")
+
+    assert world.ran == []
+
+
+@pytest.mark.spec("Plan running line")
+def test_the_lead_grid_turns_clockwise_one_dot_a_step():
+    def lit(moment):
+        """The dots of the grid that are on, as (row, column)."""
+        found = set()
+        for place, char in enumerate(tui.lead_grid(moment)):
+            bits = ord(char) - 0x2800
+            found |= {(bit % 3, 2 * place + bit // 3) for bit in range(6) if bits & (1 << bit)}
+        return found
+
+    clockwise = [(0, 0), (0, 1), (0, 2), (1, 2), (2, 2), (2, 1), (2, 0), (1, 0)]
+    steps = [lit((step + 0.5) * tui.STEP_SECONDS) for step in range(9)]
+    assert all(len(dots) == 6 and (1, 1) in dots for dots in steps), steps
+    assert [now - before for before, now in itertools.pairwise(steps)] == [
+        {clockwise[step % 8]} for step in range(1, 9)
+    ]
+
+
+@pytest.mark.spec("Plan running line")
+@pytest.mark.parametrize(
+    ("lead", "needs", "line", "moves"),
+    [
+        ("working", None, " lead working · 2 agents  21m", True),
+        ("idle", None, "  ◇ lead idle · 2 agents  21m", False),
+        ("stopped", "lead_pending", "  ◇ lead stopped · decision open  21m", False),
+        ("gone", "driver_gone", "  ✕ lead gone · driver stopped  21m", False),
+        (None, None, "  2 agents  21m", False),
+    ],
+)
+def test_a_driven_plan_says_what_its_lead_does_and_its_total_time(world, lead, needs, line, moves):
+    agents = [agent("one", "t1"), agent("two", "t2"), agent("gone", "t3", live=False)]
+    world.overview = answer(
+        projects=[("alpha", [driven("plan-a", 21, lead, agents=agents, done=1, total=16)])],
+        needs=[need(needs, "alpha", "plan-a", since=ago(6))] if needs else [],
+    )
+    screen = world.screen()
+
+    lines = text(screen)
+    at = lines.index("● plan-a  1/16")
+    assert lines[at + 1].endswith(line), lines
+    world.now += tui.STEP_SECONDS
+    assert (text(screen) != lines) is moves
+
+
+@pytest.mark.spec("Plan running line")
+@pytest.mark.parametrize(
+    ("kind", "lead", "word", "why"),
+    [
+        ("lead_pending", "stopped", "decision 6m", "The lead stopped without answering"),
+        ("lead_pending", "gone", "decision 6m", "The lead's terminal closed without"),
+        ("driver_gone", "stopped", "driver stopped 6m", "The lead stopped without restarting it"),
+    ],
+)
+def test_a_need_says_how_long_it_waits_and_what_the_lead_left_undone(world, kind, lead, word, why):
+    world.overview = answer(
+        projects=[("alpha", [driven("plan-a", 64, lead)])],
+        needs=[need(kind, "alpha", "plan-a", ticket="T1", since=ago(6))],
+    )
+
+    lines = section(world.screen(), "? Needs you  1")
+
+    assert lines[0] == f"plan-a · T1  {word}", lines
+    assert lines[1].startswith(why), lines
+
+
+@pytest.mark.spec("Plan running line")
+def test_an_open_plan_shows_its_lead_its_total_time_and_each_tickets_time(world):
+    def ticket(name, state, *attempts, after=()):
+        moments = [{"started_at": begun, "finished_at": end} for begun, end in attempts]
+        found = {"id": name, "state": state, "attempts": moments}
+        return {**found, "blocked_by": list(after), "delivers": f"what {name} does"}
+
+    world.overview = answer(
+        projects=[("alpha", [driven("plan-a", 125, agents=[agent("one", "t1")], done=1, total=4)])]
+    )
+    world.tickets = [
+        # Its second attempt goes on: the time is the ticket's, not the attempt's.
+        ticket("T1", "IN PROGRESS", (ago(21), ago(10)), (ago(9), None)),
+        ticket("T2", "COMPLETE", (ago(100), ago(90)), (ago(89), ago(86))),
+        ticket("T3", "TO-DO", after=("T1", "T2")),
+        ticket("T4", "TO-DO", after=("T2",)),
+        ticket("T5", "COMPLETE", (ago(100), None)),
+    ]
+    screen = world.screen()
+    select(screen, "plan-a")
+    screen.press("right")
+    world.settle()
+
+    lines = text(screen)
+
+    assert lines[1] == "‹ plan-a  running"
+    assert lines[3].endswith(" lead working  1 agent")
+    assert lines[4].endswith("  1 of 4")
+    assert lines[5] == "Total time  2h 05m"
+    rows = [line.split() for line in lines if line[2:4] in ("T1", "T2", "T3", "T4", "T5")]
+    assert [" ".join(row[1:]) for row in rows] == [
+        "T1 in progress 21m",
+        "T2 merged 14m",
+        "T3 after T1",
+        "T4 to-do",
+        "T5 merged",
+    ]
+
+
+@pytest.mark.spec("Plan running line")
+def test_the_time_of_a_finished_plan_stands_still(world):
+    done = {**driven("plan-a", 90), "finished_at": ago(30), "state": "ACCEPTED"}
+    done["awaiting_merge"] = [{"ticket": "archive", "pr": "https://github.com/a/b/pull/12"}]
+    world.overview = answer(projects=[("alpha", [done])])
+    screen = world.screen()
+    assert shown(screen, "plan-a") == "! plan-a  1 to merge 0/2"
+    select(screen, "plan-a")
+    screen.press("right")
+    world.settle()
+
+    assert shown(screen, "Total time") == "Total time  1h 00m"
+
+
+@pytest.mark.spec("Overview needs you")
+def test_a_plan_that_does_not_load_is_red_in_its_row_and_nothing_waits(world):
+    error = {"kind": "invalid_plan", "message": "cycle: T1 -> T2"}
+    world.overview = answer(
+        projects=[("alpha", [{**plan("plan-a"), "state": None, "tickets": None, "error": error}])]
+    )
+    screen = world.screen()
+
+    row = next(line for line in screen.frame(46, 60) if "plan-a" in line.left)
+
+    assert (row.left, row.right, row.style) == ("✕ plan-a", "load error", "bad")
+    assert borders(screen) == {"dim"}
+
+
+@pytest.mark.parametrize(
+    ("minutes", "said"),
+    [(0, "<1m"), (1, "1m"), (59, "59m"), (64, "1h 04m"), (1440, "1d 0h"), (3000, "2d 2h")],
+)
+@pytest.mark.spec("Plan running line")
+def test_a_time_reads_in_at_most_two_units(minutes, said):
+    assert tui.lasted(ago(minutes), NOW) == said
+
+
+@pytest.mark.spec("TUI navigation")
 def test_a_long_worker_output_opens_at_its_end_and_scrolls(world):
     world.overview = answer(projects=[("alpha", [plan("plan-a", agents=[agent("one", "t1")])])])
     world.output = "\n".join(f"line {number}" for number in range(100))
@@ -760,7 +965,7 @@ def test_a_need_row_never_opens_the_plan_of_a_repository_that_took_its_name(worl
 
     world.overview = of("/first/app")
     screen = world.screen()
-    assert selected(screen) == ["app · plan-a"]
+    assert selected(screen) == ["plan-a"]
 
     world.overview = of("/second/app")
     screen.refresh()

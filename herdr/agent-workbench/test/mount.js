@@ -10,7 +10,7 @@ const STUBS = {
   "gpui-kit": `
     export class View {}
     function element(tag) {
-      const node = { tag, id: null, kids: [], click: null, path: null };
+      const node = { tag, id: null, kids: [], click: null, path: null, frames: null, at: {} };
       const self = new Proxy({}, {
         get(_, method) {
           if (method === "node") return node;
@@ -19,6 +19,8 @@ const STUBS = {
             if (method === "child") node.kids.push(args[0]);
             if (method === "children") node.kids.push(...args[0]);
             if (method === "on_click") node.click = args[0];
+            if (method === "frames") node.frames = args[0];
+            if (method === "left" || method === "top") node.at[method] = args[0];
             if (method === "when") return args[0] ? args[1](self) : self;
             return self;
           };

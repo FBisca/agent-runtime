@@ -48,9 +48,21 @@ The overview SHALL report what it could read when a part of it fails.
 ### Requirement: Overview needs you
 The overview SHALL carry a `needs_you` list of only what is stuck until the operator acts, each item naming its project.
 
-#### Scenario: what is stuck
-- WHEN active plans have a pull request to merge, a stopped driver, an unanswered question or a file that does not load
-- THEN `needs_you` holds one item for each, with its project, plan and kind
+#### Scenario: what only the operator can do
+- WHEN a ticket of an active plan is the operator's own step
+- THEN `needs_you` holds an item with its project, plan and ticket
+
+#### Scenario: the lead did not act
+- WHEN an unanswered decision or a stopped driver is two minutes old and the lead's terminal is not working or is closed
+- THEN `needs_you` holds an item for it with the time it has waited since
+
+#### Scenario: the lead is on it
+- WHEN an unanswered decision or a stopped driver is younger than two minutes, or the lead is working
+- THEN `needs_you` holds no item for it
+
+#### Scenario: what the plan's own row says
+- WHEN a plan has a pull request to merge or a file that does not load
+- THEN its entry under `projects` carries it and `needs_you` holds no item for it
 
 #### Scenario: not yet started
 - WHEN a plan only waits for approval or for its first start
@@ -59,6 +71,40 @@ The overview SHALL carry a `needs_you` list of only what is stuck until the oper
 #### Scenario: a slot with no live terminal
 - WHEN a worker slot is held and no live terminal holds its worker
 - THEN `needs_you` holds an item with that slot's reservation id
+
+### Requirement: Overview lead
+The overview SHALL say of each driven plan whether the agent that leads it is working.
+
+#### Scenario: the lead's state
+- WHEN the terminal that launched a plan's drive is working, at rest or closed
+- THEN the plan's `lead` carries its address and the state `working`, `idle` or `gone`
+
+#### Scenario: a lead that stopped
+- WHEN the lead is at rest and `needs_you` holds a decision or a stopped driver of its plan
+- THEN its state is `stopped`
+
+#### Scenario: a lead nobody can tell
+- WHEN the ledger names no lead or the terminals cannot be listed
+- THEN no state is claimed
+
+### Requirement: Plan running line
+A driven plan SHALL show on the terminal screen and in the panel what its lead does, its live agents and its total time.
+
+#### Scenario: a lead at work
+- WHEN the lead is working
+- THEN a three by three grid of dots turns clockwise beside `lead working`, and nothing moves in any other state
+
+#### Scenario: something waits
+- WHEN `needs_you` holds an item of the plan
+- THEN the line says what is open in place of the agents
+
+#### Scenario: total time
+- WHEN a plan was driven
+- THEN its time counts from the first launch until the plan is finished, waiting included
+
+#### Scenario: a ticket's time
+- WHEN a plan is open
+- THEN each started ticket shows its time from its first attempt until it is done, and one not started names the tickets it comes after
 
 ### Requirement: Dispatcher TUI
 `agent-dispatcher tui` SHALL draw the overview as one column for a phone-width terminal.
@@ -96,6 +142,18 @@ The TUI SHALL show the local evidence report of one triage candidate as a card: 
 
 ### Requirement: TUI navigation
 The TUI SHALL open what the operator selects and return, with arrow, Enter and Escape keys.
+
+#### Scenario: right opens
+- WHEN the operator presses Right on a plan, a live worker or a folded project
+- THEN it opens, as with Enter
+
+#### Scenario: right never acts
+- WHEN the operator presses Right on a held triage slot
+- THEN nothing runs
+
+#### Scenario: left closes
+- WHEN the operator presses Left on an opened screen, on a plan or on an open project
+- THEN the previous screen returns, the plan's project is selected, or the project folds
 
 #### Scenario: a plan
 - WHEN the operator presses Enter on a plan
@@ -157,6 +215,10 @@ The TUI SHALL report its state to the terminal with OSC 7501, so that Herdr list
 #### Scenario: groups and order
 - WHEN plans are in every state
 - THEN each entry's `group` is `active` (RUNNING, APPROVED never driven, DRAFT, or a plan that fails to load with no final ledger state) or `older` (ARCHIVED, ACCEPTED, a Markdown-only plan, or a plan that fails to load with a final ledger state); `last_activity` is the newest `at` in `events.jsonl`, else the plan file's mtime, else null; entries order active before older, newest activity first, null last
+
+#### Scenario: who leads and since when
+- WHEN an active plan was driven
+- THEN its entry carries `lead` (`{address}` of the terminal that launched the drive, or null), `started_at` (the first launch), `finished_at` (when it was accepted, or null) and `asking` (`{ticket, since}` of each open request); any other plan carries nulls and an empty list
 
 ### Requirement: Workbench errors
 The workbench commands SHALL report a missing repository, a missing plan directory and an ambiguous one as distinct JSON errors with the way out.
@@ -271,10 +333,14 @@ The workbench commands SHALL write nothing and print no report or message body o
 
 #### Scenario: the kinds
 - WHEN active plans wait on a person
-- THEN `needs_me` holds `{plan, ticket, kind}` items for active plans only: `needs_you`, `driver_gone` (RUNNING, last `start` pid not alive, no later `finish`), `error` (an error event since the last start), `ready_to_approve` (a DRAFT that loads), `ready_to_drive` (APPROVED never driven), `fix_plan` (fails to load) and `lead_pending` (last escalation of a unit with no later decision or merged stop); no escalation reason, report or message text is printed
+- THEN `needs_me` holds `{plan, ticket, kind}` items for active plans only: `needs_you`, `driver_gone` (RUNNING, last `start` pid not alive, no later `finish`), `error` (an error event since the last start), `ready_to_approve` (a DRAFT that loads), `ready_to_drive` (APPROVED never driven), `fix_plan` (fails to load) and `lead_pending` (a request the ledger holds open and nobody has answered); no escalation reason, report or message text is printed
+
+#### Scenario: a request that closed on its own
+- WHEN a plan's change or its worker's hand-in closes a request without a decision
+- THEN `needs_me` holds no `lead_pending` for it
 
 #### Scenario: a gone driver
-- WHEN a running plan's driver is gone and its log holds an unanswered escalation and an error
+- WHEN a running plan's driver is gone with an open request and a logged error
 - THEN `driver_gone` is listed and its `lead_pending` and `error` items are dropped, while `needs_you` stays; a plan whose driver is alive keeps all of them
 
 ### Requirement: Ticket agents

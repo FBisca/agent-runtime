@@ -55,3 +55,21 @@ test("S57 plan's line says unknown for what the listing does not carry", () => {
   const bare = { ...LISTED, state: null, tickets: null, last_activity: null };
   assert.equal(openedPlan(bare, null, at()).line, "repo · unknown · tickets unknown · activity unknown");
 });
+
+// spec: Plan running line
+test("each started ticket shows its time until it was done, and one not started what it comes after", () => {
+  const before = (minutes) => new Date(HOME_NOW - minutes * 60000).toISOString();
+  const attempt = (begun, end) => ({ started_at: before(begun), finished_at: end === null ? null : before(end) });
+  const ticket = (id, state, attempts, blocked_by = []) => ({ id, state, attempts, blocked_by, delivers: id });
+  const detail = { ...DETAIL, tickets: [
+    // Its second attempt goes on: the time is the ticket's, not the attempt's.
+    ticket("T1", "IN PROGRESS", [attempt(21, 10), attempt(9, null)]),
+    ticket("T2", "COMPLETE", [attempt(100, 90), attempt(89, 36)]),
+    ticket("T3", "TO-DO", [], ["T1", "T2"]),
+    ticket("T4", "TO-DO", [], ["T2"]),
+    ticket("T5", "COMPLETE", [attempt(100, null)]),
+  ] };
+  assert.deepEqual(openedPlan(LISTED, detail, at()).tickets.map((t) => [t.id, t.time, t.after]), [
+    ["T1", "21m", null], ["T2", "1h 04m", null], ["T3", "", "after T1"], ["T4", "", null], ["T5", "", null],
+  ]);
+});

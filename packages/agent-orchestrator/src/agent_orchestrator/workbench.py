@@ -133,6 +133,18 @@ def awaiting_merge_of(data, ids):
     return held
 
 
+def run_of(data, ids):
+    """Who leads the plan's drive, since when it runs and what the Lead was asked and has not answered."""
+    started, finished = workbench_needs.times_of(data)
+    lead = data.get("lead_terminal")
+    return {
+        "lead": {"address": lead} if lead else None,
+        "started_at": started,
+        "finished_at": finished,
+        "asking": workbench_needs.asking_of(data, ids),
+    }
+
+
 def listing(entry, repo, args):
     """(one plan's entry of `workbench plans`, the items it holds for the person). A plan that does not load is an
     entry with an error and null counts, so one broken plan never hides the others."""
@@ -171,21 +183,24 @@ def listing(entry, repo, args):
     # Only an active plan's log is read whole: what waits on the person is only asked of those.
     run = workbench_needs.scan(events) if group == "active" else None
     shown.update(group=group, last_activity=workbench_needs.last_activity(events, path, run))
-    items = []
-    shown.update(agents=[], awaiting_merge=[])
-    if group == "active":
-        items = workbench_needs.needs_of(
-            shown["slug"], shown["state"], status["tickets"] if status else [], run
-        )
-        if status and ledger.is_file():
-            data = driver.read_ledger_file(ledger)
-            ids = [t["id"] for t in status["tickets"]]
-            shown["agents"] = [
-                {"name": name, "role": role, "ticket": ticket, "address": address}
-                for ticket, name, role, address in agents_of(data, ids)
-            ]
-            shown["awaiting_merge"] = awaiting_merge_of(data, ids)
-    return shown, items
+    shown.update(
+        agents=[], awaiting_merge=[], lead=None, started_at=None, finished_at=None, asking=[]
+    )
+    if group != "active":
+        return shown, []
+    tickets = status["tickets"] if status else []
+    if status and ledger.is_file():
+        data = driver.read_ledger_file(ledger)
+        ids = [t["id"] for t in tickets]
+        shown["agents"] = [
+            {"name": name, "role": role, "ticket": ticket, "address": address}
+            for ticket, name, role, address in agents_of(data, ids)
+        ]
+        shown["awaiting_merge"] = awaiting_merge_of(data, ids)
+        shown.update(run_of(data, ids))
+    return shown, workbench_needs.needs_of(
+        shown["slug"], shown["state"], tickets, run, shown["asking"]
+    )
 
 
 def without_twins(found):

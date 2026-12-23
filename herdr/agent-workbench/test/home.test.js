@@ -4,7 +4,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { mount, tick } from "./mount.js";
 import { FALLBACK_MS, FLUSH_MS } from "../data.js";
-import { OVERVIEW, QUEUE, DETAIL, listed, need, ok } from "./fixtures.js";
+import { OVERVIEW, QUEUE, DETAIL, GH, ago, driven, listed, need, ok } from "./fixtures.js";
 
 const panel = (over = {}) => mount({
   ...over,
@@ -189,8 +189,8 @@ test("home draws Dispatcher, Needs you and every project's plans, in that order 
     "project-/work/alpha", row("/work/alpha", "gone"),
   ]);
   assert.match(view.text("project-/work/zulu"), /zulu/);
-  assert.match(view.text("need-0"), /chat · zulu T3 to merge/);
-  assert.match(view.text("need-1"), /gone · alpha driver stopped/);
+  assert.match(view.text("need-0"), /chat · T3 asks you/);
+  assert.match(view.text("need-1"), /gone driver stopped/);
   assert.match(view.text(row("/work/zulu", "runner")), /runner running 3\/5/);
   assert.match(view.text(row("/work/zulu", "chat")), /chat 1 to merge 3\/5/);
   assert.match(view.text(row("/work/alpha", "gone")), /gone ready to start/);
@@ -255,4 +255,56 @@ test("a project's plans fold behind their count when its name is pressed, and st
 
   await view.press("project-/work/zulu");
   for (const id of plans) assert.ok(view.text(id), id);
+});
+
+const running = (lead, over = {}) => driven("/work/app", "runner", 21, lead, {
+  agents: [worker("runner-t1", "t9a"), worker("runner-t2", "t9b"), worker("runner-t3", "t9c")], ...over,
+});
+const LIVE = [terminal("t9a", "one"), terminal("t9b", "two")];
+const withNeeds = (plan, ...needs) => overview({ needs_you: needs, projects: [{ name: "app", repo: "/work/app", plans: [plan] }] });
+
+// spec: Plan running line
+test("a driven plan says what its lead does, its live agents or what is open, and its total time", async () => {
+  const waits = (kind) => need(kind, "app", "runner", { ticket: "T1", since: ago(6) });
+  const cases = [
+    [running("working"), [], /runner 3\/5 .*lead working · 2 agents 21m$/],
+    [running("idle"), [], /runner 3\/5 ◇ lead idle · 2 agents 21m$/],
+    [running("stopped"), [waits("lead_pending")], /◇ lead stopped · decision open 21m$/],
+    [running("gone"), [waits("driver_gone")], /✕ lead gone · driver stopped 21m$/],
+    [running(null), [], /runner 3\/5 2 agents 21m$/],
+    [running("idle", { awaiting_merge: [{ ticket: "T3", pr: GH(3) }] }), [], /lead idle · 2 agents · 1 to merge 21m$/],
+  ];
+  for (const [plan, needs, line] of cases) {
+    const view = await panel({ terminals: LIVE, answers: { overview: withNeeds(plan, ...needs) } });
+    assert.match(view.text(row("/work/app", "runner")) ?? "", line, view.text());
+    assert.equal(view.ids().includes("lead-grid"), plan.lead?.state === "working", "only a lead at work moves");
+    await view.press(row("/work/app", "runner"));
+    assert.match(view.text("header") ?? "", line.source.includes("lead") ? /lead/ : /2 agents 21m/, view.text());
+  }
+});
+
+// spec: Plan running line
+test("the lead's grid lights one dot at a time as its brightest, clockwise", async () => {
+  const view = await panel({ terminals: LIVE, answers: { overview: withNeeds(running("working")) } });
+  const dots = view.nodes().filter((node) => node.frames);
+  const step = (n) => dots.filter((dot) => dot.frames[n] === "●").map((dot) => `${dot.at.left / 5},${dot.at.top / 5}`);
+  const clockwise = ["0,0", "1,0", "2,0", "2,1", "2,2", "1,2", "0,2", "0,1"];
+  for (let n = 0; n < 8; n += 1) {
+    const tail = [0, 1, 2, 3, 4].map((behind) => clockwise[(n - behind + 8) % 8]);
+    assert.deepEqual(new Set(step(n)), new Set(tail), `step ${n}`);
+  }
+});
+
+// spec: Overview needs you
+test("what needs the operator says how long it waits and what the lead left undone", async () => {
+  const cases = [
+    ["lead_pending", "stopped", /^runner · T1 decision 6m The lead stopped without answering$/],
+    ["driver_gone", "gone", /^runner · T1 driver stopped 6m The lead's terminal closed without restarting it$/],
+    ["needs_you", "idle", /^runner · T1 asks you 6m$/],
+  ];
+  for (const [kind, lead, said] of cases) {
+    const waits = need(kind, "app", "runner", { ticket: "T1", since: ago(6) });
+    const view = await panel({ answers: { overview: withNeeds(running(lead), waits) } });
+    assert.match(view.text("need-0") ?? "", said, view.text());
+  }
 });
