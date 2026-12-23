@@ -325,7 +325,8 @@ def lead_parts(plan: dict, now: float) -> list[tuple[str, str]]:
     if state not in LEADS:
         return []
     mark, words, style = LEADS[state]
-    return [(f"{mark} {words}", style)]
+    # As wide as the grid, so that the words of every plan start in one column.
+    return [(f"{mark}  {words}", style)]
 
 
 def agents_word(plan: dict) -> str:

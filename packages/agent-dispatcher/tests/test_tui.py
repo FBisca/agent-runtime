@@ -655,9 +655,9 @@ def test_the_lead_grid_turns_clockwise_one_dot_a_step():
     ("lead", "needs", "line", "moves"),
     [
         ("working", None, " lead working · 2 agents  21m", True),
-        ("idle", None, "  ◇ lead idle · 2 agents  21m", False),
-        ("stopped", "lead_pending", "  ◇ lead stopped · decision open  21m", False),
-        ("gone", "driver_gone", "  ✕ lead gone · driver stopped  21m", False),
+        ("idle", None, "  ◇  lead idle · 2 agents  21m", False),
+        ("stopped", "lead_pending", "  ◇  lead stopped · decision open  21m", False),
+        ("gone", "driver_gone", "  ✕  lead gone · driver stopped  21m", False),
         (None, None, "  2 agents  21m", False),
     ],
 )
@@ -674,6 +674,17 @@ def test_a_driven_plan_says_what_its_lead_does_and_its_total_time(world, lead, n
     assert lines[at + 1].endswith(line), lines
     world.now += tui.STEP_SECONDS
     assert (text(screen) != lines) is moves
+
+
+@pytest.mark.spec("Plan running line")
+def test_the_words_for_every_lead_start_in_one_column(world):
+    states = ("working", "idle", "stopped", "gone")
+    world.overview = answer(projects=[("alpha", [driven(state, 21, state) for state in states])])
+
+    lines = [line.left for line in world.screen().frame(46, 60) if " lead " in line.left]
+
+    assert len(lines) == 4, lines
+    assert len({tui.cells(left[: left.index("lead")]) for left in lines}) == 1, lines
 
 
 @pytest.mark.spec("Plan running line")
