@@ -170,6 +170,7 @@ def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> d
         "available": False,
         "reason": "daily-baseline-missing",
         "daily_used_percent": None,
+        "headroom": None,
         "remedy": "Publish trustworthy local-midnight evidence before using a daily allowance.",
     }
     if policy.get("disabled_reason") or not policy:
@@ -223,10 +224,30 @@ def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> d
                 )
                 break
     if result["available"]:
+        result["headroom"] = remaining_headroom(policy, provider["observation"], result)
         result["remedy"] = (
             "Quota permits evaluation; operator intent and capacity must still allow admission."
         )
     return result
+
+
+def remaining_headroom(policy: dict, observation: dict, decision: dict) -> float:
+    """The unspent fraction of the tightest configured allowance, for an eligible decision only.
+
+    Each rule is measured against its own allowance, so that a large balance behind a high reserve
+    does not outrank a small one that is mostly unused.
+    """
+    fractions = []
+    if "daily_limit_percent" in policy and decision["daily_used_percent"] is not None:
+        limit = Decimal(str(policy["daily_limit_percent"]))
+        fractions.append((limit - Decimal(str(decision["daily_used_percent"]))) / limit)
+    if "reserve_percent" in policy:
+        reserve = Decimal(str(policy["reserve_percent"]))
+        for window in ("weekly", "short"):
+            if window in observation:
+                used = Decimal(str(observation[window]["used_percent"]))
+                fractions.append((100 - used - reserve) / (100 - reserve))
+    return float(min(fractions))
 
 
 def quota_status(db, providers: dict, now: float) -> dict:

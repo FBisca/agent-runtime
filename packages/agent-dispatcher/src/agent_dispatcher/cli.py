@@ -17,6 +17,7 @@ from . import (
     quota,
     triage_consent,
     triage_evidence,
+    triage_routes,
     triage_sources,
 )
 from .discovery import PreviewError, read_snapshot
@@ -235,6 +236,16 @@ def reconcile_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def route_command(args: argparse.Namespace) -> int:
+    try:
+        route = triage_routes.resolve(args.difficulty, args.route)
+    except (PreviewError, controls.ControlError) as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(route) if args.json else triage_routes.render(route))
+    return 0
+
+
 def overview_command(_args: argparse.Namespace) -> int:
     from . import overview  # loads the orchestrator, which no other command needs
 
@@ -253,6 +264,7 @@ PARSED_COMMANDS = {
     "queue": queue_command,
     "quota": quota_command,
     "reconcile": reconcile_command,
+    "triage-route": route_command,
     "tui": tui_command,
 }
 
@@ -295,6 +307,23 @@ def command_parser() -> argparse.ArgumentParser:
         help="approve and try one attempt on a fixed synthetic example",
     )
     triage.add_argument("--json", action="store_true", help="print the report as JSON")
+    route = commands.add_parser(
+        "triage-route",
+        help="preview which model would investigate, without reserving or spending",
+        allow_abbrev=False,
+    )
+    route.add_argument(
+        "--difficulty",
+        choices=tuple(triage_routes.APPROVED),
+        default=triage_routes.DEFAULT_TIER,
+        help="regular (Sonnet or Sol, the default) or simple (Haiku or Terra)",
+    )
+    route.add_argument(
+        "--route",
+        metavar="PROVIDER/MODEL@EFFORT",
+        help="use this approved route for this run instead of ranking the defaults",
+    )
+    route.add_argument("--json", action="store_true", help="print the route as JSON")
     for action in ("status", "pause", "drain", "resume"):
         control = commands.add_parser(action, help=f"{action} local automation", allow_abbrev=False)
         control.add_argument("--json", action="store_true", help="print status as JSON")
