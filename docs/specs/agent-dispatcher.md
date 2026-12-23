@@ -323,15 +323,11 @@ The installed dispatcher SHALL permit an attended synthetic readiness check only
 - THEN readiness remains unproven and private handoff is denied
 
 ### Requirement: Single-subscription pilot matching
-The attended pilot SHALL accept missing organization fields only for the operator's confirmed single personal Claude subscription where the readings do not identify the billing organization.
+The attended pilot SHALL accept missing organization fields only for the operator's confirmed single personal Claude subscription.
 
 #### Scenario: the single-subscription assumption is confirmed for a matching personal subscription
 - WHEN the operator confirms the single-subscription assumption in the existing review for a matching configured, sampled and signed-in email with an eligible first-party personal subscription
 - THEN missing organization metadata alone does not prevent that attempt
-
-#### Scenario: the readings identify the billing organization
-- WHEN the readings give a complete, consistent organization name and id
-- THEN the runtime matches both strictly and accepts no personal confirmation
 
 #### Scenario: the billing route, email or organization evidence does not hold
 - WHEN the effective billing route is unverified, the email differs or available organization evidence conflicts
@@ -340,6 +336,13 @@ The attended pilot SHALL accept missing organization fields only for the operato
 #### Scenario: the assumption is absent or the reviewed identity changes
 - WHEN the personal assumption is absent or the reviewed identity changes before delivery
 - THEN no personal exception can authorize the handoff
+
+### Requirement: Strict matching of identified organizations
+The runtime SHALL match a billing organization that the readings identify strictly, accepting no single-subscription confirmation for it.
+
+#### Scenario: a personal confirmation is offered for an identified organization
+- WHEN today's opening reading and every reading since it identify the same organization by name and id
+- THEN the runtime refuses a single-subscription confirmation, and a login that leaves out either field receives nothing
 
 ### Requirement: Reusable Claude guest preparation
 The runner SHALL reuse only an approved guest image and protected sign-in state across otherwise disposable Apple Container attempts.

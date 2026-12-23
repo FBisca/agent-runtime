@@ -1242,6 +1242,7 @@ def test_a_reading_or_baseline_of_no_single_organization_denies_only_the_pilot(
 
 
 SINGLE = pytest.mark.spec("Single-subscription pilot matching")
+STRICT = pytest.mark.spec("Strict matching of identified organizations")
 PERSONAL = "Another Organization"
 NOTHING_NAMED = {"opening": None, "current": None, "unique": None}
 NO_LOGIN_ORGANIZATION = {"orgName": None, "orgId": None}
@@ -1424,7 +1425,7 @@ def test_a_reviewed_identity_that_changes_voids_the_confirmation(
 PILOT = pytest.mark.spec("Inactive live triage boundary")
 
 
-@SINGLE
+@STRICT
 def test_identified_readings_are_matched_strictly_whatever_was_confirmed(authority):
     recipient = {"account": "local", **confirmed()}
 
@@ -2082,6 +2083,7 @@ def test_a_guest_identity_other_than_the_checked_one_receives_nothing(
 
 
 @HANDOFF
+@STRICT
 @pytest.mark.parametrize(
     "report",
     [login(orgName=None, orgId=None), login(orgId=None), login(orgId="another-org-id")],
