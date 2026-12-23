@@ -109,7 +109,7 @@
               "id": "workbench-toggle",
               "type": "block",
               "size": {
-                "px": 112
+                "px": 44
               },
               "window_drag": true,
               "content": {
@@ -159,7 +159,7 @@
             {
               "id": "panel",
               "type": "column",
-              "hidden": false,
+              "hidden": true,
               "size": {
                 "px": 520
               },
@@ -168,15 +168,8 @@
                 {
                   "id": "panel-body",
                   "type": "stack",
-                  "active": "workbench",
+                  "active": "files",
                   "children": [
-                    {
-                      "id": "workbench",
-                      "type": "block",
-                      "content": {
-                        "mod": "agent-workbench"
-                      }
-                    },
                     {
                       "id": "files",
                       "type": "block",
@@ -205,6 +198,25 @@
           },
           "content": {
             "mod": "workspace-status"
+          }
+        }
+      ]
+    },
+    {
+      "id": "workbench-panel",
+      "type": "column",
+      "size": {
+        "px": 320
+      },
+      "min": 260,
+      "max": 520,
+      "background": "chrome",
+      "children": [
+        {
+          "id": "workbench",
+          "type": "block",
+          "content": {
+            "mod": "agent-workbench"
           }
         }
       ]

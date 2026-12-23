@@ -75,22 +75,25 @@ def scenario(sid, at_least):
     )
 
 
-def home_tests(sid, name, at_least):
-    """Home's node tests for one scenario: `<sid> home ...` (the control plan's own `<sid> ...` tests share the ID, so the
-    prefix names these)."""
-    passed, failed, output = node_tests(pattern=r"^%s home" % sid)
-    assert failed == 0, output
-    assert passed >= at_least, "%s %s: %d node tests passed, expected at least %d\n%s" % (
-        sid,
-        name,
-        passed,
-        at_least,
-        output,
-    )
+def node_passes(*names):
+    """The JS tests of these names ran and passed, so a renamed or deleted one fails instead of passing silently."""
+    passed, _, output = node_run()
+    for name in names:
+        assert name in passed, f"the node test did not pass: {name}\n{output}"
 
 
 def source(name):
     return (MOD / name).read_text()
+
+
+def layout_tree():
+    return json.loads((MOD.parent / "layouts" / "workbench.json").read_text())
+
+
+def layout_nodes(node):
+    yield node
+    for child in node.get("children", []):
+        yield from layout_nodes(child)
 
 
 @pytest.mark.spec("Mod plans and tickets")
@@ -111,13 +114,23 @@ def test_S41_a_pull_request_to_merge_is_a_row_that_opens_only_a_github_pull_requ
 
 
 @pytest.mark.spec("Mod failure states")
-def test_S13_a_failure_is_shown_in_its_scope_with_the_way_out_and_no_placeholder_data():
-    scenario("S13", 6)
+def test_a_failed_or_foreign_plan_read_is_scoped_to_its_plan():
+    node_passes(
+        "a plan read that answers something else is an error, with no placeholder data",
+        "a scoped plan error keeps the CLI's kind and way out, and names the plan",
+        "a failing plan read is scoped to that plan and leaves the overview and the other plans",
+    )
 
 
 @pytest.mark.spec("Mod refresh")
-def test_S15_a_refresh_runs_one_fixed_argv_fetch_in_flight_and_drops_stale_answers():
-    scenario("S15", 6)
+def test_the_reads_are_fixed_argvs_and_stale_answers_are_dropped():
+    node_passes(
+        "only the three reads ever run, each with a fixed argv and its own time limit",
+        "a path with spaces or shell syntax is one argv element, never parsed by a shell",
+        "an answer for a plan no longer open is dropped, and the plan opened meanwhile is read next",
+        "changes seen by the watcher are flushed as one read, and nothing runs when nothing changed",
+        "the watch loop reports every change of the folder until the watch ends, and the fallback is 30 seconds",
+    )
 
 
 @pytest.mark.spec("Mod refresh")
@@ -140,17 +153,10 @@ def test_S16_an_attempt_offers_Open_only_for_a_live_terminal_at_its_address():
     scenario("S16", 6)
 
 
-@pytest.mark.spec("Workbench home")
-def test_S7_home_gives_needs_me_per_plan_the_active_plans_with_workers_the_prs_and_the_older_count():
-    scenario("S7", 2)
-
-
-@pytest.mark.spec("Workbench home")
-def test_S8_the_mod_opens_on_home_a_plan_opens_over_it_and_back_returns_home():
-    scenario("S8", 3)
+@pytest.mark.spec("Plan header")
+def test_a_plan_opens_over_home_and_back_returns_home():
+    node_passes("the panel opens on home, a plan opens over it, and back returns home")
     assert not (MOD / "views" / "plans.js").exists(), "there is no plan picker"
-    assert "pickPlan" not in source("model.js")
-    assert "pickerOpen" not in source("main.js")
 
 
 @pytest.mark.spec("Plan header")
@@ -176,9 +182,7 @@ def test_S11_there_is_no_Runtime_section():
 # Open, and the tab bar's panel button.
 ALLOWED_COMMANDS = {
     '"agent.focus"',
-    '"layout.select"',
-    '"layout.show"',
-    '"layout.hide"',
+    '"layout.toggle"',
 }
 
 
@@ -224,65 +228,123 @@ def test_S18_a_missing_node_fails_naming_node_instead_of_skipping(tmp_path):
     assert os.path.isdir(empty)
 
 
-@pytest.mark.spec("Panel button")
-def test_S24_the_tab_bar_opens_and_closes_the_workbench_panel():
-    scenario("S24", 4)
+@pytest.mark.spec("Mod failure states")
+def test_an_overview_that_cannot_be_read_shows_why_with_the_way_out():
+    node_passes("an overview that cannot be read shows why with the way out, and no plans")
+
+
+@pytest.mark.spec("Mod failure states")
+def test_a_dispatcher_that_cannot_be_read_leaves_the_plans_usable():
+    node_passes(
+        "a dispatcher that cannot be read shows its error in the Dispatcher section and the plans stay usable"
+    )
+
+
+@pytest.mark.spec("Mod failure states")
+def test_a_plan_that_does_not_load_is_a_row_with_its_error_and_no_progress():
+    node_passes("a plan that does not load is a row with its error and no progress")
+
+
+@pytest.mark.spec("Mod failure states")
+def test_a_checkout_or_a_queue_that_cannot_be_read_says_why():
+    node_passes(
+        "a checkout the overview could not read is named with its reason beside the plans",
+        "a queue that cannot be read says why in the Dispatcher section",
+    )
+
+
+@pytest.mark.spec("Mod refresh")
+def test_ledger_changes_during_an_overview_get_one_more_after_it():
+    node_passes(
+        "ledger changes while an overview is in flight get one more overview after it, however many they are"
+    )
+
+
+@pytest.mark.spec("Mod refresh")
+def test_the_queue_is_read_on_start_and_on_refresh_only():
+    node_passes("the queue is read on start and on refresh, never by a timer or a ledger change")
+
+
+@pytest.mark.spec("Mod refresh")
+def test_an_opened_plan_is_read_with_its_projects_repository():
+    node_passes(
+        "an opened plan is read with its project's repository even when its file is in a plans repository"
+    )
+
+
+@pytest.mark.spec("Mod refresh")
+def test_the_panel_starts_nothing_while_herdr_checks_the_mod():
+    node_passes("the panel starts nothing while Herdr only checks the mod")
+
+
+@pytest.mark.spec("Panel actions")
+def test_an_action_is_followed_by_a_fresh_overview():
+    node_passes("an action is followed by a fresh overview, so the panel offers what applies now")
+
+
+@pytest.mark.spec("Live terminal join")
+def test_a_live_workers_row_shows_herdrs_status_and_an_open():
+    node_passes("a live worker's row shows Herdr's status and an Open that focuses its terminal")
+
+
+@pytest.mark.spec("Live terminal join")
+def test_a_worker_that_is_not_live_offers_no_open_even_beside_its_namesake():
+    node_passes(
+        "a worker with no address or one that is not live offers no Open, even when a terminal has its name"
+    )
 
 
 @pytest.mark.spec("Panel button")
-def test_S24_the_workbench_layout_puts_the_button_beside_herdrs_tabs():
-    layout = json.loads((MOD.parent / "layouts" / "workbench.json").read_text())
-
-    def nodes(node):
-        yield node
-        for child in node.get("children", []):
-            yield from nodes(child)
-
-    by_id = {n["id"]: n for n in nodes(layout)}
-    bar = by_id["tab-bar"]
+def test_a_click_on_the_icon_toggles_the_panels_column():
+    node_passes("a click on the icon toggles the panel's column")
+    bar = {n["id"]: n for n in layout_nodes(layout_tree())}["tab-bar"]
     assert [c["id"] for c in bar["children"]] == ["tabs", "workbench-toggle"]
-    assert by_id["tabs"]["content"] == {"mod": "tabs"}
-    assert by_id["workbench-toggle"]["content"] == {
-        "mod": "agent-workbench",
-        "props": {"toggle": True},
-    }
-    assert "workbench" in [c["id"] for c in by_id["panel-body"]["children"]]
-    assert (MOD / "workbench.svg").is_file()
+    assert bar["children"][0]["content"] == {"mod": "tabs"}
+    assert bar["children"][1]["content"] == {"mod": "agent-workbench", "props": {"toggle": True}}
 
 
-@pytest.mark.spec("Workbench home")
-def test_S30_the_mod_opens_on_needs_me_the_active_plans_and_a_collapsed_older_line():
-    scenario("S30", 3)
+@pytest.mark.spec("Panel button")
+def test_the_button_is_the_mirrored_sidebar_icon_with_no_text():
+    node_passes(
+        "the button is the mirror image of Herdr's sidebar icon with no text, with the panel open or closed"
+    )
 
 
 @pytest.mark.spec("Panel size")
-def test_S34_the_shipped_workbench_panel_keeps_520_and_280_with_no_max_so_weight_one_fills_the_area():
-    layout = json.loads((MOD.parent / "layouts" / "workbench.json").read_text())
+def test_the_panel_is_the_windows_last_column_320_wide_and_resizable():
+    root = layout_tree()
+    assert root["type"] == "row" and root.get("resizable", True)
+    column = root["children"][-1]
+    assert column["id"] == "workbench-panel", [c["id"] for c in root["children"]]
+    assert (column["size"], column["min"], column["max"]) == ({"px": 320}, 260, 520)
+    assert not column.get("hidden", False)
+    held = [n["content"] for n in layout_nodes(column) if "content" in n]
+    assert held == [{"mod": "agent-workbench"}]
 
-    def nodes(node):
-        yield node
-        for child in node.get("children", []):
-            yield from nodes(child)
 
-    panel = {n["id"]: n for n in nodes(layout)}["panel"]
-    assert panel["size"] == {"px": 520}
-    assert panel["min"] == 280
-    assert "max" not in panel
+@pytest.mark.spec("Panel size")
+def test_the_side_panel_holds_only_files_and_changes():
+    body = {n["id"]: n for n in layout_nodes(layout_tree())}["panel-body"]
+    assert [(c["id"], c["content"]) for c in body["children"]] == [
+        ("files", {"mod": "files"}),
+        ("changes", {"mod": "changes"}),
+    ]
+    assert body["active"] == "files"
 
 
 @pytest.mark.spec("Workbench home")
-def test_S13_home_draws_the_header_with_refresh_as_a_plan_does():
-    main = source("main.js")
-    # One header closure carries refresh; home's branch adds it before its body, as the plan's does.
-    assert re.search(r"onRefresh: \(cx\) => this\.fetch\(cx\)", main)
-    assert re.search(
-        r"return root\.child\(header\(null\)\)\.child\(body\(\)\.child\(homeScreen\(", main
+def test_home_draws_dispatcher_needs_you_and_every_projects_plans():
+    node_passes(
+        "home draws Dispatcher, Needs you and every project's plans, in that order and as the command orders them",
+        "a held slot needs the operator with its repository and opens no plan",
     )
 
 
 @pytest.mark.spec("Workbench home")
-def test_S14_home_lists_needs_me_with_a_glyph_and_an_action_and_each_plan_with_recency_live_agents_and_prs():
-    home_tests("S14", "needs me and plans", 3)
-    home = (MOD / "views" / "home.js").read_text()
-    assert "item.glyph" in home and "item.action" in home
-    assert "row.recency" in home and "row.prs" in home and "row.live" in home
+def test_nothing_that_needs_the_operator_draws_no_needs_you_section():
+    node_passes("with nothing that needs the operator there is no Needs you section")
+
+
+@pytest.mark.spec("Workbench home")
+def test_switching_space_keeps_what_the_panel_shows():
+    node_passes("switching to another space keeps what the panel shows")
