@@ -239,11 +239,18 @@ def overview_command(_args: argparse.Namespace) -> int:
     return 0
 
 
+def tui_command(_args: argparse.Namespace) -> int:
+    from . import tui  # loads the orchestrator, like the overview it draws
+
+    return tui.run()
+
+
 PARSED_COMMANDS = {
     "overview": overview_command,
     "queue": queue_command,
     "quota": quota_command,
     "reconcile": reconcile_command,
+    "tui": tui_command,
 }
 
 
@@ -262,6 +269,11 @@ def command_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     overview.add_argument("--json", action="store_true", required=True, help="the only output")
+    commands.add_parser(
+        "tui",
+        help="show that report on a narrow terminal screen with the operator's keys",
+        allow_abbrev=False,
+    )
     triage = commands.add_parser(
         "triage-one", help="report local evidence for one triage candidate", allow_abbrev=False
     )

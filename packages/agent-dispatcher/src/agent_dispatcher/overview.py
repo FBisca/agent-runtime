@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 from agent_orchestrator import ledger, workbench, workbench_needs
 from agent_orchestrator import plan as yaml_plan
+from agent_orchestrator.driver.book import ARCHIVE
 from agent_orchestrator.driver.state import repo_key, state_layout
 
 from . import controls
@@ -170,16 +171,24 @@ def plan_files(checkout: Path):
         return [], failed(checkout, error)
 
 
+def ledger_of(checkout: Path, entry: dict) -> Path:
+    state = Path(yaml_plan.DEFAULT_STATE)
+    return state_layout(state, entry["path"], checkout, entry["slug"])[0]
+
+
 def is_over(checkout: Path, entry: dict) -> bool:
     """Whether the plan is `older` whatever its file says, so it is not worth loading."""
-    state = Path(yaml_plan.DEFAULT_STATE)
-    path = state_layout(state, entry["path"], checkout, entry["slug"])[0]
-    return (
-        workbench_needs.group_of(
-            None, entry["format"] == "markdown", workbench_needs.ledger_state_of(path)
-        )
-        == "older"
-    )
+    state = workbench_needs.ledger_state_of(ledger_of(checkout, entry))
+    return workbench_needs.group_of(None, entry["format"] == "markdown", state) == "older"
+
+
+def archive_waiting(path: Path) -> str | None:
+    """The pull request that archives the plan of this ledger, while it waits for the operator's
+    merge. The plan is ACCEPTED then, which on its own would count it as older."""
+    if not (workbench_needs.ledger_state_of(path) or "").startswith("ACCEPTED"):
+        return None
+    task = ledger.snapshot(path)["tasks"].get(ARCHIVE) or {}
+    return task.get("pr") if task.get("gate") == "awaiting-merge" else None
 
 
 def project_plans(checkouts: list[Path], pool, errors: list):
@@ -197,9 +206,13 @@ def project_plans(checkouts: list[Path], pool, errors: list):
     rows = []
     for _, checkout, entry in newest.values():
         try:
-            if is_over(checkout, entry):
+            archiving = archive_waiting(ledger_of(checkout, entry))
+            if not archiving and is_over(checkout, entry):
                 continue
             shown, items = workbench.listing(entry, checkout, args)
+            if archiving:
+                held = [{"ticket": ARCHIVE, "pr": archiving}]
+                shown.update(group="active", awaiting_merge=held)
         except Exception as error:
             errors.append(failed(checkout, error))
             continue

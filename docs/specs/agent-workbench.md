@@ -60,6 +60,66 @@ The overview SHALL carry a `needs_you` list of only what is stuck until the oper
 - WHEN a worker slot is held and no live terminal holds its worker
 - THEN `needs_you` holds an item with that slot's reservation id
 
+### Requirement: Dispatcher TUI
+`agent-dispatcher tui` SHALL draw the overview as one column for a phone-width terminal.
+
+#### Scenario: the sections
+- WHEN the overview has needs and plans in two projects
+- THEN the screen shows Dispatcher, Needs you and the plans by project, in that order
+
+#### Scenario: a wide row
+- WHEN a row is wider than the terminal
+- THEN its name is shortened and its state stays whole on the same line
+
+#### Scenario: loading or failing
+- WHEN the overview is still loading or fails
+- THEN the screen says so and keeps the last answer it had
+
+### Requirement: TUI navigation
+The TUI SHALL open what the operator selects and return, with arrow, Enter and Escape keys.
+
+#### Scenario: a plan
+- WHEN the operator presses Enter on a plan
+- THEN the screen shows its live workers, its pull requests to merge and its tickets
+
+#### Scenario: a live worker
+- WHEN the operator presses Enter on a live worker
+- THEN the screen shows that terminal's recent output
+
+#### Scenario: going back
+- WHEN the operator presses Escape on an opened screen
+- THEN the previous screen returns with its selection
+
+### Requirement: TUI actions
+The TUI SHALL run the operator's actions through the dispatcher's own controls and show their outcome.
+
+#### Scenario: pause, drain, resume and refresh quota
+- WHEN the operator presses the key of pause, drain, resume or refresh quota
+- THEN that one control runs
+
+#### Scenario: a refusal
+- WHEN a control refuses
+- THEN the screen shows its reason
+
+#### Scenario: releasing a held triage slot
+- WHEN the operator presses Enter on a held triage slot
+- THEN that reservation is reconciled
+
+### Requirement: TUI program status
+The TUI SHALL report its state to the terminal with OSC 7501, so that Herdr lists it as an agent.
+
+#### Scenario: something needs the operator
+- WHEN `needs_you` holds an item
+- THEN it reports `blocked`
+
+#### Scenario: a worker is running
+- WHEN `needs_you` is empty and a slot is held
+- THEN it reports `working`
+
+#### Scenario: nothing to do
+- WHEN `needs_you` is empty and no slot is held
+- THEN it reports `idle`
+
 ### Requirement: Workbench plan list
 `workbench plans --json` SHALL print one JSON object with `schema_version` and one entry per plan, grouped, ordered and counted from the ledger and the plan file.
 
