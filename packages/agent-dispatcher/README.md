@@ -7,20 +7,70 @@ stay the same, and only the first candidate changes.
 
 ## Install
 
-In a checkout, `uv sync --frozen --all-packages` installs the dispatcher and the
-orchestrator it needs from this repository. To install built wheels instead, name
-both as local files in one command:
+To develop, `uv sync --frozen --all-packages` in a checkout installs the
+dispatcher with the orchestrator and runtime it needs.
+
+To install or update the `agent-dispatcher` you operate:
+
+1. In Herdr, collapse the Workbench panel if it is expanded. Do this before you
+   update the main checkout: the new version has no Expand, so the main area
+   would stay hidden.
+2. Update that checkout to the latest `main`.
+3. Run these in it yourself, from a plain terminal:
 
 ```sh
-uv build --wheel --all-packages --out-dir /tmp/dist
-uv venv /tmp/dispatcher
-uv pip install --python /tmp/dispatcher/bin/python \
-  /tmp/dist/agent_dispatcher-*.whl /tmp/dist/agent_orchestrator-*.whl
+agent-dispatcher stop
+dist=$(mktemp -d)
+uv build --wheel --all-packages --out-dir "$dist"
+uv tool install --force --reinstall "$dist"/agent_dispatcher-*.whl \
+  --with "$dist"/agent_orchestrator-*.whl --with "$dist"/agent_runtime-*.whl
+agent-dispatcher start
+hc run --name dispatcher agent-dispatcher tui
 ```
 
-Don't install either one by name, or leave the orchestrator wheel to
+- `stop` runs first, with the build you already have: only the build that
+  installed the [background quota refresh](#background-quota-refresh-on-macos)
+  can remove it. On a first install there is nothing to stop.
+- `uv tool install --force` replaces an `agent-dispatcher` already in uv's tool
+  directory (`uv tool dir --bin`, usually `~/.local/bin`). Check that
+  `command -v agent-dispatcher` names that one.
+- `start` needs the [quota routes](#local-subscription-observations) configured.
+  Its job looks for `codexbar` in `~/.local/bin` before Homebrew: link the
+  release you use there.
+- A running [terminal screen](#terminal-screen) keeps the old build: quit it with
+  `q` before you start the new one.
+
+Don't install a wheel's dependency by name, or leave the orchestrator wheel to
 `--find-links`: public PyPI has an unrelated project named `agent-orchestrator`,
 and a newer version there wins over the local wheel.
+
+## Terminal screen
+
+```sh
+hc run --name dispatcher agent-dispatcher tui
+```
+
+One narrow column, made for a phone on Herdr Mobile: the dispatcher, what needs
+you, then every project's active plans. It reads what `overview --json` prints
+every 20 seconds, and the issue queue from GitHub only when it starts and when
+you press `g`.
+
+| Key | Does |
+|---|---|
+| `↑` `↓` | select a row, or scroll |
+| `⏎` | open a plan or a live worker's recent output; on a held triage slot, [reconcile it](#releasing-a-held-attempt) |
+| `esc` | go back |
+| `p` `d` `r` `u` | pause, drain, resume, refresh quota; offered only when they apply |
+| `g` `q` | read everything again; leave |
+
+It reports `blocked` while anything needs you, `working` while a worker slot is
+held and `idle` otherwise, so Herdr lists it as an agent.
+
+Its keys run the same controls as the commands, under the same
+[operator check](#local-subscription-observations): a screen started from inside
+an agent session refuses them. The check reads who started the screen, not who
+types: a program that can type into its terminal presses these keys with your
+authority.
 
 ## Local evidence report
 
