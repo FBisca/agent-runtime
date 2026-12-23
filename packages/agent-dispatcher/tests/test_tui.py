@@ -1008,6 +1008,126 @@ def test_the_program_status_says_whether_the_operator_is_needed(world, needs, ho
     assert world.written == [report]
 
 
+def job(assignment, phase, *, number=7, route="claude-code"):
+    return {
+        "assignment_id": assignment,
+        "repository": "acme/app",
+        "number": number,
+        "route": route,
+        "phase": phase,
+    }
+
+
+def triage(*jobs, holds=(), needs=()):
+    """An answer whose dispatcher runs these jobs; `needs` names (kind, job) pairs."""
+    asked = [
+        {
+            **need(f"triage_{kind}", one["repository"], ticket=f"#{one['number']}"),
+            "assignment_id": one["assignment_id"],
+        }
+        for kind, one in needs
+    ]
+    return answer(needs=asked, dispatcher={**status(*holds), "interactive_jobs": list(jobs)})
+
+
+def refreshed(screen, world, overview_answer):
+    world.overview = overview_answer
+    screen.refresh()
+    world.settle()
+
+
+@pytest.mark.spec("Herdr triage visibility")
+@pytest.mark.parametrize("route, provider", [("claude-code", "Claude"), ("pi-openai", "OpenAI")])
+def test_a_healthy_triage_job_reads_as_working_and_only_its_approval_needs_you(
+    world, route, provider
+):
+    world.overview = answer()
+    screen = world.screen()
+    held = {**hold("a"), "route": route, "address": None}
+
+    for phase, word in (
+        ("preparing", "preparing"),
+        ("collecting", "collecting evidence"),
+        ("investigating", "investigating"),
+    ):
+        running = job(held["assignment_id"], phase, route=route)
+        refreshed(screen, world, triage(running, holds=[held]))
+
+        assert shown(screen, f"app #7 · {provider}").endswith(f"  {word}"), phase
+        assert "release" not in " ".join(text(screen)).lower(), "no Release stands for a shutdown"
+        assert not [line for line in text(screen) if "Needs you" in line], phase
+        assert world.written[-1] == WORKING, phase
+
+    waiting = job("b", "approval", number=8, route=route)
+    refreshed(screen, world, triage(waiting, needs=[("approval", waiting)]))
+
+    assert "? Needs you  1" in text(screen)
+    assert shown(screen, "acme/app").endswith("  #8 needs approval")
+    assert shown(screen, f"app #8 · {provider}").endswith("  needs approval")
+    assert world.written[-1] == BLOCKED
+
+
+@pytest.mark.spec("Herdr triage visibility")
+def test_a_finished_triage_job_keeps_its_own_outcome_and_opens_nothing(world):
+    outcomes = ("completed", "failed", "blocked", "cancelled")
+    # The same issue again and again: every name is reused, each assignment keeps its own outcome.
+    ended = [job(f"was-{phase}", phase) for phase in outcomes]
+    again = job("now", "investigating")
+    world.overview = triage(*ended, again)
+    screen = world.screen()
+
+    rows = [line.split("  ", 1)[1].strip() for line in text(screen) if "app #7 · Claude" in line]
+    assert rows == [*outcomes, "investigating"], text(screen)
+    for _ in range(6):
+        screen.press("enter")
+        screen.press("down")
+    world.settle()
+    assert world.ran == [] and world.read == [], "no terminal is opened or controlled"
+
+    # A slot still held after the end is the operator's to reconcile, as before.
+    held = {**hold("a"), "assignment_id": "was-failed"}
+    refreshed(screen, world, triage(*ended, holds=[held]))
+    assert shown(screen, "triage · release")
+    select(screen, "app #7")
+    screen.press("enter")
+    world.settle()
+    assert world.ran == [("reconcile", "a")]
+
+
+@pytest.mark.spec("Quiet triage notifications")
+def test_triage_progress_and_completion_never_report_blocked(world):
+    screen = world.screen()
+    for phase in ("preparing", "collecting", "investigating", "completed"):
+        running = {**job("a", phase), "open_questions": ["is it a bug?"]}
+        refreshed(screen, world, triage(running))
+
+    assert world.written == [IDLE, WORKING, IDLE]
+
+
+@pytest.mark.spec("Quiet triage notifications")
+def test_a_triage_event_that_recurs_alerts_only_once(world):
+    asked = job("a", "approval")
+    approval = triage(asked, needs=[("approval", asked)])
+    resumed = triage(job("a", "investigating"))
+    stuck = job("a", "blocked")
+    blocker = triage(stuck, needs=[("blocked", stuck)])
+    unread = answer(dispatcher={"error": "storage is unavailable", "way_out": "check it"})
+    world.overview = approval
+    screen = world.screen()
+
+    # The same event again says nothing new; another event of the same job does, once.
+    for current in (resumed, approval, blocker, unread, blocker):
+        refreshed(screen, world, current)
+
+    assert world.written == [BLOCKED, WORKING, BLOCKED]
+
+    # What else needs the operator still alerts.
+    world.written.clear()
+    refreshed(screen, world, resumed)
+    refreshed(screen, world, answer(needs=[need("driver_gone", "alpha", "plan-a")]))
+    assert world.written == [WORKING, BLOCKED]
+
+
 @pytest.mark.spec("TUI program status")
 def test_a_failed_overview_keeps_the_reported_state_and_a_change_is_reported(world):
     world.overview = answer(needs=[need("driver_gone", "alpha", "plan-a")])

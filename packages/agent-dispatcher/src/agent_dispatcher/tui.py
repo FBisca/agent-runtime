@@ -45,6 +45,8 @@ NEEDS = {
     "driver_gone": ("driver stopped", "driver stopped"),
     "lead_pending": ("decision", "decision open"),
     "needs_you": ("asks you", "asks you"),
+    "triage_approval": ("needs approval", "needs approval"),
+    "triage_blocked": ("blocked", "blocked"),
 }
 # What a lead that will not act left behind; the operator's own step has no such line.
 UNDONE = {
@@ -59,6 +61,17 @@ LEADS = {
     "idle": ("◇", "lead idle", "dim"),
     "stopped": ("◇", "lead stopped", "need"),
     "gone": ("✕", "lead gone", "bad"),
+}
+# How a triage job's phase reads: its mark, its words and their style.
+JOB_LOOKS = {
+    "preparing": ("●", "preparing", "work"),
+    "collecting": ("●", "collecting evidence", "work"),
+    "investigating": ("●", "investigating", "work"),
+    "approval": ("!", "needs approval", "need"),
+    "completed": ("✓", "completed", "ok"),
+    "blocked": ("!", "blocked", "need"),
+    "failed": ("✕", "failed", "bad"),
+    "cancelled": ("○", "cancelled", "dim"),
 }
 STATES = {"DRAFT": "needs approval", "APPROVED": "ready to start"}
 HALTED = ("paused", "draining")
@@ -267,6 +280,13 @@ def quota_line(room: int, route: str, provider: dict) -> Line:
         right=f"{left:.0f}% {'ok' if eligible else state or 'unknown'}",
         tail=style,
     )
+
+
+def job_line(room: int, job: dict) -> Line:
+    """One triage job by its issue and provider. It opens nothing: no name leads to a terminal."""
+    mark, word, style = JOB_LOOKS.get(job["phase"], ("·", job["phase"], ""))
+    provider = ROUTES.get(job["route"], job["route"])
+    return fit(room, f"{mark} {issue_name(job)} · {provider}", word, style)
 
 
 def number_of(pr) -> str:
@@ -542,6 +562,9 @@ class Screen:
         self.outcomes: list[dict] = []
         self.notice = ""
         self.reported: str | None = None
+        # Triage events that need the operator now, and those that once did and went away.
+        self.standing: set[tuple] = set()
+        self.lapsed: set[tuple] = set()
         self.size = (46, 40)
 
     # What is read
@@ -607,8 +630,17 @@ class Screen:
     def _report(self) -> None:
         """OSC 7501: what lists this terminal among Herdr's agents, and in its Inbox when blocked."""
         answer = self.answer or {}
-        held = answer["dispatcher"].get("slots_held")
-        state = "blocked" if answer["needs_you"] else "working" if held else "idle"
+        status, needs = answer["dispatcher"], answer["needs_you"]
+        kinds = overview.TRIAGE_NEEDS.values()
+        # A status that cannot be read says nothing about its jobs: what stood still stands.
+        if "error" not in status:
+            events = {(n["assignment_id"], n["kind"]) for n in needs if n["kind"] in kinds}
+            self.lapsed |= self.standing - events
+            self.standing = events
+        # A triage event alerts once: one that comes back is shown, never raised again.
+        blocked = self.standing - self.lapsed or any(n["kind"] not in kinds for n in needs)
+        working = status.get("slots_held") or overview.triage_jobs(status, overview.RUNNING_PHASES)
+        state = "blocked" if blocked else "working" if working else "idle"
         if state != self.reported:
             self.reported = state
             self.terminal(f"\x1b]7501;state={state}:app=agent-dispatcher\x1b\\".encode())
@@ -714,7 +746,13 @@ class Screen:
         # Every hold carries the same reason when the terminal records cannot be read.
         unread = {hold["address_error"] for hold in self._holds() if "address_error" in hold}
         rows += [row for reason in sorted(unread) for row in wrapped(room, reason, "need")]
+        rows += [Row(job_line(room, job)) for job in status.get("interactive_jobs", ())]
+        # A running job's slot is its row above: releasing it is no substitute for a shutdown.
+        jobs = overview.triage_jobs(status, overview.RUNNING_PHASES)
+        running = {job["assignment_id"] for job in jobs}
         for hold in self._holds():
+            if hold.get("assignment_id") in running:
+                continue
             step = step_word(hold.get("step"))
             line = fit(room, f"! {issue_name(hold)}", step, "need")
             if hold.get("step") == "triage":
@@ -773,7 +811,11 @@ class Screen:
         kind, name = item["kind"], " · ".join(filter(None, (item["plan"], item["ticket"])))
         word = NEEDS.get(kind, (kind,))[0]
         waited = lasted(item["since"], self.clock())
-        line = fit(room, name, f"{word} {waited}".strip(), "head")._replace(tail="need")
+        word = f"{word} {waited}".strip()
+        if not item["plan"]:
+            # A triage job belongs to a repository's issue, not to a plan.
+            name, word = str(item["project"]), " ".join(filter(None, (item["ticket"], word)))
+        line = fit(room, name, word, "head")._replace(tail="need")
         if repo is None:
             return [Row(line)]
         act = partial(self._open, View("plan", (repo, item["plan"])))

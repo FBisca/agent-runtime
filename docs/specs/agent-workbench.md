@@ -69,7 +69,7 @@ The overview SHALL carry a `needs_you` list of only what is stuck until the oper
 - THEN `needs_you` holds no item for it
 
 #### Scenario: a slot with no live terminal
-- WHEN a worker slot is held and no live terminal holds its worker
+- WHEN a worker slot is held, no live terminal holds its worker and no interactive triage job accounts for it
 - THEN `needs_you` holds an item with that slot's reservation id
 
 ### Requirement: Overview lead
@@ -194,15 +194,15 @@ The TUI SHALL run the operator's actions through the dispatcher's own controls a
 The TUI SHALL report its state to the terminal with OSC 7501, so that Herdr lists it as an agent.
 
 #### Scenario: something needs the operator
-- WHEN `needs_you` holds an item
+- WHEN `needs_you` holds an item that is not a triage event already reported and since gone
 - THEN it reports `blocked`
 
 #### Scenario: a worker is running
-- WHEN `needs_you` is empty and a slot is held
+- WHEN nothing is to be reported as `blocked` and a slot is held or a triage job is running
 - THEN it reports `working`
 
 #### Scenario: nothing to do
-- WHEN `needs_you` is empty and no slot is held
+- WHEN nothing is to be reported as `blocked`, no slot is held and no triage job is running
 - THEN it reports `idle`
 
 ### Requirement: Workbench plan list

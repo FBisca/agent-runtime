@@ -259,6 +259,8 @@ const NEEDS = {
   lead_pending: "decision",
   driver_gone: "driver stopped",
   held_slot: "slot held, no live terminal",
+  triage_approval: "needs approval",
+  triage_blocked: "blocked",
 };
 // What a lead that will not act left behind; the operator's own step has no such line.
 const UNDONE = { lead_pending: "without answering", driver_gone: "without restarting it" };
@@ -331,7 +333,8 @@ export function homeView(overview, live = null, now = Date.now()) {
     const plan = project?.plans.find((p) => p.slug === item.plan);
     const left = { stopped: "The lead stopped", gone: "The lead's terminal closed" }[plan?.lead];
     return {
-      name: item.plan ? [item.plan, item.ticket].filter(Boolean).join(" · ") : item.project ?? "unknown repository",
+      name: item.plan ? [item.plan, item.ticket].filter(Boolean).join(" · ")
+        : [item.project ?? "unknown repository", item.ticket].filter(Boolean).join(" "),
       word: [NEEDS[item.kind] ?? item.kind, lasted(item.since, now)].filter(Boolean).join(" "),
       why: left && UNDONE[item.kind] ? `${left} ${UNDONE[item.kind]}` : null,
       open: plan?.open ?? null,
