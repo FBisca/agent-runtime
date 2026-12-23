@@ -622,12 +622,73 @@ and their test volumes:
 AGENT_RUNTIME_LIVE_VM=1 uv run pytest tests/test_triage_containment.py tests/test_pilot_guest.py -m live
 ```
 
-The interactive guest's also need the pinned `linux-arm64` release. They run it
+The interactive Claude guest's also need the pinned `linux-arm64` release. They run it
 with a made-up sign-in against a local stand-in:
 
 ```sh
 AGENT_RUNTIME_LIVE_VM=1 AGENT_RUNTIME_INTERACTIVE_CLIENT=/path/to/claude \
   uv run pytest tests/test_interactive_guest.py -m live
+```
+
+## Interactive Pi guest
+
+`agent_runtime.interactive_pi` holds Pi's own terminal interface in a guest of
+its own, for the interactive triage route. No command launches a conversation
+yet. It is the pilot's confinement with a separate client, separate volumes and
+a separate sign-in:
+
+- **The client**, Pi 1.11.0 for `linux-arm64`, installed from the publisher's
+  release archive on a read-only volume (`agent-runtime-interactive-pi-client`)
+  and checked file by file inside every guest. It runs with no tool, extension,
+  MCP server, skill, context file or saved session.
+- **The sign-in** (`agent-runtime-interactive-pi-login`): only Pi's ChatGPT OAuth
+  credential. No API key, no other provider and nothing from your Mac.
+- **A conversation** reaches `chatgpt.com:443` and nothing else, with the sign-in
+  mounted read-only. So `/login` in the terminal cannot change account, and an
+  expiring sign-in is not renewed there: sign in again instead.
+- **Before the task is sent**, the guest's sign-in must show the account your
+  `pi-openai` sampling mapping names, on a personal Plus or Pro plan, with
+  today's readings naming no organization, and it must outlast the assignment.
+  Otherwise the route stays unavailable and names why. It never falls back to
+  Claude.
+
+Only you run these, from a plain terminal in the checkout, with the approved
+Apple Container service running. Neither sends a task.
+
+1. Download `pi-linux-arm64.tar.gz` from the
+   [v1.11.0 release](https://github.com/earendil-works/pi/releases/tag/v1.11.0),
+   then install it. Preparation refuses any other bytes:
+
+   ```sh
+   uv run python -c 'import sys; from agent_runtime import interactive_pi; interactive_pi.prepare(sys.argv[1])' \
+     "$HOME/Downloads/pi-linux-arm64.tar.gz"
+   ```
+
+2. Sign in with your ChatGPT plan. Open the address it prints in your browser and
+   enter the code it shows:
+
+   ```sh
+   uv run python -c 'from agent_runtime import interactive_pi; interactive_pi.sign_in()'
+   ```
+
+To remove the client and the sign-in from this Mac (this does not revoke the
+sign-in with OpenAI):
+
+```sh
+container volume delete agent-runtime-interactive-pi-client agent-runtime-interactive-pi-login
+```
+
+Engineering showed this with the real client in offline guests, a made-up sign-in
+and a local stand-in for both provider hosts. **Not yet shown**, and yours to
+check: a real sign-in and model, that a real token names your email and plan,
+what your quota readings report as organization, and the client's native
+commands from a terminal others can type into.
+
+The tests that run the real client are opt-in and need the archive and `zstd`:
+
+```sh
+AGENT_RUNTIME_LIVE_VM=1 AGENT_RUNTIME_PI_CLIENT=<pi-linux-arm64.tar.gz> \
+  uv run pytest tests/test_interactive_pi.py
 ```
 
 ## Issue evidence collector

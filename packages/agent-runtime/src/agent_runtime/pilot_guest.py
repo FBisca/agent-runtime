@@ -405,27 +405,32 @@ def _install(client, version, digest, client_volume, login_volume):
                 "Preparation denied: client-unverified; %s is not Claude Code %s for linux-arm64. "
                 "Give it that published binary, unmodified." % (client, version)
             )
-        for volume, size in zip((client_volume, login_volume), VOLUME_SIZES.values(), strict=True):
-            _ensure_volume(volume, size)
-        program.seek(0)
-        command = [containment.CONTAINER, "run", "--rm", "--interactive"]
-        name = "pilot-install-" + uuid.uuid4().hex
-        command += ["--name", name, "--network", "none", "--no-dns"]
-        command += ["--read-only", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER"]
-        command += ["--volume", client_volume + ":/client", "--volume", login_volume + ":/login"]
-        command += [containment.IMAGE, "python3", "-I", "-S", "-c", INSTALL]
-        try:
-            installed = subprocess.run(
-                command,
-                stdin=program,
-                capture_output=True,
-                env=containment._environment(),
-                timeout=INSTALL_SECONDS,
-            )
-        except subprocess.TimeoutExpired:
-            installed = None
-            with suppress(containment.ContainmentError):
-                containment._container("delete", "--force", name)
+        _run_installer(program, (client_volume, login_volume), INSTALL)
+
+
+def _run_installer(program, volumes, script):
+    """Run `script` as root in an offline guest, with `program` on its stdin and `volumes` mounted."""
+    for volume, size in zip(volumes, VOLUME_SIZES.values(), strict=True):
+        _ensure_volume(volume, size)
+    program.seek(0)
+    command = [containment.CONTAINER, "run", "--rm", "--interactive"]
+    name = "pilot-install-" + uuid.uuid4().hex
+    command += ["--name", name, "--network", "none", "--no-dns"]
+    command += ["--read-only", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER"]
+    command += ["--volume", volumes[0] + ":/client", "--volume", volumes[1] + ":/login"]
+    command += [containment.IMAGE, "python3", "-I", "-S", "-c", script]
+    try:
+        installed = subprocess.run(
+            command,
+            stdin=program,
+            capture_output=True,
+            env=containment._environment(),
+            timeout=INSTALL_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        installed = None
+        with suppress(containment.ContainmentError):
+            containment._container("delete", "--force", name)
     if installed is None or installed.returncode or installed.stdout.split()[-1:] != [b"installed"]:
         raise containment.ContainmentError(
             "Preparation failed: client-not-installed; check `container system status`, make sure "
@@ -502,11 +507,11 @@ def _guest(*, attest=False):
     )
 
 
-def _connection(name, to=None):
+def _connection(name, to=None, *, destinations=PROVIDER):
     """The guest's one connection, to the provider unless `to` dials a stand-in for it."""
     command = [containment.CONTAINER, "exec", "--interactive", "--user", containment.USER, name]
     command += ["python3", "-I", "-S", "-c", RELAY, str(PROXY_PORT)]
-    return Relay(command, to or dial, env=containment._environment())
+    return Relay(command, to or dial, env=containment._environment(), destinations=destinations)
 
 
 def _attend(client, data, timeout):
@@ -541,14 +546,15 @@ class Relay:
     """This host's end of one guest's connection, open for as long as it is entered.
 
     `command` runs the guest's relay program with its stdin and stdout joined to this process.
-    `dial(destination)` returns a connected socket; only a destination in PROVIDER is ever asked.
+    `dial(destination)` returns a connected socket; only one of `destinations` is ever asked.
     """
 
-    def __init__(self, command, dial, *, env=None):
+    def __init__(self, command, dial, *, env=None, destinations=PROVIDER):
         self._command, self._dial, self._env = command, dial, env
+        self._destinations = destinations
         # A stream's socket, or None while it is being dialled.
         self._sockets, self._lock, self._sending = {}, threading.Lock(), threading.Lock()
-        self.port, self._pumping, self._closed = 0, None, False
+        self.port, self._pumping, self._closed, self._cut = 0, None, False, False
         self._process: subprocess.Popen[bytes]
         self._input: IO[bytes]
         self._output: IO[bytes]
@@ -590,6 +596,12 @@ class Relay:
             self._process.kill()  # the attach client only; the VM's end closes the program's
             self._process.wait()
         self._output.close()
+
+    def cut(self):
+        """Drop every connection and open no other, from any thread; the relay itself stays."""
+        with self._lock:
+            self._cut = True
+        self._drop_all()
 
     def _read_exactly(self, length, deadline):
         """`length` bytes from the guest, or None once they cannot come or closing has begun."""
@@ -644,7 +656,8 @@ class Relay:
         """Dial an approved destination for `stream`, or say that there is no connection."""
         with self._lock:
             allowed = (
-                destination in PROVIDER
+                not self._cut
+                and destination in self._destinations
                 and stream not in self._sockets
                 and len(self._sockets) < CONNECTIONS
             )
@@ -660,7 +673,7 @@ class Relay:
         with suppress(OSError):
             connection = self._dial(destination)
         with self._lock:
-            wanted = not self._closed and stream in self._sockets
+            wanted = not (self._closed or self._cut) and stream in self._sockets
             if wanted and connection:
                 self._sockets[stream] = connection
         if connection and wanted:
