@@ -65,10 +65,20 @@ CONNECTIONS = 32
 # How long a wait on a pipe goes before asking whether the supervisor is closing.
 POLL_SECONDS = 0.1
 
+# What the guest's worker may read and write beside what every worker may.
+READABLE = ("/etc", "/proc", "/dev/urandom")
+WRITABLE = ("/tmp", "/dev/null")
+# How long the client has to answer one question about itself. The host waits BOOT_SECONDS for both.
+PROBE_SECONDS = 10
+
 # The guest's first process. It keeps the login volume out of the worker's reach: it copies the
 # login into the tmpfs the worker can write, and copies the login alone back once the worker ends.
+#
+# Asked to, it first prints what the client says of itself: its login, and the session the very
+# command about to run would give it. Each question is a process confined exactly as the worker is,
+# and no connection exists yet: the host opens it only after this guest's verdict.
 KEEPER = r"""
-import hashlib, json, stat
+import hashlib, json, signal, stat
 from contextlib import suppress
 
 def refuse(verdict):
@@ -78,7 +88,52 @@ def refuse(verdict):
     os.read(0, 1)
     sys.exit(1)
 
-def keep(approved):
+def asked(arguments, given, answer):
+    reading, writing = os.pipe()
+    source, sink = os.pipe()
+    pid = os.fork()
+    if not pid:
+        try:
+            os.dup2(source, 0)
+            os.dup2(writing, 1)
+            os.dup2(os.open(os.devnull, os.O_WRONLY), 2)
+            os.close(sink)
+            signal.alarm(PROBE_SECONDS)
+            os.execv(restrict([], READABLE, WRITABLE), arguments)
+        finally:
+            os._exit(1)
+    os.close(source)
+    os.close(writing)
+    try:
+        with suppress(OSError):
+            os.write(sink, given)
+        os.close(sink)
+        with os.fdopen(reading, "rb") as output:
+            return answer(output)
+    finally:
+        os.kill(pid, signal.SIGKILL)  # an exited one is not yet reaped, so the id is still its own
+        os.waitpid(pid, 0)
+
+def session(output):
+    # The client describes its session before it sends anything, so the first prompt is never sent.
+    for line in output:
+        message = json.loads(line)
+        if message.get("subtype") == "init":
+            return {key: message.get(key) for key in ("tools", "mcp_servers", "plugins", "apiKeySource")}
+
+def report():
+    worker = sys.argv[1:]
+    questions = (
+        ("login", [worker[0], "auth", "status", "--json"], b"", json.load),
+        ("session", [*worker, "--output-format", "stream-json", "--verbose"], b"x", session),
+    )
+    found = dict.fromkeys(("login", "session"))
+    for name, arguments, given, answer in questions:
+        with suppress(Exception):  # the host refuses what is not reported
+            found[name] = asked(arguments, given, answer)
+    print("report " + json.dumps(found), flush=True)
+
+def keep(approved, attest=False):
     try:
         found = unverified("/client", "/login", approved)
         if found:
@@ -86,14 +141,13 @@ def keep(approved):
         for folder in ("/tmp/claude", "/tmp/home"):
             os.mkdir(folder, 0o700)
         carry_login("/login", "/tmp/claude")
+        if attest:
+            report()
         worker = os.fork()
     except Exception as error:
         refuse("guard-failed: " + type(error).__name__)
     if not worker:
-        guard(
-            readable=("/etc", "/proc", "/dev/urandom"),
-            writable=("/tmp", "/dev/null"),
-        )
+        guard(readable=READABLE, writable=WRITABLE)
     status = os.waitstatus_to_exitcode(os.waitpid(worker, 0)[1])
     carry_login("/tmp/claude", "/login")  # whatever its status: a renewed token is kept
     sys.exit(status if status >= 0 else 128 - status)
@@ -264,13 +318,37 @@ def dial(destination):
     return connection
 
 
-def run(argv, payload, *, timeout, **journal):
+def run(argv, payload, *, timeout, handoff=None, **journal):
     """containment.run in the prepared guest, whose one connection is to the provider.
+
+    `handoff(report)`, when given, is called before anything is sent with what the client in this
+    very guest says of itself: `login`, its `auth status --json`, and `session`, the tools, MCP
+    servers, plugins and key source of `argv`'s own session. None stands for what it did not say.
 
     Refuses as it does, and as `guest-unprepared` when prepare() has not run here.
     """
     _require_prepared()
-    return containment.run(argv, payload, timeout=timeout, guest=_guest(), **journal)
+    guest, said = _guest(attest=handoff is not None), []
+    if handoff:
+        guest = replace(guest, report=said.append)
+        journal["handoff"] = lambda: handoff(_report(said))
+    return containment.run(argv, payload, timeout=timeout, guest=guest, **journal)
+
+
+def _report(said):
+    """The guest's report as it printed it, or None when it printed none that can be read."""
+    with suppress(IndexError, ValueError, RecursionError):
+        return json.loads(said[0])
+    return None
+
+
+def ready():
+    """Whether this is an approved installation whose guest the operator has prepared."""
+    try:
+        _require_prepared()
+    except containment.ContainmentError:
+        return False
+    return True
 
 
 def sign_in(*, timeout=SIGN_IN_SECONDS):
@@ -370,15 +448,20 @@ def _require_prepared():
             )
 
 
-def _keeper():
+def _keeper(attest=False):
     functions = "\n".join(inspect.getsource(part) for part in (unverified, carry_login))
-    program = containment.GUARD_LIBRARY + KEEPER + functions
-    return program + "keep(%r)\n" % CLIENT_DIGEST
+    settings = "READABLE, WRITABLE, PROBE_SECONDS = %r, %r, %r\n" % (
+        READABLE,
+        WRITABLE,
+        PROBE_SECONDS,
+    )
+    program = containment.GUARD_LIBRARY + KEEPER + settings + functions
+    return program + "keep(%r, %r)\n" % (CLIENT_DIGEST, attest)
 
 
-def _guest():
+def _guest(*, attest=False):
     return containment.Guest(
-        program=_keeper(),
+        program=_keeper(attest),
         options=(
             "--tmpfs",
             "/tmp",

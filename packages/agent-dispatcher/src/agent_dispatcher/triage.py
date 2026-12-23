@@ -1,8 +1,8 @@
 """Take one proposal from a test worker or an approved pilot attempt; nothing is ever published.
 
-The installed commands that reach a pilot are the readiness check and the private pilot, and an
-installed build admits no attempt. The worker's reply is only data: it is checked against the
-evidence it was given and never followed.
+The installed commands that reach a pilot are the readiness check and the private pilot, and they
+admit an attempt only where the operator prepared the pilot's guest. The worker's reply is only
+data: it is checked against the evidence it was given and never followed.
 """
 
 import hashlib

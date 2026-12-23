@@ -249,6 +249,8 @@ class Guest:
     channel: Callable[[str], AbstractContextManager] | None = None
     # converse(client, data, timeout), in place of one input and one reply.
     converse: Callable[..., bytes] | None = None
+    # Takes the line the guest's program prints ahead of its verdict, when it was asked for one.
+    report: Callable[[str], None] | None = None
 
 
 def boot_session():
@@ -329,7 +331,7 @@ def run(
         vm = _watch(name, nonce, os.path.join(app_root, "containers", name, "rootfs.ext4"))
         if vm is None:
             raise ContainmentError("Triage attempt denied: vm-unidentified.")
-        _require_guard(client.stdout)
+        _require_guard(client.stdout, guest.report)
         with guest.channel(name) if guest.channel else nullcontext():
             handoff()  # the last moment `payload` can be withheld: the worker starts when it is sent
             try:
@@ -595,9 +597,16 @@ def _require_configuration(configuration, command, guest, image_environment):
         )
 
 
-def _require_guard(stdout):
+def _guest_line(stdout):
     ready, _, _ = select.select([stdout], [], [], BOOT_SECONDS)
-    verdict = stdout.readline().decode(errors="replace").strip() if ready else ""
+    return stdout.readline(REPLY_BYTES).decode(errors="replace").strip() if ready else ""
+
+
+def _require_guard(stdout, report=None):
+    verdict = _guest_line(stdout)
+    if report and verdict.startswith("report "):
+        report(verdict.removeprefix("report "))
+        verdict = _guest_line(stdout)
     if verdict != "guarded":
         raise ContainmentError(
             "Triage attempt denied: %s; the guest could not restrict its worker. Check the "

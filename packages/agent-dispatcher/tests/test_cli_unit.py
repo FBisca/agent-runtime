@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from agent_dispatcher import cli, triage_consent
+from agent_runtime import managed_controls
 
 pytestmark = pytest.mark.unit
 
@@ -233,6 +234,8 @@ def test_an_evidence_report_with_no_eligible_issue_collects_nothing(github, caps
 def test_a_pilot_review_with_no_eligible_issue_asks_for_nothing(github, capsys, monkeypatch):
     _, calls = github
     monkeypatch.setattr(triage_consent, "require_private_terminal", lambda: None)
+    # This Mac's own installation is no part of the case.
+    monkeypatch.setattr(managed_controls, "triage_available", lambda: False)
     monkeypatch.setattr("builtins.input", lambda _: pytest.fail("there is nothing to approve"))
     assert cli.main(["triage-one", "--pilot"]) == 0
     assert capsys.readouterr().out.splitlines()[-1] == "Candidate: none"

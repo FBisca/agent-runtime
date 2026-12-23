@@ -76,10 +76,10 @@ evidence, the revision, the account, its organization, what the readings give of
 it or the model voids the
 approval, and no other issue is selected.
 
-**On an installed build nothing is sent.** No live route is installed, so the
-command says so before the review and exits 2 after an approval too. Where a
-route exists, this command makes the [one private pilot](#the-one-private-pilot),
-and asks for no approval unless that attempt could be sent.
+**Without a [live route](#live-route) nothing is sent.** The command says so
+before the review and exits 2 after an approval too. With one, it makes the
+[one private pilot](#the-one-private-pilot), and asks for no approval unless
+that attempt could be sent.
 
 The agent-session check reads process ancestry: it can't tell your typing from a
 program that types into your terminal, such as `tmux send-keys`.
@@ -123,20 +123,22 @@ input is about to be sent or when you verify, the step is refused as
 `build-changed`: run the command again.
 
 Anything that can't be established exits 2 as `readiness unproven`: the approved
-executable, service or image, the worker in that image, a restriction the guest
-couldn't prove, the login or its organization. The private route runs the same
-checks, so it is refused for the same reason.
+executable, service or image, the prepared guest and its client, a restriction
+the guest couldn't prove, the login, its organization or the client's tools. The
+private route runs the same checks, so it is refused for the same reason.
 
-**On an installed build it always exits 2** before asking for approval: no live
-route is installed, which a mapped subscription's operator sees as
-`pool-disabled`.
+**Without a [live route](#live-route) it exits 2** before asking for approval,
+which a mapped subscription's operator sees as `pool-disabled`.
 
 ### Billing organization
 
 One email can belong to several organizations, and two organizations can share a
 name, so a pilot needs both the name and the unique id of the one billed. A
 `claude-code` reading identifies it with `organization` and `organization_id`;
-there is nothing to configure. Without the
+there is nothing to configure. Which review you get follows from the readings
+alone. Where they identify it, matching is **strict**: the review asks you to
+declare nothing, and a login that leaves out or contradicts either field gets
+nothing, with no fallback to the assumption. Without the
 [single-subscription assumption](#single-subscription-assumption), a pilot needs today's opening reading, every
 reading since it, the approved destination and the worker's login (`orgName` and
 `orgId`) to identify the same one. A reading that identifies none, or only a
@@ -153,9 +155,12 @@ unverified and only the assumption below can let an attempt through.
 ### Single-subscription assumption
 
 For an operator with one personal Claude subscription. The review states the
-assumption whenever there is a reading and a daily opening one to judge by and
-today's readings don't conflict; typing the approval confirms it for that attempt
-only. Nothing is configured or remembered.
+assumption only where the readings don't identify the organization, there is a
+reading and a daily opening one to judge by and today's readings don't conflict;
+typing the approval confirms it for that attempt only. Nothing is configured or
+remembered. Where the readings do identify it you are never asked, so a login
+that omits the organization is then refused and these commands offer no way
+around that.
 
 With it, an organization name or id that the readings or the login leave out no
 longer stops the attempt. Everything else still does:
@@ -165,7 +170,9 @@ longer stops the attempt. Everything else still does:
 - every name or id that today's readings or the login do give must agree: two
   names or two ids, a reading that names two, or an unreadable field refuses;
 - a change to what the readings give, between the review and delivery, voids the
-  confirmation.
+  confirmation;
+- the private attempt's login must give the same email, organization name and
+  organization id as the verified readiness check's, fields left out included.
 
 **Accepted risk:** two subscriptions under one email that report no organization
 look the same, so this can't tell them apart. Stop confirming it before adding
@@ -185,8 +192,8 @@ The worker runs on this Mac, uncontained, so starting one takes an authority of
 its own (`managed_controls.rehearsal_available`) beside the one that admits an
 attempt. No installed build grants it, and a live pilot route doesn't either.
 
-No command reaches either function, and an installed build admits no attempt: no
-option, environment variable or policy file turns one on. `reconcile` only
+No command reaches either function, and an installed build admits no rehearsal:
+no option, environment variable or policy file turns one on. `reconcile` only
 releases a hold. Preview, status, operator
 controls and manual sessions work as they did before. A rehearsal neither needs
 nor spends the private pilot.
@@ -234,9 +241,9 @@ coverage gaps. Neither the packet nor the reply is stored or published. A refuse
 or failed attempt is not repeated.
 
 Two commands reach this route: the [readiness check](#readiness-check), with its
-synthetic example, and `--pilot`. An installed build admits no attempt, and these
-commands don't start the [prepared guest](#the-prepared-claude-guest) yet: theirs
-holds no Claude Code. Its tests use a synthetic issue, a synthetic pool and a
+synthetic example, and `--pilot`. Both run in the
+[prepared Claude guest](#the-prepared-claude-guest), and only where there is a
+[live route](#live-route). Its tests use a synthetic issue, a synthetic pool and a
 stand-in for the VM; no provider is called.
 
 ### The one private pilot
@@ -260,12 +267,9 @@ is filed under excuses nothing: anything else is private. A control store allows
 
 ## Pilot containment
 
-No installed build can send private evidence: the attended Claude pilot can't
-run yet, and `--pilot` above only reviews and approves. What exists to run it is
-its confinement, proven with inert processes, and the
-[prepared Claude guest](#the-prepared-claude-guest):
 `agent_runtime.triage_containment.run` gives one attempt its own Apple Container
-Linux VM, and nothing falls back to running a worker on this Mac.
+Linux VM, and nothing falls back to running a worker on this Mac. The attended
+commands run it through the [prepared Claude guest](#the-prepared-claude-guest).
 
 **Before anything is sent**, the command line tool, the running service and the
 guest image must be the approved ones (Apple Container 1.8.0 and one
@@ -292,20 +296,28 @@ attempt removes its container; if it can't, or the service can't say whether the
 container is still there, the attempt fails as `cleanup-failed` and names it. A
 held or leftover container keeps that log, so treat it as private.
 
-**The account is checked last**, once the guest is guarded and before the input
-is sent (`agent_runtime.managed_triage.supervise_contained`). The runner's login
-must be the admitted account and [billing organization](#billing-organization),
-short only of what a confirmed
-[single subscription](#single-subscription-assumption) excuses, on
-its own claude.ai subscription: an API key, a
-token, a cloud provider or a login that can't be read is refused. The operator's
-intent and authority, the held reservation, the latest quota read, the reserves
-and the daily allowance are checked again, and a fully used window is refused
-even with no reserve configured. An imminent weekly reset changes none of this.
-A refused attempt sends nothing and no other provider is tried; its reservation
-is released once the VM is proven gone. If shutdown or cleanup also fails, the
-error gives both reasons. No installed build can ask a runner for its login, so
-every build refuses here.
+**The account and the client's tools are checked last**, once the guest is
+guarded and before the input is sent
+(`agent_runtime.managed_triage.supervise_contained`). The client in that very
+guest says who it is signed in as (`claude auth status --json`) and what session
+the command about to run would have. It answers before any connection is open,
+each time as a process confined like the worker, so a question sends nothing.
+The login must be the admitted account and
+[billing organization](#billing-organization), short only of what a confirmed
+[single subscription](#single-subscription-assumption) excuses, on its own
+claude.ai subscription: an API key, a token, a cloud provider or a login that
+can't be read is refused (`login-unverified`). The session must report no tool,
+no MCP server, no plugin but the client's built-in ones and no API key
+(`tools-unverified`); the flags on the command are not taken for it. A private
+attempt must also report the identity the verified readiness check saw, of which
+only a digest is kept (`readiness-unverified`). The operator's intent and
+authority, the held reservation, the latest quota read, the reserves and the
+daily allowance are checked again, and a fully used window is refused even with
+no reserve configured. An imminent weekly reset changes none of this. A refused
+attempt sends nothing and no other provider is tried; its reservation is
+released once the VM is proven gone. If shutdown or cleanup also fails, the
+error gives both reasons. A private attempt refused here is still
+[spent](#the-one-private-pilot).
 
 ### The prepared Claude guest
 
@@ -335,7 +347,8 @@ denied. It gains only:
 
 With a writable temporary directory, the client, unlike the plain worker, can
 write a program and run it through the loader. That program is still the one
-process the guard allows, with the same files and the same one connection.
+process the guard allows, with the same files and the same one connection, and
+the session is checked to have no tool through which the model could ask for it.
 
 #### Setup
 
@@ -380,6 +393,31 @@ binary, for ordinary individual use; a proxy and credentials kept in a container
 volume are documented setups. This covers one operator's own use. Offering the
 guest to other people would be a different case, under the commercial terms.
 
+### Live route
+
+There is one exactly where the [setup](#setup) is in place: the approved Apple
+Container executable, its running service at the approved release, the approved
+image and the two volumes this runtime prepared. Nothing else turns it on, and
+removing any of them turns it off (`pool-disabled`). Having a route sends
+nothing: each attempt still needs your own terminal, operator intent `resume`,
+current quota readings, a typed approval and the checks above, and private
+evidence still needs a verified readiness check. It opens contained attempts
+only; the [rehearsal](#proposal-rehearsal) has an authority of its own, which no
+installed build grants.
+
+Engineering proved this with synthetic data: stand-ins, and the real client in an
+offline guest with a made-up login and a local stand-in whose certificate it
+refused. **Not yet shown**, and yours to check in the readiness check: a real
+sign-in, the real provider through the guest's connection, that your login
+reports an organization name and id, and that the reply comes back as the JSON
+asked for.
+
+To prepare and prove it on your Mac, in this order: install this checkout
+(`uv sync --frozen --all-packages`), [set up the guest](#setup), map and refresh
+[`claude-code` quota](#local-subscription-observations) with a daily limit,
+`agent-dispatcher resume`, then the [readiness check](#readiness-check). To undo
+it, `agent-dispatcher pause` and follow the [rollback](#rollback).
+
 ### Releasing a held attempt
 
 `agent-dispatcher status` lists each held reservation as `Hold: <reservation>
@@ -405,24 +443,6 @@ killed after asking for the VM, restart the Mac and run the command again. A
 container it names afterwards may still hold what the worker printed; remove it.
 A rehearsal's test worker has no VM to show, so its hold stays. General managed
 work is not released here.
-
-A live route still needs all of these. Until then there is no live check to run:
-
-- The route itself. The runtime reports none, and no option turns one on.
-- The attended commands using the prepared guest. They don't yet.
-- A way to ask that guest for `claude auth status --json`, which the account
-  check reads.
-- A quota reading that carries the unique id of the
-  [billing organization](#billing-organization), and proof on a real
-  subscription that the login reports the same id and name.
-- A check of the tools and servers Claude itself reports in that guest. Today
-  only the fixed flags and the guest's own restrictions limit them.
-- Your sign-in (above) and proof against the real provider. The prepared guest
-  was tried only against a local stand-in, with certificate checking off.
-
-Opening that route opens contained attempts only. The
-[rehearsal](#proposal-rehearsal) runs its caller's command on this Mac, so it has
-an authority of its own, which no installed build grants either.
 
 The tests that boot VMs are opt-in, create only offline guests and remove them
 and their test volumes:

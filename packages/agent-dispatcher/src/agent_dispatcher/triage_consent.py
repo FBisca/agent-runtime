@@ -74,11 +74,13 @@ def destination() -> dict:
         )
     organization = controls.sampling_request("billed_organization", ROUTE)
     recipient = {**recipient, "organization": organization}
-    # Offered only on readings that do not conflict. The review states the assumption wherever
-    # this is present, so approving the review confirms it, for that one attempt.
-    evidence = controls.sampling_request("organization_evidence", ROUTE)
-    if evidence is not None:
-        recipient["single_subscription"] = evidence
+    # Readings that identify the organization are matched strictly, with nothing to declare. Where
+    # they leave a field out and do not conflict, the review states the assumption wherever this is
+    # present, so approving the review confirms it, for that one attempt.
+    if organization is None:
+        evidence = controls.sampling_request("organization_evidence", ROUTE)
+        if evidence is not None:
+            recipient["single_subscription"] = evidence
     return recipient
 
 

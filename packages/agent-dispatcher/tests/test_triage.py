@@ -24,13 +24,14 @@ from agent_dispatcher import (
     triage_sources,
 )
 from agent_dispatcher.discovery import PreviewError
-from agent_runtime import managed_controls, managed_triage, triage_containment
+from agent_runtime import managed_controls, managed_triage, pilot_guest, triage_containment
 from test_cli import tree
 from test_managed_triage import (
+    GUEST_REPORT,
     IDENTITY,
     LOGIN,
-    ORG,
-    confirmed,
+    READY,
+    SESSION,
     prove,
     publish,
     reopen_day,
@@ -38,7 +39,7 @@ from test_managed_triage import (
     upgrade,
     vm,
 )
-from test_triage_containment import MAC
+from test_triage_containment import MAC, alive
 
 pytest_plugins = ["test_managed_triage", "test_cli", "test_triage_containment"]
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Isolated proposal rehearsal")]
@@ -325,6 +326,12 @@ def started(monkeypatch):
     return programs
 
 
+def reservations():
+    """Each attempt's reservation and its state."""
+    with closing(sqlite3.connect(managed_controls.state_path())) as db:
+        return dict(db.execute("SELECT id,state FROM reservations").fetchall())
+
+
 def rows():
     """All the pool store holds, so that a queue or a schedule kept anywhere in it would show."""
     with closing(sqlite3.connect(managed_controls.state_path())) as db:
@@ -388,6 +395,9 @@ def test_a_rehearsal_with_nothing_eligible_starts_no_worker(rehearsal, sources, 
 
 
 EXCHANGE = pytest.mark.spec("Bounded pilot exchange")
+HANDOFF = pytest.mark.spec("Attended Claude runner handoff")
+# The availability rule itself, captured before a fixture opens the route by patching it.
+AVAILABLE = managed_controls.triage_available
 RULE = "-" * 40
 
 
@@ -429,16 +439,49 @@ def exchange(grant, sources):
 
 @pytest.fixture
 def pilot_proven(authority):
-    """A verified readiness check of the very command a pilot runs, confirmed on its review."""
-    prove(**confirmed())
+    """A verified readiness check of the very command a pilot runs, on identified readings."""
+    prove()
 
 
 # A synthetic pool that admits, a runner signed in to its account and a boot with a name.
 ADMITTED = pytest.mark.usefixtures("authority", "signed_in", "boot")
 
 
+# The installed build's guest: prepared volumes, and a client that reports for itself.
+GUEST = pytest.mark.usefixtures("authority", "boot", "guest")
+
+
+def reports(**changes):
+    """What the client in the stand-in guest says of its login and its session."""
+    return json.dumps({**GUEST_REPORT, **changes})
+
+
+@pytest.fixture
+def guest(machine, monkeypatch):
+    """A stand-in installation with its guest prepared. Nothing about the live route is patched.
+
+    What a test configures accumulates, so the guest keeps reporting unless a test says otherwise.
+    """
+    volumes = {
+        name: {pilot_guest.LABEL: "1"}
+        for name in (pilot_guest.CLIENT_VOLUME, pilot_guest.LOGIN_VOLUME)
+    }
+    (machine.root / "volumes.json").write_text(json.dumps(volumes))
+    plain, kept = machine.configure, {"report": reports()}
+
+    def configure(**changes):
+        kept.update(changes)
+        plain(**kept)
+
+    configure()
+    monkeypatch.setattr(machine, "configure", configure)
+    monkeypatch.setattr(pilot_guest, "ready", READY, raising=False)
+    return machine
+
+
 @EXCHANGE
-@ADMITTED
+@HANDOFF
+@GUEST
 @MAC
 def test_the_test_receiver_observes_the_reviewed_packet_exactly_once(
     pilot_proven, approve, sources, machine
@@ -502,7 +545,7 @@ def test_an_unacceptable_pilot_reply_is_refused_without_echo_or_replacement(
     raw = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
     asked = []
     stand_in = vm("returns-ended", asked, reply=raw, status=status)
-    monkeypatch.setattr(triage_containment, "run", stand_in)
+    monkeypatch.setattr(pilot_guest, "run", stand_in)
     grant, _ = approve()
 
     with pytest.raises(
@@ -520,7 +563,7 @@ def test_an_unacceptable_pilot_reply_is_refused_without_echo_or_replacement(
 @ADMITTED
 def test_a_transport_that_fails_is_not_retried(pilot_proven, approve, sources, monkeypatch):
     asked = []
-    monkeypatch.setattr(triage_containment, "run", vm("fails-started", asked))
+    monkeypatch.setattr(pilot_guest, "run", vm("fails-started", asked))
     grant, reviewed = approve()
 
     with pytest.raises(controls.ControlError, match="agent-dispatcher reconcile"):
@@ -580,7 +623,7 @@ def test_an_approval_that_cannot_be_admitted_sends_nothing(
     approve, sources, monkeypatch, arrange, refusal
 ):
     asked = []
-    monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
     arrange(monkeypatch)
     grant, _ = approve()
 
@@ -600,7 +643,7 @@ def test_a_cited_reply_to_the_approved_evidence_is_shown_as_a_local_proposal(
     # Printable to Python, and right-to-left: shown as an escape so it cannot reorder the line.
     answer = {**GOOD, "labels": ["bug", "\u05d0"], "citations": ["thread", code]}
     stand_in = vm("returns-ended", reply=json.dumps(answer).encode())
-    monkeypatch.setattr(triage_containment, "run", stand_in)
+    monkeypatch.setattr(pilot_guest, "run", stand_in)
     grant, _ = approve()
     files = tree(sources.repo), tree(sources.home), set(tree(pool))
     before = rows()
@@ -637,7 +680,7 @@ def test_a_cited_reply_to_the_approved_evidence_is_shown_as_a_local_proposal(
     stored = managed_controls.state_path().read_bytes()
     for raw in (b"Synthetic body", b"PRIVATE-", b"Reproduce the export"):
         assert raw not in stored, "neither the packet nor the reply is stored"
-    kept = {"reservations": [], "containment": [], "pilot": []}
+    kept = {"reservations": [], "containment": [], "pilot": [], "attested": []}
     assert {**rows(), **kept} == {**before, **kept}
     assert list(states().values()) == ["stopped"]
 
@@ -661,7 +704,8 @@ EXAMPLE = {
 
 
 @READINESS
-@ADMITTED
+@HANDOFF
+@pytest.mark.usefixtures("daily", "boot", "guest")
 @MAC
 def test_a_readiness_check_sends_only_the_fixed_example_and_unlocks_nothing(
     pool, sources, keyboard, started, machine, monkeypatch, capsys
@@ -679,12 +723,16 @@ def test_a_readiness_check_sends_only_the_fixed_example_and_unlocks_nothing(
     assert f"\n{RULE}\n" in out, "the example is shown before it is sent"
     reviewed = out.split(f"\n{RULE}\n")[1]
     assert machine.received() == reviewed.encode(), "the guest receives what was shown, no more"
+    # Once, in one prepared guest, with its one connection, as the fixed command.
+    assert [machine.calls().count(step) for step in ("create", "start", "exec")] == [1, 1, 1]
+    command = [*triage.PILOT_COMMAND, triage_consent.MODEL]
+    assert machine.guest_command()[-len(command) :] == command
     assert reviewed == triage_consent.PROMPT + json.dumps(EXAMPLE, indent=2)
     assert f"account local, organization {IDENTITY}\n" in out
     assert "Next step: Reproduce the export with two rows." in out
     assert not Path(sources.env["REQUESTS"]).exists(), "nothing of GitHub is read"
     assert not {"git", "gh"} & set(started), "nothing of the checkout is read"
-    kept = {"reservations": [], "containment": [], "pilot": []}
+    kept = {"reservations": [], "containment": [], "pilot": [], "attested": []}
     assert {**rows(), **kept} == {**before, **kept}, "no grant or permission is stored"
     assert "Nothing was recorded" in out
     assert list(states().values()) == ["stopped"]
@@ -705,9 +753,10 @@ def readings_name_no_organization():
     reopen_day(None, None, unique=None)
 
 
+@HANDOFF
 @PILOT
 @SINGLE
-@ADMITTED
+@GUEST
 @MAC
 @pytest.mark.parametrize(
     "arrange,organization",
@@ -732,9 +781,12 @@ def test_the_private_command_makes_one_attempt_only_after_a_verified_check(
     assert machine.received() == out.split(f"\n{RULE}\n")[1].encode(), "what was shown, no more"
     assert "Proposal only. Nothing was published.\nIssue: acme/app#7\n" in out
     assert "The one private pilot is spent" in out
-    assert "Assumption: account local is your only personal Claude subscription." in out
+    # A declaration is asked for only where the readings cannot settle the organization.
+    declared = organization == "unverified"
+    assumption = "Assumption: account local is your only personal Claude subscription."
+    assert (assumption in checked, assumption in out) == (declared, declared)
     sends = [prompt for prompt in keyboard.prompts if "Type `send " in prompt]
-    assert len(sends) == 2 and all(CONFIRMS in prompt for prompt in sends), sends
+    assert [CONFIRMS in prompt for prompt in sends] == [declared, declared], sends
     keyboard.asked.clear()
     assert cli.main(["triage-one", "--pilot"]) == 2
     assert "pilot-spent" in capsys.readouterr().err
@@ -762,7 +814,7 @@ def test_the_private_command_asks_no_approval_for_what_could_not_be_sent(
 ):
     monkeypatch.chdir(sources.repo)
     asked = []
-    monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
     arrange(monkeypatch)
 
     assert cli.main(["triage-one", "--pilot"]) == 2
@@ -788,12 +840,34 @@ def a_network_configured(machine, monkeypatch):
 
 
 def login_unreadable(machine, monkeypatch):
-    monkeypatch.setattr(managed_triage, "effective_login", lambda: None)
+    machine.configure(report=reports(login=None))
+
+
+def nothing_reported(machine, monkeypatch):
+    machine.configure(report=None)
 
 
 def another_organization(machine, monkeypatch):
-    report = {**LOGIN, "orgName": "Another Organization"}
-    monkeypatch.setattr(managed_triage, "effective_login", lambda: report)
+    machine.configure(report=reports(login={**LOGIN, "orgName": "Another Organization"}))
+
+
+def organization_left_out(machine, monkeypatch):
+    """The readings identify the organization, so what the login leaves out is not excused."""
+    machine.configure(report=reports(login={**LOGIN, "orgName": None, "orgId": None}))
+
+
+def a_tool_available(machine, monkeypatch):
+    machine.configure(report=reports(session={**SESSION, "tools": ["Bash"]}))
+
+
+def an_mcp_server_configured(machine, monkeypatch):
+    servers = [{"name": "anything", "status": "connected"}]
+    machine.configure(report=reports(session={**SESSION, "mcp_servers": servers}))
+
+
+def guest_not_prepared(machine, monkeypatch):
+    (machine.root / "volumes.json").unlink()
+    monkeypatch.setattr(managed_controls, "triage_available", AVAILABLE)
 
 
 def organization_conflicting(machine, monkeypatch):
@@ -802,7 +876,8 @@ def organization_conflicting(machine, monkeypatch):
 
 @pytest.mark.usefixtures("pilot_proven")
 @READINESS
-@ADMITTED
+@HANDOFF
+@GUEST
 @MAC
 @pytest.mark.parametrize(
     "arrange,reason",
@@ -813,7 +888,12 @@ def organization_conflicting(machine, monkeypatch):
         (a_network_configured, "guarantee-missing: network"),
         (login_unreadable, "login-unverified"),
         (another_organization, "login-unverified"),
+        (organization_left_out, "login-unverified"),
         (organization_conflicting, "organization-unverified"),
+        (nothing_reported, "login-unverified"),
+        (a_tool_available, "tools-unverified"),
+        (an_mcp_server_configured, "tools-unverified"),
+        (guest_not_prepared, "pool-disabled"),
     ],
     ids=[
         "build",
@@ -822,7 +902,12 @@ def organization_conflicting(machine, monkeypatch):
         "containment",
         "identity",
         "organization",
+        "organization-left-out",
         "organization-conflicting",
+        "no-report",
+        "a-tool",
+        "an-mcp-server",
+        "unprepared",
     ],
 )
 def test_what_cannot_be_established_leaves_readiness_unproven_and_private_evidence_unsent(
@@ -844,7 +929,7 @@ def test_what_cannot_be_established_leaves_readiness_unproven_and_private_eviden
 
 
 @pytest.mark.spec("Pilot subscription verification")
-@ADMITTED
+@GUEST
 @MAC
 def test_a_refused_handoff_still_reports_the_cleanup_it_could_not_finish(
     pilot_proven, approve, sources, machine, monkeypatch
@@ -862,25 +947,28 @@ def test_a_refused_handoff_still_reports_the_cleanup_it_could_not_finish(
     assert machine.received() == b""
 
 
+@HANDOFF
 @pytest.mark.spec("Attended evidence consent")
 @SINGLE
 @ADMITTED
 @pytest.mark.parametrize(
     "arrange,later",
     [
-        (lambda: None, "Another Organization"),
-        (readings_name_no_organization, ORG),
+        (lambda: None, {"organization": "Another Organization"}),
+        (readings_name_no_organization, {}),
+        # A strict approval is never turned into a confirmation nobody was asked for.
+        (lambda: None, {"organization_id": None}),
     ],
-    ids=["another-organization", "confirmed-then-named"],
+    ids=["another-organization", "confirmed-then-named", "identified-then-incomplete"],
 )
 def test_a_billing_organization_that_changes_after_the_review_voids_the_approval(
     approve, sources, monkeypatch, arrange, later
 ):
     arrange()
     asked = []
-    monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
     grant, _ = approve()
-    publish("claude-code", time.time(), organization=later)
+    publish("claude-code", time.time(), **later)
 
     with pytest.raises(PreviewError, match="recipient changed"):
         exchange(grant, sources)
@@ -913,7 +1001,7 @@ def declined_after_the_result(keyboard, monkeypatch):
 
 
 def unreadable_login(keyboard, monkeypatch):
-    monkeypatch.setattr(managed_triage, "effective_login", lambda: None)
+    monkeypatch.setattr(managed_triage, "effective_login", lambda _: None)
 
 
 @PILOT
@@ -929,7 +1017,7 @@ def test_the_private_command_is_refused_after_a_newer_check_proved_nothing(
     monkeypatch.chdir(sources.repo)
     reply = json.dumps({**GOOD, "citations": ["thread"], "missing_checks": []}).encode()
     asked = []
-    monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked, reply=reply))
+    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked, reply=reply))
     assert cli.main(["triage-one", "--check-pilot"]) == 0
     assert "Readiness recorded" in capsys.readouterr().out
 
@@ -952,7 +1040,7 @@ def test_a_build_that_changes_at_the_prompt_voids_the_private_attempt(
 ):
     monkeypatch.chdir(sources.repo)
     asked = []
-    monkeypatch.setattr(triage_containment, "run", vm("returns-ended", asked))
+    monkeypatch.setattr(pilot_guest, "run", vm("returns-ended", asked))
 
     def upgraded_while_waiting(prompt):
         upgrade(monkeypatch, "agent_dispatcher")
@@ -992,3 +1080,53 @@ def test_the_loaded_build_is_taken_before_any_dispatcher_module_loads(tmp_path):
     )
 
     assert result.stdout == "None\n", result.stderr
+
+
+def channel_alive(machine):
+    """Whether the process holding the guest's one connection still runs."""
+    return alive(int((machine.root / "channel").read_text()))
+
+
+@HANDOFF
+@GUEST
+@MAC
+@pytest.mark.parametrize("ending", ["completes", "overruns", "outlives-its-kill"])
+def test_a_private_attempt_releases_its_slot_once_and_only_on_proof_of_its_end(
+    sources, keyboard, machine, monkeypatch, capsys, ending
+):
+    monkeypatch.chdir(sources.repo)
+    answer = json.dumps({**GOOD, "citations": ["thread"]})
+    machine.configure(reply=answer)
+    assert cli.main(["triage-one", "--check-pilot"]) == 0, capsys.readouterr().err
+    capsys.readouterr()
+    monkeypatch.setattr(cli, "ATTEMPT_SECONDS", 10 if ending == "completes" else 1)
+    if ending != "completes":
+        machine.configure(reply="hang", vm="survives" if ending == "outlives-its-kill" else "ends")
+    ends = []
+    recorded = managed_triage._ended
+
+    def observed(reservation):
+        ends.append((alive(machine.vm()), channel_alive(machine)))
+        recorded(reservation)
+
+    monkeypatch.setattr(managed_triage, "_ended", observed)
+    before = set(reservations())
+
+    status = cli.main(["triage-one", "--pilot"])
+
+    out, err = capsys.readouterr()
+    assert status == (0 if ending == "completes" else 2), err
+    assert machine.received().startswith(triage_consent.PROMPT.encode())
+    (hold,) = set(reservations()) - before
+    assert not channel_alive(machine), "the connection ends with the attempt, however it ends"
+    if ending == "outlives-its-kill":
+        assert "termination-unproven" in err and ends == []
+        assert reservations()[hold] == "reserved"
+        with pytest.raises(controls.ControlError, match="restart this Mac"):
+            controls.reconcile(hold)
+        monkeypatch.setattr(triage_containment, "boot_session", lambda: "a-later-boot")
+        assert controls.reconcile(hold)["released"] is True
+    else:
+        assert ends == [(False, False)], "guest and connection were gone before the release"
+    assert reservations()[hold] == "stopped"
+    assert controls.reconcile(hold)["released"] is False
