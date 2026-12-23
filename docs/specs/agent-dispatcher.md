@@ -419,3 +419,18 @@ The installed dispatcher SHALL use the qualified guest only through the existing
 #### Scenario: an approved private attempt completes or is interrupted
 - WHEN an approved synthetic private fixture completes or is interrupted
 - THEN the reservation releases once only on proof the original guest and channel have ended
+
+### Requirement: Triage route selection
+The dispatcher SHALL resolve one supported eligible route before review from operator-owned triage defaults or an explicit run override.
+
+#### Scenario: eligible routes compete for the default Regular tier or explicitly selected Simple tier
+- WHEN eligible routes compete for the default Regular tier or explicitly selected Simple tier
+- THEN the preview deterministically ranks eligible routes by remaining relative policy headroom within Regular (Sonnet or Sol, high) or Simple (Haiku or Terra, medium), using validated local triage defaults independent of orchestration
+
+#### Scenario: the operator supplies a supported eligible model and effort override
+- WHEN the operator supplies a supported eligible model and effort override
+- THEN the review shows that exact provider, tier-approved model and supported effort for this assignment only, never Astra
+
+#### Scenario: an override is invalid, an effort is unsupported on the requested route or no eligible candidate remains
+- WHEN an override is invalid, an effort is unsupported on the requested route or no eligible candidate remains
+- THEN no substitute or guest starts and the refusal names the limiting condition

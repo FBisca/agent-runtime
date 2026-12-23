@@ -103,6 +103,41 @@ like a private key or a credential (the same check as for source files below, wi
 the same limits), the whole thread is left out and recorded as a
 `sensitive-content` gap. Passing this check doesn't show that text is safe to send.
 
+## Triage route preview
+
+```sh
+agent-dispatcher triage-route [--difficulty regular|simple] [--route PROVIDER/MODEL@EFFORT] [--json]
+```
+
+Shows which model a new triage assignment would use now. It only reads the local
+quota evidence: nothing is reserved, sent or started.
+
+| Tier | `claude-code` | `pi-openai` | Effort |
+|---|---|---|---|
+| `regular` (default) | `claude-sonnet-5-6` | `openai-codex/gpt-6.1-sol` | `high` |
+| `simple` | `claude-haiku-5-5` | `openai-codex/gpt-6.1-terra` | `medium` |
+
+A provider is eligible when its quota rules allow it, its latest read succeeded
+and no selected window is spent. Eligible providers are ranked by the unspent
+fraction of their tightest configured allowance: `(limit - used today) / limit`
+for a daily limit, `(remaining - reserve) / (100 - reserve)` for a reserve in
+each selected window. Equal fractions go to the first provider by name.
+
+`--route` uses one approved route for this run only, with effort `low`,
+`medium`, `high`, `xhigh` or `max`, for example
+`--route pi-openai/openai-codex/gpt-6.1-sol@medium`. It is never replaced: an
+ineligible route is refused. No other model, Astra included, can be named.
+
+To change the defaults, write `~/.config/agent-dispatcher/triage-routes.json`
+(under `XDG_CONFIG_HOME` when set). Each tier it names lists at most one route
+per provider and replaces that tier's built-in routes:
+
+```json
+{"regular": ["pi-openai/openai-codex/gpt-6.1-sol@xhigh"]}
+```
+
+The preview ignores the operator's pause and drain, which admission enforces.
+
 ## Private review of a pilot transmission
 
 ```sh

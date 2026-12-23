@@ -118,6 +118,20 @@ def test_installed_command_refuses_execution_before_external_reads(workspace):
     assert not requests.exists(), "unsafe invocation made an external request"
 
 
+@pytest.mark.spec("Triage route selection")
+def test_the_installed_route_preview_without_quota_evidence_starts_nothing(workspace):
+    repo, home, requests, invoke = workspace
+    before = tree(repo), tree(home)
+    result = invoke([], "--json", command="triage-route")
+    assert result.returncode == 2, result.stdout
+    assert result.stdout == ""
+    assert "no eligible regular triage route" in result.stderr
+    assert "claude-code: no-sampling-mapping" in result.stderr
+    assert "pi-openai: no-sampling-mapping" in result.stderr
+    assert not requests.exists(), "no client, git or GitHub command may run"
+    assert (tree(repo), tree(home)) == before
+
+
 def tree(root):
     return {
         str(path.relative_to(root)): path.read_bytes() if path.is_file() else None
