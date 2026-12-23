@@ -214,16 +214,17 @@ def run(
     effort,
     *,
     stop,
-    converse=pilot_guest._attend,
+    converse,
     timeout=SESSION_SECONDS,
     handoff=lambda account: None,
     **journal,
 ):
     """One conversation in a disposable guest, returned only once its VM is proven gone.
 
-    `converse(client, data, timeout)` sends `data`, then joins the client process's pipes to the
-    guest's terminal until it ends; by default they are this process's own terminal. Setting
-    `stop`, from any thread, cuts the provider connection and ends the guest.
+    `converse(client, data, timeout)` sends `data`, then carries what is typed to
+    `client.stdin` and what the guest's terminal shows from `client.stdout`, which is the client's
+    own output and not yet safe to display, until that ends. Setting `stop`, from any thread, cuts
+    the provider connection and ends the guest.
 
     `handoff(account)` is called with the email of the guest's own subscription login before
     anything is typed, and withholds it all by raising. `journal` is containment.run's `starting`

@@ -116,6 +116,7 @@ def options(arguments, option):
     return [arguments[at + 1] for at, argument in enumerate(arguments) if argument == option]
 
 
+@MAC
 @ROUTE
 @ISOLATION
 def test_the_shipped_route_is_closed_to_sign_in_and_use(prepared):
