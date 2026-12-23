@@ -1,6 +1,5 @@
 """The workbench as a control panel: each ticket names the agents the driver started for it, each active plan says
-who works on it and which PRs wait for a merge, a dead driver's stale items leave Needs me, the merge wait is a
-measured phase, and `workbench totals` sums the last seven days for the home cards and their dashboards."""
+who works on it and which PRs wait for a merge, and a dead driver's stale items leave Needs me."""
 
 import json
 import os
@@ -8,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fixtures import load_script
-from test_workbench import WorkbenchFixture, graph, tree_digest
+from test_workbench import WorkbenchFixture, graph
 
 pytestmark = pytest.mark.integration
 
@@ -29,7 +28,6 @@ def dead_pid():
 class PanelFixture(WorkbenchFixture):
     def setUp(self):
         super().setUp()
-        # Totals read a window that ends now, so every event is written relative to the real clock.
         self.t0 = datetime.now(timezone.utc) - timedelta(days=2)
 
     def at(self, minutes, t0=None):
@@ -73,36 +71,8 @@ class PanelFixture(WorkbenchFixture):
             for row in rows:
                 stream.write(json.dumps(row) + "\n")
 
-    def merged(self, unit, start, minutes, fix=False, t0=None):
-        """A ticket dispatched at `start`, worked, reviewed, through CI and awaiting merge, merged at
-        `start + minutes` (the driver leaves awaiting-merge for cleanup), then done a minute later."""
-        s = start
-        rows = [self.state(s, unit, status=(None, "RESERVED"), t0=t0)]
-        if fix:
-            rows.append(self.state(s + 1, unit, task=unit + "r1", t0=t0))
-        rows += [
-            self.state(s + 2, unit, gate=(None, "reported"), t0=t0),
-            self.state(s + 2, unit, gate=("reported", "reviewing"), t0=t0),
-            self.state(s + 4, unit, gate=("reviewing", "ready-for-ci"), t0=t0),
-            self.state(s + 6, unit, gate=("ready-for-ci", "awaiting-merge"), t0=t0),
-            self.state(s + minutes, unit, gate=("awaiting-merge", "cleanup"), t0=t0),
-            self.state(
-                s + minutes + 1,
-                unit,
-                gate=("cleanup", "done"),
-                status=("ACTIVE", "COMPLETE"),
-                t0=t0,
-            ),
-        ]
-        return rows
-
     def listing(self):
         code, out, err = self.workbench("plans")
-        self.assertEqual(code, 0, out + err)
-        return json.loads(out)
-
-    def totals(self):
-        code, out, err = self.workbench("totals")
         self.assertEqual(code, 0, out + err)
         return json.loads(out)
 
@@ -238,205 +208,3 @@ class NeedsMeTests(PanelFixture):
         self.assertIn(("T2", "lead_pending"), kinds)
         self.assertIn((None, "error"), kinds)
         self.assertIn(("T1", "needs_you"), kinds)
-
-
-class MergePhaseTests(PanelFixture):
-    def test_S4_the_wait_for_a_merge_is_its_own_phase_and_ends_at_the_merge(self):
-        path = self.approved("bench")
-        self.ledger("bench", {"T1": "COMPLETE"}, "RUNNING")
-        self.events(
-            "bench",
-            [
-                {"at": self.at(0), "kind": "start", "pid": dead_pid()},
-                *self.merged("t1", 0, 30),
-                {"at": self.at(32), "kind": "finish"},
-            ],
-        )
-        metrics = self.view(path)["metrics"]
-        phases = metrics["tickets"]["T1"]["phases"]
-        self.assertAlmostEqual(phases["merge"], 24 * 60, delta=1)
-        self.assertAlmostEqual(phases["ci"], 2 * 60, delta=1)
-        lane = metrics["timeline"]["T1"]
-        self.assertEqual([seg["phase"] for seg in lane[-2:]], ["ci", "merge"])
-        self.assertEqual(lane[-2]["end"], lane[-1]["start"])
-        self.assertEqual(datetime.fromisoformat(lane[-1]["end"]), self.t0 + timedelta(minutes=30))
-
-
-class TotalsTests(PanelFixture):
-    def drive(self):
-        """In the window: alpha merges T1 (20m, measured) and T2 (60m, one fix round), beta merges T1 (40m), and
-        gamma, archived since, merges T1 (30m). Outside it: delta merged eight days ago. Escalations: two in the
-        window, one ten days ago. A plan never driven, and an unmerged ticket with tokens, count for nothing."""
-        eight = datetime.now(timezone.utc) - timedelta(days=8)
-        self.approved("alpha", [], [], [])
-        self.ledger(
-            "alpha",
-            {"T1": "COMPLETE", "T2": "COMPLETE", "T3": "IN PROGRESS"},
-            "RUNNING",
-            tasks={
-                "t1": {
-                    "packet": {"task_id": "t1", "unit": "t1"},
-                    "status": "COMPLETE",
-                    "pr": PR % 1,
-                },
-                "t2": {
-                    "packet": {"task_id": "t2", "unit": "t2"},
-                    "status": "COMPLETE",
-                    "pr": PR % 2,
-                },
-            },
-        )
-
-        def usage(minutes, unit, assignment, out):
-            return [
-                {
-                    "at": self.at(minutes),
-                    "kind": "agent",
-                    "unit": unit,
-                    "assignment_id": assignment,
-                },
-                {
-                    "at": self.at(minutes),
-                    "kind": "usage",
-                    "assignment_id": assignment,
-                    "usage": {"input_tokens": 100, "output_tokens": out},
-                },
-            ]
-
-        self.events(
-            "alpha",
-            [
-                {
-                    "at": self.at(-60 * 24 * 8),
-                    "kind": "escalation",
-                    "unit": "t1",
-                    "task": "t1",
-                    "cause": "idle",
-                    "reason": "x",
-                },
-                {"at": self.at(-1), "kind": "start", "pid": dead_pid()},
-                *usage(0, "t1", "a1", 40),
-                *usage(0, "t3", "a3", 999),
-                *self.merged("t1", 0, 20),
-                *self.merged("t2", 0, 60, fix=True),
-                self.state(0, "t3", status=(None, "RESERVED")),
-                {
-                    "at": self.at(5),
-                    "kind": "escalation",
-                    "unit": "t2",
-                    "task": "t2",
-                    "cause": "gate",
-                    "reason": "SECRET-REASON",
-                },
-                {"at": self.at(62), "kind": "finish"},
-            ],
-        )
-        self.approved("beta")
-        self.ledger("beta", {"T1": "COMPLETE"}, "RUNNING")
-        self.events(
-            "beta",
-            [
-                {"at": self.at(0), "kind": "start", "pid": dead_pid()},
-                *self.merged("t1", 0, 40),
-                {
-                    "at": self.at(7),
-                    "kind": "escalation",
-                    "unit": "t1",
-                    "task": "t1",
-                    "cause": "blocked",
-                    "reason": "x",
-                },
-                {"at": self.at(42), "kind": "finish"},
-            ],
-        )
-        self.approved("gamma")
-        self.ledger("gamma", {"T1": "COMPLETE"}, "ARCHIVED")
-        self.events(
-            "gamma",
-            [
-                {"at": self.at(0), "kind": "start", "pid": dead_pid()},
-                *self.merged("t1", 0, 30),
-                {"at": self.at(32), "kind": "finish"},
-            ],
-        )
-        self.approved("delta")
-        self.ledger("delta", {"T1": "COMPLETE"}, "RUNNING")
-        self.events(
-            "delta",
-            [
-                {"at": self.at(0, eight), "kind": "start", "pid": dead_pid()},
-                *self.merged("t1", 0, 30, t0=eight),
-                {"at": self.at(32, eight), "kind": "finish"},
-            ],
-        )
-        self.approved("idle")
-
-    def test_S5_the_cards_sum_the_last_seven_days(self):
-        self.drive()
-        shown = self.totals()
-        self.assertEqual(shown["window"]["days"], 7)
-        cards = shown["cards"]
-        self.assertEqual(cards["merged"], 4)
-        self.assertAlmostEqual(cards["first_pass_rate"], 3 / 4, places=3)
-        self.assertEqual(cards["escalations"], 2)
-        self.assertEqual(cards["tokens"], {"input": 100, "output": 40, "measured": 1, "tickets": 4})
-        # Dispatch to merge: 20, 30, 40 and 60 minutes; the median of an even count is the mean of the middle two.
-        self.assertAlmostEqual(cards["median_ticket_seconds"], 35 * 60, delta=1)
-
-    def test_S5_nothing_in_the_window_is_zero_and_unknown_never_a_guess(self):
-        self.approved("idle")
-        cards = self.totals()["cards"]
-        self.assertEqual((cards["merged"], cards["escalations"]), (0, 0))
-        self.assertIsNone(cards["first_pass_rate"])
-        self.assertIsNone(cards["median_ticket_seconds"])
-        self.assertEqual(
-            cards["tokens"], {"input": None, "output": None, "measured": 0, "tickets": 0}
-        )
-
-    def test_S6_each_card_has_its_dashboard(self):
-        self.drive()
-        shown = self.totals()
-        steps = shown["time"]["steps"]
-        self.assertEqual(sorted(steps), ["ci", "merge", "review", "work"])
-        # Merge waits: 14, 24, 34 and 54 minutes.
-        self.assertAlmostEqual(steps["merge"]["max"], 54 * 60, delta=1)
-        self.assertAlmostEqual(steps["merge"]["median"], 29 * 60, delta=1)
-        self.assertAlmostEqual(steps["review"]["median"], 2 * 60, delta=1)
-        slowest = shown["time"]["slowest"]
-        self.assertEqual(
-            [(s["plan"], s["ticket"]) for s in slowest],
-            [("alpha", "T2"), ("beta", "T1"), ("gamma", "T1"), ("alpha", "T1")],
-        )
-        merged = shown["merged"]
-        self.assertEqual(sum(day["count"] for day in merged["by_day"]), 4)
-        tickets = {(t["plan"], t["ticket"]): t for t in merged["tickets"]}
-        self.assertEqual(tickets[("alpha", "T1")]["pr"], PR % 1)
-        self.assertIsNone(tickets[("beta", "T1")]["pr"])
-        self.assertEqual(
-            datetime.fromisoformat(tickets[("alpha", "T1")]["merged_at"]),
-            self.t0 + timedelta(minutes=20),
-        )
-        first = shown["first_pass"]
-        self.assertAlmostEqual(first["by_plan"]["alpha"], 0.5, places=3)
-        self.assertEqual(
-            [(t["plan"], t["ticket"], t["fix_rounds"]) for t in first["fixed"]],
-            [("alpha", "T2", 1)],
-        )
-        escalations = shown["escalations"]
-        self.assertEqual(escalations["by_cause"], {"gate": 1, "blocked": 1})
-        self.assertEqual(escalations["by_plan"], {"alpha": 1, "beta": 1})
-        self.assertEqual(
-            [(e["plan"], e["cause"]) for e in escalations["latest"]],
-            [("beta", "blocked"), ("alpha", "gate")],
-        )
-        tokens = shown["tokens"]
-        self.assertEqual(tokens["by_plan"]["alpha"]["output"], 40)
-        self.assertEqual([(t["plan"], t["ticket"]) for t in tokens["top"]], [("alpha", "T1")])
-
-    def test_S6_totals_print_no_escalation_text_and_write_nothing(self):
-        self.drive()
-        before = tree_digest(self.state_dir, self.repo)
-        code, out, err = self.workbench("totals")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("SECRET-REASON", out)
-        self.assertEqual(tree_digest(self.state_dir, self.repo), before)

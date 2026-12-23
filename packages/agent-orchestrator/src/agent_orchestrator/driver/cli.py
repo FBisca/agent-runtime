@@ -65,7 +65,6 @@ def add_workbench_commands(commands):
     for verb, what in (
         ("plans", "Every plan of a repository with its state and ticket counts"),
         ("plan", "One YAML plan's ticket graph: blocked_by edges, layers, states and revision"),
-        ("totals", "The last seven days of every plan, summed for the cards and their dashboards"),
     ):
         sub = bench.add_parser(verb, help=what)
         sub.add_argument(

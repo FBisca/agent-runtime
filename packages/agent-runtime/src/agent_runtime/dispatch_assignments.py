@@ -187,10 +187,13 @@ class Assignments:
                 wrote = True
                 db.execute("UPDATE assignments SET state='failed' WHERE id=?", (gone["id"],))
                 self._release(db, gone["id"])
-                for old in db.execute(
-                    "SELECT id FROM assignments WHERE worker=? AND id!=? AND state NOT IN ('complete','failed')",
-                    (gone["worker"], gone["id"]),
-                ).fetchall():  # superseded by a resume
+                for old in (
+                    db.execute(
+                        "SELECT id FROM assignments WHERE worker=? AND id!=? AND current=0 "
+                        "AND state NOT IN ('complete','failed')",
+                        (gone["worker"], gone["id"]),
+                    ).fetchall()
+                ):  # superseded by a resume; the current one fails only with its own message
                     db.execute("UPDATE assignments SET state='failed' WHERE id=?", (old[0],))
                     self._release(db, old[0])
                 if not gone["current"]:

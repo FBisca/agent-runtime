@@ -10,7 +10,8 @@ import json
 
 import pytest
 import yaml
-from test_workbench import BODY, WorkbenchFixture, graph, tree_digest
+from fixtures import load_script
+from test_workbench import BODY, WorkbenchFixture, graph, state_event, tree_digest
 
 pytestmark = pytest.mark.integration
 
@@ -48,6 +49,17 @@ class PlanTests(WorkbenchFixture):
         self.assertEqual(
             (by_id["T2"]["state"], by_id["T2"]["reason"]), ("needs you", "pick a name")
         )
+
+    @pytest.mark.spec("Ticket graph")
+    def test_a_driven_plan_answers_with_no_metrics_and_no_run_dir(self):
+        path = self.write_plan(graph([]))
+        self.write_ledger("bench", {"T1": "IN PROGRESS"}, plan_state="RUNNING")
+        run = self.state_dir / load_script().repo_key(self.repo) / "bench"
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "events.jsonl").write_text(json.dumps(state_event(0, "t1")) + "\n", encoding="utf-8")
+        shown = self.view(path)
+        self.assertEqual(shown["state"], "RUNNING")
+        self.assertEqual({"metrics", "run_dir"} & set(shown), set())
 
     def refused(self, path):
         before = tree_digest(self.repo, self.state_dir)

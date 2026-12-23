@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createData, watchLoop, COMMAND, FOCUS_COMMAND, FALLBACK_MS, TIMEOUT_MS } from "../data.js";
-import { planHeader } from "../model.js";
-import { REPO, PLANS, PLAN, TOTALS, FOCUS, WORKBENCH_PATH, SECOND_PATH, BROKEN_PATH, ok, refusal } from "./fixtures.js";
+import { createData, watchLoop, COMMAND, FALLBACK_MS, TIMEOUT_MS } from "../data.js";
+import { openedPlan } from "../model.js";
+import { REPO, PLANS, PLAN, WORKBENCH_PATH, SECOND_PATH, BROKEN_PATH, ok, refusal } from "./fixtures.js";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -45,9 +45,8 @@ test("S15 detail reads the listed project's run even when the plan lives in a se
   for (const call of h.calls) assert.deepEqual(call.options, { cwd: folder, on: "box", timeout: TIMEOUT_MS });
   h.calls[1].resolve(ok({ ...PLAN, path }));
   await done;
-  const detail = planHeader(data.state().plan.value, "wide");
-  assert.equal(detail.progress.done, 1);
-  assert.equal(detail.progress.total, 3);
+  const detail = openedPlan(data.state().plans.value.plans[0], data.state().plan.value, { project: "p" });
+  assert.deepEqual(detail.tickets.map((t) => t.id), ["T1", "T2", "T3"]);
 });
 
 test("S15 a path with spaces or shell syntax is one argv element, never parsed by a shell", async () => {
@@ -78,7 +77,7 @@ async function settleAll(h, run) {
     for (const call of h.calls) {
       if (call.settled) continue;
       call.settled = true;
-      call.resolve(ok(call.args[1] === "plans" ? PLANS : call.args[1] === "totals" ? TOTALS : call.args[1] === "focus" ? FOCUS : PLAN));
+      call.resolve(ok(call.args[1] === "plans" ? PLANS : PLAN));
     }
   }
 }
@@ -90,15 +89,11 @@ test("S15 only the read-only verbs ever run, so a refresh writes nothing", async
   await settleAll(h, data.refresh());
   data.show(open(SECOND_PATH));
   await settleAll(h, data.refresh());
-  assert.ok(h.calls.length >= 4);
+  assert.ok(h.calls.length >= 3);
   for (const call of h.calls) {
-    if (call.command === FOCUS_COMMAND) {
-      assert.deepEqual(call.args, ["focus", "--json"]);
-    } else {
-      assert.equal(call.command, COMMAND);
-      assert.equal(call.args[0], "workbench");
-      assert.ok(["plans", "plan", "totals"].includes(call.args[1]));
-    }
+    assert.equal(call.command, COMMAND);
+    assert.equal(call.args[0], "workbench");
+    assert.ok(["plans", "plan"].includes(call.args[1]));
   }
 });
 
@@ -136,13 +131,8 @@ test("S15 an answer older than the latest request is dropped: a space change dur
   assert.equal(h.calls.length, 2);
   assert.equal(h.calls[1].options.cwd, "/b");
   h.calls[1].resolve(ok({ ...PLANS, plans: [PLANS.plans[2]] }));
-  await tick();
-  assert.deepEqual(h.calls[2].args, ["focus", "--json"]);
-  h.calls[2].resolve(ok(FOCUS));
-  await tick();
-  assert.deepEqual(h.calls[3].args, ["workbench", "totals", "--json"]);
-  h.calls[3].resolve(ok(TOTALS));
   await run;
+  assert.equal(h.calls.length, 2);
   assert.deepEqual(data.state().plans.value.plans.map((p) => p.slug), ["second"]);
 });
 
@@ -262,168 +252,16 @@ test("S15 the plans whose answers are held are handed over to the view", async (
   assert.deepEqual(data.state().loaded, [], "another folder holds none of them");
 });
 
-test("S8 home fetches the plans, the focus report and the week's totals, and no plan", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope({ folder: "/work/agent-runtime", machine: "box" });
-  assert.equal(data.state().totals.status, "loading");
-  assert.equal(data.state().focus.status, "loading");
-  const done = data.refresh();
-  await tick();
-  assert.deepEqual(h.calls[0].args, ["workbench", "plans", "--json"]);
-  h.calls[0].resolve(ok(PLANS));
-  await tick();
-  assert.equal(h.calls.length, 2);
-  assert.equal(h.calls[1].command, FOCUS_COMMAND);
-  assert.deepEqual(h.calls[1].args, ["focus", "--json"]);
-  assert.deepEqual(h.calls[1].options, { cwd: "/work/agent-runtime", on: "box", timeout: TIMEOUT_MS });
-  h.calls[1].resolve(ok(FOCUS));
-  await tick();
-  assert.deepEqual(h.calls[2].args, ["workbench", "totals", "--json"]);
-  assert.deepEqual(h.calls[2].options, { cwd: "/work/agent-runtime", on: "box", timeout: TIMEOUT_MS });
-  h.calls[2].resolve(ok(TOTALS));
-  await done;
-  assert.equal(data.state().focus.value.result.focus.id, "H-8102");
-  assert.equal(data.state().totals.value.cards.merged, 3);
-  assert.equal(data.state().plan, null, "no plan is open on home");
-  assert.equal(h.calls.length, 3);
-});
-
-test("S8 an open plan fetches the plan and not the totals, and a card's dashboard fetches the totals again", async () => {
+test("S8 home fetches the plans alone, and an open plan its plan too", async () => {
   const h = harness();
   const data = createData({ exec: h.exec });
   data.setScope(SCOPE);
+  await settleAll(h, data.refresh());
+  assert.deepEqual(h.calls.map((c) => c.args[1]), ["plans"]);
   data.show(open(WORKBENCH_PATH));
   await settleAll(h, data.refresh());
-  assert.deepEqual(h.calls.map((c) => c.args[1]), ["plans", "plan"]);
-  data.show({ screen: "dashboard", card: "merged" });
-  await settleAll(h, data.refresh());
-  assert.deepEqual(h.calls.map((c) => c.args[1]), ["plans", "plan", "plans", "totals"]);
-  assert.equal(data.state().plan, null, "back from the plan: it is not the shown one");
+  assert.deepEqual(h.calls.map((c) => c.args[1]), ["plans", "plans", "plan"]);
   data.show(HOME);
+  assert.equal(data.state().plan, null);
   assert.equal(data.state().selected, null);
-});
-
-test("S7 a failing totals fetch shows no cards and leaves the plans list, the focus report and the plan usable", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  const run = data.refresh();
-  await tick();
-  h.calls[0].resolve(ok(PLANS));
-  await tick();
-  h.calls[1].resolve(ok(FOCUS));
-  await tick();
-  h.calls[2].resolve(refusal("failed", "totals is not a verb", "update agent-orchestrator"));
-  await run;
-  assert.equal(data.state().plans.status, "ok");
-  assert.equal(data.state().focus.status, "ok");
-  assert.equal(data.state().totals.status, "error");
-  assert.equal(data.state().totals.value, undefined);
-});
-
-test("S7 a totals answer that arrives after the person left home is dropped", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  const run = data.refresh();
-  await tick();
-  h.calls[0].resolve(ok(PLANS));
-  await tick();
-  data.show(open(WORKBENCH_PATH));
-  data.refresh();
-  h.calls[1].resolve(ok(FOCUS));
-  await tick();
-  assert.equal(data.state().totals.status, "loading", "the slow totals of home are not shown");
-  assert.equal(data.state().focus.status, "loading", "the focus report of home is not shown on a plan");
-  await settleAll(h, run);
-});
-
-// spec: Mod refresh
-test("S15 a focus answer older than the latest request is dropped", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  const run = data.refresh();
-  await tick();
-  h.calls[0].resolve(ok(PLANS));
-  await tick();
-  assert.equal(h.calls[1].command, FOCUS_COMMAND);
-  data.setScope({ folder: "/elsewhere", machine: null });
-  h.calls[1].resolve(ok(FOCUS));
-  await run;
-  assert.equal(data.state().focus.status, "loading", "the focus of the old folder is not shown for the new one");
-});
-
-test("S15 a failing focus fetch leaves the plans and the totals usable", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  const run = data.refresh();
-  await tick();
-  h.calls[0].resolve(ok(PLANS));
-  await tick();
-  h.calls[1].resolve(refusal("failed", "no store in this folder", "run rastro init"));
-  await tick();
-  h.calls[2].resolve(ok(TOTALS));
-  await run;
-  assert.equal(data.state().focus.status, "error");
-  assert.equal(data.state().focus.error.kind, "failed");
-  assert.equal(data.state().plans.status, "ok");
-  assert.equal(data.state().totals.status, "ok");
-});
-
-test("S15 an open plan and a dashboard fetch no focus: it belongs to home alone", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  data.show(open(WORKBENCH_PATH));
-  await settleAll(h, data.refresh());
-  data.show({ screen: "dashboard", card: "merged" });
-  await settleAll(h, data.refresh());
-  assert.ok(h.calls.every((c) => c.command === COMMAND), "rastro runs on home only");
-});
-
-// spec: Mod focus section
-test("S36 a focus-only instance reads rastro focus alone: no plans, no totals", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec, focusOnly: true });
-  data.setScope(SCOPE);
-  const done = data.refresh();
-  await tick();
-  assert.equal(h.calls.length, 1);
-  assert.equal(h.calls[0].command, FOCUS_COMMAND);
-  assert.deepEqual(h.calls[0].args, ["focus", "--json"]);
-  assert.deepEqual(h.calls[0].options, { cwd: SCOPE.folder, on: null, timeout: TIMEOUT_MS });
-  h.calls[0].resolve(ok(FOCUS));
-  await done;
-  assert.equal(data.state().focus.status, "ok");
-  assert.equal(data.state().focus.value.result.focus.id, "H-8102");
-  assert.equal(data.state().plans.status, "loading", "the orchestrator is never called");
-  assert.equal(h.calls.length, 1);
-});
-
-test("S36 a focus-only instance drops an answer older than a space change", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec, focusOnly: true });
-  data.setScope({ folder: "/a", machine: null });
-  const run = data.refresh();
-  await tick();
-  data.setScope({ folder: "/b", machine: null });
-  h.calls[0].resolve(ok(FOCUS));
-  await run;
-  assert.equal(data.state().focus.status, "loading", "the focus of /a is not shown for /b");
-  assert.equal(h.calls.length, 1, "nothing is fetched until the next refresh");
-});
-
-test("S36 a focus-only refusal keeps rastro's way out", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec, focusOnly: true });
-  data.setScope(SCOPE);
-  const run = data.refresh();
-  await tick();
-  h.calls[0].resolve(refusal("failed", "no store in this folder", "run rastro init"));
-  await run;
-  assert.equal(data.state().focus.status, "error");
-  assert.equal(data.state().focus.error.wayOut, "run rastro init");
 });
