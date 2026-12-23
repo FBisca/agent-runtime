@@ -121,11 +121,12 @@ def session(output):
         if message.get("subtype") == "init":
             return {key: message.get(key) for key in ("tools", "mcp_servers", "plugins", "apiKeySource")}
 
-def report():
+def report(probe=()):
+    # `probe` turns a command that would converse into one that only describes its session.
     worker = sys.argv[1:]
     questions = (
         ("login", [worker[0], "auth", "status", "--json"], b"", json.load),
-        ("session", [*worker, "--output-format", "stream-json", "--verbose"], b"x", session),
+        ("session", [*worker, *probe, "--output-format", "stream-json", "--verbose"], b"x", session),
     )
     found = dict.fromkeys(("login", "session"))
     for name, arguments, given, answer in questions:
@@ -371,14 +372,18 @@ def sign_in(*, timeout=SIGN_IN_SECONDS):
     The client prints the address to open on this host and waits for the code the browser shows.
     Nothing here opens it, reads the code or supplies one.
     """
+    _sign_in(timeout, (CLIENT_VOLUME, LOGIN_VOLUME))
+
+
+def _sign_in(timeout, volumes):
     controls.require_operator()
     if not (os.isatty(0) and os.isatty(1)):
         raise containment.ContainmentError(
             "Sign-in denied: terminal-required; only you can sign in, by opening the client's "
             "address and typing the code it asks for. Run it yourself in a plain terminal."
         )
-    _require_prepared()
-    attended = replace(_guest(), converse=_attend)
+    _require_prepared(volumes)
+    attended = replace(_guest(volumes=volumes), converse=_attend)
     result = containment.run(SIGN_IN, b"", timeout=timeout, guest=attended)
     if result.status:
         raise containment.ContainmentError(
@@ -392,6 +397,10 @@ def prepare(client):
 
     Only the operator may; it signs nothing in and copies nothing else from this host.
     """
+    _prepare(client, (CLIENT_VOLUME, LOGIN_VOLUME))
+
+
+def _prepare(client, volumes):
     controls.require_operator()
     containment._require_installation()
     with open(client, "rb") as program:
@@ -400,14 +409,14 @@ def prepare(client):
                 "Preparation denied: client-unverified; %s is not Claude Code %s for linux-arm64. "
                 "Give it that published binary, unmodified." % (client, CLIENT_VERSION)
             )
-        for constant, size in VOLUME_SIZES.items():
-            _ensure_volume(globals()[constant], size)
+        for volume, size in zip(volumes, VOLUME_SIZES.values(), strict=True):
+            _ensure_volume(volume, size)
         program.seek(0)
         command = [containment.CONTAINER, "run", "--rm", "--interactive"]
         name = "pilot-install-" + uuid.uuid4().hex
         command += ["--name", name, "--network", "none", "--no-dns"]
         command += ["--read-only", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER"]
-        command += ["--volume", CLIENT_VOLUME + ":/client", "--volume", LOGIN_VOLUME + ":/login"]
+        command += ["--volume", volumes[0] + ":/client", "--volume", volumes[1] + ":/login"]
         command += [containment.IMAGE, "python3", "-I", "-S", "-c", INSTALL]
         try:
             installed = subprocess.run(
@@ -452,9 +461,9 @@ def _ensure_volume(name, size):
         )
 
 
-def _require_prepared():
+def _require_prepared(volumes=None):
     containment._require_installation()  # before the command is asked anything else
-    for name in (CLIENT_VOLUME, LOGIN_VOLUME):
+    for name in volumes or (CLIENT_VOLUME, LOGIN_VOLUME):
         if LABEL not in (_volume(name) or {}):
             raise containment.ContainmentError(
                 "Triage attempt denied: guest-unprepared; %s is not a volume this runtime "
@@ -473,26 +482,51 @@ def _keeper(attest=False):
     return program + "keep(%r, %r)\n" % (CLIENT_DIGEST, attest)
 
 
-def _guest(*, attest=False):
+def restricted(report):
+    """Whether the client's own account of the session it would run leaves it nothing to act with.
+
+    Its flags are not taken for it, and neither is anything a model says: no tool, no MCP server,
+    no plugin but the client's own and no API key.
+    """
+    session = report.get("session") if isinstance(report, dict) else None
+    if not isinstance(session, dict):
+        return False
+    plugins = session.get("plugins")
+    return (
+        session.get("tools") == []
+        and session.get("mcp_servers") == []
+        and session.get("apiKeySource") == "none"
+        and isinstance(plugins, list)
+        and all(isinstance(plugin, dict) and plugin.get("path") == "builtin" for plugin in plugins)
+    )
+
+
+def _guest(*, attest=False, volumes=None):
+    return _recipe(_keeper(attest), volumes or (CLIENT_VOLUME, LOGIN_VOLUME), ENVIRONMENT)
+
+
+def _recipe(program, volumes, environment):
+    """A guest with the client, the login, a temporary directory and the one opaque connection."""
+    client, login = volumes
     return containment.Guest(
-        program=_keeper(attest),
+        program=program,
         options=(
             "--tmpfs",
             "/tmp",
             "--volume",
-            CLIENT_VOLUME + ":/client:ro",
+            client + ":/client:ro",
             "--volume",
-            LOGIN_VOLUME + ":/login",
+            login + ":/login",
             "--memory",
             MEMORY,
-            *(word for variable in ENVIRONMENT for word in ("--env", variable)),
+            *(word for variable in environment for word in ("--env", variable)),
         ),
         mounts=(
             ("tmpfs", "/tmp"),
-            ("volume", "/client", CLIENT_VOLUME, True),
-            ("volume", "/login", LOGIN_VOLUME, False),
+            ("volume", "/client", client, True),
+            ("volume", "/login", login, False),
         ),
-        environment=ENVIRONMENT,
+        environment=environment,
         channel=_connection,
     )
 
@@ -542,7 +576,7 @@ class Relay:
         self._command, self._dial, self._env = command, dial, env
         # A stream's socket, or None while it is being dialled.
         self._sockets, self._lock, self._sending = {}, threading.Lock(), threading.Lock()
-        self.port, self._pumping, self._closed = 0, None, False
+        self.port, self._pumping, self._closed, self._cut = 0, None, False, False
         self._process: subprocess.Popen[bytes]
         self._input: IO[bytes]
         self._output: IO[bytes]
@@ -584,6 +618,12 @@ class Relay:
             self._process.kill()  # the attach client only; the VM's end closes the program's
             self._process.wait()
         self._output.close()
+
+    def cut(self):
+        """Drop every connection and open no other, from any thread; the relay itself stays."""
+        with self._lock:
+            self._cut = True
+        self._drop_all()
 
     def _read_exactly(self, length, deadline):
         """`length` bytes from the guest, or None once they cannot come or closing has begun."""
@@ -638,7 +678,8 @@ class Relay:
         """Dial an approved destination for `stream`, or say that there is no connection."""
         with self._lock:
             allowed = (
-                destination in PROVIDER
+                not self._cut
+                and destination in PROVIDER
                 and stream not in self._sockets
                 and len(self._sockets) < CONNECTIONS
             )
@@ -654,7 +695,7 @@ class Relay:
         with suppress(OSError):
             connection = self._dial(destination)
         with self._lock:
-            wanted = not self._closed and stream in self._sockets
+            wanted = not (self._closed or self._cut) and stream in self._sockets
             if wanted and connection:
                 self._sockets[stream] = connection
         if connection and wanted:
