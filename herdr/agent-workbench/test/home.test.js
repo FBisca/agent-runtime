@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { homeView, initialNav, navigate, liveTerminals, olderLabel } from "../model.js";
+import { homeView, initialNav, navigate, liveTerminals, olderLabel, relativeTime } from "../model.js";
 import { HOME_PLANS, HOME_TERMINALS, HOME_NOW } from "./fixtures.js";
 
 // Answers as `workbench plans --json` print them; terminals as Herdr's terminals() lists them.
@@ -131,4 +131,17 @@ test("S14 home's plan with no activity time, no agents and no PR has no recency,
   assert.deepEqual([plan.recency, plan.live, plan.idle, plan.prs], [null, [], 0, []]);
   const day = { ...HOME_PLANS, plans: [{ ...HOME_PLANS.plans[0], last_activity: "2026-11-10T09:00:00+00:00" }] };
   assert.equal(homeView(day, null, HOME_NOW).active[0].recency, "last active Tue 10 Nov");
+});
+
+// A plan's recency on home and in an open plan's line is read through this.
+test("S14 home reads time as minutes, hours, then the day", () => {
+  const end = "2026-11-13T12:00:00+00:00";
+  assert.equal(relativeTime("2026-11-13T11:59:50+00:00", end), "1m ago");
+  assert.equal(relativeTime("2026-11-13T11:00:01+00:00", end), "59m ago");
+  assert.equal(relativeTime("2026-11-13T11:00:00+00:00", end), "1h ago");
+  assert.equal(relativeTime("2026-11-12T12:00:01+00:00", end), "23h ago");
+  assert.equal(relativeTime("2026-11-12T12:00:00+00:00", end), "Thu 12 Nov");
+  assert.equal(relativeTime("2026-11-11T10:00:00+00:00", null), "Wed 11 Nov");
+  assert.equal(relativeTime(null, end), null);
+  assert.equal(relativeTime("not a time", end), null);
 });

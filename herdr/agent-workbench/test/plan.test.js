@@ -33,6 +33,15 @@ test("S41 plan rows each pull request to merge and opens only an https GitHub pu
     ["T3", "#3", null],
     ["T4", null, null],
   ]);
+  for (const bad of [
+    "http://github.com/a/b/pull/1", "https://github.com.evil/a/b/pull/1", "https://user@github.com/a/b/pull/1",
+    "https://github.com/../b/pull/1", "https://github.com/a/../pull/1", "https://github.com/a/b/issues/1",
+    "https://github.com/a/b/pull/1?x=1", "https://github.com/a/b/pull/1/files", "https://github.com/a/b/pull/1#x",
+    "https://github.com/a/b/pull/1\n", "javascript:alert(1)", "file:///etc", undefined, 7,
+  ]) {
+    const [row] = openedPlan({ ...LISTED, awaiting_merge: [{ ticket: "T1", pr: bad }] }, DETAIL, at()).merges;
+    assert.equal(row.link, null, String(bad));
+  }
 });
 
 // spec: Plan header
