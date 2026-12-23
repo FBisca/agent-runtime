@@ -49,7 +49,7 @@ COMMANDS = (
 GROUPS = {
     "plan": ("schema", "check", "approve"),
     "plans": ("list",),
-    "workbench": ("plans", "plan", "totals"),
+    "workbench": ("plans", "plan"),
 }
 
 

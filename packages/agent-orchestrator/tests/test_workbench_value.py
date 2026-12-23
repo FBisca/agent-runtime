@@ -1,6 +1,5 @@
 """The workbench is worth opening: `workbench plans` lists only what matters, in the order it last moved, with what
-waits on the person; `workbench plan` carries the run's metrics from the driver's own events; the shipped layout lets
-the panel take the whole work area."""
+waits on the person; the shipped layout lets the panel take the whole work area."""
 
 import json
 import os
@@ -208,90 +207,6 @@ class NeedsMeTests(ValueFixture):
         code, out, err = self.workbench("plans")
         self.assertEqual(code, 0, err)
         self.assertNotIn("REPORT-BODY-MARKER", out)
-
-
-class MetricsTests(ValueFixture):
-    def drive(self):
-        path = self.approved("bench", [], [])
-        self.write_ledger("bench", {"T1": "COMPLETE", "T2": "IN PROGRESS"}, plan_state="RUNNING")
-        pr = "https://example.invalid/pull/7"
-
-        def ci(minutes, gate):
-            return {
-                "at": at(minutes),
-                "kind": "ci",
-                "unit": "t1",
-                "task": "t1",
-                "gate": gate,
-                "state": "failed",
-                "pr": pr,
-            }
-
-        run = self.events(
-            "bench",
-            [
-                {"at": at(0), "kind": "start", "pid": dead_pid()},
-                state(0, "t1", status=(None, "RESERVED")),
-                state(0, "t2", status=(None, "RESERVED")),
-                state(5, "t2", task="t2r1"),
-                state(10, "t1", gate=(None, "reported")),
-                state(11, "t1", gate=("reported", "converged")),
-                state(11, "t1", gate=("converged", "reviewing")),
-                ci(12, "reviewing"),
-                ci(13, "reviewing"),
-                ci(14, "reviewing"),
-                {
-                    "at": at(15),
-                    "kind": "error",
-                    "unit": "t1",
-                    "task": "t1",
-                    "gate": "reviewing",
-                    "error": "git failed: " + "x" * 400,
-                },
-                state(21, "t1", gate=("reviewing", "reviewed")),
-                state(21, "t1", gate=("reviewed", "ready-for-ci")),
-                ci(25, "ready-for-ci"),
-                state(31, "t1", gate=("ready-for-ci", "awaiting-merge")),
-                state(32, "t1", gate=("awaiting-merge", "done"), status=("ACTIVE", "COMPLETE")),
-                {"at": at(32), "kind": "finish"},
-                {"at": at(60), "kind": "start", "pid": dead_pid()},
-                state(65, "t2", task="t2r1"),
-            ],
-        )
-        return path, run
-
-    def test_S29_a_plan_carries_its_run_dir_and_metrics_from_the_events(self):
-        path, run = self.drive()
-        shown = self.view(path)
-        self.assertEqual(shown["run_dir"], str(run))
-        metrics = shown["metrics"]
-        self.assertAlmostEqual(metrics["wall_seconds"], (32 + 5) * 60, delta=1)
-        self.assertEqual(metrics["first_pass_rate"], 0.5)
-        self.assertEqual(metrics["errors"]["by_gate"], {"reviewing": 1})
-        self.assertLessEqual(len(metrics["errors"]["last"]), 120)
-        t1 = metrics["tickets"]["T1"]
-        self.assertAlmostEqual(t1["elapsed_seconds"], 32 * 60, delta=1)
-        for phase, seconds in (("work", 600), ("review", 600), ("ci", 600)):
-            self.assertAlmostEqual(t1["phases"][phase], seconds, delta=1, msg=phase)
-        self.assertEqual(t1["ci_failures"], 2)
-        self.assertEqual(t1["fix_rounds"], 0)
-        self.assertIsNone(t1["tokens"])
-        self.assertEqual(metrics["tickets"]["T2"]["fix_rounds"], 1)
-        lane = metrics["timeline"]["T1"]
-        self.assertEqual([segment["phase"] for segment in lane], ["work", "review", "ci", "merge"])
-        self.assertEqual(datetime.fromisoformat(lane[0]["start"]), T0)
-        self.assertEqual(datetime.fromisoformat(lane[2]["end"]), T0 + timedelta(minutes=31))
-
-    def test_S29_a_plan_never_driven_has_no_run_dir_and_no_metrics(self):
-        shown = self.view(self.approved("idle"))
-        self.assertIsNone(shown["run_dir"])
-        self.assertIsNone(shown["metrics"])
-
-    def test_S29_reading_metrics_writes_nothing(self):
-        path, run = self.drive()
-        before = sorted(p.name for p in run.iterdir())
-        self.view(path)
-        self.assertEqual(sorted(p.name for p in run.iterdir()), before)
 
 
 class LayoutTests(ValueFixture):
