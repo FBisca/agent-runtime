@@ -25,6 +25,7 @@ from agent_dispatcher import (
 )
 from agent_dispatcher.discovery import PreviewError
 from agent_runtime import managed_controls, managed_triage, pilot_guest, triage_containment
+from test_attended_exception import NOON
 from test_cli import tree
 from test_managed_triage import (
     GUEST_REPORT,
@@ -41,7 +42,12 @@ from test_managed_triage import (
 )
 from test_triage_containment import MAC, alive
 
-pytest_plugins = ["test_managed_triage", "test_cli", "test_triage_containment"]
+pytest_plugins = [
+    "test_managed_triage",
+    "test_attended_exception",
+    "test_cli",
+    "test_triage_containment",
+]
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Isolated proposal rehearsal")]
 
 REVISION = "2" * 40
@@ -750,6 +756,34 @@ def test_a_readiness_check_sends_only_the_fixed_example_and_unlocks_nothing(
     assert "readiness-unverified" in capsys.readouterr().err
     assert keyboard.asked == [], "no approval is asked for what cannot be sent"
     assert machine.calls().count("create") == 1, "the private route stays closed"
+
+
+@pytest.mark.spec("Attended discontinuity exception")
+@pytest.mark.usefixtures("attended_day")
+def test_the_readiness_command_warns_and_takes_the_exceptions_own_phrase(
+    keyboard, monkeypatch, capsys
+):
+    asked = []
+    monkeypatch.setattr(triage_containment, "boot_session", lambda: "boot")
+    monkeypatch.setattr(managed_triage, "effective_login", lambda _: dict(LOGIN))
+    reply = json.dumps({**GOOD, "citations": ["thread"], "missing_checks": []}).encode()
+    monkeypatch.setattr(pilot_guest, "_launch", vm("returns-ended", asked, reply=reply))
+
+    status = cli.main(["triage-one", "--check-pilot"])
+
+    out, err = capsys.readouterr()
+    assert status == 0, err
+    assert asked == [out.split(f"\n{RULE}\n")[1].encode()] == [managed_triage.READINESS_PAYLOAD]
+    assert "can exceed the 15 point daily allowance" in out
+    assert keyboard.asked == ["exceed the daily allowance on 2026-12-23", "verified"]
+    assert CONFIRMS in keyboard.prompts[0]
+    assert "Readiness recorded" in out
+
+    keyboard.asked.clear()
+    assert cli.main(["triage-one", "--check-pilot"]) == 2
+    assert "exception-spent" in capsys.readouterr().err
+    assert keyboard.asked == [] and len(asked) == 1
+    assert NOON == time.time(), "the whole exchange happened on the exception's day"
 
 
 PILOT = pytest.mark.spec("Inactive live triage boundary")

@@ -243,10 +243,27 @@ def check_readiness(*, timeout: float) -> dict:
     """
     runtime = controls.pilot_boundary()
     begun: list[str] = []
+    excepted: list[bool] = []  # whether the runtime's attended exception is what was reviewed
 
     def example() -> triage_consent.Transmission:
         stamp = triage_evidence.Stamp("open", (), None)
-        return triage_consent.transmission(EXAMPLE, stamp, None, triage_consent.destination())
+        recipient = triage_consent.destination()
+        try:  # a runtime without the exception offers none
+            offered = getattr(runtime, "attended_exception", lambda: None)()
+        except controls.runtime_boundary().ControlError as error:
+            raise controls.ControlError(str(error)) from error
+        excepted[:] = [offered is not None]
+        if offered is not None:
+            recipient = {**recipient, "single_subscription": offered}
+        return triage_consent.transmission(EXAMPLE, stamp, None, recipient)
+
+    def approval(built: triage_consent.Transmission) -> bool:
+        if excepted != [True]:
+            return triage_consent.approved(built)
+        try:  # the runtime asks its own question, without which it admits nothing
+            return runtime.consent_exception(built.recipient)
+        except controls.runtime_boundary().ControlError as error:
+            raise controls.ControlError(str(error)) from error
 
     def shown() -> triage_consent.Transmission:
         try:  # no approval is asked for what could not be sent
@@ -258,7 +275,7 @@ def check_readiness(*, timeout: float) -> dict:
         print("Readiness check: a fixed synthetic example; no repository or issue is read.")
         return built
 
-    grant = triage_consent.ask(shown, again=example)
+    grant = triage_consent.ask(shown, again=example, approval=approval)
     assert grant is not None, "there is always an example to show"
     approved = grant.redeem()
     result, reservation = _attempt(

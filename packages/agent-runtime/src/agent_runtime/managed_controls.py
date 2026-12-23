@@ -147,6 +147,11 @@ def migrate(db: sqlite3.Connection) -> None:
     db.execute(
         "CREATE TABLE IF NOT EXISTS attested (reservation_id TEXT PRIMARY KEY, login TEXT NOT NULL)"
     )
+    # The one claim of the attended exception, kept for good. Additive, like the tables above.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS attended_exception "
+        "(day TEXT PRIMARY KEY, reservation_id TEXT NOT NULL)"
+    )
     db.execute("PRAGMA user_version=6")
 
 

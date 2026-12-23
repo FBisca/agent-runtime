@@ -184,6 +184,35 @@ private route runs the same checks, so it is refused for the same reason.
 **Without a [live route](#live-route) it exits 2** before asking for approval,
 which a mapped subscription's operator sees as `pool-disabled`.
 
+### Attended exception of 2026-12-23
+
+One readiness check may run on the Europe/Madrid date 2026-12-23 although the
+`claude-code` daily allowance is unknown. Nothing enables it: `--check-pilot`
+offers it by itself when all of this holds, and otherwise refuses as usual.
+
+- The quota refuses for `daily-discontinuity` and nothing else, with exactly
+  `daily_limit_percent` 15, `reserve_percent` 30 and `timezone`
+  `Europe/Madrid`.
+- The reading is today's and at most 300 seconds old. Run `agent-dispatcher
+  quota refresh --provider claude-code` just before; it is checked again when
+  the attempt is claimed and when the guest is about to receive the example.
+- The [single-subscription assumption](#single-subscription-assumption) applies,
+  judged on all of the Madrid day's readings. If they conflict, or identify the
+  organization by name and id, there is no exception.
+- Operator intent, account, latest read, capacity, containment and login checks
+  are unchanged.
+
+The review is followed by a warning that the check's spend is unknown and can
+exceed the daily allowance, and by its own phrase, `exceed the daily allowance on
+2026-12-23`, in place of the `send` one. The pool records the claim before the
+guest is launched. From then on it is used, whatever happens (`exception-spent`);
+a refusal before that uses nothing. Stored limits, readings, history and intent
+are not changed, and `status` keeps reporting the day as unknown.
+
+A successful check you type `verified` for is ordinary readiness proof. The
+private pilot gets no exception: it needs a proven daily allowance and its own
+approval.
+
 ### Billing organization
 
 One email can belong to several organizations, and two organizations can share a
