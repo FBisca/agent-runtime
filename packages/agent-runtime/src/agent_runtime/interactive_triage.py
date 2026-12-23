@@ -12,19 +12,26 @@ the approval for good.
 supervise() takes the approved assignment through the shared managed pool and holds the only
 connections its guest can use. It supervises the assignment, not each encrypted request: the native
 client may resend one itself, and it can spend between two readings.
+
+A viewer that detaches changes nothing here: the program keeps its terminal. A closing terminal or
+a cancellation ends the assignment, and its reservation is released only on the proof triage keeps
+(managed_triage): that no guest was asked for, or that the kernel saw the original VM exit. A lost
+supervisor leaves the hold for the operator's reconcile, and nothing resumes the conversation.
 """
 
 import hashlib
 import json
+import signal
 import socket
 import subprocess
 import threading
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
+from functools import partial
 
 from . import managed_admission as admission
-from . import managed_build, pilot_guest
+from . import managed_build, managed_triage, pilot_guest
 from . import managed_controls as controls
 
 # By its own path, so that no PATH decides who answers for the operator.
@@ -56,6 +63,8 @@ DIALOG = "\n".join(
 # The native client of each managed route and who it sends to.
 AGENTS = {"claude-code": ("Claude Code", "Anthropic"), "pi-openai": ("Pi", "OpenAI")}
 REVIEW_AGAIN = "review the assignment again to approve it anew"
+# What a closing terminal and a cancellation send the program that holds an assignment.
+ENDING_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
 
 class Refused(controls.ControlError):
@@ -276,11 +285,16 @@ class Supervised:
     evidence and the scope again by themselves, so a silent, reused or unwatched connection is cut
     like any other, and a reading that does not come back ends the channel too. Cutting it sends
     nothing again and settles nothing: the reservation stays held until the guest's end is proven.
+
+    The guest is run with `starting` and `ended`, which keep that proof in the pool. No connection
+    is dialled before `starting`, so a reservation with no record of a guest has transmitted nothing.
     """
 
     def __init__(self, grant, reservation_id, since, *, stop, dial):
         scope = grant.approved()
         self.lost = ""  # why eligibility was lost, once it was
+        self.unsettled = ""  # why the reservation is still held once the assignment is over
+        self._recorded = False  # whether the pool has a record of the guest
         self.shutdown_error: Exception | None = None
         self._grant, self._reservation, self._since = grant, reservation_id, since
         self._assignment, self._route = scope["assignment_id"], scope["provider"]
@@ -302,11 +316,27 @@ class Supervised:
         for thread in self._threads:
             thread.start()
 
+    def starting(self, container):
+        """Record the one VM of this assignment before it is asked for, or refuse."""
+        if self._over.is_set():
+            raise Refused(self._refusal())
+        managed_triage._starting(self._reservation, container)
+        self._recorded = True
+
+    def ended(self):
+        """Keep the kernel's report that the VM exited; only its watcher receives it."""
+        managed_triage._ended(self._reservation)
+
     def dial(self, destination):
         """A connection for the guest while the assignment is eligible; one attempt, never a retry.
 
         A refusal is an OSError, which the guest's relay answers as a connection that did not open.
         """
+        if not self._recorded:
+            raise ConnectionRefusedError(
+                "Interactive triage denied: guest-unrecorded; the pool has no guest of this "
+                "assignment on record. Run it with this channel's starting and ended."
+            )
         self._read("eligibility", self._eligibility, CHECK_SECONDS + LAPSE_SECONDS)
         if self._over.is_set():
             raise ConnectionRefusedError(self._refusal())
@@ -325,6 +355,22 @@ class Supervised:
         self._read("scope", self._scope, SCOPE_SECONDS + SCOPE_LAPSE_SECONDS)
         if self._over.is_set():
             raise Refused(self._refusal())
+
+    def cancel(self, cause):
+        """End the assignment now: cut the channel and stop the guest."""
+        self._cut("cancelled; %s closed the terminal or cancelled the assignment" % cause)
+
+    def settle(self):
+        """Release the reservation on proof that nothing of its guest is left, or say why not."""
+        try:
+            admission.settle_proven(
+                self._reservation,
+                step="triage",
+                owner="interactive",
+                proof=partial(managed_triage._proof, self._reservation),
+            )
+        except controls.ControlError as error:
+            self.unsettled = str(error)
 
     def close(self):
         """The assignment is over: cut the channel, stop the guest and end the approval."""
@@ -400,44 +446,89 @@ class Supervised:
 
 
 @contextmanager
+def _ending(cancel):
+    """Have `cancel(name)` answer a closing terminal or a cancellation until the block is over.
+
+    By default either kills this process and leaves the guest running. A second signal does not
+    interrupt the shutdown the first began. Only a program's main thread can use this.
+    """
+
+    def received(number, _):
+        # On a thread: the code this interrupted may hold a lock that cancelling takes.
+        threading.Thread(target=cancel, args=(signal.Signals(number).name,)).start()
+
+    previous = {number: signal.signal(number, received) for number in ENDING_SIGNALS}
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+@contextmanager
 def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial):
     """Launch the approved assignment once and yield its supervised channel.
 
     Reserves shared capacity, claims the approval and checks everything once more before the
-    caller's block, which runs the guest: it dials through `dial` and calls `require` before it
-    hands the guest anything. `stop` initiates the guest's verified shutdown and is called once,
-    when eligibility is lost or the block ends. It can come before the guest is up, so a guest
-    `require` refuses is shut down by whoever started it. Its failure is left in `shutdown_error`.
-    Nothing here releases the reservation of a launch.
+    caller's block, which runs the guest: it dials through `dial`, calls `require` before it hands
+    the guest anything and gives it `starting` and `ended`. `stop` initiates the guest's verified
+    shutdown and is called once, when eligibility is lost, a signal ends the assignment or the
+    block ends. It can come before the guest is up, so a guest `require` refuses is shut down by
+    whoever started it. Its failure is left in `shutdown_error`.
+
+    The reservation is then released if its guest is proven never started or gone. Otherwise it
+    stays held, `unsettled` says why and the operator reconciles it. Call this from the program's
+    main thread, which alone receives the signals of a closing terminal.
     """
     scope = grant.approved()
     route, recipient = scope["provider"], scope["recipient"]
     assignment = scope["assignment_id"]
-    permit = admission.admit_assignment(
-        issue={"host": "github.com", "repository": scope["repository"], "number": scope["number"]},
-        assignment_id=assignment,
-        route=route,
-        recipient=recipient,
-        fingerprint="sha256:" + hashlib.sha256(json.dumps(scope).encode()).hexdigest(),
-    )
-    readings = []
+    ended_by, running = [], []  # the signals received, and the channel once there is one
 
-    def check(db, *_):  # the last one before the launch, inside the transaction that records it
-        provider = admission.require_launch(db, route, recipient)
-        readings.append(provider["observation"]["observed_at"])
+    def cancel(cause):
+        ended_by.append(cause)
+        for held in running:
+            held.cancel(cause)
 
-    claimed = False
-    try:
-        grant.claim(assignment)
-        claimed = True
-        admission.start_once(permit, owner="interactive", check=check)
-    except BaseException:
-        if claimed:  # nothing started, and nothing may be read on a claim that did not launch
-            grant.end()
-        admission.release(assignment, permit["worker_id"], evidence="never-started")
-        raise
-    held = Supervised(grant, permit["reservation_id"], readings[0], stop=stop, dial=dial)
-    try:
-        yield held
-    finally:
-        held.close()
+    with _ending(cancel):
+        permit = admission.admit_assignment(
+            issue={
+                "host": "github.com",
+                "repository": scope["repository"],
+                "number": scope["number"],
+            },
+            assignment_id=assignment,
+            route=route,
+            recipient=recipient,
+            fingerprint="sha256:" + hashlib.sha256(json.dumps(scope).encode()).hexdigest(),
+        )
+        readings = []
+
+        def check(db, *_):  # the last one before the launch, inside the transaction that records it
+            provider = admission.require_launch(db, route, recipient)
+            readings.append(provider["observation"]["observed_at"])
+            # Recorded with the launch, so that a supervisor lost from here on leaves what proves it.
+            db.execute(
+                "INSERT INTO containment (reservation_id,state) VALUES (?,'unstarted')",
+                (permit["reservation_id"],),
+            )
+
+        claimed = False
+        try:
+            grant.claim(assignment)
+            claimed = True
+            admission.start_once(permit, owner="interactive", check=check)
+        except BaseException:
+            if claimed:  # nothing started, and nothing may be read on a claim that did not launch
+                grant.end()
+            admission.release(assignment, permit["worker_id"], evidence="never-started")
+            raise
+        held = Supervised(grant, permit["reservation_id"], readings[0], stop=stop, dial=dial)
+        running.append(held)
+        try:
+            if ended_by:  # received before there was a channel to cut
+                held.cancel(ended_by[0])
+            yield held
+        finally:
+            held.close()
+            held.settle()

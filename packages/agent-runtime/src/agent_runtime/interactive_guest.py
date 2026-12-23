@@ -16,7 +16,6 @@ Nothing installed calls this module.
 import inspect
 import os
 import threading
-import time
 from contextlib import suppress
 from dataclasses import replace
 from functools import partial
@@ -264,11 +263,14 @@ def run(
 
 
 def _converse(client, data, timeout, *, keyboard, screen, stop):
-    deadline = time.monotonic() + timeout
     guest_terminal.converse(
         client, data, timeout, keyboard=keyboard, screen=screen, stopped=stop.is_set
     )
-    client.wait(max(0, deadline - time.monotonic()))
+    if stop.is_set():  # never a session that ended well, whatever the attach client says
+        raise containment.ContainmentError(
+            "Interactive Claude ended: stopped; its supervisor stopped it. Nothing is sent or "
+            "relaunched; review a new assignment to start another."
+        )
     return b""
 
 

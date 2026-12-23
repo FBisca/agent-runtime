@@ -136,7 +136,16 @@ elif args[0] == "start":
     print(mode["guard"], flush=True)
     if os.read(0, 1):
         open(path("started"), "w").close()
-        open(path("received"), "wb").write(sys.stdin.buffer.read())
+        if mode["reply"] == "echo":  # a client that answers what is typed until its input closes
+            os.write(1, b"ready\r\n")
+            while data := os.read(0, 4096):
+                os.write(1, b"heard " + data + b"\n")
+            # A guest that outlives the kill keeps its attach client too.
+            mode["reply"] = "until-killed" if mode["vm"] == "survives" else ""
+        if mode["reply"] == "finishes":  # a client that ends by itself, its input still open
+            mode["reply"] = ""
+        else:
+            open(path("received"), "wb").write(sys.stdin.buffer.read())
         if mode["reply"] == "flood":  # far past the bound, and the stream never ends
             sys.stdout.write("x" * 200_000)
             sys.stdout.flush()

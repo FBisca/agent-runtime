@@ -496,10 +496,8 @@ def _launch(task, *, model, effort=None, control, keyboard=0, screen=1, timeout,
 
 def _converse(client, data, timeout, *, keyboard, screen, control):
     """Join `keyboard` and `screen` to the guest until its client ends or `control` stops it."""
-    deadline = time.monotonic() + timeout
     guest_terminal.converse(
         client, data, timeout, keyboard=keyboard, screen=screen, stopped=lambda: control.reason
     )
     _refuse_stopped(control)
-    client.wait(max(0, deadline - time.monotonic()))
     return b""

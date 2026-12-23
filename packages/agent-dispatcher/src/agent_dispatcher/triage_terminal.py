@@ -3,6 +3,9 @@ provider and issue, where the guest's client is conversed with.
 
 Nothing installed calls this module. What is typed and shown there passes the guest's filter
 (agent_runtime.guest_terminal), and the program status of the terminal is this host's alone.
+
+A viewer that detaches leaves the terminal and this program as they are. A terminal that closes is
+the supervisor's to answer (agent_runtime.interactive_triage).
 """
 
 import hashlib
@@ -10,7 +13,7 @@ import os
 import re
 import termios
 import tty
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 from . import controls
 
@@ -56,7 +59,8 @@ def _as_typed(keyboard: int):
     try:
         yield
     finally:
-        termios.tcsetattr(keyboard, termios.TCSANOW, before)
+        with suppress(termios.error):  # a closed terminal has no settings left to restore
+            termios.tcsetattr(keyboard, termios.TCSANOW, before)
 
 
 def attend(converse, *, terminal=(0, 1)):
@@ -70,4 +74,5 @@ def attend(converse, *, terminal=(0, 1)):
         with _as_typed(keyboard):
             return converse(terminal)
     finally:
-        os.write(screen, status_report("idle"))
+        with suppress(OSError):  # nothing reads a closed terminal, and the outcome is what counts
+            os.write(screen, status_report("idle"))

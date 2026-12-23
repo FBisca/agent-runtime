@@ -182,3 +182,24 @@ def test_the_host_reports_the_status_around_a_conversation_at_a_raw_terminal(ter
     after[3] &= ~getattr(termios, "PENDIN", 0)
     assert after == before
     assert read_all(screen) == WORKING + b"guest" + IDLE
+
+
+@pytest.mark.spec("Interactive assignment settlement")
+@pytest.mark.parametrize("failure", [None, ValueError], ids=["ends", "fails"])
+def test_a_terminal_closed_under_a_conversation_leaves_its_outcome(failure):
+    screen, own = os.openpty()
+
+    def converse(joined):
+        os.close(screen)
+        if failure:
+            raise failure("the conversation's own")
+        return "result"
+
+    try:
+        said = triage_terminal.attend(converse, terminal=(own, own))
+    except (ValueError, OSError, termios.error) as error:
+        said = repr(error)
+    finally:
+        os.close(own)
+
+    assert said == ('ValueError("the conversation\'s own")' if failure else "result")

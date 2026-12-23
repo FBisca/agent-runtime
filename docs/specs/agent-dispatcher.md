@@ -579,3 +579,18 @@ The dispatcher SHALL restrict native terminal interactions to the approved inves
 #### Scenario: guest output tries to command the terminal
 - WHEN guest output tries to spoof status, change the clipboard or inject terminal commands
 - THEN only safe presentation reaches Herdr and trusted lifecycle signals remain host-owned
+
+### Requirement: Interactive assignment settlement
+The runtime SHALL account for the original guest and channel through proven termination even across disconnects and restarts.
+
+#### Scenario: the viewer detaches and later returns
+- WHEN the viewer detaches and later returns to a live terminal
+- THEN the same native session continues without a second launch
+
+#### Scenario: the assignment ends or its owning terminal closes
+- WHEN the assignment completes, fails, is cancelled or its owning terminal closes
+- THEN shutdown starts immediately and the exact reservation releases once only after proof of non-start or complete original guest and channel termination
+
+#### Scenario: a supervisor or machine restarts with uncertain cleanup
+- WHEN a supervisor or machine restarts with uncertain cleanup
+- THEN the interrupted job retains its hold until reconciled without resuming or replaying the conversation
