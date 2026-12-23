@@ -206,7 +206,9 @@ class CodexProfileTests(ToolCase):
                 "params": {"name": "spawn", "arguments": dict(self.ARGS, name="w1", cli="codex")},
             }
         )
-        deadline = time.monotonic() + 5
+        # A spawn reads the process table about fifty times, so a busy runner needs far more than the
+        # half second it takes here; the claim is about the cancellation, not the speed.
+        deadline = time.monotonic() + 12
         while not self.runs("run"):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(0.05)

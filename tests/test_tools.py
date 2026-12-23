@@ -218,7 +218,14 @@ class SpawnTests(InProcessToolCase):  # noqa: PLR0904
         self.assertEqual(self.runs("run"), [])
 
     @pytest.mark.spec("Spawn agent role")
-    def test_invalid_agent_is_an_error(self):
+    def test_invalid_agent_is_an_error_for_claude(self):
+        self.refuse_invalid_agents("claude")
+
+    @pytest.mark.spec("Spawn agent role")
+    def test_invalid_agent_is_an_error_for_codex(self):
+        self.refuse_invalid_agents("codex")
+
+    def refuse_invalid_agents(self, cli):
         for agent in (
             "",
             "   ",
@@ -234,12 +241,11 @@ class SpawnTests(InProcessToolCase):  # noqa: PLR0904
             "a b",
             "a\n",
         ):
-            for cli in ("claude", "codex"):
-                with self.subTest(agent=agent, cli=cli):
-                    session = self.start()
-                    result, _ = self.call(session, "spawn", dict(self.ARGS, cli=cli, agent=agent))
-                    self.assertTrue(result["isError"])
-                    self.assertEqual(self.runs("run"), [])
+            with self.subTest(agent=agent, cli=cli):
+                session = self.start()
+                result, _ = self.call(session, "spawn", dict(self.ARGS, cli=cli, agent=agent))
+                self.assertTrue(result["isError"])
+                self.assertEqual(self.runs("run"), [])
 
     @pytest.mark.spec("Spawn agent role")
     def test_colon_agent_is_claude_only(self):
