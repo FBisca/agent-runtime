@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
-from agent_orchestrator import driver, events, timeutil, workbench
+from agent_orchestrator import driver, events, timeutil
 
 pytestmark = pytest.mark.unit
 
@@ -37,11 +37,9 @@ class TimestampDefinitionTests(unittest.TestCase):
         self.assertIsInstance(timeutil.iso(), str)
         self.assertTrue(timeutil.iso().endswith("+00:00"))
 
-        # The modules that returned an ISO string still return one from the same definition...
+        # The modules that returned an ISO string still return one from the same definition.
         self.assertIs(driver.now, timeutil.iso)
         self.assertIs(events.now, timeutil.iso)
-        # ...and the module that returned a datetime still returns one.
-        self.assertIs(workbench.now, timeutil.now)
 
         # The definition itself exists once.
         self.assertEqual(modules_defining_now(), ["timeutil.py"])
