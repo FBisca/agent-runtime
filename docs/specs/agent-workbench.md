@@ -103,6 +103,39 @@ The workbench commands SHALL report a missing repository, a missing plan directo
 - WHEN the authored plan file changed after approval
 - THEN the view shows the approved snapshot's tickets with `revision.drift: true` and both digests (`approved_digest`, `current_digest`); the ledger is read under the snapshot's slug and ticket ids, so plan and ticket states survive an edit of the slug or the tickets, in `workbench plan` and in the `workbench plans` listing; a draft has no approval to drift from
 
+### Requirement: Held slot detail
+`agent-dispatcher status --json` SHALL describe every held worker slot by the work that holds it.
+
+#### Scenario: work that runs in a terminal
+- WHEN a slot is held for work that runs in a terminal
+- THEN its entry carries the repository, issue number, step, route, start time and terminal address
+
+#### Scenario: a triage attempt
+- WHEN a slot is held for a triage attempt, which has no terminal
+- THEN its entry carries the same fields with a null address
+
+### Requirement: Unreadable terminal records
+`agent-dispatcher status --json` SHALL list every held worker slot when the terminal addresses cannot be read, and say why they are missing.
+
+#### Scenario: the terminal records cannot be read
+- WHEN the store that records terminal addresses exists and cannot be read
+- THEN every held slot is still listed, with a null address and an `address_error` naming that store and the way out
+
+### Requirement: Operator frontends
+The dispatcher SHALL accept its operator's actions from Herdr App and from a terminal Herdr keeps alive.
+
+#### Scenario: an ancestry through Herdr
+- WHEN an action's process ancestry reaches the login session through Herdr App or herdr-core with no agent in it
+- THEN the action is accepted
+
+#### Scenario: the installed panel
+- WHEN the operator presses Pause and then Resume in the installed panel
+- THEN `agent-dispatcher status` reads paused and then running
+
+#### Scenario: the phone
+- WHEN the operator opens the TUI from Herdr Mobile's Inbox and pauses and resumes there
+- THEN `agent-dispatcher status` reads paused and then running
+
 ### Requirement: Attempt history
 `tickets[].attempts` SHALL list every ledger task of a ticket once, oldest first, and overwrite none.
 
