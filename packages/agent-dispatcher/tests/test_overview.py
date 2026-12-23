@@ -450,6 +450,50 @@ def test_a_held_slot_with_no_live_terminal_needs_you(machine, shown, monkeypatch
     ]
 
 
+def job(assignment, phase, number=7):
+    return {
+        "assignment_id": assignment,
+        "repository": "acme/app",
+        "number": number,
+        "route": "claude-code",
+        "phase": phase,
+    }
+
+
+@pytest.mark.spec("Herdr triage visibility")
+@pytest.mark.spec("Quiet triage notifications")
+def test_of_the_triage_jobs_only_an_approval_or_a_blocker_needs_you(machine, shown, monkeypatch):
+    jobs = [
+        job("prepares", "preparing", 1),
+        job("collects", "collecting", 2),
+        # An ordinary uncertainty is part of the work, not a question that waits.
+        {**job("investigates", "investigating", 3), "open_questions": ["is it a bug?"]},
+        job("asks", "approval", 4),
+        job("stuck", "blocked", 5),
+        job("completes", "completed", 6),
+        job("fails", "failed", 7),
+        job("cancelled", "cancelled", 8),
+        job("unheard", "a-phase-from-later", 9),
+    ]
+    # None has a terminal: one not yet launched, or one already shut down and not yet released.
+    holds = [
+        {"reservation_id": f"r-{name}", "assignment_id": name, "repository": "acme/app"}
+        for name in (*(each["assignment_id"] for each in jobs), "legacy")
+    ]
+    status = {**IDLE, "unresolved_operations": holds, "interactive_jobs": jobs}
+    monkeypatch.setattr(controls, "request", lambda _action: status)
+    machine.open()
+
+    needs = shown()["needs_you"]
+
+    assert needs == [
+        item("held_slot", None, project="acme/app", reservation="r-unheard"),
+        item("held_slot", None, project="acme/app", reservation="r-legacy"),
+        {**item("triage_approval", None, ticket="#4", project="acme/app"), "assignment_id": "asks"},
+        {**item("triage_blocked", None, ticket="#5", project="acme/app"), "assignment_id": "stuck"},
+    ]
+
+
 @pytest.mark.spec("Machine overview")
 def test_agents_are_marked_live_by_their_exact_address(machine, shown):
     repo = machine.repository("app")

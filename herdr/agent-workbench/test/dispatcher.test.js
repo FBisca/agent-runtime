@@ -254,3 +254,44 @@ test("a dispatcher that cannot be read shows its error and offers no control", (
   assert.equal(section.text("dispatcher-state"), null);
   assert.deepEqual(section.buttons(), []);
 });
+
+// An interactive triage job as `status --json` describes it.
+const job = (assignment_id, phase, number = 7, route = "claude-code") => ({
+  assignment_id, repository: "acme/app", number, route, phase,
+});
+
+// spec: Herdr triage visibility
+test("a healthy triage job reads as working for either provider and offers no Release", async () => {
+  const held = { ...hold("r1", "triage", 7), assignment_id: "a" };
+  const running = (phase, route) => ({
+    ...status({ slots_held: 1, unresolved_operations: [held] }), interactive_jobs: [job("a", phase, 7, route)],
+  });
+  const section = mount({ dispatcher: status({ slots_held: 1, unresolved_operations: [held] }) });
+  // Drawn before the dispatcher said the hold is a running job's: pressed after, it releases nothing.
+  const release = section.button("release-r1");
+  for (const [phase, word] of [["preparing", "◉ preparing"], ["collecting", "◉ collecting evidence"],
+    ["investigating", "◉ investigating"], ["approval", "! needs approval"]]) {
+    for (const [route, provider] of [["claude-code", "Claude"], ["pi-openai", "OpenAI"]]) {
+      section.update({ dispatcher: running(phase, route) });
+      assert.equal(section.text("job-a"), `app #7 · ${provider} ${word}`);
+      assert.equal(section.text("slot-r1"), null, phase);
+      assert.deepEqual(section.buttons(), ["Pause", "Drain", "Refresh quota"], phase);
+    }
+  }
+  await release();
+  assert.deepEqual(section.calls, []);
+});
+
+// spec: Herdr triage visibility
+test("a finished triage job keeps its own outcome when its name is reused, and opens nothing", () => {
+  // The same issue again and again: each assignment keeps its own outcome.
+  const jobs = ["completed", "failed", "blocked", "cancelled", "investigating"].map((phase) => job(`was-${phase}`, phase));
+  const held = { ...hold("r1", "triage", 7), assignment_id: "was-failed" };
+  const section = mount({ dispatcher: { ...status({ unresolved_operations: [held] }), interactive_jobs: jobs } });
+  assert.deepEqual(jobs.map(({ assignment_id }) => section.text(`job-${assignment_id}`)), [
+    "app #7 · Claude ✓ completed", "app #7 · Claude ✕ failed", "app #7 · Claude ✕ blocked",
+    "app #7 · Claude ○ cancelled", "app #7 · Claude ◉ investigating",
+  ]);
+  // No job row is a button. A slot still held after the end keeps its Release.
+  assert.deepEqual(section.buttons(), ["Release", "Pause", "Drain", "Refresh quota"]);
+});
