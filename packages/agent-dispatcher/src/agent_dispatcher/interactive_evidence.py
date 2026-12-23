@@ -57,7 +57,9 @@ class Reader:
         self._approved = {name.casefold(): (name, at) for name, at in scope["revisions"]}
         self._evidence: dict[str, None] = {}
         self._gaps: dict[Gap, None] = {}
+        # What was served of issues the grant does not watch, to be read again by served().
         self._related: dict[tuple[str, int], tuple] = {}
+        self._rows: dict[tuple[str, int], tuple[str, str]] = {}
 
     def serve(self, request) -> dict:
         """Answer one request as {"evidence", "gaps"}, with "refused" when it cannot be asked.
@@ -107,6 +109,14 @@ class Reader:
                 current = None
             if current != read:
                 self._gaps[Gap("duplicates", repository, "stale")] = None
+        for (repository, number), row in self._rows.items():
+            try:
+                checkout = self._checkout(repository)
+                issue = triage_evidence.read_issue(checkout, repository, number)
+            except PreviewError:
+                issue = {}
+            if (issue.get("state"), issue.get("title")) != row:
+                self._gaps[Gap("duplicates", repository, "stale")] = None
         # The refusal is already recorded as a gap, which is all a finished conversation needs.
         with contextlib.suppress(controls.runtime_boundary().ControlError):
             self._authorize()
@@ -155,7 +165,6 @@ class Reader:
         ):
             return [], [*gaps, Gap(source, repository, "sensitive-content")]
         if not selected:
-            # The grant watches the selected issue; a related one is read again when served.
             self._related.setdefault((repository, number), read)
         item = {
             "id": "thread" if selected else f"issue:{repository}#{number}",
@@ -190,14 +199,17 @@ class Reader:
                 gaps.append(Gap("duplicates", repository, "read-failed"))
         ranked = sorted(found, key=lambda row: (-found[row][0], row[0].casefold(), row[1]))
         gaps += [Gap("duplicates", name, "bound-reached") for name, _ in ranked[CANDIDATE_LIMIT:]]
-        evidence = [
-            {
-                "id": f"issue:{repository}#{number}",
-                "state": found[repository, number][1]["state"],
-                "title": found[repository, number][1]["title"],
-            }
-            for repository, number in ranked[:CANDIDATE_LIMIT]
-        ]
+        evidence = []
+        for repository, number in ranked[:CANDIDATE_LIMIT]:
+            item = found[repository, number][1]
+            self._rows.setdefault((repository, number), (item["state"], item["title"]))
+            evidence.append(
+                {
+                    "id": f"issue:{repository}#{number}",
+                    "state": item["state"],
+                    "title": item["title"],
+                }
+            )
         return evidence, gaps
 
     def _search_source(self, repository: str, terms: list[str]) -> tuple[list[dict], list[Gap]]:

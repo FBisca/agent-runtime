@@ -205,6 +205,8 @@ def test_nothing_forbidden_reaches_the_conversation(investigation, conversation)
         ("incomplete", ("thread", "read-failed")),
         ("stale-related-issue", ("duplicates", "stale")),
         ("stale-revision", ("assignment", "stale")),
+        ("reopened-search-row", ("duplicates", "stale")),
+        ("retitled-search-row", ("duplicates", "stale")),
     ],
 )
 def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
@@ -214,14 +216,27 @@ def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
         investigation.answers[COMMENTS] = [[{"body": f"token {TOKEN}"}]]
     elif shortfall == "incomplete":
         investigation.answers[COMMENTS] = [None]
+    searched = shortfall.endswith("search-row")
+    if searched:
+        # The listing is read to its end, so that only the recheck can leave a gap.
+        investigation.answers[f"{SEARCH}&page=2"] = [[]]
     reader = conversation()
-    reader.serve(read("issue", number=3))
+    # A search serves only the row: its issue is never read in full.
+    reader.serve(
+        {"read": "search_issues", "words": ["row"]} if searched else read("issue", number=3)
+    )
     reader.serve(read("issue", number=7))
     if shortfall == "stale-related-issue":
         investigation.answers[RELATED] = [issue(3, body="Reopened: not fixed.")]
         investigation.publish()
     elif shortfall == "stale-revision":
         move(investigation, "2" * 40)
+        investigation.publish()
+    elif searched:
+        changed = (
+            {"state": "open"} if shortfall.startswith("reopened") else {"title": "Unrelated now"}
+        )
+        investigation.answers[RELATED] = [issue(3, **changed)]
         investigation.publish()
 
     served = reader.served()
