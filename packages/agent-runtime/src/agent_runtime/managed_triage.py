@@ -548,25 +548,6 @@ def effective_login(report):
     return report.get("login") if isinstance(report, dict) else None
 
 
-def _restricted(report):
-    """Whether the client's own account of the session it would run leaves it nothing to act with.
-
-    Its flags are not taken for it, and neither is anything a model says: no tool, no MCP server,
-    no plugin but the client's own and no API key.
-    """
-    session = report.get("session") if isinstance(report, dict) else None
-    if not isinstance(session, dict):
-        return False
-    plugins = session.get("plugins")
-    return (
-        session.get("tools") == []
-        and session.get("mcp_servers") == []
-        and session.get("apiKeySource") == "none"
-        and isinstance(plugins, list)
-        and all(isinstance(plugin, dict) and plugin.get("path") == "builtin" for plugin in plugins)
-    )
-
-
 def _login_digest(login):
     """Who a guest's client is signed in as, kept only as a digest."""
     named = [login.get(key) for key in ("email", "orgName", "orgId")]
@@ -708,7 +689,7 @@ def _require_handoff(reservation_id, evidence, report):
             "provider selected, and admit a new attempt. A confirmed single subscription excuses "
             "missing organization fields only on a Pro or Max plan, never another organization's."
         )
-    if not _restricted(report):
+    if not pilot_guest.restricted(report):
         raise admission.AdmissionError(
             "Managed triage denied: tools-unverified; the worker's client did not report a session "
             "with no tool, MCP server, added plugin or API key for the command it would run, so "

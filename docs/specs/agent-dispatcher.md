@@ -434,3 +434,25 @@ The dispatcher SHALL resolve one supported eligible route before review from ope
 #### Scenario: an override is invalid, an effort is unsupported on the requested route or no eligible candidate remains
 - WHEN an override is invalid, an effort is unsupported on the requested route or no eligible candidate remains
 - THEN no substitute or guest starts and the refusal names the limiting condition
+
+### Requirement: Confined native Claude conversation
+The interactive Claude route SHALL require a qualified native Claude Code session inside one disposable Apple Container guest.
+
+#### Scenario: the pinned native client receives a synthetic task and follow-up through an offline provider stand-in
+- WHEN the pinned native client receives a synthetic task and follow-up through an offline provider stand-in
+- THEN a pinned Claude Code session against a local test peer remembers the follow-up with only its isolated normal subscription login path, never imported credentials or the one-shot pilot
+
+#### Scenario: Claude login, effective isolation or supervisor control of the guest and its opaque provider connection cannot be demonstrated
+- WHEN Claude login, effective isolation or supervisor control of the guest and its opaque provider connection cannot be demonstrated
+- THEN the Claude interactive route stays unavailable with a specific reason
+
+### Requirement: Interactive guest isolation
+The runner SHALL isolate each conversation from host authority and other guests independently of model cooperation.
+
+#### Scenario: either interactive guest tries to use host files, sockets, unrestricted networking, credentials, inherited skills, plugins, MCP servers or delegation
+- WHEN either interactive guest tries to use host files, sockets, unrestricted networking, credentials, inherited skills, plugins, MCP servers or delegation
+- THEN each forbidden access fails outside the client even when requested through a native command
+
+#### Scenario: an assignment ends and another guest starts
+- WHEN an assignment ends and another guest starts
+- THEN only its approved provider client and isolated sign-in state can carry over, never workspace or conversation state

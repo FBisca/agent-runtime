@@ -556,27 +556,44 @@ it, `agent-dispatcher pause` and follow the [rollback](#rollback).
 
 ### Interactive Claude route
 
-**Closed.** `agent_runtime.interactive_guest.unavailable()` names the reason
-(`request-control-unproven`), and nothing starts an interactive guest. An
-interactive route needs both of these from outside the client, with no component
-of ours reading the sign-in or ending the provider's TLS: each metered request is
-admitted on its own, and nothing is sent again after a failure.
+The guest for a two-way conversation with Claude Code is built and proven offline.
+**No command starts it**: its launch is private until a claimed assignment stands
+in front of it. `agent_runtime.interactive_guest.unavailable()` says why it can't
+start on this installation, and a launch refuses before anything is sent when the
+guest can't show a subscription login, a session without tools, MCP servers,
+plugins other than the client's own or an API key, or a virtual machine the host
+can identify and end.
+
+It is the pilot's confinement with volumes of its own, so it has its own client
+and sign-in and never mounts the pilot's. One conversation runs at a time,
+because a volume attaches to one virtual machine. Its connection is opaque: the
+client's TLS ends at the provider and nothing of ours reads the sign-in. The host
+holds the connection and the virtual machine instead, and takes both away
+(`Control.stop`), whatever the terminal is doing.
+
+Limits to know before relying on it:
+
+- **Requests are not counted.** The client may send several requests for one
+  prompt, and send one again after a failure.
+- **The client can read its own sign-in**, as it must. The two ways a typed line
+  or a task would have it sent on, an `@` mention and `!cat`, are switched off by
+  settings of the pinned client, not by the confinement.
+- Folders in the guest can be listed, as in the pilot's; their files can't be
+  read.
 
 Measured on 2026-12-23 with Claude Code 2.1.345, offline, through an opaque
 `CONNECT` tunnel to a local stand-in with a made-up sign-in:
 
 | What happened | What it means |
 |---|---|
-| Two prompts in one session used one TLS connection, also with `CLAUDE_CODE_DISABLE_HTTPS_AGENT_KEEPING=1` | The host can admit a connection, not a request |
+| Two prompts in one session used one TLS connection, also with `CLAUDE_CODE_DISABLE_HTTPS_AGENT_KEEPING=1` | The host holds a connection, not a request |
 | A rejected (401) request was sent again, with `CLAUDE_CODE_MAX_RETRIES=0` and the non-streaming fallback and timeout retries off | No documented setting suppresses every re-send |
 | A cut reply was sent again with `CLAUDE_CODE_MAX_RETRIES=0` alone; `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1` stopped it | Suppression of this one rests on the client's cooperation |
-| After a `529` or an in-stream error the connection stayed open, as after a whole reply | The host can't tell a failure from an answer, so it can't stop what follows |
+| After a `529` or an in-stream error the connection stayed open, as after a whole reply | The host can't tell a failure from an answer |
 | A `UserPromptSubmit` hook fired once for a prompt that sent two requests | The supported hooks are told of prompts, not requests |
 
-Pointing the client at a local base URL would show each request, and was
-rejected: that component would receive the subscription's sign-in. To check a new
-client, repeat the measurements (they need Apple Container and the pinned
-`linux-arm64` binary):
+To check a new client, run the guest and the measurements again (they need Apple
+Container and the pinned `linux-arm64` binary; nothing calls the provider):
 
 ```sh
 AGENT_RUNTIME_LIVE_VM=1 AGENT_RUNTIME_CLAUDE_CLIENT=/path/to/claude \
