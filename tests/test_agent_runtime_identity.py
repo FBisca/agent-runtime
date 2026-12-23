@@ -281,7 +281,11 @@ class SharedGenerationTests(unittest.TestCase):
                 "esac\n"
             )
             ps.chmod(0o755)
-            with patch.object(app, "PS_EXECUTABLE", str(ps)):
+            # The real lookup by name: test_agent_runtime_resolve turns it off for the whole process.
+            with (
+                patch.object(app, "PS_EXECUTABLE", str(ps)),
+                patch.object(app, "ps_entry", app.real_ps_entry),
+            ):
                 self.assertEqual(
                     app.cli_generation(allow_override=False), "70:Wed Nov  4 10:00:00 2026"
                 )
