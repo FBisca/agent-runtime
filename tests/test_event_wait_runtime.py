@@ -245,20 +245,22 @@ class RuntimeStatusTests(EventRig):
 
     @pytest.mark.spec("Unreported workers")
     def test_member_that_reported_once_costs_no_repeated_get(self):
-        self.prepare()
-        self.set_row(
-            0,
-            None,
-            state="live",
-            status_ms=1000,
-            reported=True,
-            turn=2,
-            created_ms=int((time.time() - 60) * 1000),
-            exit_code=None,
-        )
-        batch = self.batch(self.rpc, self.rpc.tool("receive_events", {"timeout": 2}))
-        self.assertEqual(batch["reason"], "timeout")
-        self.assertLessEqual(len([c for c in self.runs("get") if c[1] == "t1"]), 1)
+        """One observer, polled: a wait and the Lead's watcher each have their own, so counting the calls
+        of a whole server counts both."""
+        row = {"address": "t1", "name": "w1", "parent": "t0", "status": None, "state": "live"}
+        asked = []
+
+        def run(argv, *_):
+            asked.append(argv[1])
+            detail = dict(row, reported=True, status_ms=1000, turn=2, created_ms=0)
+            return 0, json.dumps({"terminals": [row]} if argv[1] == "ls" else detail), ""
+
+        member = {"assignment_id": "a1", "address": "t1", "name": "w1", "lead": "t0"}
+        with mock.patch.object(hc_tools, "run", run):
+            observe = hc_tools.observer(None, None, "t0", {}, hc_tools.Context())
+            for _ in range(3):
+                self.assertNotEqual(observe([member], 1)["a1"], "unreported")
+        self.assertEqual(asked, ["ls", "get", "ls", "ls"])
 
     @pytest.mark.spec("Wait attention and failure")
     def test_hc_error_status_needs_attention(self):
