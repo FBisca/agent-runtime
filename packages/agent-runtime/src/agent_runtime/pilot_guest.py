@@ -71,19 +71,24 @@ KEEPER = r"""
 import hashlib, json, stat
 from contextlib import suppress
 
+def refuse(verdict):
+    # As guard() does: say why, and stay until the supervisor, which is still identifying this VM,
+    # sends its byte or goes. A VM that ends first cannot be proven ended.
+    print(verdict, flush=True)
+    os.read(0, 1)
+    sys.exit(1)
+
 def keep(approved):
     try:
         found = unverified("/client", "/login", approved)
         if found:
-            print("guarantee-missing: " + ", ".join(found), flush=True)
-            sys.exit(1)
+            refuse("guarantee-missing: " + ", ".join(found))
         for folder in ("/tmp/claude", "/tmp/home"):
             os.mkdir(folder, 0o700)
         carry_login("/login", "/tmp/claude")
+        worker = os.fork()
     except Exception as error:
-        print("guard-failed: " + type(error).__name__, flush=True)
-        sys.exit(1)
-    worker = os.fork()
+        refuse("guard-failed: " + type(error).__name__)
     if not worker:
         guard(
             readable=("/etc", "/proc", "/dev/urandom"),

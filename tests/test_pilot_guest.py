@@ -292,6 +292,49 @@ def test_an_unverified_or_substituted_part_is_named(tmp_path, files, approved, r
 
 
 @PREPARATION
+@pytest.mark.parametrize(
+    ("stub", "verdict"),
+    [
+        pytest.param(
+            "unverified = lambda *_: ['client']", "guarantee-missing: client", id="unverified"
+        ),
+        pytest.param(
+            "unverified = lambda *_: 1 / 0", "guard-failed: ZeroDivisionError", id="fails"
+        ),
+        pytest.param(
+            "unverified, carry_login = lambda *_: [], lambda *_: None\n"
+            "os.mkdir, os.fork = lambda *_: None, lambda: 1 / 0",
+            "guard-failed: ZeroDivisionError",
+            id="cannot-start-the-worker",
+        ),
+    ],
+)
+def test_a_guest_that_refuses_stays_until_the_supervisor_has_identified_it(stub, verdict):
+    # The guest's own first program, with what would make it refuse stood in.
+    head, call = pilot_guest._keeper().rsplit("keep(", 1)
+    guest = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", head + stub + "\nkeep(" + call],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    assert guest.stdin and guest.stdout
+    try:
+        assert guest.stdout.readline().strip() == verdict
+        with pytest.raises(subprocess.TimeoutExpired):  # it must still be there to be seen
+            guest.wait(0.5)
+
+        guest.stdin.close()  # the supervisor has seen enough
+
+        assert guest.wait(5) == 1
+    finally:
+        guest.kill()
+        guest.wait(5)
+        guest.stdout.close()
+
+
+@PREPARATION
 def test_a_missing_client_is_unverified(tmp_path):
     client, login = volumes(tmp_path)
     os.remove(os.path.join(client, "claude"))
