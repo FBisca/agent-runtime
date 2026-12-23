@@ -350,6 +350,7 @@ def rehearse(sources, argv):
 
 
 @pytest.mark.spec("Inactive live triage boundary")
+@pytest.mark.spec("Legacy triage separation")
 def test_a_rehearsal_from_selection_to_shutdown_leaves_only_one_local_proposal(
     rehearsal, pool, sources, started, worker
 ):

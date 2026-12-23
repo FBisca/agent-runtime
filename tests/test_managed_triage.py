@@ -20,6 +20,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from agent_runtime import agent_runtime as runtime
+from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_build, pilot_guest
 from agent_runtime import managed_controls as controls
@@ -41,6 +42,7 @@ IDENTITY = f"{ORG} (id {ORG_ID})"
 REQUIRE_OPERATOR = controls.require_operator
 READY = getattr(pilot_guest, "ready", None)
 HANDOFF = pytest.mark.spec("Attended Claude runner handoff")
+SEPARATION = pytest.mark.spec("Legacy triage separation")
 
 
 def publish(
@@ -192,8 +194,23 @@ def test_an_ineligible_request_is_refused_without_reserving(
     assert path.read_bytes() == before, "a refused request must leave the pool as it found it"
 
 
+def interactive_route_proven_and_tried():
+    """A verified interactive check and a claimed interactive trial stand in this pool."""
+    with controls.control_database(write=True) as db:
+        db.execute(
+            "INSERT INTO interactive_check VALUES (1,'check','claude-code','proof','verified')"
+        )
+        db.execute("INSERT INTO interactive_trial VALUES (1,'trial')")
+
+
+@SEPARATION
 @pytest.mark.spec("Scoped triage admission")
-def test_triage_authority_and_general_dispatch_never_enable_each_other(daily, monkeypatch):
+@pytest.mark.parametrize("interactive_use", [False, True], ids=["unused", "interactive-used"])
+def test_triage_authority_and_general_dispatch_never_enable_each_other(
+    daily, monkeypatch, interactive_use
+):
+    if interactive_use:
+        interactive_route_proven_and_tried()
     with monkeypatch.context() as patch:
         patch.setattr(controls, "dispatch_available", lambda: True)
         with pytest.raises(controls.ControlError, match="pool-disabled"):
@@ -204,6 +221,8 @@ def test_triage_authority_and_general_dispatch_never_enable_each_other(daily, mo
     with pytest.raises(controls.ControlError, match="pool-disabled"):
         admission.reserve(**request("general"))
     assert controls.operator_request("status")["dispatch_enabled"] is False
+    with pytest.raises(controls.ControlError, match="rehearsal-disabled"):
+        triage.require_rehearsal()
     assert len(held()) == 1
 
 
@@ -1464,15 +1483,35 @@ def approved_then_declined(permit):
     approve(permit, typed="")
 
 
+def approved_only_an_interactive_scope(permit):
+    """The operator approved an interactive assignment of the same issue, account and model."""
+    scope = interactive.Scope(
+        assignment_id="triage-synthetic",
+        repository=ISSUE["repository"],
+        number=ISSUE["number"],
+        issue={},
+        provider="claude-code",
+        model="claude-sonnet-5-6",
+        effort="high",
+        recipient={"account": "local", "organization": IDENTITY},
+        revisions=((ISSUE["repository"], "1" * 40),),
+    )
+    phrase = "approve %s#%d" % (scope.repository, scope.number)
+    with mock.patch.object(interactive, "_answer", return_value=phrase):
+        interactive.review(lambda: scope).claim(scope.assignment_id)
+
+
 def approved_without_a_terminal(permit):
     with pytest.raises(admission.AdmissionError, match="consent-unverified.*plain terminal"):
         approve(permit, terminal=False)
 
 
 @HANDOFF
+@SEPARATION
 @pytest.mark.parametrize(
     "arrange",
     [
+        approved_only_an_interactive_scope,
         approved_nothing,
         declined,
         approved_other_bytes,

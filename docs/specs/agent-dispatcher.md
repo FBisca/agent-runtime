@@ -594,3 +594,33 @@ The runtime SHALL account for the original guest and channel through proven term
 #### Scenario: a supervisor or machine restarts with uncertain cleanup
 - WHEN a supervisor or machine restarts with uncertain cleanup
 - THEN the interrupted job retains its hold until reconciled without resuming or replaying the conversation
+
+### Requirement: Separate interactive verification
+The installed interactive path SHALL require current route-specific verification and a separate single-use private assignment claim without borrowing or spending legacy pilot proof.
+
+#### Scenario: an operator authorizes an interactive readiness check
+- WHEN an operator authorizes an interactive readiness check
+- THEN only synthetic inputs can reach that provider and legacy readiness and private claims stay unchanged
+
+#### Scenario: a private launch lacks a required fact
+- WHEN a private launch lacks a verified synthetic conversation on the chosen route on this installation, matching selected model and account proof, effective guest restrictions, ordinary quota or live scope consent
+- THEN no private bytes reach either receiver
+
+#### Scenario: callers contend for the one interactive private trial
+- WHEN concurrent, cross-provider or restarted callers try to claim the one interactive private trial
+- THEN at most one claim succeeds before transmission, spent even after a later failure
+
+### Requirement: Legacy triage separation
+The dispatcher SHALL preserve the existing one-shot and noninteractive interfaces under their original authority.
+
+#### Scenario: existing commands and sessions are used
+- WHEN existing preview, evidence-only, rehearsal, operator controls or ordinary manual sessions are used
+- THEN their original behavior and authority are preserved without enabling a pilot
+
+#### Scenario: a rehearsal runs from selection through shutdown
+- WHEN a rehearsal runs from selection through shutdown against synthetic sources
+- THEN its only result is one local proposal with no GitHub mutation, persistent issue backlog, automatic retry or scheduled work
+
+#### Scenario: the legacy private pilot is reviewed
+- WHEN the legacy private pilot is reviewed
+- THEN it still needs its own exact packet approval and original confined Claude command, never an interactive scope grant

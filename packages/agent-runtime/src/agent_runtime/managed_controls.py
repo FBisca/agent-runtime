@@ -152,6 +152,18 @@ def migrate(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS attended_exception "
         "(day TEXT PRIMARY KEY, reservation_id TEXT NOT NULL)"
     )
+    # The interactive routes' own proof and claim, apart from the pilot's so that neither borrows
+    # or spends the other's. `seq` ranks each route's readiness checks; the one row of
+    # interactive_trial is the private trial, spent for good. Additive, like the tables above.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS interactive_check (seq INTEGER PRIMARY KEY, "
+        "reservation_id TEXT NOT NULL UNIQUE, route TEXT NOT NULL, binding TEXT NOT NULL, "
+        "state TEXT NOT NULL CHECK(state IN ('claimed','succeeded','verified')))"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS interactive_trial "
+        "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), reservation_id TEXT NOT NULL)"
+    )
     db.execute("PRAGMA user_version=6")
 
 

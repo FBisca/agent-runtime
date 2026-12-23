@@ -9,6 +9,11 @@ The scope is read again from its sources before the assignment starts and before
 transmission. The first reading that is not exactly the approved one, on the approved build, voids
 the approval for good.
 
+review_check() approves a readiness check, whose whole scope is synthetic and built here. Any
+other assignment is private: the pool allows one, claimed as it launches, and only on a route whose
+newest readiness check the operator verified on this installation, model, effort and account. The
+one-shot pilot's proof and claim are its own, and neither counts for the other.
+
 supervise() takes the approved assignment through the shared managed pool and holds the only
 connections its guest can use. It supervises the assignment, not each encrypted request: the native
 client may resend one itself, and it can spend between two readings.
@@ -25,6 +30,7 @@ import signal
 import socket
 import subprocess
 import threading
+import uuid
 from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
@@ -33,6 +39,7 @@ from functools import partial
 from . import managed_admission as admission
 from . import managed_build, managed_triage, pilot_guest
 from . import managed_controls as controls
+from .managed_samples import billed_organization_at, organizations_since, provider_status_at
 
 # By its own path, so that no PATH decides who answers for the operator.
 OSASCRIPT = "/usr/bin/osascript"
@@ -63,6 +70,9 @@ DIALOG = "\n".join(
 # The native client of each managed route and who it sends to.
 AGENTS = {"claude-code": ("Claude Code", "Anthropic"), "pi-openai": ("Pi", "OpenAI")}
 REVIEW_AGAIN = "review the assignment again to approve it anew"
+# All a readiness check may read: no repository, issue or source of the operator's.
+CHECK_REPOSITORY = "synthetic-example/readiness-check"
+CHECK_REVISION = "0" * 40
 # What a closing terminal and a cancellation send the program that holds an assignment.
 ENDING_SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
 
@@ -136,6 +146,29 @@ def disclosure(scope: Scope) -> str:
     )
 
 
+def _check_disclosure(scope: Scope) -> str:
+    """What the operator reads before approving a readiness check."""
+    agent, company = AGENTS[scope.provider]
+    organization = scope.recipient.get("organization")
+    return "\n".join(
+        [
+            f"Interactive readiness check of {agent}. Nothing has been sent.",
+            "",
+            f"Model: {_inert(scope.model)}, effort {_inert(scope.effort)}",
+            f"Account: {_inert(scope.recipient['account'])}, organization "
+            f"{_inert(organization or 'unverified')}",
+            "",
+            f"Only synthetic inputs reach {company}: no repository, issue or source of yours is "
+            "read. It spends quota like any assignment, is not capped, and what its terminal shows "
+            "stays in Herdr history.",
+            "Ask it something, then a follow-up it can answer only by remembering it, and end the "
+            "session yourself.",
+            "",
+            f"Type `check {_inert(scope.provider)}` and click Approve to start this once.",
+        ]
+    )
+
+
 def _answer(text: str) -> str:
     """What the operator typed into the dialog that shows `text`."""
     way_out = "Run this from your logged-in Mac desktop and " + REVIEW_AGAIN + "."
@@ -162,9 +195,15 @@ def _answer(text: str) -> str:
 
 
 class Grant:
-    """One approval of one assignment. Only review() makes one."""
+    """One approval of one assignment. Only review() and review_check() make one."""
 
-    def __init__(self, approved: Scope, build: str, current: Callable[[], Scope]):
+    def __init__(
+        self, approved: Scope, build: str, current: Callable[[], Scope], *, synthetic, named
+    ):
+        # A readiness check, which only review_check() takes: no caller's scope claims to be one.
+        self.synthetic = synthetic
+        # What the reading on the review named, see _named.
+        self._named = named
         self._approved = _sealed(approved)
         self._build = build
         self._current = current
@@ -256,6 +295,70 @@ def review(prepare: Callable[[], Scope]) -> Grant:
     `prepare` is called again before every later use of the approval, so it must read each part
     of the scope from its source and select nothing anew.
     """
+    return _review(prepare, synthetic=False)
+
+
+def review_check(provider: str, model: str, effort: str) -> Grant:
+    """Take one approval for a readiness check of this route, on synthetic inputs alone.
+
+    Its whole scope is built here: the caller names the route, never an issue, a repository or a
+    recipient. Supervised to its end and then confirmed with verify_check(), it is what lets the
+    one private trial use this route.
+    """
+    if provider not in AGENTS:
+        raise Refused(
+            "Interactive triage denied: route-unknown; check one of %s." % ", ".join(AGENTS)
+        )
+    assignment = "check-" + uuid.uuid4().hex
+    return _review(partial(_check_scope, assignment, provider, model, effort), synthetic=True)
+
+
+def _check_scope(assignment_id, provider, model, effort) -> Scope:
+    """The fixed synthetic scope, sent to whoever the pool's mapping of the route is now."""
+    with controls.control_database() as db:
+        recipient = admission.subscription_of(db, provider) if db else {}
+        organization = billed_organization_at(db, provider)
+    if not recipient.get("account"):
+        raise Refused(
+            "Interactive triage denied: subscription-unmapped; no account is mapped for %s. Map it "
+            "with agent-dispatcher quota configure --file and check again." % provider
+        )
+    return Scope(
+        assignment_id=assignment_id,
+        repository=CHECK_REPOSITORY,
+        number=1,
+        issue={"synthetic": True},
+        provider=provider,
+        model=model,
+        effort=effort,
+        recipient={**recipient, "organization": organization},
+        revisions=((CHECK_REPOSITORY, CHECK_REVISION),),
+    )
+
+
+def _named(db, route):
+    """When the route's current reading was taken and the organization name and id it gave.
+
+    A name with no id identifies no organization, so the scope carries none, but a later reading
+    that names another is still a change of who is billed.
+    """
+    reading = provider_status_at(db, controls.time.time()).get(route, {}).get("observation")
+    if not reading:
+        return None
+    return reading["observed_at"], organizations_since(db, route, reading["observed_at"])
+
+
+def _require_same_name(db, route, named):
+    """No reading since the reviewed one gave another organization name or id."""
+    if not named or named[1] is None or organizations_since(db, route, named[0]) != named[1]:
+        raise Refused(
+            "Interactive triage denied: organization-mismatched; the quota readings no longer give "
+            "the organization name that was there at the review. " + REVIEW_AGAIN.capitalize() + "."
+        )
+
+
+def _review(prepare, *, synthetic) -> Grant:
+    """Show the operator one scope in the trusted dialog and take one approval, or refuse."""
     try:
         controls.require_operator()
     except controls.ControlError as error:
@@ -269,13 +372,76 @@ def review(prepare: Callable[[], Scope]) -> Grant:
             "Interactive triage denied: build-changed; the installed sources are not the ones this "
             "process loaded. Run the command again."
         )
+    # Read before the scope, so that a change while it is prepared or reviewed shows up later.
+    with controls.control_database() as db:
+        named = {route: _named(db, route) for route in AGENTS}
     scope = prepare()
-    if _answer(disclosure(scope)) != _phrase(scope):
+    text, phrase = disclosure(scope), _phrase(scope)
+    if synthetic:
+        text, phrase = _check_disclosure(scope), "check " + scope.provider
+    if _answer(text) != phrase:
         raise Refused(
             "Interactive triage denied: consent-unverified; the assignment was not approved, so "
             "nothing was sent and no approval is kept. To approve it, " + REVIEW_AGAIN
         )
-    return Grant(scope, build, prepare)
+    return Grant(scope, build, prepare, synthetic=synthetic, named=named[scope.provider])
+
+
+def verify_check(reservation_id: str) -> None:
+    """Record that the operator saw this readiness check's conversation and found it right.
+
+    Only the newest check of a route can be vouched for, and only once its guest was shown the
+    approved account, reached the provider and is proven ended. The answer is taken in the same
+    dialog as an approval, which nothing typed at a terminal reaches.
+    """
+    try:
+        controls.require_operator()
+    except controls.ControlError as error:
+        raise Refused(
+            "Interactive triage denied: consent-unverified; only you can verify a readiness check. "
+            "%s" % error
+        ) from error
+    with controls.control_database(write=True) as db:
+        route = _verifiable(db, reservation_id)
+    phrase = "verified " + route
+    text = "\n".join(
+        (
+            f"Verify the readiness check of the interactive {AGENTS[route][0]} route.",
+            "",
+            f"Type `{phrase}` and click Approve only if you saw the real conversation answer your "
+            "follow-up from memory, on the expected account, and nothing prohibited happened.",
+        )
+    )
+    if _answer(text) != phrase:
+        raise Refused(
+            "Interactive triage denied: consent-unverified; the check was not verified, so it "
+            "proves nothing. Verify it again only if it was right."
+        )
+    with controls.control_database(write=True) as db:
+        _verifiable(db, reservation_id)  # a check begun meanwhile voids this one
+        db.execute(
+            "UPDATE interactive_check SET state='verified' WHERE reservation_id=?",
+            (reservation_id,),
+        )
+
+
+def _verifiable(db, reservation_id) -> str:
+    """The route of this check, while it is that route's newest, succeeded and proven ended."""
+    row = db.execute(
+        "SELECT checked.route FROM interactive_check AS checked "
+        "JOIN reservations ON reservations.id=checked.reservation_id "
+        "WHERE checked.reservation_id=? AND checked.state IN ('succeeded','verified') "
+        "AND reservations.state='stopped' AND checked.seq="
+        "(SELECT MAX(seq) FROM interactive_check WHERE route=checked.route)",
+        (reservation_id,),
+    ).fetchone()
+    if row is None:
+        raise Refused(
+            "Interactive triage denied: check-unproven; only a route's newest readiness check can "
+            "be verified, once its guest showed the approved account, reached the provider and is "
+            "proven ended. Run a new readiness check."
+        )
+    return row[0]
 
 
 class Supervised:
@@ -292,13 +458,17 @@ class Supervised:
 
     def __init__(self, grant, reservation_id, since, *, stop, dial):
         scope = grant.approved()
+        self.reservation_id = reservation_id
         self.lost = ""  # why eligibility was lost, once it was
+        # What a readiness check has to show: the hand-over to its guest and a connection from it.
+        self.handed = self.dialled = False
         self.unsettled = ""  # why the reservation is still held once the assignment is over
         self._recorded = False  # whether the pool has a record of the guest
         self.shutdown_error: Exception | None = None
         self._grant, self._reservation, self._since = grant, reservation_id, since
         self._assignment, self._route = scope["assignment_id"], scope["provider"]
         self._recipient, self._dial = scope["recipient"], dial
+        self._named = grant._named
         self._lock, self._over, self._connections = threading.Lock(), threading.Event(), []
         self._stopper = threading.Thread(target=self._shut_down, args=(stop,))
         # Until when the last reading of each kind stands; the claim has just read the scope.
@@ -347,14 +517,25 @@ class Supervised:
                 raise ConnectionRefusedError(self._refusal())
             self._connections = [open_ for open_ in self._connections if open_.fileno() != -1]
             self._connections.append(connection)
+            self.dialled = True
         return connection
 
-    def require(self):
-        """Read everything again now, before anything is handed to the guest, or refuse."""
+    def require(self, account: str):
+        """Read everything again now, before anything is handed to the guest, or refuse.
+
+        `account` is the one the guest's own client says it is signed in to.
+        """
         self._read("eligibility", self._eligibility, CHECK_SECONDS + LAPSE_SECONDS)
         self._read("scope", self._scope, SCOPE_SECONDS + SCOPE_LAPSE_SECONDS)
         if self._over.is_set():
             raise Refused(self._refusal())
+        if account != self._recipient.get("account"):
+            raise Refused(
+                "Interactive triage denied: account-mismatched; the guest is signed in to another "
+                "account than the approved one, so nothing is handed to it. Sign the guest in to "
+                "the approved account and " + REVIEW_AGAIN + "."
+            )
+        self.handed = True
 
     def cancel(self, cause):
         """End the assignment now: cut the channel and stop the guest."""
@@ -399,6 +580,7 @@ class Supervised:
             provider = admission.require_evidence(
                 db, self._route, self._recipient, since=self._since
             )
+            _require_same_name(db, self._route, self._named)
             return admission.evidence_until(db, self._route, provider)
 
     def _scope(self) -> float:
@@ -470,8 +652,11 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
     """Launch the approved assignment once and yield its supervised channel.
 
     Reserves shared capacity, claims the approval and checks everything once more before the
-    caller's block, which runs the guest: it dials through `dial`, calls `require` before it hands
-    the guest anything and gives it `starting` and `ended`. `stop` initiates the guest's verified
+    caller's block, which runs the guest: it dials through `dial`, calls `require` with the
+    account the guest is signed in to before it hands it anything and gives it `starting` and
+    `ended`. A private assignment also takes the pool's one trial here, which needs the route's
+    verified readiness check. A check succeeds only if the block returns without raising, so let a
+    failed session raise. `stop` initiates the guest's verified
     shutdown and is called once, when eligibility is lost, a signal ends the assignment or the
     block ends. It can come before the guest is up, so a guest `require` refuses is shut down by
     whoever started it. Its failure is left in `shutdown_error`.
@@ -506,7 +691,16 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
 
         def check(db, *_):  # the last one before the launch, inside the transaction that records it
             provider = admission.require_launch(db, route, recipient)
+            _require_same_name(db, route, grant._named)
             readings.append(provider["observation"]["observed_at"])
+            if grant.synthetic:
+                db.execute(
+                    "INSERT INTO interactive_check (reservation_id,route,binding,state) "
+                    "VALUES (?,?,?,'claimed')",
+                    (permit["reservation_id"], route, _binding(grant)),
+                )
+            else:
+                _claim_trial(db, route, _binding(grant), permit["reservation_id"])
             # Recorded with the launch, so that a supervisor lost from here on leaves what proves it.
             db.execute(
                 "INSERT INTO containment (reservation_id,state) VALUES (?,'unstarted')",
@@ -525,10 +719,51 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
             raise
         held = Supervised(grant, permit["reservation_id"], readings[0], stop=stop, dial=dial)
         running.append(held)
+        completed = False
         try:
             if ended_by:  # received before there was a channel to cut
                 held.cancel(ended_by[0])
             yield held
+            completed = True
         finally:
             held.close()
             held.settle()
+            shown = held.handed and held.dialled and not (held.lost or held.unsettled)
+            if grant.synthetic and completed and shown:
+                with controls.control_database(write=True) as db:
+                    db.execute(
+                        "UPDATE interactive_check SET state='succeeded' WHERE reservation_id=?",
+                        (held.reservation_id,),
+                    )
+
+
+def _claim_trial(db, route, binding, reservation_id):
+    """Spend the pool's one private trial on this launch, for good, or refuse.
+
+    Inside the transaction that records the launch, so that no other caller, route or restart
+    gets it, and nothing that happens afterwards returns it.
+    """
+    if db.execute("SELECT 1 FROM interactive_trial").fetchone():
+        raise Refused(
+            "Interactive triage denied: trial-spent; the one private trial was already claimed and "
+            "is not repeated, however it ended. Triage the issue by hand on GitHub."
+        )
+    # The route's newest readiness check is verified and covers this assignment.
+    query = "SELECT binding,state FROM interactive_check WHERE route=? ORDER BY seq DESC"
+    if db.execute(query, (route,)).fetchone() != (binding, "verified"):
+        raise Refused(
+            "Interactive triage denied: readiness-unverified; the newest readiness check of this "
+            "route is not a verified one of this installation, model, effort and account. Run a "
+            "readiness check of the route and verify it first."
+        )
+    db.execute("INSERT INTO interactive_trial VALUES (1,?)", (reservation_id,))
+
+
+def _binding(grant: Grant) -> str:
+    """What a readiness check proves, so that a change to any part of it voids the proof."""
+    scope = grant.approved()
+    recipient = scope["recipient"]
+    proven = [grant._build, scope["provider"], scope["model"], scope["effort"]]
+    proven += [recipient.get("account"), recipient.get("organization")]
+    proven.append(grant._named and grant._named[1])
+    return "sha256:" + hashlib.sha256(json.dumps(proven).encode()).hexdigest()
