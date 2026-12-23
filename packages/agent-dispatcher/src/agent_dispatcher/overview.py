@@ -1,0 +1,300 @@
+"""One read-only answer for the operator's screens: the dispatcher's status, what needs the operator
+and every repository's active plans.
+
+A repository is on this machine when a live terminal sits in it or a run ledger leads to it. Its plans
+are read in every checkout, because a plan being written often exists only in its planning worktree.
+Nothing is written and GitHub is never asked.
+"""
+
+import json
+import os
+import re
+import subprocess
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from types import SimpleNamespace
+
+from agent_orchestrator import ledger, workbench, workbench_needs
+from agent_orchestrator import plan as yaml_plan
+from agent_orchestrator.driver.state import repo_key, state_layout
+
+from . import controls
+
+SCHEMA_VERSION = 1
+# A repository's directory under the state dir ends with the hash of its git common dir.
+REPO_HOME = re.compile(r"-[0-9a-f]{12}$")
+# What holds a plan up until the operator acts. A plan waiting for approval or its first start is not
+# stuck, and a live driver gets past its own errors.
+STUCK = ("driver_gone", "fix_plan", "lead_pending", "needs_you")
+
+
+def failed(checkout, error):
+    return {"checkout": None if checkout is None else str(checkout), "reason": str(error)}
+
+
+def live_terminals() -> list[dict]:
+    """The rows `hc` reports as live; an unreadable listing raises, and is never an empty one."""
+    way_out = "run `hc ls --all --json` and fix what it reports"
+    try:
+        result = subprocess.run(
+            ["hc", "ls", "--all", "--json"], capture_output=True, text=True, timeout=30
+        )
+        if result.returncode:
+            detail = (result.stderr or result.stdout).strip()
+            raise ValueError(f"exit {result.returncode}: {detail}")
+        rows = json.loads(result.stdout)["terminals"]
+        return [row for row in rows if row["state"] == "live"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as error:
+        raise ValueError(f"the terminals cannot be listed ({error}) — {way_out}") from None
+
+
+def checkouts_of(folder: str) -> list[Path]:
+    """The checkouts of the repository holding `folder`, the main one first; none outside a repository."""
+    if not os.path.isdir(folder):
+        return []
+    result = subprocess.run(
+        ["git", "-C", folder, "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        env={**os.environ, "LC_ALL": "C"},
+    )
+    if result.returncode:
+        if "not a git repository" in result.stderr:
+            return []
+        raise ValueError(result.stderr.strip())
+    blocks = [block.splitlines() for block in result.stdout.split("\n\n") if block]
+    paths = [Path(lines[0].removeprefix("worktree ")) for lines in blocks if "bare" not in lines]
+    return [path for path in paths if path.is_dir()]
+
+
+def places(path: str):
+    """`path`, then where the repository sits for each `<repository>.worktrees/<name>` above it, which
+    is how the driver places a worktree: the ledger still leads there after the worktree is removed."""
+    found = Path(path)
+    yield found
+    for part in (found, *found.parents):
+        holder = part.parent
+        if holder.name.endswith(".worktrees"):
+            yield holder.with_name(holder.name.removesuffix(".worktrees"))
+
+
+def ledger_folder(home: Path, path: Path, refused: dict) -> Path | None:
+    """A folder of the repository `home` keeps state for, as one of its ledgers names it. A folder
+    that cannot be asked about is noted in `refused` and not asked again."""
+    for task in ledger.snapshot(path)["tasks"].values():
+        packet = task["packet"]
+        for named in (packet.get("checkout"), packet.get("plan")):
+            for place in places(named) if named else ():
+                if place in refused:
+                    continue
+                try:
+                    # The key proves the folder is this repository's and no neighbour's.
+                    if place.is_dir() and is_keyed(place, home.name):
+                        return place
+                except (OSError, subprocess.SubprocessError) as error:
+                    refused[place] = error
+    return None
+
+
+def is_keyed(folder: Path, key: str) -> bool:
+    try:
+        return repo_key(folder) == key
+    except yaml_plan.PlanError:
+        return False
+
+
+def home_folder(home: Path, errors: list) -> Path | None:
+    """A folder of the repository `home` keeps state for. None when its ledgers lead to none, with
+    why in `errors` when one of them, or a folder it names, could not be read."""
+    unread, refused = [], {}
+    for path in sorted(home.glob("*.json"), key=os.path.getmtime, reverse=True):
+        try:
+            folder = ledger_folder(home, path, refused)
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            unread.append(failed(path, f"unreadable run ledger: {error}"))
+            continue
+        if folder:
+            return folder
+    # One home is one repository: the first folder that refused stands for it.
+    errors.extend(failed(place, error) for place, error in list(refused.items())[:1])
+    errors.extend(unread)
+    return None
+
+
+def driven(errors: list) -> list[str]:
+    """One folder of each repository the run ledgers lead to. A repository that is gone has none."""
+    state = Path(yaml_plan.DEFAULT_STATE).expanduser()
+    try:
+        homes = sorted(state.iterdir()) if state.is_dir() else []
+    except OSError as error:
+        errors.append(failed(state, error))
+        return []
+    found = []
+    for home in homes:
+        try:
+            if REPO_HOME.search(home.name) and home.is_dir():
+                folder = home_folder(home, errors)
+                if folder:
+                    found.append(str(folder))
+        except OSError as error:
+            errors.append(failed(home, error))
+    return found
+
+
+def repositories(folders: list, pool, errors: list) -> dict[Path, list[Path]]:
+    """{main checkout: every checkout} of the repositories holding `folders`."""
+
+    def read(folder):
+        try:
+            return checkouts_of(folder), None
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            return [], failed(folder, error)
+
+    found = {}
+    for checkouts, error in pool.map(read, sorted(set(folders))):
+        if error:
+            errors.append(error)
+        elif checkouts:
+            found[checkouts[0]] = checkouts
+    return found
+
+
+def plan_files(checkout: Path):
+    """(plan entries of one checkout with each file's mtime, None), or ([], why they cannot be read)."""
+    try:
+        entries = workbench.without_twins(yaml_plan.discover(checkout))
+        return [(os.path.getmtime(entry["path"]), entry) for entry in entries], None
+    except Exception as error:
+        return [], failed(checkout, error)
+
+
+def is_over(checkout: Path, entry: dict) -> bool:
+    """Whether the plan is `older` whatever its file says, so it is not worth loading."""
+    state = Path(yaml_plan.DEFAULT_STATE)
+    path = state_layout(state, entry["path"], checkout, entry["slug"])[0]
+    return (
+        workbench_needs.group_of(
+            None, entry["format"] == "markdown", workbench_needs.ledger_state_of(path)
+        )
+        == "older"
+    )
+
+
+def project_plans(checkouts: list[Path], pool, errors: list):
+    """(shown plan, what it holds for the operator) of the repository's active plans, newest first.
+
+    Every checkout shares one ledger, so the plan file's own time tells the copies of a slug apart."""
+    newest = {}
+    for checkout, (entries, error) in zip(checkouts, pool.map(plan_files, checkouts)):
+        if error:
+            errors.append(error)
+        for moved, entry in entries:
+            if entry["slug"] not in newest or moved > newest[entry["slug"]][0]:
+                newest[entry["slug"]] = (moved, checkout, entry)
+    args = SimpleNamespace(state_dir=yaml_plan.DEFAULT_STATE)
+    rows = []
+    for _, checkout, entry in newest.values():
+        try:
+            if is_over(checkout, entry):
+                continue
+            shown, items = workbench.listing(entry, checkout, args)
+        except Exception as error:
+            errors.append(failed(checkout, error))
+            continue
+        if shown["group"] == "active":
+            rows.append((shown, stuck(shown, items)))
+    return sorted(rows, key=lambda row: workbench_needs.order_key(row[0]))
+
+
+def need(kind, project, plan=None, ticket=None, pr=None, reservation_id=None) -> dict:
+    return {
+        "kind": kind,
+        "project": project,
+        "plan": plan,
+        "ticket": ticket,
+        "pr": pr,
+        "reservation_id": reservation_id,
+    }
+
+
+def stuck(shown: dict, items: list) -> list[tuple]:
+    """(kind, ticket, pr) of one plan. A ticket that needs the operator and its escalation are one
+    question."""
+    asked = {item["ticket"] for item in items if item["kind"] == "needs_you"}
+    found = [
+        (item["kind"], item["ticket"], None)
+        for item in items
+        if item["kind"] in STUCK
+        and not (item["kind"] == "lead_pending" and item["ticket"] in asked)
+    ]
+    return found + [("merge", held["ticket"], held["pr"]) for held in shown["awaiting_merge"]]
+
+
+def names(repos) -> dict[Path, str]:
+    """A repository is named by its folder, with its parent's when two share one."""
+    shared = Counter(repo.name for repo in repos)
+    return {
+        repo: repo.name if shared[repo.name] == 1 else f"{repo.parent.name}/{repo.name}"
+        for repo in repos
+    }
+
+
+def dispatcher_status() -> dict:
+    try:
+        return controls.request("status")
+    except Exception as error:
+        return {
+            "error": str(error),
+            "way_out": "fix what the error names, then run `agent-dispatcher status`",
+        }
+
+
+def held_slots(status: dict, live: dict) -> list[dict]:
+    """A held slot whose worker no live terminal holds. A hold with no address has none."""
+    return [
+        need("held_slot", hold.get("repository"), reservation_id=hold["reservation_id"])
+        for hold in status.get("unresolved_operations", ())
+        if hold.get("address") not in live
+    ]
+
+
+def overview() -> dict:
+    errors: list = []
+    live, folders = None, []
+    try:
+        terminals = live_terminals()
+        live = {row["address"]: row.get("status") for row in terminals}
+        folders = [row["cwd"] for row in terminals if row.get("cwd")]
+    except (ValueError, KeyError) as error:
+        errors.append(failed(None, error))
+    status = dispatcher_status()
+    projects, needs = [], []
+    with ThreadPoolExecutor(8) as pool:
+        repos = repositories(folders + driven(errors), pool, errors)
+        named = names(repos)
+        for repo, checkouts in repos.items():
+            rows = project_plans(checkouts, pool, errors)
+            if rows:
+                projects.append((named[repo], repo, rows))
+    projects.sort(key=lambda row: (workbench_needs.order_key(row[2][0][0]), row[0]))
+    for name, _, rows in projects:
+        for shown, items in rows:
+            for agent in shown["agents"]:
+                agent["live"] = None if live is None else agent["address"] in live
+                agent["status"] = (live or {}).get(agent["address"])
+            needs += [need(kind, name, shown["slug"], ticket, pr) for kind, ticket, pr in items]
+    # With no listing, whether a slot's worker is alive is unknown, which `errors` already says.
+    if live is not None:
+        needs += held_slots(status, live)
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "dispatcher": status,
+        "needs_you": needs,
+        "projects": [
+            {"name": name, "repo": str(repo), "plans": [shown for shown, _ in rows]}
+            for name, repo, rows in projects
+        ],
+        "errors": errors,
+    }
