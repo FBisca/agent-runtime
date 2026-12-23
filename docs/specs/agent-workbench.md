@@ -15,6 +15,51 @@ The workbench is a person's view of the orchestrator from one Herdr pane: the pl
 - WHEN a `.plan.md` has a `.plan.yaml` of the same stem
 - THEN only the YAML plan is listed; a Markdown plan with no twin is listed as legacy
 
+### Requirement: Machine overview
+`agent-dispatcher overview --json` SHALL print one JSON object with the dispatcher's status and the active plans of every repository on this machine, and write nothing.
+
+#### Scenario: repositories from terminals and ledgers
+- WHEN one repository is known only from an open terminal and another only from a run ledger, each with an active plan
+- THEN both repositories are listed as projects with their plans
+
+#### Scenario: a plan only in a worktree
+- WHEN an active plan's file exists only in a worktree of a repository
+- THEN the plan is listed under that repository with the path of that file
+
+#### Scenario: one slug in several checkouts
+- WHEN several checkouts of a repository hold the same plan slug
+- THEN the plan is listed once, from the checkout whose copy has the newest activity
+
+### Requirement: Partial overview
+The overview SHALL report what it could read when a part of it fails.
+
+#### Scenario: a checkout that cannot be read
+- WHEN the plans of one checkout cannot be read
+- THEN the other projects' plans are listed and `errors` names that checkout with its reason
+
+#### Scenario: a repository without plans
+- WHEN a repository has no plans
+- THEN it appears in neither `projects` nor `errors`
+
+#### Scenario: no dispatcher status
+- WHEN the dispatcher's status cannot be read
+- THEN the plans are listed and the dispatcher's entry is its error with the way out
+
+### Requirement: Overview needs you
+The overview SHALL carry a `needs_you` list of only what is stuck until the operator acts, each item naming its project.
+
+#### Scenario: what is stuck
+- WHEN active plans have a pull request to merge, a stopped driver, an unanswered question or a file that does not load
+- THEN `needs_you` holds one item for each, with its project, plan and kind
+
+#### Scenario: not yet started
+- WHEN a plan only waits for approval or for its first start
+- THEN `needs_you` holds no item for it
+
+#### Scenario: a slot with no live terminal
+- WHEN a worker slot is held and no live terminal holds its worker
+- THEN `needs_you` holds an item with that slot's reservation id
+
 ### Requirement: Workbench plan list
 `workbench plans --json` SHALL print one JSON object with `schema_version` and one entry per plan, grouped, ordered and counted from the ledger and the plan file.
 
