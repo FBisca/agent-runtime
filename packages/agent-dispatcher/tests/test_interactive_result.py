@@ -4,6 +4,7 @@ import json
 import shutil
 import stat
 import subprocess
+from typing import TypedDict
 
 import pytest
 from agent_dispatcher import interactive_result, triage, triage_evidence, triage_sources
@@ -15,7 +16,15 @@ REVISION = "2" * 40
 CODE_ID = f"code:acme/app@{REVISION}:src/export.py:1-2"
 # Private content the conversation was shown; none of it belongs in what is kept.
 SEEN = "SYNTHETIC-ISSUE-BODY"
-SCOPE = {
+
+
+class Scope(TypedDict):
+    route: dict
+    revisions: dict[str, str]
+    terminal: str
+
+
+SCOPE: Scope = {
     "route": {"provider": "claude-code", "model": "claude-sonnet-5-6", "effort": "high"},
     "revisions": {"acme/app": REVISION},
     "terminal": "t-synthetic-child",
