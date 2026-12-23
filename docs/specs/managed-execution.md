@@ -75,8 +75,8 @@ The controller SHALL limit total observed consumption since local midnight in pe
 - WHEN the local day rolls over across a daylight saving transition with a proven boundary reading
 - THEN the new day uses that baseline rather than a rolling 24-hour total
 
-#### Scenario: the weekly window resets during the local day between fresh readings of the same account on adjoining windows
-- WHEN the weekly window resets during the local day between fresh readings of the same account on adjoining windows
+#### Scenario: a day with a proven opening has a weekly reset between fresh readings of the same account on adjoining windows
+- WHEN a day with a proven opening has a weekly reset between fresh readings of the same account on adjoining windows
 - THEN daily use counts the old window's whole capacity less the opening, never the last reading before the reset, plus the new window's use
 
 #### Scenario: a runtime without rollover accounting shares the store after a bracketed reset
@@ -98,16 +98,16 @@ The controller SHALL withhold daily permission where a defensible upper bound on
 - WHEN a fresh pre-midnight reading bounds consumption across midnight in the same weekly window
 - THEN the estimate includes all consumption since that reading
 
-#### Scenario: the readings around a weekly reset are too far apart, their windows do not join or the billing organization differs
-- WHEN the readings around a weekly reset are too far apart, their windows do not join or the billing organization differs
+#### Scenario: the readings around a weekly reset are too far apart, their windows do not join or an organization conflict appears even after acceptance
+- WHEN the readings around a weekly reset are too far apart, their windows do not join or an organization conflict appears even after acceptance
 - THEN the day stays unknown
 
 #### Scenario: a day that already lost its opening receives a fresh pair of readings around a weekly reset
 - WHEN a day that already lost its opening receives a fresh pair of readings around a weekly reset
 - THEN the day stays unknown
 
-#### Scenario: a reading from the ended window arrives after the reset was accepted, even one repeating an earlier reading
-- WHEN a reading from the ended window arrives after the reset was accepted, even one repeating an earlier reading
+#### Scenario: an ended-window reading observed at or after the opening arrives after the reset was accepted, even one repeating an earlier reading
+- WHEN an ended-window reading observed at or after the opening arrives after the reset was accepted, even one repeating an earlier reading
 - THEN daily permission is withheld
 
 ### Requirement: Independent provider limits

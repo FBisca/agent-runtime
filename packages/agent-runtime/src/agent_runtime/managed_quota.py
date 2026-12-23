@@ -118,6 +118,7 @@ def record_observation(db, route: str, sample: dict, sampling: dict) -> None:
             # Restating the opening in the new window's scale makes it negative: current minus
             # baseline stays the bound, for this code and for an older runtime sharing the store.
             history["baseline"] = float(Decimal(str(history["baseline"])) - 100)
+            history["rolled_over"] = True
             previous = None
     if previous and (
         previous["weekly"]["resets_at"] != sample["weekly"]["resets_at"]

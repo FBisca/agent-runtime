@@ -664,8 +664,10 @@ counts 82. `daily_used_percent` is then an upper bound and can exceed 100.
 
 Otherwise the day stays unknown until a later local day has a proven opening.
 That includes a day already lost before this accounting was installed, a window
-that the provider starts or reports late, and any reading from the ended window
-that arrives after the reset was accepted. The monitor reads every 180 seconds,
+that the provider starts or reports late, a later organization conflict, and any
+ended-window reading observed at or after the opening but received after the
+reset was accepted. Use matching publishers throughout the day: older collectors
+can omit organization evidence. The monitor reads every 180 seconds,
 so a shorter `max_age_seconds` will usually miss the reset.
 
 ## Fixture provenance

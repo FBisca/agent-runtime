@@ -205,6 +205,16 @@ def note_organization(db, route: str, sample: dict, observed_at: float) -> None:
             (route, field, value, observed_at),
         )
 
+    # A late or same-time report may add identity evidence without advancing the sample.
+    # Withdraw the bound in the publishing transaction, including for older readers.
+    if seen:
+        row = db.execute("SELECT history FROM quota WHERE route=?", (route,)).fetchone()
+        history = decode_state(row[0]) if row and row[0] else {}
+        opened = history.get("baseline_at")
+        if history.get("rolled_over") and opened is not None:
+            if organizations_since(db, route, opened) is None:
+                db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
+
 
 def organization_evidence_at(db, route: str) -> dict | None:
     """The organization name and id today's readings give, each None when none of them gives it.

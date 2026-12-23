@@ -472,8 +472,32 @@ def roll_over(clock, *, opening=90.0, zone="UTC", identity=None):
     return reset
 
 
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("offset, used", [(10, 1), (30, 2), (90, 3)])
+def test_a_conflicting_identity_withdraws_rollover_even_after_acceptance(quota_pool, offset, used):
+    # At 100 the adjusted baseline is zero, just like a fresh day with no use.
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    reset = today("12:00:00")
+    publish(quota_pool, today("00:00:00"), 100, reset=reset, identity=ORGANIZATION)
+    publish(quota_pool, reset - 60, 100, reset=reset)
+    publish(quota_pool, reset + 30, 2, reset=reset + WEEK)
+    assert decision()["available"]
+    publish(
+        quota_pool,
+        reset + offset,
+        used,
+        reset=reset + WEEK,
+        received_at=reset + 90,
+        identity={"organization_id": "beta"},
+    )
+    assert decision()["state"] == "unknown", "a later conflict must withdraw rollover permission"
+    publish(quota_pool, reset + 110, 4, reset=reset + WEEK, identity=ORGANIZATION)
+    assert not decision()["available"], "another good reading cannot repair a disputed day"
+
+
 def stored_history():
     with controls.control_database() as db:
+        assert db is not None
         row = db.execute("SELECT history FROM quota WHERE route='pi-openai'").fetchone()
     return json.loads(row[0])
 
