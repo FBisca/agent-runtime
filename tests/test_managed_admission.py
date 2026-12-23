@@ -91,6 +91,8 @@ def compete(state, barrier, results, args):
                     ),
                 )
                 store.admit_managed(identity, {"issue": args["issue"]}, args["route"])
+            elif args.pop("interactive", False):
+                admission.admit_assignment(**args)
             elif scoped:
                 triage.admit(**args)
             else:
@@ -429,3 +431,35 @@ def test_two_owners_cannot_launch_the_same_logical_attempt(pool, second_attempt)
         "the losing owner receives an actionable logical-work refusal"
     )
     assert admission.status()["slots_held"] == 1
+
+
+def interactive_request(name, route, **changes):
+    """One approved interactive assignment asking for the shared pool."""
+    provider = {"claude-code": "claude", "pi-openai": "codex"}[route]
+    args = dict(
+        interactive=True,
+        issue=ISSUE,
+        assignment_id=name,
+        route=route,
+        recipient={"provider": provider, "account": "local", "organization": None},
+        fingerprint=name,
+    )
+    args.update(changes)
+    return args
+
+
+@pytest.mark.spec("Supervised interactive assignment spending")
+@pytest.mark.parametrize("contest", ["same-issue", "another-issue", "last-slot"])
+def test_two_providers_contend_for_shared_capacity_and_one_assignment_wins(pool, contest):
+    claude = interactive_request("claude", "claude-code")
+    rival, refusal, held = interactive_request("pi", "pi-openai"), "logical-attempt-held", 1
+    if contest == "another-issue":
+        rival["issue"], refusal = {**ISSUE, "number": 18}, "issue-slot-held"
+    elif contest == "last-slot":
+        with mock.patch.object(controls, "dispatch_available", return_value=True):
+            admission.reserve(**request("existing"))
+        rival, refusal, held = request("reviewer", route="pi-openai"), "worker-slots-held", 2
+    outcomes = race(pool, [claude, rival])
+    assert outcomes.count("reserved") == 1, outcomes
+    assert sum(refusal in result for result in outcomes) == 1, outcomes
+    assert admission.status()["slots_held"] == held

@@ -476,6 +476,32 @@ The dispatcher SHALL expose only bounded attributable reads of the approved issu
 - WHEN a source is withheld, incomplete or stale
 - THEN the proposal cannot present the missing check as verified
 
+### Requirement: Supervised interactive assignment spending
+The runtime SHALL check the approved account, quota and shared controls before launching either native client and supervise eligibility for the lifetime of the held assignment without intercepting credentials.
+
+#### Scenario: two providers contend for capacity
+- WHEN two providers contend for the last managed capacity or the same issue
+- THEN only the winning assignment acquires capacity under the shared one-issue and two-worker limits
+
+#### Scenario: eligibility is lost during an active assignment
+- WHEN the supervisor detects pause, disallowed drain, stale or failed evidence, identity drift, monitoring loss or insufficient quota during an active assignment, including while detached
+- THEN the supervisor cuts off existing and new provider connections and initiates verified shutdown without switching routes or discarding a completed result
+
+#### Scenario: a transmission fails or its delivery is uncertain
+- WHEN a transmission fails or its delivery is uncertain
+- THEN neither dispatcher nor supervisor resends or relaunches the assignment; infrastructure retry requires proven non-start and internal native retries are not independently controlled
+
+### Requirement: Interactive assignment eligibility
+Both interactive routes SHALL use the normal unchanged spending policy with no pilot exception and no hard-cap claim.
+
+#### Scenario: a route lacks eligible evidence at the last pre-launch check
+- WHEN either route lacks fresh matching eligible evidence at the last pre-launch check, including a daily limit or reserve refusal
+- THEN no native assignment starts or receives evidence even with an explicit override
+
+#### Scenario: a connection is reused or retried between samples
+- WHEN the active client reuses an encrypted connection or retries between samples without another terminal event
+- THEN the supervisor continues checking independently of client activity and blocks that connection when the next observation or freshness deadline invalidates eligibility
+
 ### Requirement: Interactive triage result
 The dispatcher SHALL finish without routine questions by making a validated, local, read-only recommendation available through Dispatcher.
 

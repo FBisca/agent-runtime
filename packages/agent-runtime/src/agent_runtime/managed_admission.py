@@ -4,12 +4,19 @@ import json
 import os
 import sqlite3
 import uuid
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from . import dispatch_store
 from . import managed_controls as controls
 from .managed_controls import ControlError
 from .managed_identity import issue_identity
-from .managed_samples import decode_state, provider_status_at
+from .managed_samples import (
+    billed_organization_at,
+    decode_state,
+    organizations_since,
+    provider_status_at,
+)
 
 
 class AdmissionError(ControlError):
@@ -53,6 +60,108 @@ def subscription_of(db, route):
     mapping = db.execute("SELECT config FROM sampling WHERE route=?", (route,)).fetchone()
     config = decode_state(mapping[0]) if mapping else {}
     return {key: config.get(key) for key in ("provider", "account")}
+
+
+def require_evidence(db, route, recipient, *, since=None):
+    """The route's evidence while it is fresh, eligible and the approved recipient's, or a refusal.
+
+    One interactive assignment is held to this before its launch and for as long as it runs, with
+    no exception to any rule. `since` is when the reading it launched on was taken: every identity
+    read from then on has to agree.
+    """
+    provider = eligible_provider(db, route)
+    observation = provider["observation"]
+    # A failed latest read can hide a changed account, however fresh the earlier reading is.
+    if provider["last_read_reason"] != "ok":
+        raise AdmissionError(
+            "Managed launch denied: latest-read-failed (%s); refresh the route's quota and review "
+            "the assignment again once it succeeds." % provider["last_read_reason"]
+        )
+    approved = {key: recipient.get(key) for key in ("provider", "account")}
+    if subscription_of(db, route) != approved:
+        raise AdmissionError(
+            "Managed launch denied: subscription-mismatched; %s no longer spends the approved "
+            "account. Restore its mapping or review the assignment again." % route
+        )
+    # Where no reserve holds a spent window, spending past it is billed outside the subscription.
+    if any(observation.get(name, {}).get("used_percent", 0) >= 100 for name in ("short", "weekly")):
+        raise AdmissionError(
+            "Managed launch denied: allowance-exhausted; wait for the window to reset, then refresh "
+            "the route's quota."
+        )
+    if (
+        billed_organization_at(db, route) != recipient.get("organization")
+        or organizations_since(db, route, since or observation["observed_at"]) is None
+    ):
+        raise AdmissionError(
+            "Managed launch denied: organization-mismatched; the quota readings no longer name the "
+            "approved billing organization. Review the assignment again."
+        )
+    return provider
+
+
+def require_launch(db, route, recipient):
+    """What a new interactive assignment needs now; returns the evidence it would launch on."""
+    mode = operator_intent(db)
+    if mode != "running":  # a new attempt is never a continuation, so draining refuses it too
+        raise AdmissionError(
+            "Managed launch denied: operator-%s; inspect local operator status before retrying."
+            % mode
+        )
+    return require_evidence(db, route, recipient)
+
+
+def evidence_until(db, route, provider):
+    """When this eligible evidence stops standing on its own, without any further reading."""
+    observation = provider["observation"]
+    ends = [observation["observed_at"] + provider["max_age_seconds"]]
+    ends += [observation[name]["resets_at"] for name in ("short", "weekly") if name in observation]
+    query = "SELECT config FROM quota WHERE route=?"
+    policy = decode_state(db.execute(query, (route,)).fetchone()[0])
+    if "daily_limit_percent" in policy:  # the next local day has no proven usage yet
+        zone = ZoneInfo(policy["timezone"])
+        tomorrow = datetime.fromtimestamp(controls.time.time(), zone).date() + timedelta(days=1)
+        ends.append(datetime.combine(tomorrow, datetime.min.time(), zone).timestamp())
+    return min(ends)
+
+
+def holds(db, reservation_id):
+    """Whether this exact reservation still occupies the pool."""
+    query = "SELECT 1 FROM reservations WHERE id=? AND state='reserved'"
+    return db.execute(query, (reservation_id,)).fetchone() is not None
+
+
+def admit_assignment(*, issue, assignment_id, route, recipient, fingerprint):
+    """Reserve shared capacity for one approved interactive assignment, or refuse.
+
+    It takes the triage step's slot, so that no two triage attempts of an issue run at once,
+    whichever provider or interface asked. The caller's last check before the launch is its own.
+    """
+    issue = issue_identity(issue)
+    require_identity(assignment_id, fingerprint)
+    permit = {"assignment_id": assignment_id, "worker_id": uuid.uuid4().hex}
+    with controls.control_database(write=True) as db:
+        require_launch(db, route, recipient)
+        # One launch per assignment, across processes and restarts: only proof that nothing
+        # started lets the same one be asked for again.
+        query = "SELECT 1 FROM reservations WHERE assignment_id=? AND state<>'never-started'"
+        if db.execute(query, (assignment_id,)).fetchone():
+            raise AdmissionError(
+                "Managed launch denied: assignment-already-started; it may have transmitted, so it "
+                "is never resent or relaunched. Review a new assignment once no reservation is held."
+            )
+        reservation = claim_slots(
+            db,
+            issue=issue,
+            step="triage",
+            attempt="proposal:" + uuid.uuid4().hex,
+            owner="interactive",
+            route=route,
+            fingerprint=fingerprint,
+            subscription=json.dumps(subscription_of(db, route), sort_keys=True),
+            **permit,
+        )
+    return {"reservation_id": reservation, **permit}
 
 
 def claim_slots(  # noqa: PLR0913
