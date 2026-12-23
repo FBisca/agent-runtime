@@ -1,7 +1,10 @@
 """Explicit independent CodexBar refreshes; never part of admission or preview."""
 
 import json
+import os
+import shutil
 import subprocess
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -11,6 +14,23 @@ from . import controls
 
 COLLECTOR_TIMEOUT_SECONDS = 30
 MAX_RESPONSE_BYTES = 1024 * 1024
+
+
+def search_path() -> str:
+    """Where every refresh looks for CodexBar first, whoever starts it: the background monitor has no
+    shell PATH, and a panel's or a phone's may name another release before the operator's."""
+    return os.pathsep.join(
+        [
+            str(Path(sys.executable).parent),
+            str(Path.home() / ".local/bin"),
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "/usr/bin",
+            "/bin",
+            "/usr/sbin",
+            "/sbin",
+        ]
+    )
 
 
 def configure(path: Path) -> dict:
@@ -105,10 +125,11 @@ def parse_reply(raw: bytes, config: dict) -> tuple[dict | None, str]:
 def collect(config: dict) -> tuple[dict | None, str]:
     source = config.get("source", "oauth")
     selection = [] if source == "cli" else ["--account", config["account"]]
+    codexbar = shutil.which("codexbar", path=search_path()) or "codexbar"
     try:
         reply = subprocess.run(
             [
-                "codexbar",
+                codexbar,
                 "usage",
                 "--provider",
                 config["provider"],

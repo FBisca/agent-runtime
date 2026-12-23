@@ -435,6 +435,8 @@ class Screen:
             return self._plan_rows(view, room)
         if view.kind == "worker":
             return self._output_rows(view, room)
+        if view.kind == "unread":
+            return self._unread_rows(room)
         if self.answer is None:
             return []
         return [
@@ -553,8 +555,19 @@ class Screen:
             return []
         rows = heading(room, "Not read")
         for error in errors:
-            where = f"{error['checkout']}: " if error["checkout"] else ""
-            rows += wrapped(room, where + error["reason"], "need")
+            if not error["checkout"]:
+                rows += wrapped(room, error["reason"], "need")
+        # An old checkout stays unreadable for months, so all of them take one line until opened.
+        if count := len([error for error in errors if error["checkout"]]):
+            line = fit(room, f"{count} checkout{'s' * (count > 1)} can't be read", style="dim")
+            rows.append(Row(line, ("unread",), partial(self._open, View("unread", ("Not read",)))))
+        return rows
+
+    def _unread_rows(self, room: int) -> list[Row]:
+        rows = []
+        for error in (self.answer or {}).get("errors", []):
+            if error["checkout"]:
+                rows += wrapped(room, f"{error['checkout']}: {error['reason']}") + [Row(Line())]
         return rows
 
     def _plan_rows(self, view: View, room: int) -> list[Row]:
@@ -643,6 +656,7 @@ class Screen:
             "main": "↑↓ move  ⏎ open  g refresh  q quit",
             "plan": "↑↓ move  ⏎ open  esc back  q quit",
             "worker": "↑↓ scroll  esc back  q quit",
+            "unread": "↑↓ scroll  esc back  q quit",
         }[kind]
         return [
             *(row.line for row in said[: max(height // 2, 1)]),

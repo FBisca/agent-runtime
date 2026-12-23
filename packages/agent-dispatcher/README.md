@@ -35,8 +35,8 @@ hc run --name dispatcher agent-dispatcher tui
   directory (`uv tool dir --bin`, usually `~/.local/bin`). Check that
   `command -v agent-dispatcher` names that one.
 - `start` needs the [quota routes](#local-subscription-observations) configured.
-  Its job looks for `codexbar` in `~/.local/bin` before Homebrew: link the
-  release you use there.
+  Every refresh, from its job, the panel or the terminal screen, looks for
+  `codexbar` in `~/.local/bin` before Homebrew: link the release you use there.
 - A running [terminal screen](#terminal-screen) keeps the old build: quit it with
   `q` before you start the new one.
 

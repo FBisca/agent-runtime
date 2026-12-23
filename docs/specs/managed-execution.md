@@ -45,6 +45,10 @@ The collector SHALL publish a bounded independent observation for each explicitl
 - WHEN a failing collector includes private fields in its response
 - THEN only allowlisted observation fields and bounded reasons reach storage or output
 
+#### Scenario: two CodexBar releases are installed
+- WHEN `~/.local/bin` holds a `codexbar` and the caller's PATH names another one first
+- THEN a refresh runs the one in `~/.local/bin`, as the background monitor does
+
 ### Requirement: Fresh quota evidence
 The controller SHALL accept only time-bounded samples for the configured account and provider windows.
 

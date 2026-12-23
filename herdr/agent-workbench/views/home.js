@@ -55,16 +55,22 @@ function plansSection(projects, onPlan, t) {
 }
 
 // What the overview could not read, so a missing project is never silent.
-function errorsSection(errors, t) {
+function errorsSection({ errors, unread, unreadWord }, { unreadOpen, onUnread }, t) {
+  const text = (words, colour) => div().text_color(colour).whitespace_normal().child(words);
   return v_flex().id("overview-errors").gap(4).mx(12).mb(8).pt(8).border_t(1).border_color(t.border).text_size(11)
-    .children(errors.map((error) => div().text_color(t.blocked).whitespace_normal().child(`${error.where}: ${error.reason}`)))
-    .child(div().text_color(t.dim).whitespace_normal().child("Fix what each one names, then refresh with ↻"));
+    .children(errors.map((error) => text(error, t.blocked)))
+    .when(unread.length > 0, (el) => el.child(h_flex().id("unread-checkouts").gap(6).text_color(t.dim).cursor_pointer()
+      .on_click((_e, cx) => onUnread(cx))
+      .child(unreadOpen ? "▾" : "▸")
+      .child(unreadWord)))
+    .children(unreadOpen ? unread.map((line) => text(line, t.muted)) : [])
+    .when(errors.length > 0 || unreadOpen, (el) => el.child(text("Fix what each one names, then refresh with ↻", t.dim)));
 }
 
-/** `home` is the model's `homeView`; `handlers` are `{onPlan}`. */
-export function homeScreen(home, { onPlan }, t) {
+/** `home` is the model's `homeView`; `shown` says whether its unread checkouts are open and what a press does. */
+export function homeScreen(home, { onPlan, ...shown }, t) {
   return v_flex().id("home")
     .when(home.needs.length > 0, (el) => el.child(needsSection(home.needs, onPlan, t)))
     .child(plansSection(home.projects, onPlan, t))
-    .when(home.errors.length > 0, (el) => el.child(errorsSection(home.errors, t)));
+    .when(home.errors.length + home.unread.length > 0, (el) => el.child(errorsSection(home, shown, t)));
 }

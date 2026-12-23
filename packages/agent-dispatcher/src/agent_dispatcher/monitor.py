@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import controls
+from . import controls, quota
 
 LAUNCHCTL = "/bin/launchctl"
 LABEL = "local.agent-dispatcher.quota"
@@ -17,20 +17,7 @@ INTERVAL = 180
 
 def definition() -> bytes:
     # Never persist arbitrary shell environment, project PATH entries or provider identities.
-    env = {
-        "PATH": os.pathsep.join(
-            [
-                str(Path(sys.executable).parent),
-                str(Path.home() / ".local/bin"),
-                "/opt/homebrew/bin",
-                "/usr/local/bin",
-                "/usr/bin",
-                "/bin",
-                "/usr/sbin",
-                "/sbin",
-            ]
-        )
-    }
+    env = {"PATH": quota.search_path()}
     if os.environ.get("XDG_STATE_HOME"):
         env["XDG_STATE_HOME"] = os.environ["XDG_STATE_HOME"]
     return plistlib.dumps(

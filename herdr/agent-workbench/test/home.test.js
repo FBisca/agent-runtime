@@ -58,15 +58,24 @@ test("a plan that does not load is a row with its error and no progress", async 
 });
 
 // spec: Mod failure states
-test("a checkout the overview could not read is named with its reason beside the plans", async () => {
+test("checkouts the overview could not read are one line that opens to name each with its reason", async () => {
   const errors = [
     { checkout: "/work/app.worktrees/old", reason: "unknown config key `runner`" },
+    { checkout: "/work/app.worktrees/older", reason: "unknown config key `acceptance`" },
     { checkout: null, reason: "the terminals cannot be listed — run `hc ls --all --json`" },
   ];
   const view = await panel({ answers: { overview: overview({ errors }) } });
+  assert.match(view.text("unread-checkouts") ?? "", /2 checkouts can't be read/, view.text());
+  assert.match(view.text("overview-errors") ?? "", /terminals cannot be listed/, "a failure of the machine is never folded");
+  assert.doesNotMatch(view.text(), /unknown config key/);
+
+  await view.press("unread-checkouts");
   const shown = view.text("overview-errors") ?? "";
-  assert.match(shown, /\/work\/app\.worktrees\/old.*unknown config key `runner`/, view.text());
-  assert.match(shown, /terminals cannot be listed/);
+  assert.match(shown, /\/work\/app\.worktrees\/old: unknown config key `runner`/, view.text());
+  assert.match(shown, /\/work\/app\.worktrees\/older: unknown config key `acceptance`/);
+
+  await view.press("unread-checkouts");
+  assert.doesNotMatch(view.text(), /unknown config key/);
   assert.ok(view.text(row("/work/zulu", "runner")));
 });
 

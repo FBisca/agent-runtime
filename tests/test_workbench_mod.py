@@ -246,9 +246,9 @@ def test_a_plan_that_does_not_load_is_a_row_with_its_error_and_no_progress():
 
 
 @pytest.mark.spec("Mod failure states")
-def test_a_checkout_or_a_queue_that_cannot_be_read_says_why():
+def test_checkouts_or_a_queue_that_cannot_be_read_say_why():
     node_passes(
-        "a checkout the overview could not read is named with its reason beside the plans",
+        "checkouts the overview could not read are one line that opens to name each with its reason",
         "a queue that cannot be read says why in the Dispatcher section",
     )
 

@@ -27,6 +27,7 @@ export default class AgentWorkbench extends View {
     if (this.toggle) return;
     this.data = createData({ exec });
     this.nav = initialNav();
+    this.unreadOpen = false;
     // An action changes what the overview says, so it is read again; the queue is not.
     this.command = (command, args, options) => exec(command, args, options).finally(() => this.data.touch());
     this.section = cx.new(DispatcherSection, this.sectionInput());
@@ -125,7 +126,9 @@ export default class AgentWorkbench extends View {
     }
     if (!listed) {
       const onPlan = (plan, cx) => this.go({ type: "plan", ...plan }, cx);
-      return root.child(dispatcher()).child(body().child(homeScreen(homeView(overview, live), { onPlan }, t)));
+      const onUnread = (cx) => { this.unreadOpen = !this.unreadOpen; cx.notify(); };
+      const shown = { onPlan, onUnread, unreadOpen: this.unreadOpen };
+      return root.child(dispatcher()).child(body().child(homeScreen(homeView(overview, live), shown, t)));
     }
     const plan = state.plan;
     const view = openedPlan(listed.plan, plan?.status === "ok" ? plan.value : null, { project: listed.project, live });
