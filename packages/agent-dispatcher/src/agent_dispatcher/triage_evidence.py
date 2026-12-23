@@ -36,7 +36,7 @@ SENSITIVE_TEXT = re.compile(
 
 
 class Unfinished(Exception):
-    """A list could not be read to its end; the reason code is all that may be reported."""
+    """A source could not be read as far as asked; the reason code is all that may be reported."""
 
     def __init__(self, reason: str):
         super().__init__(reason)
@@ -155,30 +155,38 @@ def answered_for(item: dict, repository: str) -> bool:
     return isinstance(url, str) and url.casefold() == origin.casefold()
 
 
+def issues(checkout: Path, repository: str):
+    """Yield every issue of one repository, open and closed, newest first, verified as its own.
+
+    Raises Unfinished when the list cannot be read to its end.
+    """
+    endpoint = (
+        f"repos/{repository}/issues?state=all&sort=created&direction=desc&per_page={PAGE_SIZE}"
+    )
+    for page in pages(checkout, endpoint, SEARCH_PAGES):
+        for item in page:
+            if not is_issue(item):
+                raise Unfinished("read-failed")
+            # A redirected origin would list another repository's issues as its own.
+            if not answered_for(item, repository):
+                raise Unfinished("unverified-repository")
+            if "pull_request" not in item:
+                yield item
+
+
 def search(
     repositories: dict, selected: tuple[str, int], title: str
 ) -> tuple[tuple[Candidate, ...], list[Gap]]:
     """Match titles locally, so that no issue content is ever sent out as a query."""
     found, gaps = {}, []
     for key, (repository, checkout) in repositories.items():
-        endpoint = (
-            f"repos/{repository}/issues?state=all&sort=created&direction=desc&per_page={PAGE_SIZE}"
-        )
         try:
-            for page in pages(checkout, endpoint, SEARCH_PAGES):
-                for item in page:
-                    if not is_issue(item):
-                        raise Unfinished("read-failed")
-                    # A redirected origin would list another repository's issues as its own.
-                    if not answered_for(item, repository):
-                        raise Unfinished("unverified-repository")
-                    identity = (key, item["number"])
-                    if "pull_request" in item or identity == selected:
-                        continue
-                    if reason := match(title, item["title"]):
-                        found[identity] = Candidate(
-                            repository, item["number"], item["state"], reason
-                        )
+            for item in issues(checkout, repository):
+                identity = (key, item["number"])
+                if identity == selected:
+                    continue
+                if reason := match(title, item["title"]):
+                    found[identity] = Candidate(repository, item["number"], item["state"], reason)
         except Unfinished as error:
             gaps.append(Gap("duplicates", repository, error.reason))
     ranked = sorted(
@@ -350,6 +358,14 @@ def report(built: Packet) -> dict:
     }
 
 
+def code_id(excerpt: "Excerpt") -> str:
+    """The citation of a source excerpt: repository, revision, path and lines."""
+    return (
+        f"code:{excerpt.repository}@{excerpt.revision}:{excerpt.path}:"
+        f"{excerpt.first_line}-{excerpt.last_line}"
+    )
+
+
 def model_input(built: Packet) -> dict:
     """The packet as a worker reads it: each piece of evidence under the id a proposal cites."""
     evidence = []
@@ -366,14 +382,7 @@ def model_input(built: Packet) -> dict:
         {"id": f"duplicate:{row.repository}#{row.number}", "state": row.state, "reason": row.reason}
         for row in built.candidates
     ]
-    evidence += [
-        {
-            "id": f"code:{row.repository}@{row.revision}:{row.path}:"
-            f"{row.first_line}-{row.last_line}",
-            "text": row.text,
-        }
-        for row in built.excerpts
-    ]
+    evidence += [{"id": code_id(row), "text": row.text} for row in built.excerpts]
     return {
         "issue": {"repository": built.repository, "number": built.number},
         "evidence": evidence,

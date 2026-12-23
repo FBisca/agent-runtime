@@ -17,6 +17,7 @@ from .triage_evidence import (
     SENSITIVE_TEXT,
     Gap,
     Thread,
+    Unfinished,
     configured_repositories,
     github,
     selected_repository,
@@ -253,14 +254,45 @@ def window(text: str, pattern: re.Pattern | None) -> tuple[int, int, str] | None
     return None
 
 
+def read_lines(
+    checkout: Path, repository: str, revision: str, path: str, first_line: int
+) -> tuple[Excerpt, int]:
+    """Whole lines of one permitted committed file from `first_line`, and the file's line count.
+
+    Raises Unfinished with the reason when there are none to give; a file that is absent, excluded,
+    binary or holds a credential reads as omitted either way.
+    """
+    entry = next((entry for entry in tree(checkout, revision) if entry.path == path), None)
+    if entry is None or not permitted(entry, (".",)):
+        raise Unfinished("source-omitted")
+    if entry.size > FILE_BYTES:
+        raise Unfinished("bound-reached")
+    text = decode(contents(checkout, [entry])[0])
+    if text is None or SENSITIVE_TEXT.search(text):
+        raise Unfinished("source-omitted")
+    lines = text.removesuffix("\n").split("\n")
+    last, size = first_line - 1, -1
+    while last < len(lines) and size + 1 + len(lines[last]) <= EXCERPT_CHARS:
+        size += 1 + len(lines[last])
+        last += 1
+    if last < first_line:
+        raise Unfinished("bound-reached" if first_line <= len(lines) else "no-match")
+    excerpt = "\n".join(lines[first_line - 1 : last])
+    return Excerpt(repository, revision, path, first_line, last, excerpt), len(lines)
+
+
 def search(
-    checkout: Path, repository: str, revision: str, thread: Thread, scope: Sequence[str]
+    checkout: Path,
+    repository: str,
+    revision: str,
+    terms: list[str],
+    paths: list[str],
+    scope: Sequence[str],
 ) -> tuple[list[Excerpt], list[str]]:
-    """Excerpts of the files the thread names or whose text uses its names, and why any are missing."""
+    """Excerpts of the files `paths` name or whose text uses `terms`, and why any are missing."""
     entries = tree(checkout, revision)
     if len(entries) > FILE_LIMIT:
         return [], ["bound-reached"]
-    terms, paths = mentions(thread)
     named, missing, over = requested(paths, entries)
     reasons = ["bound-reached"] if over or len(terms) > TERM_LIMIT else []
     terms = terms[:TERM_LIMIT]
@@ -271,7 +303,8 @@ def search(
     selected, over = within_bounds([entry for entry in wanted if permitted(entry, scope)])
     if over:
         reasons.append("bound-reached")
-    pattern = re.compile(rf"(?<!\w)(?:{'|'.join(terms)})(?!\w)") if terms else None
+    names = "|".join(map(re.escape, terms))
+    pattern = re.compile(rf"(?<!\w)(?:{names})(?!\w)") if terms else None
     matches, withheld = ranked(checkout, selected, named, pattern)
     reasons += withheld
     if len(matches) > EXCERPT_LIMIT:
@@ -306,7 +339,7 @@ def collect(root: Path, repository: str, thread: Thread, scope: Sequence[str]) -
     if revision is None:
         return incomplete("unverified-revision")
     try:
-        excerpts, reasons = search(checkout, repository, revision, thread, scope)
+        excerpts, reasons = search(checkout, repository, revision, *mentions(thread), scope)
     except PreviewError:
         return incomplete("revision-unavailable")
     if not excerpts and not reasons:
