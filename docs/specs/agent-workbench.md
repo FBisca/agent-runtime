@@ -229,6 +229,47 @@ The repository suite SHALL run the mod's pure modules under `node --test` and fa
 - WHEN the suite runs
 - THEN each scenario's test requires that its node tests ran and none failed, and a missing `node` fails the test naming node instead of skipping
 
+### Requirement: Dispatcher section
+The panel's Dispatcher section SHALL show the dispatcher's state, slots, weekly quota and queue from the overview.
+
+#### Scenario: paused or draining
+- WHEN the operator has paused or drained the dispatcher
+- THEN the state reads paused or draining instead of the mode
+
+#### Scenario: a route with no weekly reading
+- WHEN a route has a weekly reading and another has none
+- THEN the first shows its percentage left and quota state and the second reads `no reading`, never 0
+
+#### Scenario: the queue
+- WHEN the queue has been read
+- THEN the section shows the next issue with its step and the count per step
+
+### Requirement: Panel actions
+The panel SHALL run the operator's actions through the dispatcher's own commands and show their outcome.
+
+#### Scenario: pause, drain, resume and refresh quota
+- WHEN the operator presses Pause, Drain, Resume or Refresh quota
+- THEN the mod runs that one `agent-dispatcher` command
+
+#### Scenario: a refusal
+- WHEN the dispatcher refuses an action
+- THEN the panel shows the dispatcher's own reason
+
+#### Scenario: releasing a held triage slot
+- WHEN the operator presses Release on a held triage slot
+- THEN the mod runs `agent-dispatcher reconcile` with that slot's reservation id
+
+### Requirement: Offered actions
+The panel and the TUI SHALL offer only the actions that apply to what is shown.
+
+#### Scenario: paused or draining
+- WHEN the dispatcher is paused or draining
+- THEN Resume is offered in place of Pause and Drain
+
+#### Scenario: a slot that is not a triage attempt
+- WHEN a held slot is not a triage attempt
+- THEN no Release is offered for it
+
 ### Requirement: Live terminal join
 The mod SHALL join an agent to Herdr's live terminals by its exact address only.
 
