@@ -1,72 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createData, watchLoop, COMMAND, FALLBACK_MS, TIMEOUT_MS } from "../data.js";
-import { openedPlan } from "../model.js";
-import { REPO, PLANS, PLAN, WORKBENCH_PATH, SECOND_PATH, BROKEN_PATH, ok, refusal } from "./fixtures.js";
+import { createData, watchLoop, FALLBACK_MS, TIMEOUT_MS, QUEUE_TIMEOUT_MS } from "../data.js";
+import { OVERVIEW, QUEUE, PLAN, REPO, ok, refusal } from "./fixtures.js";
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-// An exec whose answers the test settles by hand, recording how many run at once.
+// An exec whose answers the test settles by hand.
 function harness() {
   const calls = [];
-  const state = { active: 0, max: 0 };
-  const exec = (command, args, options) => new Promise((resolve, reject) => {
-    state.active += 1;
-    state.max = Math.max(state.max, state.active);
-    calls.push({
-      command, args, options,
-      resolve: (v) => { state.active -= 1; resolve(v); },
-      reject: (e) => { state.active -= 1; reject(e); },
-    });
+  const exec = (command, args, options) => new Promise((resolve) => {
+    calls.push({ command, args, options, resolve });
   });
-  return { calls, state, exec };
+  return { calls, exec, verbs: () => calls.map((c) => (c.args[0] === "workbench" ? c.args[1] : c.args[0])) };
 }
 
-const SCOPE = { folder: "/work/agent-runtime", machine: null };
-const open = (path) => ({ screen: "plan", path });
-const HOME = { screen: "home" };
-
-// spec: Mod refresh
-test("S15 detail reads the listed project's run even when the plan lives in a separate repository", async () => {
-  const path = "/work/shared plans/agent-workbench.plan.yaml";
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  const folder = REPO + "/packages";
-  data.setScope({ folder, machine: "box" });
-  data.show(open(path));
-  const done = data.refresh();
-  await tick();
-  assert.equal(h.calls.length, 1);
-  assert.equal(h.calls[0].command, COMMAND);
-  assert.deepEqual(h.calls[0].args, ["workbench", "plans", "--json"]);
-  h.calls[0].resolve(ok({ ...PLANS, plans: [{ ...PLANS.plans[1], path }] }));
-  await tick();
-  assert.deepEqual(h.calls[1].args, ["workbench", "plan", path, "--json", "--repo", REPO]);
-  for (const call of h.calls) assert.deepEqual(call.options, { cwd: folder, on: "box", timeout: TIMEOUT_MS });
-  h.calls[1].resolve(ok({ ...PLAN, path }));
-  await done;
-  const detail = openedPlan(data.state().plans.value.plans[0], data.state().plan.value, { project: "p" });
-  assert.deepEqual(detail.tickets.map((t) => t.id), ["T1", "T2", "T3"]);
-});
-
-test("S15 a path with spaces or shell syntax is one argv element, never parsed by a shell", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  const awkward = "/work/my plans/$(touch pwned); rm -rf x.plan.yaml";
-  data.setScope(SCOPE);
-  data.show(open(awkward));
-  const done = data.refresh();
-  await tick();
-  h.calls[0].resolve(ok({ ...PLANS, plans: [{ ...PLANS.plans[1], path: awkward }] }));
-  await tick();
-  assert.deepEqual(h.calls[1].args, ["workbench", "plan", awkward, "--json", "--repo", REPO]);
-  h.calls[1].resolve(ok(PLAN));
-  await done;
-  for (const call of h.calls) {
-    assert.equal(call.command, "agent-orchestrator");
-    assert.ok(!call.args.includes("-c"));
-  }
-});
+const chosen = (slug) => ({ repo: REPO, path: `${REPO}/docs/plans/${slug}/plan.yaml` });
 
 // Answers every call as it appears until the run ends.
 async function settleAll(h, run) {
@@ -77,109 +25,93 @@ async function settleAll(h, run) {
     for (const call of h.calls) {
       if (call.settled) continue;
       call.settled = true;
-      call.resolve(ok(call.args[1] === "plans" ? PLANS : PLAN));
+      call.resolve(ok({ overview: OVERVIEW, queue: QUEUE, workbench: PLAN }[call.args[0]]));
     }
   }
 }
 
-test("S15 only the read-only verbs ever run, so a refresh writes nothing", async () => {
+// spec: Mod refresh
+test("only the three reads ever run, each with a fixed argv and its own time limit", async () => {
   const h = harness();
   const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
   await settleAll(h, data.refresh());
-  data.show(open(SECOND_PATH));
+  await settleAll(h, data.readQueue());
+  data.select(chosen("one"));
   await settleAll(h, data.refresh());
-  assert.ok(h.calls.length >= 3);
-  for (const call of h.calls) {
-    assert.equal(call.command, COMMAND);
-    assert.equal(call.args[0], "workbench");
-    assert.ok(["plans", "plan"].includes(call.args[1]));
-  }
+  assert.deepEqual(h.calls.map((c) => [c.command, ...c.args]), [
+    ["agent-dispatcher", "overview", "--json"],
+    ["agent-dispatcher", "queue", "--json"],
+    ["agent-dispatcher", "overview", "--json"],
+    ["agent-orchestrator", "workbench", "plan", chosen("one").path, "--json", "--repo", REPO],
+  ]);
+  assert.deepEqual(h.calls.map((c) => c.options.timeout), [TIMEOUT_MS, QUEUE_TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS]);
 });
 
-test("S15 refreshes asked for while a fetch is in flight share one follow-up: never more than one fetch in flight", async () => {
+// spec: Mod refresh
+test("a path with spaces or shell syntax is one argv element, never parsed by a shell", async () => {
   const h = harness();
   const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  const first = data.refresh();
-  data.refresh();
-  data.refresh();
-  data.refresh();
-  await tick();
-  assert.equal(h.calls.length, 1, "three more requests start nothing");
-  h.calls[0].resolve(ok({ ...PLANS, plans: [] }));
-  await tick();
-  assert.equal(h.calls.length, 2, "one follow-up for the requests that arrived meanwhile");
-  assert.equal(h.calls[1].args[1], "plans");
-  h.calls[1].resolve(ok({ ...PLANS, plans: [] }));
-  await first;
-  assert.equal(h.calls.length, 2);
-  assert.equal(h.state.max, 1);
+  const path = "/work/my plans/$(touch pwned); rm -rf x.plan.yaml";
+  data.select({ repo: REPO, path });
+  await settleAll(h, data.readPlan());
+  assert.deepEqual(h.calls[0].args, ["workbench", "plan", path, "--json", "--repo", REPO]);
 });
 
-test("S15 an answer older than the latest request is dropped: a space change during a fetch", async () => {
+// spec: Mod refresh
+test("an answer for a plan no longer open is dropped, and the plan opened meanwhile is read next", async () => {
   const h = harness();
   const data = createData({ exec: h.exec });
-  data.setScope({ folder: "/a", machine: null });
-  const run = data.refresh();
+  data.select(chosen("first"));
+  const run = data.readPlan();
   await tick();
-  data.setScope({ folder: "/b", machine: null });
-  data.refresh();
-  h.calls[0].resolve(ok(PLANS));
+  data.select(chosen("second"));
+  data.readPlan();
+  assert.equal(h.calls.length, 1, "one in flight");
+  h.calls[0].resolve(ok({ ...PLAN, slug: "first" }));
   await tick();
-  assert.equal(data.state().plans.status, "loading", "the answer for /a is not shown for /b");
-  assert.equal(h.calls.length, 2);
-  assert.equal(h.calls[1].options.cwd, "/b");
-  h.calls[1].resolve(ok({ ...PLANS, plans: [PLANS.plans[2]] }));
-  await run;
-  assert.equal(h.calls.length, 2);
-  assert.deepEqual(data.state().plans.value.plans.map((p) => p.slug), ["second"]);
-});
-
-test("S15 an answer older than the latest request is dropped: another plan chosen during a fetch", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  data.show(open(WORKBENCH_PATH));
-  const run = data.refresh();
-  await tick();
-  h.calls[0].resolve(ok(PLANS));
-  await tick();
-  data.show(open(SECOND_PATH));
-  data.refresh();
-  h.calls[1].resolve(ok(PLAN));
-  await tick();
-  assert.equal(data.state().selected, SECOND_PATH);
   assert.equal(data.state().plan.status, "loading", "the slow answer for the first plan is not shown for the second");
-  const next = h.calls.at(-1);
-  assert.equal(next.args[1], "plans");
-  next.resolve(ok(PLANS));
-  await tick();
-  const second = h.calls.at(-1);
-  assert.deepEqual(second.args, ["workbench", "plan", SECOND_PATH, "--json", "--repo", REPO]);
-  second.resolve(ok({ ...PLAN, slug: "second", path: SECOND_PATH }));
+  assert.equal(h.calls[1].args[2], chosen("second").path);
+  h.calls[1].resolve(ok({ ...PLAN, slug: "second" }));
   await run;
   assert.equal(data.state().plan.value.slug, "second");
+  data.select(chosen("first"));
+  assert.equal(data.state().plan.status, "loading", "the dropped answer was not kept either");
 });
 
-test("S15 changes seen by the watcher are flushed as one fetch, and nothing runs when nothing changed", async () => {
+// spec: Mod failure states
+test("a failing plan read is scoped to that plan and leaves the overview and the other plans", async () => {
   const h = harness();
   const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  data.touch(); data.touch(); data.touch();
-  assert.equal(h.calls.length, 0, "a change only marks the view dirty");
-  const run = data.flush();
+  data.select(chosen("broken"));
+  const run = data.refresh();
   await tick();
-  assert.equal(h.calls.length, 1);
-  h.calls[0].resolve(ok({ ...PLANS, plans: [] }));
+  h.calls[0].resolve(ok(OVERVIEW));
+  h.calls[1].resolve(refusal("invalid_plan", "cycle: T1 -> T2", "fix the plan file"));
   await run;
-  const idle = data.flush();
-  await tick();
-  assert.equal(h.calls.length, 1, "nothing changed: no fetch");
-  await idle;
+  assert.equal(data.state().overview.status, "ok");
+  assert.equal(data.state().plan.error.kind, "invalid_plan");
+  assert.equal(data.state().plan.value, undefined);
+  data.select(chosen("fine"));
+  await settleAll(h, data.readPlan());
+  assert.equal(data.state().plan.status, "ok");
+  data.select(chosen("broken"));
+  assert.equal(data.state().plan.error.kind, "invalid_plan", "its error is still the broken plan's own");
 });
 
-test("S15 the watch loop reports every change of the folder until the watch ends, and the fallback is 30 seconds", async () => {
+// spec: Mod refresh
+test("changes seen by the watcher are flushed as one read, and nothing runs when nothing changed", async () => {
+  const h = harness();
+  const data = createData({ exec: h.exec });
+  data.touch(); data.touch(); data.touch();
+  assert.equal(h.calls.length, 0, "a change only marks the panel dirty");
+  await settleAll(h, data.flush());
+  assert.deepEqual(h.verbs(), ["overview"]);
+  await settleAll(h, data.flush());
+  assert.deepEqual(h.verbs(), ["overview"], "nothing changed: no read");
+});
+
+// spec: Mod refresh
+test("the watch loop reports every change of the folder until the watch ends, and the fallback is 30 seconds", async () => {
   assert.equal(FALLBACK_MS, 30000);
   let changes = 0;
   let watches = 0;
@@ -190,78 +122,4 @@ test("S15 the watch loop reports every change of the folder until the watch ends
   };
   await watchLoop(watch, "/state", () => { changes += 1; });
   assert.equal(changes, 2);
-});
-
-test("S13 a failing plan fetch is scoped to that plan: the plan list and the other plans stay usable", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  data.show(open(BROKEN_PATH));
-  const run = data.refresh();
-  await tick();
-  h.calls[0].resolve(ok(PLANS));
-  await tick();
-  h.calls[1].resolve(refusal("invalid_plan", "cycle: T1 -> T2", "fix the plan file"));
-  await run;
-  assert.equal(data.state().plans.status, "ok");
-  assert.equal(data.state().plan.status, "error");
-  assert.equal(data.state().plan.error.kind, "invalid_plan");
-  assert.equal(data.state().plan.value, undefined);
-  data.show(open(WORKBENCH_PATH));
-  const next = data.refresh();
-  await tick();
-  h.calls.at(-1).resolve(ok(PLANS));
-  await tick();
-  h.calls.at(-1).resolve(ok(PLAN));
-  await next;
-  assert.equal(data.state().plan.status, "ok");
-  data.show(open(BROKEN_PATH));
-  assert.equal(data.state().plan.error.kind, "invalid_plan", "its error is still the broken plan's own");
-});
-
-test("S13 a command that fails to start or times out is a project error with no plans and no placeholder", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  const run = data.refresh();
-  await tick();
-  h.calls[0].reject(new Error("exec timed out after 20000 ms"));
-  await run;
-  const shown = data.state();
-  assert.equal(shown.plans.status, "error");
-  assert.equal(shown.plans.error.kind, "timeout");
-  assert.equal(shown.plans.value, undefined);
-  assert.equal(shown.plan, null);
-  assert.equal(h.calls.length, 1, "no plan is fetched without a list");
-});
-
-test("S15 the plans whose answers are held are handed over to the view", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  data.show(open(WORKBENCH_PATH));
-  const done = data.refresh();
-  await tick();
-  assert.deepEqual(data.state().loaded, [], "nothing is loaded before an answer");
-  h.calls[0].resolve(ok(PLANS));
-  await tick();
-  h.calls[1].resolve(ok(PLAN));
-  await done;
-  assert.deepEqual(data.state().loaded.map((p) => p.slug), ["agent-workbench"]);
-  data.setScope({ folder: "/elsewhere", machine: null });
-  assert.deepEqual(data.state().loaded, [], "another folder holds none of them");
-});
-
-test("S8 home fetches the plans alone, and an open plan its plan too", async () => {
-  const h = harness();
-  const data = createData({ exec: h.exec });
-  data.setScope(SCOPE);
-  await settleAll(h, data.refresh());
-  assert.deepEqual(h.calls.map((c) => c.args[1]), ["plans"]);
-  data.show(open(WORKBENCH_PATH));
-  await settleAll(h, data.refresh());
-  assert.deepEqual(h.calls.map((c) => c.args[1]), ["plans", "plans", "plan"]);
-  data.show(HOME);
-  assert.equal(data.state().plan, null);
-  assert.equal(data.state().selected, null);
 });

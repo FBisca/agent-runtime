@@ -1,43 +1,50 @@
 # Agent workbench mod
 
-One Herdr pane: home (Needs me and the plans) and an opened plan (its live workers, pull requests to merge and
-tickets). Requirements: `docs/specs/agent-workbench.md`.
+The panel at the window's right edge: home (the Dispatcher section, Needs you, every project's active plans) and an
+opened plan (its live workers, pull requests to merge and tickets). It shows this computer, whatever space is shown.
+Requirements: `docs/specs/agent-workbench.md`.
 
 ## Where things live
 
 | File | Holds | Runs under `node --test` |
 |---|---|---|
-| `model.js` | pure: reads an answer or its failure, what each screen says, the panel button's commands | yes |
-| `data.js` | the fetch: one in flight, stale guard, flush, watch loop (`exec` is handed in) | yes, with a fake `exec` |
-| `ui.js`, `views/` | draw what the model hands them, coloured from `theme()` | no: they import Herdr |
-| `main.js` | the `View`: follows the shown space, timers, the watcher | no |
-| `test/` | `*.test.js`, each test named with its scenario's S-ID, and `fixtures.js` (answers as the CLI prints them) | yes |
+| `model.js` | pure: reads an answer or its failure, what each screen says, the panel button's command | yes |
+| `data.js` | the three reads: one of each in flight, stale guard, flush, watch loop (`exec` is handed in) | yes, with a fake `exec` |
+| `main.js` | the `View`: timers, the watcher, the mounted Dispatcher section | yes, through `test/mount.js` |
+| `views/dispatcher.js` | the Dispatcher section, a nested view: takes the overview's `dispatcher`, the queue and `run` | yes |
+| `ui.js`, the other `views/` | draw what the model hands them, coloured from `theme()` | through `test/mount.js` |
+| `test/` | `*.test.js`, `fixtures.js` (answers as the CLIs print them), `mount.js` (the mod on a stand-in Herdr) | yes |
 
 ## Changing it
 
-1. Write the test first in `test/` and see it fail.
+1. Write the test first in `test/`, named for the behaviour, and see it fail. A test that proves a requirement has a
+   pytest node in `tests/test_workbench_mod.py` (or `test_workbench_dispatcher.py`) naming it.
 2. Keep logic in `model.js` or `data.js`; a view only maps a model value to elements.
-3. `uv run pytest tests/test_workbench_mod.py` runs the node tests from pytest.
-4. `herdr-app check herdr/agent-workbench` loads the mod and renders it once. It does not lay out async states,
-   so say what you saw with `herdr-app shot`, not that it passed.
+3. `uv run pytest tests/test_workbench_mod.py tests/test_workbench_dispatcher.py` runs the node tests from pytest.
+4. `herdr-app check herdr/agent-workbench` loads the mod and renders its loading state only. It does not show that a
+   later screen draws: see it with `herdr-app shot`, or say it is unseen.
 
 ## Rules
 
-- The mod renders the orchestrator's order, states and nulls. It decides only how an answer, or the lack of one, reads.
-- Commands are a fixed argv with no shell: `agent-orchestrator workbench plans|plan --json`, in the shown space's
-  folder. The mod writes no file.
-- Herdr commands are `agent.focus` (Open) and the panel button's `layout.select`, `layout.show` and `layout.hide`.
+- The mod renders the commands' order, states and nulls. It decides only how an answer, or the lack of one, reads.
+- Commands are a fixed argv with no shell: `agent-dispatcher overview|queue --json`, `agent-orchestrator workbench plan
+  <path> --json --repo <the project's repository>`, and the section's `agent-dispatcher` actions. The mod writes no file.
+- Actions are clicks only, never mod commands, so `herdr-app do` cannot press them.
+- Herdr commands are `agent.focus` (Open) and the panel button's `layout.toggle`.
 - `open_url` takes only a URL `prLink` accepts, checked again where it is called.
-- A worker joins a terminal by exact address. A remote space joins none.
-- An unknown value reads as unknown, and a failure shows where it belongs (project or plan) with its way out.
-- Refresh: the state directory watcher marks the view dirty (flushed every `FLUSH_MS`), and a `FALLBACK_MS` timer
-  fetches regardless. `render` already follows Herdr's live state.
+- A worker joins a terminal by exact address.
+- A plan is identified by repository and path: a shared plans repository lists one file under several projects.
+- An unknown value reads as unknown, and a failure shows where it belongs (dispatcher, queue, plan or checkout) with
+  its way out.
+- Refresh: the state directory watcher marks the panel dirty (flushed every `FLUSH_MS`), and a `FALLBACK_MS` timer reads
+  regardless. The queue asks GitHub, so only the start and the refresh control read it.
+- `init` starts nothing while `checking()`: `herdr-app check` runs it for real.
+- `render` already follows Herdr's live terminals.
 
 ## The tab bar button
 
-Herdr's tabs mod draws Files and Changes only, so the workbench layout puts this mod beside it with props
-`{ toggle: true }`: that instance draws the Workbench button (`views/toggle.js`, logic in `panelToggle` and
-`panelsWith`) and fetches nothing.
+The workbench layout puts this mod at the end of the tab bar with props `{ toggle: true }`: that instance draws the
+icon (`views/toggle.js`, `panel.svg`) that toggles the column `PANEL_COLUMN`, and reads nothing.
 
 ## Try it
 

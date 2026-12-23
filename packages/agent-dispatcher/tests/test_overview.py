@@ -198,6 +198,23 @@ def test_a_slug_in_several_checkouts_is_listed_once_from_its_newest_copy(machine
     assert [plan["path"] for plan in listed(shown())] == [str(newest)]
 
 
+# The panel draws the order it is given, so newest first is decided here.
+@pytest.mark.spec("Workbench home")
+def test_projects_and_their_plans_come_newest_activity_first(machine, shown):
+    idle, busy = machine.repository("aaa"), machine.repository("zzz")
+    machine.plan(idle, "early", modified=1_000_000)
+    machine.plan(busy, "first", modified=2_000_000)
+    machine.plan(busy, "second", modified=3_000_000)
+    machine.open(idle, busy)
+
+    answer = shown()
+
+    assert [(p["name"], [plan["slug"] for plan in p["plans"]]) for p in answer["projects"]] == [
+        ("zzz", ["second", "first"]),
+        ("aaa", ["early"]),
+    ]
+
+
 @pytest.mark.spec("Partial overview")
 def test_an_unreadable_checkout_is_named_and_the_rest_is_listed(machine, shown):
     healthy = machine.repository("healthy")

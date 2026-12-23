@@ -16,7 +16,7 @@ from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .managed_samples import ROUTES, decode_state, number, operator
+from .managed_samples import ROUTES, decode_state, number, operator, organizations_since
 
 
 def configure_quota(routes: dict, *, version: int = 1) -> dict:
@@ -111,6 +111,15 @@ def record_observation(db, route: str, sample: dict, sampling: dict) -> None:
                 baseline=previous["weekly"]["used_percent"], baseline_at=previous["observed_at"]
             )
     previous = history.get("latest")
+    opened = history.get("baseline_at")
+    if previous and opened is not None and rolled_over(previous, sample, sampling):
+        if organizations_since(db, route, opened) is not None:
+            # The old window's tail is unseen, so all of it since the opening counts as used.
+            # Restating the opening in the new window's scale makes it negative: current minus
+            # baseline stays the bound, for this code and for an older runtime sharing the store.
+            history["baseline"] = float(Decimal(str(history["baseline"])) - 100)
+            history["rolled_over"] = True
+            previous = None
     if previous and (
         previous["weekly"]["resets_at"] != sample["weekly"]["resets_at"]
         or previous["weekly"]["used_percent"] > sample["weekly"]["used_percent"]
@@ -118,6 +127,19 @@ def record_observation(db, route: str, sample: dict, sampling: dict) -> None:
         history.update(baseline=None, baseline_at=None, reason="daily-discontinuity")
     history["latest"] = sample
     db.execute("UPDATE quota SET history=? WHERE route=?", (json.dumps(history), route))
+
+
+def rolled_over(previous: dict, sample: dict, sampling: dict) -> bool:
+    """Whether fresh readings on both sides show the weekly window giving way to the next one.
+
+    A window starting exactly where the last one ended also proves the boundary passed:
+    checked_sample admits no window that starts after its own reading.
+    """
+    ended = previous["weekly"]["resets_at"]
+    return (
+        sample["weekly"]["resets_at"] == ended + 7 * 86400
+        and sample["observed_at"] - previous["observed_at"] < sampling["max_age_seconds"]
+    )
 
 
 def invalidate_conflicting_opening(db, route: str, sample: dict) -> bool:

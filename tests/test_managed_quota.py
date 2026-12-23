@@ -1,5 +1,6 @@
 """Subscription-wide rules through the public durable control boundary."""
 
+import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -32,7 +33,7 @@ def instant(value, zone="UTC"):
     return datetime.fromisoformat(value).replace(tzinfo=ZoneInfo(zone)).timestamp()
 
 
-def publish(clock, at, used, *, reset=None, short_used=20, received_at=None):
+def publish(clock, at, used, *, reset=None, short_used=20, received_at=None, identity=None):
     clock[0] = at if received_at is None else received_at
     return controls.publish_observation(
         "pi-openai",
@@ -46,6 +47,7 @@ def publish(clock, at, used, *, reset=None, short_used=20, received_at=None):
                 "window_minutes": 10080,
                 "resets_at": reset or instant("2026-03-10T00:00:00"),
             },
+            **(identity or {}),
         },
         started_at=at,
     )
@@ -447,3 +449,173 @@ def test_a_daily_limit_without_an_opening_observation_is_unknown(quota_pool):
     assert quota.get("state") == "unknown", "a first midday reading cannot assume zero daily spend"
     assert quota["daily_used_percent"] is None
     assert quota["available"] is False
+
+
+WEEK = 7 * 86400
+ORGANIZATION = {"organization": "Alpha", "organization_id": "alpha"}
+
+
+def today(clock_time, zone="UTC"):
+    return instant(f"2026-03-08T{clock_time}", zone)
+
+
+def roll_over(clock, *, opening=90.0, zone="UTC", identity=None):
+    """A day opened at midnight, with readings 60 seconds before and 30 after the noon reset."""
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": zone}})
+    reset = today("12:00:00", zone)
+    for at, used, window in (
+        (today("00:00:00", zone), opening, reset),
+        (reset - 60, 96, reset),
+        (reset + 30, 2, reset + WEEK),
+    ):
+        publish(clock, at, used, reset=window, identity=identity)
+    return reset
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("offset, used", [(10, 1), (30, 2), (90, 3)])
+def test_a_conflicting_identity_withdraws_rollover_even_after_acceptance(quota_pool, offset, used):
+    # At 100 the adjusted baseline is zero, just like a fresh day with no use.
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    reset = today("12:00:00")
+    publish(quota_pool, today("00:00:00"), 100, reset=reset, identity=ORGANIZATION)
+    publish(quota_pool, reset - 60, 100, reset=reset)
+    publish(quota_pool, reset + 30, 2, reset=reset + WEEK)
+    assert decision()["available"]
+    publish(
+        quota_pool,
+        reset + offset,
+        used,
+        reset=reset + WEEK,
+        received_at=reset + 90,
+        identity={"organization_id": "beta"},
+    )
+    assert decision()["state"] == "unknown", "a later conflict must withdraw rollover permission"
+    publish(quota_pool, reset + 110, 4, reset=reset + WEEK, identity=ORGANIZATION)
+    assert not decision()["available"], "another good reading cannot repair a disputed day"
+
+
+def stored_history():
+    with controls.control_database() as db:
+        assert db is not None
+        row = db.execute("SELECT history FROM quota WHERE route='pi-openai'").fetchone()
+    return json.loads(row[0])
+
+
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.parametrize(
+    "zone,opening,charged,state",
+    [
+        ("UTC", 90.1, 11.9, "eligible"),
+        ("America/New_York", 90.1, 11.9, "eligible"),
+        ("UTC", 20, 82, "held"),
+    ],
+    ids=["utc", "daylight-saving-day", "early-opening"],
+)
+def test_a_bracketed_weekly_rollover_charges_the_whole_old_window_since_the_opening(
+    quota_pool, zone, opening, charged, state
+):
+    reset = roll_over(quota_pool, opening=opening, zone=zone, identity=ORGANIZATION)
+    quota = decision()
+    assert quota["daily_used_percent"] == charged, (
+        "the unseen tail is bounded by the old cap, never by the last reading before the reset"
+    )
+    assert quota["state"] == state
+    publish(quota_pool, reset + 30, 2, reset=reset + WEEK, identity=ORGANIZATION)
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": zone}})
+    assert decision() == quota, "a replay or a policy reload must not charge or restore anything"
+    assert controls.billed_organization("pi-openai") == "Alpha (id alpha)"
+    history = stored_history()
+    assert history["baseline_at"] == today("00:00:00", zone), "identity checks keep the opening"
+    # An older runtime sharing this store knows no rollover and subtracts these two numbers.
+    assert history["latest"]["weekly"]["used_percent"] - history["baseline"] == pytest.approx(
+        charged
+    )
+    publish(quota_pool, reset + 90, 5.5, reset=reset + WEEK, identity=ORGANIZATION)
+    assert decision()["daily_used_percent"] == pytest.approx(charged + 3.5)
+    assert decision()["state"] == "held"
+    tomorrow = instant("2026-03-09T00:00:00", zone)
+    publish(quota_pool, tomorrow, 30, reset=reset + WEEK)
+    publish(quota_pool, tomorrow + 60, 32, reset=reset + WEEK)
+    assert decision()["daily_used_percent"] == 2, "the next local day opens in the new window"
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "stale-bracket",
+        "reset-before-its-time",
+        "gap-between-windows",
+        "organization-changed",
+        "no-opening",
+        "lost-before-the-reset",
+        "conflict-before-the-reset",
+    ],
+)
+def test_an_unproven_weekly_rollover_stays_unknown(quota_pool, problem):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    reset = today("12:00:00")
+    opened = today("01:00:00" if problem == "no-opening" else "00:00:00")
+    publish(quota_pool, opened, 90, reset=reset, identity=ORGANIZATION)
+    if problem == "lost-before-the-reset":
+        publish(quota_pool, reset - 120, 80, reset=reset)
+    before = reset - (90 if problem == "stale-bracket" else 60)
+    publish(quota_pool, before, 96, reset=reset)
+    if problem == "conflict-before-the-reset":
+        publish(quota_pool, before, 97, reset=reset)
+    after, next_reset = reset + 30, reset + WEEK
+    if problem == "reset-before-its-time":
+        after, next_reset = reset - 30, reset + WEEK - 3600
+    elif problem == "gap-between-windows":
+        next_reset += 30
+    other = {"organization": "Beta", "organization_id": "beta"}
+    publish(
+        quota_pool,
+        after,
+        2,
+        reset=next_reset,
+        identity=other if problem == "organization-changed" else None,
+    )
+    quota = decision()
+    assert quota["state"] == "unknown", "no trustworthy evidence covers both sides of this reset"
+    assert quota["daily_used_percent"] is None
+    publish(quota_pool, after + 60, 3, reset=next_reset)
+    publish(quota_pool, after + 120, 4, reset=next_reset)
+    assert decision()["state"] == "unknown", "later readings cannot recover a lost history"
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize(
+    "late_at,late_used,old_window,state",
+    [
+        ("00:00:00", 90, True, "unknown"),
+        ("11:59:00", 96, True, "unknown"),
+        ("11:59:30", 97, True, "unknown"),
+        ("12:00:10", 1, False, "eligible"),
+        ("12:00:10", 3, False, "unknown"),
+    ],
+    ids=[
+        "duplicate-opening",
+        "duplicate-before-reset",
+        "old-window",
+        "within-new-window",
+        "above-latest",
+    ],
+)
+def test_late_evidence_after_a_rollover_is_checked_against_the_new_window(
+    quota_pool, late_at, late_used, old_window, state
+):
+    reset = roll_over(quota_pool)
+    publish(
+        quota_pool,
+        today(late_at),
+        late_used,
+        reset=reset if old_window else reset + WEEK,
+        received_at=reset + 40,
+    )
+    assert decision()["state"] == state
+    publish(quota_pool, reset + 90, 3, reset=reset + WEEK)
+    assert decision()["state"] == state
+    publish(quota_pool, reset + 120, 1, reset=reset + WEEK)
+    assert decision()["state"] == "unknown", "a decrease inside the new window is unexplained"
