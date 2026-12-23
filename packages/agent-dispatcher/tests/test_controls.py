@@ -260,27 +260,13 @@ def test_a_held_slot_names_its_work_and_terminal(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.spec("Held slot detail")
-@pytest.mark.parametrize("dispatch", ["absent", "without-this-attempt"])
-def test_a_held_triage_attempt_has_a_null_address(tmp_path, monkeypatch, capsys, dispatch):
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    monkeypatch.setattr(managed_controls.time, "time", lambda: 1000.0)
-    if dispatch != "absent":
-        Store(os.environ).record_launch("another", "hc://another-terminal")
-    reservation = hold_slot("triage-attempt", "triage")
-
-    assert held_slots(capsys) == [
-        described_slot(reservation, "triage-attempt", "triage", 1000.0, None)
-    ]
-    assert dispatch != "absent" or not dispatch_store.store_path(os.environ).exists(), (
-        "a status read must not create the dispatch store"
-    )
-
-
-@pytest.mark.spec("Held slot detail")
 def test_unreadable_terminals_keep_the_slots_listed_and_say_why(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     reservation = hold_slot("worker", "build")
     path = dispatch_store.store_path(os.environ)
+    (hold,) = held_slots(capsys)
+    assert hold["address"] is None and "address_error" not in hold
+    assert not path.exists(), "a status read must not create the dispatch store"
     path.write_bytes(b"not a database")
 
     (hold,) = held_slots(capsys)

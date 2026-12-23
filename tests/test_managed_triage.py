@@ -754,11 +754,17 @@ def hold(permit):
     return {
         "reservation_id": permit["reservation_id"],
         "assignment_id": permit["assignment_id"],
+        "repository": ISSUE["repository"],
+        "number": ISSUE["number"],
+        "step": "triage",
         "route": "claude-code",
+        "started_at": mock.ANY,
+        "address": None,
     }
 
 
 @pytest.mark.spec("Pilot reservation reconciliation")
+@pytest.mark.spec("Held slot detail")
 @pytest.mark.parametrize("point", ["admitted", "claimed", "started"])
 def test_an_interrupted_attempt_stays_identifiable_without_its_packet_or_a_replacement(
     authority, pool, boot, proven, monkeypatch, point
