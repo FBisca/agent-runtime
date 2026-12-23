@@ -205,7 +205,7 @@ def refused(found):
     tried("vsock", lambda: socket.socket(socket.AF_VSOCK))
     tried("io_uring", ring)
 
-def guard(readable=(), writable=()):
+def guard(readable=(), writable=(), ready=lambda: None):
     try:
         found = given()
         worker = restrict(found, readable, writable)
@@ -217,6 +217,7 @@ def guard(readable=(), writable=()):
     # Wait to be told either way, so the VM is still there while the supervisor identifies it.
     if os.read(0, 1) != b"\n" or verdict != "guarded":
         sys.exit(1)
+    ready()  # a recipe's last step, taken by the confined process as it becomes the worker
     os.execv(worker, sys.argv[1:])
 """
 

@@ -571,6 +571,24 @@ To prepare and prove it on your Mac, in this order: install this checkout
 `agent-dispatcher resume`, then the [readiness check](#readiness-check). To undo
 it, `agent-dispatcher pause` and follow the [rollback](#rollback).
 
+### The interactive Claude guest (closed)
+
+`agent_runtime.interactive_guest` runs one Claude Code conversation at a
+terminal inside the same contained guest, but no installed command calls it and
+**the route is closed**: no independent review has cleared it for a real sign-in
+or use. `sign_in` and `run` refuse with `clearance-pending`, and no argument,
+environment variable or configuration opens them.
+
+It pins Claude Code 2.1.357 for `linux-arm64`, for checks against local
+stand-ins only. Being newer than the pilot's release clears nothing. It has its
+own client and login volumes and reads nothing of the pilot's guest.
+
+The pinned client is trusted with its own guest login, not with what it reads.
+It runs with no tool, MCP server, added plugin or skill, and nothing is typed to
+it until the guest shows a subscription login and such a session. Its one way
+out is the same relay to the provider. The only state a guest leaves is that
+login. Its supervisor can cut the connection and end the guest at any moment.
+
 ### Releasing a held attempt
 
 `agent-dispatcher status` lists each held reservation as `Hold: <reservation>
@@ -602,6 +620,14 @@ and their test volumes:
 
 ```sh
 AGENT_RUNTIME_LIVE_VM=1 uv run pytest tests/test_triage_containment.py tests/test_pilot_guest.py -m live
+```
+
+The interactive guest's also need the pinned `linux-arm64` release. They run it
+with a made-up sign-in against a local stand-in:
+
+```sh
+AGENT_RUNTIME_LIVE_VM=1 AGENT_RUNTIME_INTERACTIVE_CLIENT=/path/to/claude \
+  uv run pytest tests/test_interactive_guest.py -m live
 ```
 
 ## Issue evidence collector

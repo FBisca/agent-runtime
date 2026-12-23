@@ -501,3 +501,25 @@ Interactive triage SHALL avoid routine external notifications and duplicate aler
 #### Scenario: a decision or blocker recurs
 - WHEN a genuine decision or unrecoverable blocker recurs in an enabled notification channel
 - THEN at most one content-free alert for that event directs the operator to Herdr
+
+### Requirement: Confined native Claude conversation
+The interactive Claude route SHALL require a qualified native Claude Code session inside one disposable Apple Container guest.
+
+#### Scenario: the pinned client takes a synthetic task and follow-up
+- WHEN the pinned native client receives a synthetic task and follow-up through an offline provider stand-in
+- THEN a pinned Claude Code session against a local test peer remembers the follow-up with only its isolated normal subscription login path, never imported credentials or the one-shot pilot
+
+#### Scenario: login, isolation or supervisor control cannot be demonstrated
+- WHEN Claude login, effective isolation or supervisor control of the guest and its opaque provider connection cannot be demonstrated
+- THEN the Claude interactive route stays unavailable with a specific reason
+
+### Requirement: Interactive guest isolation
+The runner SHALL isolate each conversation from host authority and other guests independently of model cooperation.
+
+#### Scenario: a guest tries to use something it was not given
+- WHEN either guest tries to use host files or sockets, unrestricted networking, host or other-provider credentials, inherited skills, plugins, MCP servers or delegation
+- THEN the guest boundary denies host and cross-guest access and restricts egress; trust the pinned native client with its own separate guest login only, disable forbidden tools and keep a route with a known unresolved disclosure path unavailable
+
+#### Scenario: an assignment ends and another guest starts
+- WHEN an assignment ends and another guest starts
+- THEN only its approved provider client and isolated sign-in state can carry over, never workspace or conversation state

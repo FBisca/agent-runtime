@@ -83,6 +83,7 @@ elif args[0] == "create":
     at = args.index(mode["reference"])
     command = args[at + 1:]
     json.dump(command, open(path("command.json"), "w"))
+    json.dump(args, open(path("created.json"), "w"))
     environment = dict(value.split("=", 1) for value in mode["environment"] + values("--env", at))
     mounts = [{"destination": value, "options": [], "source": "tmpfs", "type": {"tmpfs": {}}}
               for value in values("--tmpfs", at)]
@@ -142,6 +143,9 @@ elif args[0] == "start":
             time.sleep(60)
         if mode["reply"] == "hang":
             time.sleep(60)
+        if mode["reply"] == "until-killed":  # an attach ends when the VM it is attached to does
+            vm.wait()
+            sys.exit(0)
         sys.stdout.write(mode["reply"])
     if mode["vm"] == "ends":
         end_vm()
