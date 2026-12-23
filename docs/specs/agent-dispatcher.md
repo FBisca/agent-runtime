@@ -435,6 +435,17 @@ The dispatcher SHALL resolve one supported eligible route before review from ope
 - WHEN an override is invalid, an effort is unsupported on the requested route or no eligible candidate remains
 - THEN no substitute or guest starts and the refusal names the limiting condition
 
+### Requirement: Confined native Pi conversation
+The interactive Pi route SHALL require its own qualified native Pi client and verified OpenAI subscription inside a disposable Apple Container guest.
+
+#### Scenario: the pinned client receives a task and follow-up through an offline stand-in
+- WHEN a pinned Pi client receives a synthetic task and follow-up through its offline stand-in
+- THEN Pi retains the conversation with its own normal guest sign-in path, never host credentials, API keys or Claude state
+
+#### Scenario: the login, isolation or supervisor control cannot be shown
+- WHEN Pi cannot prove its login matches the sampled subscription or enforce isolation and supervisor control of its guest and opaque provider connection
+- THEN the Pi route stays unavailable without switching to Claude
+
 ### Requirement: Assignment scope consent
 The dispatcher SHALL require a trusted one-use decision covering the selected agent, issue, provider account, model, effort, allowed repository revisions and conversation exposure before interactive transmission.
 
