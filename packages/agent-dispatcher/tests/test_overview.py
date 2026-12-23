@@ -396,6 +396,27 @@ def test_what_is_stuck_needs_you_once_each(machine, shown):
 
 
 @pytest.mark.spec("Overview needs you")
+def test_the_pull_request_that_archives_a_plan_needs_you_until_it_is_archived(machine, shown):
+    repo = machine.repository("app")
+    waiting = {"packet": {"unit": "archive"}, "gate": "awaiting-merge", "pr": PULL}
+    for slug, state, tasks in (
+        ("archiving", "ACCEPTED", {"archive": waiting}),
+        ("accepted", "ACCEPTED", {}),
+        ("archived", "ARCHIVED", {"archive": waiting}),
+    ):
+        machine.plan(repo, slug)
+        machine.ledger(repo, slug, state=state, tasks=tasks)
+    machine.open(repo)
+
+    answer = shown()
+
+    assert answer["needs_you"] == [item("merge", "archiving", ticket="archive", pr=PULL)]
+    assert [(plan["slug"], plan["awaiting_merge"]) for plan in listed(answer)] == [
+        ("archiving", [{"ticket": "archive", "pr": PULL}])
+    ]
+
+
+@pytest.mark.spec("Overview needs you")
 def test_a_plan_waiting_for_approval_or_its_first_start_needs_nothing(machine, shown):
     repo = machine.repository("app")
     machine.plan(repo, "draft")

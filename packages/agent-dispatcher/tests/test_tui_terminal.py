@@ -1,0 +1,146 @@
+"""`agent-dispatcher tui` in a real pseudo-terminal, over a real repository, with `hc` faked."""
+
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import time
+
+import pytest
+import yaml
+
+pytestmark = pytest.mark.integration
+
+TUI = [sys.executable, "-m", "agent_dispatcher.cli", "tui"]
+ESCAPES = re.compile(rb"\x1b(\[[0-?]*[ -/]*[@-~]|\][^\x1b\x07]*(\x1b\\|\x07)|[()][0-9A-B]|.)")
+
+
+def environment(root):
+    """A home of its own holding one repository with one plan, which `hc` says has a terminal."""
+    repo, binaries = root / "app", root / "bin"
+    path = repo / "docs" / "plans" / "plan-a" / "plan.yaml"
+    path.parent.mkdir(parents=True)
+    binaries.mkdir()
+    ticket = {
+        "id": "T1",
+        "delivers": "ZZQQXX",
+        "satisfies": ["S1"],
+        "paths": ["src/"],
+        "size": "small",
+        "difficulty": "simple",
+    }
+    scenario = {"id": "S1", "when": "a", "then": "b"}
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "schema": "plan/2",
+                "slug": "plan-a",
+                "goal": "deliver",
+                "spec": "docs/specs/demo.md",
+                "requirements": {
+                    "added": [
+                        {"title": "Demo", "shall": "It SHALL.", "scenarios": [scenario]},
+                    ]
+                },
+                "tickets": [ticket],
+            }
+        ),
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=10)
+    terminals = {"terminals": [{"address": "t1", "cwd": str(repo), "state": "live"}]}
+    hc = binaries / "hc"
+    hc.write_text(f"#!/bin/sh\necho '{json.dumps(terminals)}'\n", encoding="utf-8")
+    hc.chmod(0o755)
+    return {
+        **os.environ,
+        "HOME": str(root / "home"),
+        "XDG_STATE_HOME": str(root / "home" / "state"),
+        "PATH": f"{binaries}{os.pathsep}{os.environ['PATH']}",
+        "TERM": "xterm-256color",
+        "LINES": "30",
+        "COLUMNS": "46",
+    }
+
+
+class Terminal:
+    def __init__(self, env):
+        self.master, child = os.openpty()
+        self.process = subprocess.Popen(
+            TUI, stdin=child, stdout=child, stderr=child, env=env, start_new_session=True
+        )
+        os.close(child)
+        self.seen = b""
+
+    def expect(self, part: str, *, raw: bool = False):
+        """Waits until what was written since the last match holds `part`, escapes stripped."""
+        deadline = time.monotonic() + 10
+        while True:
+            written = self.seen if raw else ESCAPES.sub(b"", self.seen)
+            if part.encode() in written:
+                self.seen = b""
+                return
+            ready = select.select([self.master], [], [], max(deadline - time.monotonic(), 0))[0]
+            try:
+                chunk = os.read(self.master, 65536) if ready else b""
+            except OSError:
+                chunk = b""
+            assert chunk, f"{part!r} never appeared; the terminal holds {written[-2000:]!r}"
+            self.seen += chunk
+
+    def press(self, keys: str):
+        os.write(self.master, keys.encode())
+
+    def finish(self) -> int:
+        """The exit code, once everything written is read: a tty holds its last close until then."""
+        deadline = time.monotonic() + 10
+        while select.select([self.master], [], [], max(deadline - time.monotonic(), 0))[0]:
+            try:
+                if not os.read(self.master, 65536):
+                    break
+            except OSError:  # the other side is gone
+                break
+        return self.process.wait(timeout=max(deadline - time.monotonic(), 0))
+
+    def close(self):
+        if self.process.poll() is None:
+            self.process.kill()
+        self.process.wait(timeout=10)
+        os.close(self.master)
+
+
+@pytest.mark.spec("Dispatcher TUI")
+@pytest.mark.spec("TUI navigation")
+@pytest.mark.spec("TUI program status")
+def test_the_tui_command_draws_reports_and_follows_the_keys_in_a_terminal(tmp_path):
+    terminal = Terminal(environment(tmp_path.resolve()))
+    try:
+        terminal.expect("\x1b]7501;state=idle:app=agent-dispatcher\x1b\\", raw=True)
+        terminal.press("\r")
+        terminal.expect("ZZQQXX")
+        # Enter opens the plan again only if Escape went back to it, still selected.
+        terminal.press("\x1b")
+        terminal.expect("plan-a")
+        terminal.press("\r")
+        terminal.expect("ZZQQXX")
+        terminal.press("q")
+        assert terminal.finish() == 0
+    finally:
+        terminal.close()
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_the_tui_command_refuses_without_a_terminal_and_says_how_to_get_one(tmp_path):
+    result = subprocess.run(
+        TUI,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env=environment(tmp_path.resolve()),
+    )
+
+    assert result.returncode == 2
+    assert "hc run --name dispatcher agent-dispatcher tui" in result.stderr, result.stderr
