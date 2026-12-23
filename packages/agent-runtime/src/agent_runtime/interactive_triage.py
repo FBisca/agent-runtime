@@ -12,6 +12,7 @@ the approval for good.
 
 import json
 import subprocess
+import threading
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
@@ -141,18 +142,26 @@ class Grant:
         self._approved = _sealed(approved)
         self._build = build
         self._current = current
+        self._claim_lock = threading.Lock()
         self._claimed = False
         self._void = ""
 
     def claim(self, assignment_id: str) -> None:
         """Spend the one start this approval allows, for its own assignment only."""
-        if self._claimed:
-            raise Refused(
-                "Interactive triage denied: approval-spent; it already started its one assignment "
-                "and neither restarts it nor starts a replacement. To run another, " + REVIEW_AGAIN
-            )
-        self._require_unchanged(assignment_id)
-        self._claimed = True
+        # Do not let a second caller race the slow scope check or wait on its own callback.
+        if not self._claim_lock.acquire(blocking=False):
+            raise Refused("Interactive triage denied: approval-spent; a claim is in progress.")
+        try:
+            if self._claimed:
+                raise Refused(
+                    "Interactive triage denied: approval-spent; it already started its one assignment "
+                    "and neither restarts it nor starts a replacement. To run another, "
+                    + REVIEW_AGAIN
+                )
+            self._require_unchanged(assignment_id)
+            self._claimed = True
+        finally:
+            self._claim_lock.release()
 
     def authorize(
         self, assignment_id: str, repository: str | None = None, revision: str | None = None

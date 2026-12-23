@@ -3,7 +3,9 @@
 import io
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from threading import Event
 
 import pytest
 from agent_runtime import agent_runtime as runtime
@@ -148,6 +150,33 @@ def test_any_change_after_approval_voids_the_grant_for_good(operator, monkeypatc
     monkeypatch.setattr(managed_build, "unchanged", built)
     with pytest.raises(interactive.Refused, match="void"):
         grant.authorize(ID) if running else grant.claim(ID)
+
+
+def test_one_approval_cannot_be_claimed_twice_during_the_scope_reread(operator):
+    entered, finish = Event(), Event()
+
+    def current():
+        if not entered.is_set():
+            entered.set()
+            assert finish.wait(10), "the first claim was not released"
+        return SCOPE
+
+    # Only the first claim pauses, not the initial approval or a competing caller.
+    entered.set()
+    grant = interactive.review(current)
+    entered.clear()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(grant.claim, ID)
+        try:
+            assert entered.wait(10), "the first claim never reached the scope check"
+            with pytest.raises(interactive.Refused, match="approval-spent"):
+                grant.claim(ID)
+            with pytest.raises(interactive.Refused, match="assignment-not-started"):
+                grant.authorize(ID)
+        finally:
+            finish.set()
+        first.result()
+    grant.authorize(ID)
 
 
 def test_one_approval_starts_its_own_assignment_once(operator):
