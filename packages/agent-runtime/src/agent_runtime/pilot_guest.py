@@ -394,20 +394,25 @@ def prepare(client):
     """
     controls.require_operator()
     containment._require_installation()
+    _install(client, CLIENT_VERSION, CLIENT_DIGEST, CLIENT_VOLUME, LOGIN_VOLUME)
+
+
+def _install(client, version, digest, client_volume, login_volume):
+    """Put the release `digest` names, and nothing else, into a guest's own two volumes."""
     with open(client, "rb") as program:
-        if "sha256:" + hashlib.file_digest(program, "sha256").hexdigest() != CLIENT_DIGEST:
+        if "sha256:" + hashlib.file_digest(program, "sha256").hexdigest() != digest:
             raise containment.ContainmentError(
                 "Preparation denied: client-unverified; %s is not Claude Code %s for linux-arm64. "
-                "Give it that published binary, unmodified." % (client, CLIENT_VERSION)
+                "Give it that published binary, unmodified." % (client, version)
             )
-        for constant, size in VOLUME_SIZES.items():
-            _ensure_volume(globals()[constant], size)
+        for volume, size in zip((client_volume, login_volume), VOLUME_SIZES.values(), strict=True):
+            _ensure_volume(volume, size)
         program.seek(0)
         command = [containment.CONTAINER, "run", "--rm", "--interactive"]
         name = "pilot-install-" + uuid.uuid4().hex
         command += ["--name", name, "--network", "none", "--no-dns"]
         command += ["--read-only", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER"]
-        command += ["--volume", CLIENT_VOLUME + ":/client", "--volume", LOGIN_VOLUME + ":/login"]
+        command += ["--volume", client_volume + ":/client", "--volume", login_volume + ":/login"]
         command += [containment.IMAGE, "python3", "-I", "-S", "-c", INSTALL]
         try:
             installed = subprocess.run(
@@ -452,9 +457,9 @@ def _ensure_volume(name, size):
         )
 
 
-def _require_prepared():
+def _require_prepared(*volumes):
     containment._require_installation()  # before the command is asked anything else
-    for name in (CLIENT_VOLUME, LOGIN_VOLUME):
+    for name in volumes or (CLIENT_VOLUME, LOGIN_VOLUME):
         if LABEL not in (_volume(name) or {}):
             raise containment.ContainmentError(
                 "Triage attempt denied: guest-unprepared; %s is not a volume this runtime "
@@ -497,10 +502,11 @@ def _guest(*, attest=False):
     )
 
 
-def _connection(name):
+def _connection(name, to=None):
+    """The guest's one connection, to the provider unless `to` dials a stand-in for it."""
     command = [containment.CONTAINER, "exec", "--interactive", "--user", containment.USER, name]
     command += ["python3", "-I", "-S", "-c", RELAY, str(PROXY_PORT)]
-    return Relay(command, dial, env=containment._environment())
+    return Relay(command, to or dial, env=containment._environment())
 
 
 def _attend(client, data, timeout):
