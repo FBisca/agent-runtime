@@ -114,18 +114,20 @@ def test_path_substituted_process_evidence_cannot_authorize_resume(
         encoding="utf-8",
     )
     fake_ps.chmod(0o755)
-    # This is Python, not a model launch: its argv identifies a synthetic agent ancestor.
-    agent = tmp_path / "claude"
-    agent.symlink_to(sys.executable)
+    # This is a shell, not a model launch: its argv identifies a synthetic agent ancestor. Python cannot
+    # stand in: a macOS framework build restarts itself under its own path. The `exit` keeps the shell
+    # there as the parent, where a lone command would replace it.
     executable = Path(sys.executable).parent / command[0]
     result = subprocess.run(
         [
-            str(agent),
+            str(tmp_path / "claude"),
             "-c",
-            "import subprocess,sys; sys.exit(subprocess.call(sys.argv[1:]))",
+            '"$@"; exit $?',
+            "claude",
             str(executable),
             *command[1:],
         ],
+        executable="/bin/bash",
         env=env,
         capture_output=True,
         text=True,

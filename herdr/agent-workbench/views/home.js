@@ -1,44 +1,16 @@
-// Home: the week's cards with a picture of each dashboard, Needs me (a row per item with its glyph and action), the active
-// plans as cards (progress, recency, live agents, the others folded, PRs to merge) and the collapsed older line. A card
-// opens its dashboard and a plan opens the plan; both are the model's navigation. Every word and number is the model's.
+// Home: Needs me (a row per item with its glyph and action), the active plans as cards (progress, recency, live agents,
+// the others folded, PRs to merge) and the collapsed older line. A plan opens over home: the model's navigation. Every
+// word and number is the model's.
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { olderLabel, cardsPerRow, duration, initialNav } from "../model.js";
-import { badge, control, progressBar, progressText } from "../ui.js";
-import { chip, pictureView } from "./charts.js";
-import { focusSection } from "./focus.js";
-
-// One height for every card, so a row of five reads as a row whatever each picture is.
-const CARD_H = 124;
+import { olderLabel } from "../model.js";
+import { badge, chip, control, progressBar, progressText } from "../ui.js";
 
 const heading = (text, t, extra = null) => h_flex().gap(8).items_center().px(4).pt(10).pb(2)
   .child(div().text_size(10).font_semibold().text_color(t.dim).child(text.toUpperCase()))
   .when(Boolean(extra), (el) => el.child(extra));
 
 const pill = (text, t) => div().px(6).rounded(8).text_size(10).font_semibold().bg(t.raised).text_color(t.muted).child(text);
-
-function card(c, onCard, t) {
-  return v_flex().id(`card-${c.id}`).relative().flex_1().min_w(0).h(CARD_H).justify_between().p(12).rounded(10).bg(t.surface)
-    .border_1().border_color(t.border)
-    .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => onCard(c.id, cx))
-    .child(v_flex().gap(1)
-      .child(div().text_size(10).font_semibold().text_color(t.dim).truncate().child(c.label.toUpperCase()))
-      .child(div().text_size(22).font_semibold().truncate().text_color(c.value === "unknown" ? t.dim : t.foreground).child(c.value))
-      .child(div().text_size(10).truncate().text_color(t.dim).child(c.note ?? (c.id === "first_pass" ? "merged without a fix round" : " "))))
-    .child(pictureView(c.picture, t, c.id === "ticket_time" ? duration : String));
-}
-
-// Rows of cards, not a wrap: the model says how many fit, so a short last row keeps its cards' width.
-function cards(list, layout, onCard, t) {
-  const per = cardsPerRow(layout);
-  const rows = [];
-  for (let i = 0; i < list.length; i += per) rows.push(list.slice(i, i + per));
-  return v_flex().id("cards").gap(8).children(rows.map((row, r) =>
-    h_flex().id(`cards-${r}`).gap(8).children([
-      ...row.map((c) => card(c, onCard, t)),
-      ...Array(per - row.length).fill(0).map(() => div().flex_1().min_w(0)),
-    ])));
-}
 
 // One compact row per item: its glyph, who and what, the way out, and the action that opens the plan.
 function needsRows(needs, onPlan, t) {
@@ -93,31 +65,16 @@ function planCard(row, handlers, t) {
         : div().id(`pr-${row.slug}-${i}`).px(6).py(1).text_size(11).text_color(t.dim).child(`${m.ticket} ${m.linkText}`))))));
 }
 
-/** `home` is the model's `homeView`; `handlers` are `{onCard, onPlan, onOlder, onOpen, onLink, onTab}`; `tab` is the
- *  chosen home tab under the week's cards: Focus (the report) or Plans (Needs me and the plans). */
-const homeTab = (id, label, active, onTab, t) => div().id(`home-tab-${id}`).px(8).py(2).rounded(6).text_size(12)
-  .font_semibold().cursor_pointer().bg(active ? t.selected : t.surface).text_color(active ? t.foreground : t.muted)
-  .border_1().border_color(t.border)
-  .hover((s) => s.bg(t.hover)).on_click((_e, cx) => onTab(id, cx)).child(label);
-
-export function homeScreen(home, olderOpen, layout, handlers, t, tab = initialNav().tab) {
+/** `home` is the model's `homeView`; `handlers` are `{onPlan, onOlder, onOpen, onLink}`. */
+export function homeScreen(home, olderOpen, handlers, t) {
   const needCount = home.needs.reduce((total, n) => total + n.items.length, 0);
-  const plans = tab === "plans";
   return v_flex().id("home").gap(6).p(12)
-    .when(Boolean(home.cards), (el) => el.child(cards(home.cards, layout, handlers.onCard, t)))
-    .child(h_flex().id("home-tabs").gap(4).px(4).pt(6)
-      .child(homeTab("plans", "Plans", plans, handlers.onTab, t))
-      .child(homeTab("focus", "Focus", !plans, handlers.onTab, t)))
-    .when(!plans, (el) => el
-      .when(Boolean(home.focus), (e) => e.child(focusSection(home.focus, t)))
-      .when(!home.focus && home.focusStatus === "loading", (e) => e.child(div().id("focus-loading").px(4).py(6).text_size(12).text_color(t.dim).child("Looking for focus…"))))
-    .when(plans, (el) => el
-      .when(needCount > 0, (e) => e.child(heading("Needs me", t, badge(`${needCount} waiting`, "blocked", t)))
-        .child(needsRows(home.needs, handlers.onPlan, t)))
-      .child(heading("Plans", t, pill(`${home.active.length} active`, t)))
-      .child(v_flex().id("plans").gap(8).children(home.active.map((row) => planCard(row, handlers, t))))
-      .when(home.older.count > 0, (e) => e
-        .child(div().id("older").px(4).py(6).rounded(6).cursor_pointer().text_size(11).text_color(t.dim)
-          .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => handlers.onOlder(cx)).child(olderLabel(home.older.count, olderOpen)))
-        .when(olderOpen, (o) => o.child(v_flex().id("older-plans").gap(8).children(home.older.rows.map((row) => planCard(row, handlers, t)))))));
+    .when(needCount > 0, (e) => e.child(heading("Needs me", t, badge(`${needCount} waiting`, "blocked", t)))
+      .child(needsRows(home.needs, handlers.onPlan, t)))
+    .child(heading("Plans", t, pill(`${home.active.length} active`, t)))
+    .child(v_flex().id("plans").gap(8).children(home.active.map((row) => planCard(row, handlers, t))))
+    .when(home.older.count > 0, (e) => e
+      .child(div().id("older").px(4).py(6).rounded(6).cursor_pointer().text_size(11).text_color(t.dim)
+        .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => handlers.onOlder(cx)).child(olderLabel(home.older.count, olderOpen)))
+      .when(olderOpen, (o) => o.child(v_flex().id("older-plans").gap(8).children(home.older.rows.map((row) => planCard(row, handlers, t))))));
 }

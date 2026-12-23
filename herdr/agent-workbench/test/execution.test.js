@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { inspector, liveTerminals } from "../model.js";
-import { PLAN } from "./fixtures.js";
+import { workersOf, liveTerminals } from "../model.js";
 
 // A terminal as Herdr's terminals() describes it: address, state, parent, status, program. Local addresses are bare.
 const term = (address, extra = {}) => ({
@@ -9,51 +8,46 @@ const term = (address, extra = {}) => ({
   program: { key: "claude", name: "Claude Code", agent: true, shell: false }, ...extra,
 });
 
-const attempt = (address, extra = {}) => ({
-  task_id: "t1", kind: "worker", status: "RUNNING", started_at: null, finished_at: null, assignment_id: "a1",
-  address, claimed: false, latest: true, ...extra,
-});
-
-const ticketWith = (attempts) => ({ ...PLAN.tickets[0], attempts });
-const view = (attempts, live) => inspector(ticketWith(attempts), PLAN.tickets, live).attempts;
+const view = (addresses, live) =>
+  workersOf(addresses.map((address, i) => ({ name: `alpha-t${i + 1}`, role: "worker", address })), live);
 
 const local = (terminals) => liveTerminals(terminals, null);
 
-test("S16 an attempt whose address is a live terminal offers Open, which focuses that terminal", () => {
-  const [a] = view([attempt("t7")], local([term("t7"), term("t8")]));
-  assert.equal(a.terminal.state, "live");
-  assert.deepEqual(a.terminal.open, { command: "agent.focus", args: { terminal: "t7" } });
+test("S16 a worker whose address is a live terminal offers Open, which focuses that terminal", () => {
+  const [a] = view(["t7"], local([term("t7"), term("t8")]));
+  assert.equal(a.state, "live");
+  assert.deepEqual(a.open, { command: "agent.focus", args: { terminal: "t7" } });
 });
 
 test("S16 a null address is unknown and offers no Open, whatever terminals are live", () => {
-  const [a] = view([attempt(null)], local([term("t7")]));
-  assert.equal(a.terminal.state, "unknown");
-  assert.equal(a.terminal.open, null);
-  assert.match(a.terminal.word, /unknown/);
+  const [a] = view([null], local([term("t7")]));
+  assert.equal(a.state, "unknown");
+  assert.equal(a.open, null);
+  assert.match(a.word, /unknown/);
 });
 
 test("S16 an address that is no longer live, or no longer there, is not live and offers no Open", () => {
-  const [ended, gone] = view([attempt("t7"), attempt("t9", { task_id: "t1r1" })], local([term("t7", { state: "ended" })]));
-  assert.equal(ended.terminal.state, "not live");
-  assert.equal(ended.terminal.open, null);
-  assert.equal(gone.terminal.state, "not live");
-  assert.equal(gone.terminal.open, null);
+  const [ended, gone] = view(["t7", "t9"], local([term("t7", { state: "ended" })]));
+  assert.equal(ended.state, "not live");
+  assert.equal(ended.open, null);
+  assert.equal(gone.state, "not live");
+  assert.equal(gone.open, null);
 });
 
-test("S16 a remote space never joins an attempt to a terminal: unknown, no Open, even for a bare address that is live here", () => {
+test("S16 a remote space never joins a worker to a terminal: unknown, no Open, even for a bare address that is live here", () => {
   const live = liveTerminals([term("t7"), term("box/t7")], "box");
-  const [a] = view([attempt("t7")], live);
-  assert.equal(a.terminal.state, "unknown");
-  assert.equal(a.terminal.open, null);
+  const [a] = view(["t7"], live);
+  assert.equal(a.state, "unknown");
+  assert.equal(a.open, null);
 });
 
 test("S16 an answer read while terminals() is not available shows unknown, never not live", () => {
-  const [a] = view([attempt("t7")], undefined);
-  assert.equal(a.terminal.state, "unknown");
-  assert.equal(a.terminal.open, null);
+  const [a] = view(["t7"], undefined);
+  assert.equal(a.state, "unknown");
+  assert.equal(a.open, null);
 });
 
 test("S16 an address is matched exactly: t7 is not t70, and a name is never an address", () => {
-  const [a] = view([attempt("t7")], local([term("t70"), term("x", { name: "t7" })]));
-  assert.equal(a.terminal.state, "not live");
+  const [a] = view(["t7"], local([term("t70"), term("x", { name: "t7" })]));
+  assert.equal(a.state, "not live");
 });
