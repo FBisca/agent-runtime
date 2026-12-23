@@ -26,12 +26,14 @@ def _issue(checkout: Path, repository: str, number: int) -> dict:
             "agent-dispatcher run-once --dry-run to see what is"
         )
     # A digest, so that any edit is another scope and the scope holds no content.
-    said = [thread.title, thread.body, thread.comments, [gap.reason for gap in gaps]]
+    said = [thread.title, thread.body, thread.comments]
     return {
         "state": stamp.state,
         "labels": list(stamp.labels),
         "updated_at": stamp.updated_at,
         "thread": hashlib.sha256(json.dumps(said).encode()).hexdigest(),
+        # Outside the digest, so that a review can say the discussion was not read to its end.
+        "gaps": [gap.reason for gap in gaps],
     }
 
 

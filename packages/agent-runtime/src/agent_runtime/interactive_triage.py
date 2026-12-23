@@ -187,6 +187,10 @@ class Grant:
                 "the approved review may be read. Report it as a missing check instead."
             )
 
+    def approved(self) -> dict:
+        """A copy of what was approved, for a reader to choose its sources from."""
+        return json.loads(self._approved)
+
     def end(self) -> None:
         """The assignment is over; the approval covers nothing more."""
         self._void = "the assignment ended"
