@@ -118,6 +118,7 @@ def test_the_tui_command_draws_reports_and_follows_the_keys_in_a_terminal(tmp_pa
     terminal = Terminal(environment(tmp_path.resolve()))
     try:
         terminal.expect("\x1b]7501;state=idle:app=agent-dispatcher\x1b\\", raw=True)
+        terminal.press("\x1bOB")  # Down, from the project's name to its plan
         terminal.press("\r")
         terminal.expect("ZZQQXX")
         # Enter opens the plan again only if Escape went back to it, still selected.

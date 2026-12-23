@@ -237,3 +237,22 @@ test("the panel starts nothing while Herdr only checks the mod", async () => {
   await view.fire(FALLBACK_MS);
   assert.deepEqual(view.commands(), []);
 });
+
+// spec: Workbench home
+test("a project's plans fold behind their count when its name is pressed, and stay folded after a restart", async () => {
+  const shared = new Map();
+  const view = await panel({ shared });
+  const plans = [row("/work/zulu", "runner"), row("/work/zulu", "chat")];
+  assert.doesNotMatch(view.text("project-/work/zulu"), /2/, "an open project shows its plans, not their count");
+
+  await view.press("project-/work/zulu");
+  for (const each of [view, await panel({ shared })]) {
+    assert.match(each.text("project-/work/zulu") ?? "", /zulu 2/, each.text());
+    for (const id of plans) assert.equal(each.text(id), null, id);
+    assert.ok(each.text(row("/work/alpha", "gone")), "another project keeps its plans");
+    assert.match(each.text("needs-you"), /chat/, "what needs the operator is never folded");
+  }
+
+  await view.press("project-/work/zulu");
+  for (const id of plans) assert.ok(view.text(id), id);
+});

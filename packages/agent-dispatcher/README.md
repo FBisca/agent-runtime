@@ -58,7 +58,7 @@ you press `g`.
 | Key | Does |
 |---|---|
 | `↑` `↓` | select a row, or scroll |
-| `⏎` | open a plan or a live worker's recent output; on a held triage slot, [reconcile it](#releasing-a-held-attempt) |
+| `⏎` | open a plan or a live worker's recent output; fold or unfold a project; on a held triage slot, [reconcile it](#releasing-a-held-attempt) |
 | `esc` | go back |
 | `p` `d` `r` `u` | pause, drain, resume, refresh quota; offered only when they apply |
 | `g` `q` | read everything again; leave |

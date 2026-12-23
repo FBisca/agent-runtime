@@ -42,16 +42,22 @@ function planLine(repo, plan, onPlan, t) {
         .child(plan.error.message))));
 }
 
-function plansSection(projects, onPlan, t) {
+function plansSection(projects, { onPlan, onProject, folded }, t) {
   const count = projects.reduce((total, project) => total + project.plans.length, 0);
   return v_flex().id("plans").pb(8)
     .child(heading("Plans", count, t))
     .when(count === 0, (el) => el.child(div().px(12).py(4).text_size(12).text_color(t.dim).whitespace_normal()
       .child("No active plans. Write one with /start-planning, and it shows here.")))
-    .children(projects.flatMap((project) => [
-      div().id(`project-${project.repo}`).px(12).pt(8).pb(2).text_size(12).text_color(t.dim).truncate().child(project.name),
-      ...project.plans.map((plan) => planLine(project.repo, plan, onPlan, t)),
-    ]));
+    .children(projects.flatMap((project) => {
+      const closed = folded.includes(project.repo);
+      const name = h_flex().id(`project-${project.repo}`).px(12).pt(8).pb(2).gap(6).items_center().text_size(12)
+        .text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.muted))
+        .on_click((_e, cx) => onProject(project.repo, cx))
+        .child(closed ? "▸" : "▾")
+        .child(div().flex_1().min_w(0).truncate().child(project.name))
+        .when(closed, (el) => el.child(div().flex_none().child(String(project.plans.length))));
+      return closed ? [name] : [name, ...project.plans.map((plan) => planLine(project.repo, plan, onPlan, t))];
+    }));
 }
 
 // What the overview could not read, so a missing project is never silent.
@@ -67,10 +73,10 @@ function errorsSection({ errors, unread, unreadWord }, { unreadOpen, onUnread },
     .when(errors.length > 0 || unreadOpen, (el) => el.child(text("Fix what each one names, then refresh with ↻", t.dim)));
 }
 
-/** `home` is the model's `homeView`; `shown` says whether its unread checkouts are open and what a press does. */
-export function homeScreen(home, { onPlan, ...shown }, t) {
+/** `home` is the model's `homeView`; `shown` says what is folded or open in it, and what a press does. */
+export function homeScreen(home, shown, t) {
   return v_flex().id("home")
-    .when(home.needs.length > 0, (el) => el.child(needsSection(home.needs, onPlan, t)))
-    .child(plansSection(home.projects, onPlan, t))
+    .when(home.needs.length > 0, (el) => el.child(needsSection(home.needs, shown.onPlan, t)))
+    .child(plansSection(home.projects, shown, t))
     .when(home.errors.length + home.unread.length > 0, (el) => el.child(errorsSection(home, shown, t)));
 }

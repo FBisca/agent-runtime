@@ -53,14 +53,14 @@ const space = (id, name, folder) => ({ id, name, folder, machine: null, active: 
 
 /**
  * Mount one copy of the mod. `answers` gives each command's result by its first word (`overview`, `queue`, and `plan`
- * for `workbench plan`): an exec result, or a function of the call returning one or a promise of one.
+ * for `workbench plan`): an exec result, or a function of the call returning one or a promise of one. `shared` is what
+ * Herdr keeps between restarts.
  */
-export async function mount({ answers = {}, terminals = [], props = null, layout = null, checking = false } = {}) {
+export async function mount({ answers = {}, terminals = [], props = null, layout = null, checking = false, shared = new Map() } = {}) {
   const calls = [];
   const runs = [];
   const timers = [];
   let watching = null;
-  const shared = new Map();
   const host = {
     spaces: [space("w1", "first", "/work/first")],
     terminals,
