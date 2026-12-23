@@ -32,6 +32,10 @@ class EventBatchTests(EventRig):
         """S1: a pending wait returns the next report, whoever it is from, and the caller continues from
         the receipt the batch carried."""
         self.prepare()
+        # The late worker needs a terminal: without one, a Lead that looks at it before it is stopped
+        # rightly reports it exited.
+        self.rows.append(dict(self.rows[0], name="later", address="t4"))
+        self.set_row(len(self.rows) - 1, "working")
         request_id = self.begin()
         store = Store(self.env)
         late = store.register(self.assignments[0]["team_id"], "later")
