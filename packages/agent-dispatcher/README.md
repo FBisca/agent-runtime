@@ -10,8 +10,13 @@ stay the same, and only the first candidate changes.
 To develop, `uv sync --frozen --all-packages` in a checkout installs the
 dispatcher with the orchestrator and runtime it needs.
 
-To install or update the `agent-dispatcher` you operate, run these yourself from
-a plain terminal, in a checkout of an up-to-date `main`:
+To install or update the `agent-dispatcher` you operate:
+
+1. In Herdr, collapse the Workbench panel if it is expanded. Do this before you
+   update the main checkout: the new version has no Expand, so the main area
+   would stay hidden.
+2. Update that checkout to the latest `main`.
+3. Run these in it yourself, from a plain terminal:
 
 ```sh
 agent-dispatcher stop

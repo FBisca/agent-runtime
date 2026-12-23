@@ -416,13 +416,6 @@ class Screen:
         self.views.append(view)
         self._load(view)
 
-    def _open_need(self, item: dict) -> None:
-        for project in self._projects():
-            if project["name"] == item["project"] and self._plan(project["repo"], item["plan"]):
-                self._open(View("plan", (project["repo"], item["plan"])))
-                return
-        self.notice = f"{item['plan']} is no longer listed, so nothing opened."
-
     def _act(self, label: str, work) -> None:
         """Every press runs its own command: a slow one never holds back a pause."""
         outcome = {"label": label, "text": f"{label}: running…", "failed": False, "running": True}
@@ -514,7 +507,19 @@ class Screen:
                 return row._replace(key=("need", *item.values()))
             return Row(fit(room, name, "held slot", "need"))
         line = fit(room, f"! {item['project']} · {item['plan']}", need_word(item), "need")
-        return Row(line, ("need", *item.values()), partial(self._open_need, item))
+        # Held by the repository: a project's name can pass to another one that shares a folder.
+        repo = next(
+            (
+                project["repo"]
+                for project in self._projects()
+                if project["name"] == item["project"] and self._plan(project["repo"], item["plan"])
+            ),
+            None,
+        )
+        if repo is None:
+            return Row(line)
+        opened = View("plan", (repo, item["plan"]))
+        return Row(line, ("need", repo, *item.values()), partial(self._open, opened))
 
     def _project_rows(self, room: int) -> list[Row]:
         if not self._projects():

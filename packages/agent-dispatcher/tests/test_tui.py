@@ -514,6 +514,29 @@ def test_a_refresh_never_opens_another_plan_or_worker(world):
     shown(screen, "gone")
 
 
+@pytest.mark.spec("TUI navigation")
+def test_a_need_row_never_opens_the_plan_of_a_repository_that_took_its_name(world):
+    def of(repo):
+        built = answer(
+            projects=[("app", [plan("plan-a")])], needs=[need("driver_gone", "app", "plan-a")]
+        )
+        built["projects"][0]["repo"] = repo
+        return built
+
+    world.overview = of("/first/app")
+    screen = world.screen()
+    assert selected(screen) == ["! app · plan-a"]
+
+    world.overview = of("/second/app")
+    screen.refresh()
+    world.settle()
+    screen.press("enter")
+    world.settle()
+
+    assert world.read == []
+    shown(screen, "gone")
+
+
 @pytest.mark.spec("TUI program status")
 @pytest.mark.parametrize(
     ("needs", "holds", "report"),
