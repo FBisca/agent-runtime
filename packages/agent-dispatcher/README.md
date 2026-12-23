@@ -554,6 +554,35 @@ To prepare and prove it on your Mac, in this order: install this checkout
 `agent-dispatcher resume`, then the [readiness check](#readiness-check). To undo
 it, `agent-dispatcher pause` and follow the [rollback](#rollback).
 
+### Interactive Claude route
+
+**Closed.** `agent_runtime.interactive_guest.unavailable()` names the reason
+(`request-control-unproven`), and nothing starts an interactive guest. An
+interactive route needs both of these from outside the client, with no component
+of ours reading the sign-in or ending the provider's TLS: each metered request is
+admitted on its own, and nothing is sent again after a failure.
+
+Measured on 2026-12-23 with Claude Code 2.1.345, offline, through an opaque
+`CONNECT` tunnel to a local stand-in with a made-up sign-in:
+
+| What happened | What it means |
+|---|---|
+| Two prompts in one session used one TLS connection, also with `CLAUDE_CODE_DISABLE_HTTPS_AGENT_KEEPING=1` | The host can admit a connection, not a request |
+| A rejected (401) request was sent again, with `CLAUDE_CODE_MAX_RETRIES=0` and the non-streaming fallback and timeout retries off | No documented setting suppresses every re-send |
+| A cut reply was sent again with `CLAUDE_CODE_MAX_RETRIES=0` alone; `CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK=1` stopped it | Suppression of this one rests on the client's cooperation |
+| After a `529` or an in-stream error the connection stayed open, as after a whole reply | The host can't tell a failure from an answer, so it can't stop what follows |
+| A `UserPromptSubmit` hook fired once for a prompt that sent two requests | The supported hooks are told of prompts, not requests |
+
+Pointing the client at a local base URL would show each request, and was
+rejected: that component would receive the subscription's sign-in. To check a new
+client, repeat the measurements (they need Apple Container and the pinned
+`linux-arm64` binary):
+
+```sh
+AGENT_RUNTIME_LIVE_VM=1 AGENT_RUNTIME_CLAUDE_CLIENT=/path/to/claude \
+  uv run pytest tests/test_interactive_client.py
+```
+
 ### Releasing a held attempt
 
 `agent-dispatcher status` lists each held reservation as `Hold: <reservation>
