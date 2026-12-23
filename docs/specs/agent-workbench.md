@@ -154,6 +154,17 @@ An attempt's `address` SHALL be the runtime address the runtime returned, and nu
 - WHEN the runtime returns an address, or none
 - THEN the driver records it on `agents[name].address` and on the task, or leaves both null, never the assignment id or the name
 
+### Requirement: Issue queue on request
+The dispatcher SHALL report the issue queue from GitHub only in its own command, `agent-dispatcher queue --json`.
+
+#### Scenario: a workspace lists its repositories
+- WHEN `agent-dispatcher queue --json` runs on a machine with a workspace whose config lists its repositories
+- THEN it prints that workspace's `next` issue and its count of issues per step in `by_step`, each issue as its repository, number, step and reason, never its text
+
+#### Scenario: no workspace lists its repositories
+- WHEN `agent-dispatcher queue --json` runs and no workspace lists its repositories
+- THEN `queue` is null and `way_out` names the config key to set and how to retry
+
 ### Requirement: Claimed versus verified
 A ticket SHALL be `verified` only when it is COMPLETE; an attempt's `claimed` is the worker's own report.
 

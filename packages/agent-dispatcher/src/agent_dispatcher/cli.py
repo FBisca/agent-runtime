@@ -10,7 +10,15 @@ import subprocess as subprocess
 import sys
 from pathlib import Path
 
-from . import controls, monitor, quota, triage_consent, triage_evidence, triage_sources
+from . import (
+    controls,
+    monitor,
+    queue_report,
+    quota,
+    triage_consent,
+    triage_evidence,
+    triage_sources,
+)
 from .discovery import PreviewError, read_snapshot
 from .discovery import read as read
 from .queue import preview as preview
@@ -72,6 +80,16 @@ def render_report(report: dict) -> str:
     lines.append(f"Coverage: {'complete' if report['complete'] else 'incomplete'}")
     lines += [f"Gap: {gap['source']} {gap['repository']} {gap['reason']}" for gap in report["gaps"]]
     return "\n".join(lines)
+
+
+def queue_command(args: argparse.Namespace) -> int:
+    try:
+        result = queue_report.report(Path.cwd())
+    except PreviewError as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(result))
+    return 0
 
 
 def quota_command(args: argparse.Namespace) -> int:
@@ -221,6 +239,14 @@ def overview_command(_args: argparse.Namespace) -> int:
     return 0
 
 
+PARSED_COMMANDS = {
+    "overview": overview_command,
+    "queue": queue_command,
+    "quota": quota_command,
+    "reconcile": reconcile_command,
+}
+
+
 def command_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-dispatcher", allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -268,6 +294,10 @@ def command_parser() -> argparse.ArgumentParser:
         commands.add_parser(
             action, help=f"{action} background quota refresh only (macOS)", allow_abbrev=False
         )
+    queue = commands.add_parser(
+        "queue", help="print this workspace's next issue and its count per step", allow_abbrev=False
+    )
+    queue.add_argument("--json", action="store_true", help="print the queue as JSON")
     quota_parser = commands.add_parser(
         "quota", help="configure or refresh local observations", allow_abbrev=False
     )
@@ -286,10 +316,9 @@ def command_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = command_parser()
     args, _ = parser.parse_known_args(argv)
-    own = {"quota": quota_command, "reconcile": reconcile_command, "overview": overview_command}
-    if args.command in own:
+    if args.command in PARSED_COMMANDS:
         parser.parse_args(argv)
-        return own[args.command](args)
+        return PARSED_COMMANDS[args.command](args)
     if args.command == "triage-one" and (args.pilot or args.check_pilot):
         parser.parse_args(argv)
         return pilot_command(args) if args.pilot else check_command(args)
