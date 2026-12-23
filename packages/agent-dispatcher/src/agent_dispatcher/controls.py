@@ -65,6 +65,19 @@ def pilot_boundary():
     return runtime
 
 
+def interactive_boundary():
+    """The runtime's one-use approval of an interactive assignment's scope."""
+    runtime_boundary()
+    try:
+        from agent_runtime import interactive_triage
+    except ImportError as error:
+        raise ControlError(
+            "The installed runtime cannot take an interactive approval; upgrade agent-runtime and "
+            "agent-dispatcher together and retry."
+        ) from error
+    return interactive_triage
+
+
 def request(action: str) -> dict:
     runtime = runtime_boundary()
     try:
