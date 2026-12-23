@@ -164,8 +164,8 @@ class Reader:
             SENSITIVE_TEXT.search(part) for part in (thread.title, thread.body, *thread.comments)
         ):
             return [], [*gaps, Gap(source, repository, "sensitive-content")]
-        if not selected:
-            self._related.setdefault((repository, number), read)
+        if not selected and self._related.setdefault((repository, number), read) != read:
+            gaps.append(Gap(source, repository, "stale"))
         item = {
             "id": "thread" if selected else f"issue:{repository}#{number}",
             "repository": repository,
@@ -202,7 +202,9 @@ class Reader:
         evidence = []
         for repository, number in ranked[:CANDIDATE_LIMIT]:
             item = found[repository, number][1]
-            self._rows.setdefault((repository, number), (item["state"], item["title"]))
+            row = (item["state"], item["title"])
+            if self._rows.setdefault((repository, number), row) != row:
+                gaps.append(Gap("duplicates", repository, "stale"))
             evidence.append(
                 {
                     "id": f"issue:{repository}#{number}",

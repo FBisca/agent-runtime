@@ -274,6 +274,23 @@ def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
             reader.serve(read("source", path="src/export.py", first_line=1))
 
 
+@pytest.mark.parametrize("search", [True, False])
+def test_a_reverted_change_does_not_hide_stale_evidence(investigation, conversation, search):
+    listing = f"{SEARCH}&page=1"
+    investigation.answers[listing] = [[issue(3)]]
+    investigation.answers[f"{SEARCH}&page=2"] = [[]]
+    reader = conversation()
+    request = {"read": "search_issues", "words": ["row"]} if search else read("issue", number=3)
+    for state in ("closed", "open"):
+        investigation.answers[listing] = [[issue(3, state=state)]]
+        investigation.answers[RELATED] = [issue(3, state=state)]
+        investigation.publish()
+        assert reader.serve(request)["evidence"][0]["state"] == state
+    investigation.answers[RELATED] = [issue(3)]
+    investigation.publish()
+    assert gap("duplicates", "stale") in reader.served()["gaps"]
+
+
 def test_a_source_that_moves_during_a_read_is_not_handed_over(investigation, conversation):
     reader = conversation()
     move(investigation, "2" * 40)
