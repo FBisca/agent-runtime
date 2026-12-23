@@ -90,6 +90,10 @@ The TUI SHALL open what the operator selects and return, with arrow, Enter and E
 - WHEN the operator presses Enter on the line that counts them
 - THEN the screen shows each checkout with its reason
 
+#### Scenario: a project
+- WHEN the operator presses Enter on a project's name
+- THEN its plans give way to their count until Enter is pressed on it again
+
 #### Scenario: going back
 - WHEN the operator presses Escape on an opened screen
 - THEN the previous screen returns with its selection
@@ -411,6 +415,10 @@ The panel SHALL show Dispatcher, Needs you and the active plans of every project
 #### Scenario: nothing needs the operator
 - WHEN `needs_you` is empty
 - THEN no Needs you section is drawn
+
+#### Scenario: a collapsed project
+- WHEN the operator presses a project's name
+- THEN its plans give way to their count until the name is pressed again, also after Herdr restarts
 
 #### Scenario: another space is shown
 - WHEN the operator switches to another space

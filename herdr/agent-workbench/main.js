@@ -4,7 +4,7 @@
 // What a screen says is the model's (model.js); the views only draw what it hands them.
 import { View } from "gpui-kit";
 import { v_flex } from "gpui-base";
-import { exec, watchFolder, home, theme, terminals, run, props, checking } from "herdr";
+import { exec, watchFolder, home, theme, terminals, run, props, shared, setShared, checking } from "herdr";
 import { createData, watchLoop, FALLBACK_MS, FLUSH_MS } from "./data.js";
 import { homeView, listedPlan, openedPlan, initialNav, navigate, notice, liveTerminals, togglePanel, prLink } from "./model.js";
 import DispatcherSection from "./views/dispatcher.js";
@@ -16,6 +16,9 @@ import { toggleView } from "./views/toggle.js";
 
 // The orchestrator's ledger and run directories live under here; a change in any of them is a reason to refresh.
 const STATE_DIR = "/.local/state/orchestrate";
+
+// The repositories whose plans the operator folded. Herdr keeps it, so the mod still writes no file.
+const FOLDED = "workbench.folded";
 
 // The one thing the mod opens: a GitHub pull request, and only a URL `prLink` accepts.
 const openPr = (url, cx) => { if (prLink(url)) cx.open_url(url); };
@@ -127,7 +130,12 @@ export default class AgentWorkbench extends View {
     if (!listed) {
       const onPlan = (plan, cx) => this.go({ type: "plan", ...plan }, cx);
       const onUnread = (cx) => { this.unreadOpen = !this.unreadOpen; cx.notify(); };
-      const shown = { onPlan, onUnread, unreadOpen: this.unreadOpen };
+      const folded = shared(FOLDED) ?? [];
+      const onProject = (repo, cx) => {
+        setShared(FOLDED, folded.includes(repo) ? folded.filter((other) => other !== repo) : [...folded, repo]);
+        cx.notify();
+      };
+      const shown = { onPlan, onUnread, onProject, folded, unreadOpen: this.unreadOpen };
       return root.child(dispatcher()).child(body().child(homeScreen(homeView(overview, live), shown, t)));
     }
     const plan = state.plan;

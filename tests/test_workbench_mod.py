@@ -348,3 +348,10 @@ def test_nothing_that_needs_the_operator_draws_no_needs_you_section():
 @pytest.mark.spec("Workbench home")
 def test_switching_space_keeps_what_the_panel_shows():
     node_passes("switching to another space keeps what the panel shows")
+
+
+@pytest.mark.spec("Workbench home")
+def test_a_project_folds_and_stays_folded_after_a_restart():
+    node_passes(
+        "a project's plans fold behind their count when its name is pressed, and stay folded after a restart"
+    )

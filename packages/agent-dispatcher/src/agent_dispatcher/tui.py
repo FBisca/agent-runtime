@@ -307,6 +307,8 @@ class Screen:
         self.queue_failure: str | None = None
         self.queue_loading = False
         self.views = [View()]
+        # The repositories whose plans the operator folded, while this screen runs.
+        self.folded: set[str] = set()
         self.outcomes: list[dict] = []
         self.notice = ""
         self.reported: str | None = None
@@ -528,8 +530,19 @@ class Screen:
             return [Row(Line()), Row(Line("no active plans", style="dim"))]
         rows = []
         for project in self._projects():
-            rows += heading(room, project["name"])
-            rows += [self._plan_row(room, project, plan) for plan in project["plans"]]
+            repo, plans = project["repo"], project["plans"]
+            folded = repo in self.folded
+            title = fit(
+                room,
+                f"{'▸' if folded else '▾'} {project['name']}",
+                str(len(plans)) if folded else "",
+                "head",
+            )
+            # Folding is the set's own toggle, so the row stays where the selection is.
+            toggle = partial(self.folded.symmetric_difference_update, [repo])
+            rows += [Row(Line()), Row(title, ("project", repo), toggle)]
+            if not folded:
+                rows += [self._plan_row(room, project, plan) for plan in plans]
         return rows
 
     def _plan_row(self, room: int, project: dict, plan: dict) -> Row:

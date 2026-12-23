@@ -212,9 +212,9 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
         for line in (
             shown(screen, "Dispatcher"),
             shown(screen, "Needs you"),
-            "alpha",
+            "▾ alpha",
             "! plan-a  1 to merge 1/2",
-            "beta",
+            "▾ beta",
             "○ plan-b  needs approval 0/2",
             shown(screen, "1 checkout can't be read"),
         )
@@ -226,6 +226,28 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
     assert shown(screen, "#986").endswith("next verify")
     shown(screen, "8 verify · 32 triage")
     assert "merge #12" in shown(screen, "alpha · plan-a")
+
+
+@pytest.mark.spec("TUI navigation")
+def test_enter_on_a_project_folds_its_plans_behind_their_count_and_opens_them_again(world):
+    world.overview = answer(
+        projects=[("alpha", [plan("plan-a"), plan("plan-b")]), ("beta", [plan("plan-c")])]
+    )
+    screen = world.screen()
+    select(screen, "alpha")
+
+    screen.press("enter")
+
+    assert shown(screen, "alpha").endswith("  2")
+    assert not [line for line in text(screen) if "plan-a" in line or "plan-b" in line]
+    shown(screen, "plan-c")
+    screen.refresh()
+    world.settle()
+    assert not [line for line in text(screen) if "plan-a" in line], "a refresh keeps it folded"
+
+    screen.press("enter")
+    shown(screen, "plan-a")
+    assert "alpha" in selected(screen)[0]
 
 
 @pytest.mark.spec("TUI navigation")
