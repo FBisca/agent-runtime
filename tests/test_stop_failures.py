@@ -182,6 +182,20 @@ class StoreTaskReleaseTests(unittest.TestCase):
             task_row(self.store), {"status": "pending", "owner": None, "assignment": None}
         )
 
+    @pytest.mark.spec("Wait attention and failure")
+    def test_a_look_begun_before_a_resume_does_not_silence_the_resumed_worker_s_exit(self):
+        """The Lead's watcher and its wait look at the same workers: a look that listed them before the
+        resume still names the superseded assignment."""
+        old = self.identity["assignment_id"]
+        self.store.bind(old, "t1", "test")
+        resumed = self.store.register(self.team, "w1", transfer=True)["assignment_id"]
+        self.store.bind(resumed, "t1", "test")
+        self.store.fail_observed({old: "exited"})
+        self.store.fail_observed({resumed: "exited"})
+        with self.store.transaction() as db:
+            told = [json.loads(row[0]) for row in db.execute("SELECT body FROM messages")]
+        self.assertEqual([(m["kind"], m["assignment_id"]) for m in told], [("failed", resumed)])
+
     @pytest.mark.spec("Task release on worker loss")
     def test_failed_spawn_releases_its_unfinished_task(self):
         self.store.fail(self.identity["assignment_id"])

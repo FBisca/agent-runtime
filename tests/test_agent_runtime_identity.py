@@ -256,6 +256,41 @@ class SharedGenerationTests(unittest.TestCase):
         self.assertEqual(stamps, {"Wed Nov  4 10:00:00 2026"})
 
     @pytest.mark.spec("Session generation")
+    def test_a_process_table_slowed_by_a_busy_machine_still_gives_the_start_time(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ps = Path(tmp) / "ps"
+            ps.write_text("#!/bin/sh\nsleep 0.25\necho 'Wed Nov  4 10:00:00 2026'\n")
+            ps.chmod(0o755)
+            with patch.object(app, "PS_EXECUTABLE", str(ps)):
+                self.assertEqual(
+                    app.process_start_stamp(os.getpid()), (True, "Wed Nov  4 10:00:00 2026")
+                )
+
+    @pytest.mark.spec("Session generation")
+    def test_a_process_table_slowed_by_a_busy_machine_still_gives_the_generation(self):
+        """Two launchers below the harness, each lookup slow: the walk needs the time of every hop."""
+        with tempfile.TemporaryDirectory() as tmp:
+            ps = Path(tmp) / "ps"
+            ps.write_text(
+                "#!/bin/sh\nsleep 0.25\n"
+                'case "$2 $4" in\n'
+                "  lstart=*) echo 'Wed Nov  4 10:00:00 2026' ;;\n"
+                "  *' 70') echo '1 claude' ;;\n"
+                "  *' 71') echo '70 sh' ;;\n"
+                "  *) echo '71 sh' ;;\n"
+                "esac\n"
+            )
+            ps.chmod(0o755)
+            # The real lookup by name: test_agent_runtime_resolve turns it off for the whole process.
+            with (
+                patch.object(app, "PS_EXECUTABLE", str(ps)),
+                patch.object(app, "ps_entry", app.real_ps_entry),
+            ):
+                self.assertEqual(
+                    app.cli_generation(allow_override=False), "70:Wed Nov  4 10:00:00 2026"
+                )
+
+    @pytest.mark.spec("Session generation")
     def test_new_session_id_in_same_process_keeps_generation(self):
         before = self.generation({"CODEX_THREAD_ID": "thread-a"})
         after = self.generation({"CODEX_THREAD_ID": "thread-b"})
