@@ -11,7 +11,6 @@ import sys
 from pathlib import Path
 
 from . import controls, monitor, quota, triage_consent, triage_evidence, triage_sources
-from . import overview as machine
 from .discovery import PreviewError, read_snapshot
 from .discovery import read as read
 from .queue import preview as preview
@@ -216,7 +215,9 @@ def reconcile_command(args: argparse.Namespace) -> int:
 
 
 def overview_command(_args: argparse.Namespace) -> int:
-    print(json.dumps(machine.overview()))
+    from . import overview  # loads the orchestrator, which no other command needs
+
+    print(json.dumps(overview.overview()))
     return 0
 
 
