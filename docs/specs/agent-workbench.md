@@ -67,6 +67,10 @@ The overview SHALL carry a `needs_you` list of only what is stuck until the oper
 - WHEN the overview has needs and plans in two projects
 - THEN the screen shows Dispatcher, Needs you and the plans by project, in that order
 
+#### Scenario: the card
+- WHEN something needs the operator
+- THEN the border around the dispatcher, Needs you and Next is amber, and dim otherwise
+
 #### Scenario: a wide row
 - WHEN a row is wider than the terminal
 - THEN its name is shortened and its state stays whole on the same line
@@ -74,6 +78,21 @@ The overview SHALL carry a `needs_you` list of only what is stuck until the oper
 #### Scenario: loading or failing
 - WHEN the overview is still loading or fails
 - THEN the screen says so and keeps the last answer it had
+
+### Requirement: Triage screen
+The TUI SHALL show the local evidence report of one triage candidate as a card: its result, what to watch out for and what to do next.
+
+#### Scenario: while it reads
+- WHEN the operator opens triage and its evidence is still being collected
+- THEN the card lists each step as done, under way or to come
+
+#### Scenario: the answer
+- WHEN the report has gaps, or Claude's quota holds
+- THEN Watch out names each one and Next numbers what the operator can do about it
+
+#### Scenario: collected only when asked
+- WHEN the overview is read again while the triage screen is open
+- THEN no evidence is collected until the operator presses refresh
 
 ### Requirement: TUI navigation
 The TUI SHALL open what the operator selects and return, with arrow, Enter and Escape keys.

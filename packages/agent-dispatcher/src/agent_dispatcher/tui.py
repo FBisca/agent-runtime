@@ -21,6 +21,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
@@ -47,6 +48,17 @@ NEEDS = {
 }
 STATES = {"DRAFT": "needs approval", "APPROVED": "ready to start"}
 HALTED = ("paused", "draining")
+GAPS = {"thread": "Issue thread", "duplicates": "Duplicates", "code": "Code"}
+REASONS = {
+    "bound-reached": "too many matches to read them all",
+    "no-match": "nothing matched",
+    "read-failed": "GitHub could not be read",
+    "revision-unavailable": "its latest version could not be read",
+    "sensitive-content": "held back, it may contain a secret",
+    "source-omitted": "some files were held back",
+    "unverified-repository": "the checkout could not be verified",
+    "unverified-revision": "its latest version could not be verified",
+}
 NO_TERMINAL = (
     "agent-dispatcher: tui draws on a terminal — run it in one, such as "
     "`hc run --name dispatcher agent-dispatcher tui`"
@@ -54,12 +66,18 @@ NO_TERMINAL = (
 
 
 class Line(NamedTuple):
-    """One drawn row: `right`, its state, sits against the right edge."""
+    """One drawn row: `right`, its state, sits against the right edge.
+
+    `tail` styles the state on its own and `spans` parts of `left`, as (start, stop, style); `edge`
+    is the style of the card's border on both sides of a row inside one."""
 
     left: str = ""
     right: str = ""
     style: str = ""
     selected: bool = False
+    tail: str = ""
+    spans: tuple[tuple[int, int, str], ...] = ()
+    edge: str = ""
 
 
 class Row(NamedTuple):
@@ -82,6 +100,8 @@ class View:
     pinned: bool = True
     # The selected row left the screen's data: nothing else is selected in its place.
     lost: bool = False
+    # The issue a triage screen reads, as (repository, number), once it is picked.
+    picked: tuple[str, int] | None = None
     data: Any = None
     failure: str | None = None
     loading: bool = False
@@ -119,6 +139,14 @@ def shorten(text: str, room: int) -> str:
     return chunks(text, room - 1)[0] + "…" if room > 1 else "…"[: max(room, 0)]
 
 
+def ending(text: str, room: int) -> str:
+    """A path that is too long loses its start: the file it names is at its end."""
+    text = clean(text)
+    while cells(text) > room:
+        text = "…" + text.lstrip("…")[1:]
+    return text
+
+
 def fit(room: int, left: str, right: str = "", style: str = "") -> Line:
     """One row of `room` cells: the state stays whole and the name gives way."""
     right = shorten(clean(right), room)
@@ -136,8 +164,58 @@ def wrapped(room: int, text, style: str = "", indent: str = "") -> list[Row]:
     return found
 
 
+def phrase(room: int, *parts: tuple[str, str], right: str = "", tail: str = "") -> Line:
+    """One row of (text, style) parts, for a line whose words do not all weigh the same."""
+    left, spans = "", []
+    for text, style in parts:
+        spans.append((len(left), len(left) + len(clean(text)), style))
+        left += clean(text)
+    return fit(room, left, right)._replace(tail=tail, spans=tuple(spans))
+
+
 def heading(room: int, title: str, right: str = "") -> list[Row]:
-    return [Row(Line()), Row(fit(room, title, right, "head"))]
+    return [Row(Line()), Row(fit(room, title, right, "head")._replace(tail="dim"))]
+
+
+def section(room: int, title: str, style: str, rows: list[Row], right: str = "") -> list[Row]:
+    """The rows under their coloured label; nothing at all when there are none."""
+    label = phrase(room, (title, f"{style} head"), right=right, tail=style)
+    return [Row(label), *rows] if rows else []
+
+
+def steps(room: int, *actions: tuple[str, str]) -> list[Row]:
+    """What the operator can do, numbered, with the action itself in bold."""
+    rows = []
+    for number, (action, rest) in enumerate(actions, 1):
+        lead = f"{number}. "
+        first, *others = wrapped(room, f"{lead}{action} {rest}")
+        end = min(len(lead) + len(action), len(first.line.left))
+        rows += [Row(first.line._replace(spans=((len(lead), end, "head"),))), *others]
+    return rows
+
+
+def card(room: int, title: Line, *sections: list[Row], waiting: bool) -> list[Row]:
+    """A bordered card of its title and every section that has rows, an empty line between them.
+
+    Its border is amber while it waits on the operator."""
+    edge = "need" if waiting else "dim"
+    rows = [Row(title)]
+    for found in sections:
+        rows += [Row(Line()), *found] if found else []
+    return [
+        Row(Line(f"╭{'─' * (room - 2)}╮", style=edge)),
+        *(row._replace(line=row.line._replace(edge=edge)) for row in rows),
+        Row(Line(f"╰{'─' * (room - 2)}╯", style=edge)),
+    ]
+
+
+def keys_line(room: int, *hints: str) -> Line:
+    """`p pause` and the like in one row: the key stands out, what it does stays quiet."""
+    parts = []
+    for hint in hints:
+        key, _, does = hint.partition(" ")
+        parts += [(key, "head"), (f" {does}  ", "dim")]
+    return phrase(room, *parts)
 
 
 def issue_name(hold: dict) -> str:
@@ -164,11 +242,14 @@ def quota_line(room: int, route: str, provider: dict) -> Line:
     left = 100 - used
     bar = max(room - 24, 6)
     filled = min(max(round(bar * left / 100), 0), bar)
-    return fit(
+    style = "ok" if eligible else "need"
+    return phrase(
         room,
-        f"{name:<7}{'━' * filled}{'─' * (bar - filled)}",
-        f"{left:.0f}% {'ok' if eligible else state or 'unknown'}",
-        "ok" if eligible else "need",
+        (f"{name:<7}", ""),
+        ("━" * filled, style),
+        ("─" * (bar - filled), "dim"),
+        right=f"{left:.0f}% {'ok' if eligible else state or 'unknown'}",
+        tail=style,
     )
 
 
@@ -252,6 +333,66 @@ def read_tickets(path: str, repo: str) -> list[dict]:
         raise ValueError(f"{refused['message']} — {refused['way_out']}") from None
 
 
+def read_triage(workspace: str, picked) -> dict:
+    """The report of `triage-one --evidence-only`: references and fixed reasons, no issue text."""
+    from . import cli  # loads this module only to run it
+
+    return cli.investigate(Path(workspace), picked)
+
+
+def triage_warnings(report: dict, quota: dict) -> list[str]:
+    """What keeps the evidence from being whole, or Claude from being asked."""
+    found = [
+        f"{GAPS.get(gap['source'], gap['source'])}, {gap['repository'].split('/')[-1]}: "
+        f"{REASONS.get(gap['reason'], gap['reason'])}"
+        for gap in report["gaps"]
+    ]
+    unsearched = any(gap["source"] == "duplicates" for gap in report["gaps"])
+    if not (report["duplicates"] or report["no_duplicate_found"] or unsearched):
+        found.append("Duplicates are not ruled out")
+    if not (report["code"] or any(gap["source"] == "code" for gap in report["gaps"])):
+        found.append("No code excerpt was collected")
+    if quota.get("reason") == "daily-discontinuity":
+        found.append("Claude's daily usage is unknown")
+    elif quota.get("state") != "eligible":
+        reason = quota.get("reason") or "no reading"
+        found.append(f"Claude's quota holds: {reason.replace('-', ' ')}")
+    return found
+
+
+def triage_actions(report: dict, quota: dict) -> list[tuple[str, str]]:
+    found = []
+    if report["gaps"]:
+        found.append(("Check the gaps", "before you conclude"))
+    if report["duplicates"]:
+        found.append(("Compare", "the possible duplicates below"))
+    if quota.get("reason") == "daily-discontinuity":
+        found.append(("Wait", "for the midnight quota reading"))
+    elif quota.get("state") != "eligible":
+        found.append(("Wait", "until Claude's quota allows it"))
+    else:
+        command = "agent-dispatcher triage-one --pilot"
+        # On a line of its own, so that it can be copied from a phone.
+        found.append(("Review and approve", f"it in a plain terminal:\n{command}"))
+    return found
+
+
+def evidence_rows(room: int, report: dict) -> list[Row]:
+    """The references behind the card, for the operator who checks them."""
+    rows = []
+    if report["duplicates"]:
+        rows += heading(room, "Possible duplicates", str(len(report["duplicates"])))
+        for found in report["duplicates"]:
+            rows.append(Row(fit(room, issue_name(found), found["state"])._replace(tail="dim")))
+            rows += wrapped(room, found["reason"].replace("-", " "), "dim", "  ")
+    if report["code"]:
+        rows += heading(room, "Code", str(len(report["code"])))
+        for found in report["code"]:
+            place = f"{found['path']}:{found['first_line']}-{found['last_line']}"
+            rows.append(Row(Line(ending(place, room), style="dim")))
+    return rows
+
+
 def read_output(address: str) -> str:
     return run_command(["hc", "read", address, "--lines", "60"], 15)
 
@@ -327,7 +468,10 @@ class Screen:
         if queue and not self.queue_loading:
             self.queue_loading = True
             self.start(read_queue, self._queue_read)
-        self._load(self.views[-1])
+        view = self.views[-1]
+        # Triage reads GitHub and the code for a minute or more, so the timer never starts it.
+        if queue or view.kind != "triage":
+            self._load(view)
 
     def _loaded(self, answer, error) -> None:
         self.loading = False
@@ -355,6 +499,9 @@ class Screen:
             work = partial(read_output, view.target[1])
         elif view.kind == "plan" and (found := self._plan(*view.target)):
             work = partial(read_tickets, found[1]["path"], view.target[0])
+        elif view.kind == "triage":
+            view.picked = None
+            work = partial(read_triage, view.target[0], partial(setattr, view, "picked"))
         else:
             return
         view.loading = True
@@ -409,6 +556,10 @@ class Screen:
             return {"r": RESUME, "u": QUOTA}
         return {"p": PAUSE, "d": DRAIN, "u": QUOTA}
 
+    def _workspace(self) -> str | None:
+        """Where triage picks its issue: the workspace whose queue is shown."""
+        return ((self.queue or {}).get("queue") or {}).get("workspace")
+
     def running(self) -> list[str]:
         return [outcome["label"] for outcome in self.outcomes if outcome["running"]]
 
@@ -439,23 +590,41 @@ class Screen:
             return self._output_rows(view, room)
         if view.kind == "unread":
             return self._unread_rows(room)
+        if view.kind == "triage":
+            return self._triage_rows(view, room)
+        inner, needs = room - 4, self._needs()
+        need_rows = [self._need_row(inner, item) for item in needs]
+        top = card(
+            room,
+            self._title(inner),
+            self._dispatcher_rows(inner),
+            section(inner, "? Needs you", "need", need_rows, str(len(needs))),
+            section(inner, "→ Next", "next", self._queue_rows(inner)),
+            waiting=bool(needs),
+        )
         if self.answer is None:
-            return []
-        return [
-            *self._dispatcher_rows(room),
-            *self._queue_rows(room),
-            *self._need_rows(room),
-            *self._project_rows(room),
-            *self._error_rows(room),
-        ]
+            return top
+        return top + self._project_rows(room) + self._error_rows(room)
+
+    def _title(self, room: int) -> Line:
+        status = self._status() or {}
+        halted = status.get("operator_intent") in HALTED
+        word = status.get("operator_intent") if halted else status.get("mode", "")
+        if held := status.get("slots_held"):
+            word = f"{word} · {held} held"
+        if "error" in status:
+            word = "unavailable"
+        return fit(room, "Dispatcher", str(word or ""), "head")._replace(tail="dim")
 
     def _dispatcher_rows(self, room: int) -> list[Row]:
         status = self._status() or {}
         if "error" in status:
             return wrapped(room, status["error"], "need") + wrapped(room, status["way_out"], "dim")
+        providers = status.get("providers", {}).items()
+        rows = [Row(quota_line(room, route, provider)) for route, provider in providers]
         # Every hold carries the same reason when the terminal records cannot be read.
         unread = {hold["address_error"] for hold in self._holds() if "address_error" in hold}
-        rows = [row for reason in sorted(unread) for row in wrapped(room, reason, "need")]
+        rows += [row for reason in sorted(unread) for row in wrapped(room, reason, "need")]
         for hold in self._holds():
             step = step_word(hold.get("step"))
             line = fit(room, f"! {issue_name(hold)}", step, "need")
@@ -484,20 +653,12 @@ class Screen:
         if found is None:
             return rows + wrapped(room, self.queue["way_out"], "dim")
         if upcoming := found["next"]:
-            word = f"next {step_word(upcoming['step'])}"
-            rows.append(Row(fit(room, f"○ {issue_name(upcoming)}", word)))
+            line = fit(room, issue_name(upcoming), step_word(upcoming["step"]))
+            rows.append(Row(line._replace(tail="next")))
         else:
             rows.append(Row(Line("no next issue", style="dim")))
         counts = (f"{count} {step_word(step)}" for step, count in found["by_step"].items())
-        return rows + wrapped(room, " · ".join(counts), "dim", "  ")
-
-    def _need_rows(self, room: int) -> list[Row]:
-        needs = self._needs()
-        if not needs:
-            return []
-        return heading(room, "Needs you", str(len(needs))) + [
-            self._need_row(room, item) for item in needs
-        ]
+        return rows + wrapped(room, " · ".join(counts), "dim")
 
     def _need_row(self, room: int, item: dict) -> Row:
         if item["kind"] == "held_slot":
@@ -505,12 +666,13 @@ class Screen:
             hold = next(
                 (hold for hold in self._holds() if hold["reservation_id"] == reservation), {}
             )
-            name = f"! {issue_name(hold) if hold else item['project']}"
+            name = issue_name(hold) if hold else str(item["project"])
             if hold.get("step") == "triage":
                 row = self._release_row(room, name, "held · release", hold)
                 return row._replace(key=("need", *item.values()))
-            return Row(fit(room, name, "held slot", "need"))
-        line = fit(room, f"! {item['project']} · {item['plan']}", need_word(item), "need")
+            return Row(fit(room, name, "held slot", "head")._replace(tail="need"))
+        line = fit(room, f"{item['project']} · {item['plan']}", need_word(item), "head")
+        line = line._replace(tail="need")
         # Held by the repository: a project's name can pass to another one that shares a folder.
         repo = next(
             (
@@ -528,7 +690,8 @@ class Screen:
     def _project_rows(self, room: int) -> list[Row]:
         if not self._projects():
             return [Row(Line()), Row(Line("no active plans", style="dim"))]
-        rows = []
+        total = sum(len(project["plans"]) for project in self._projects())
+        rows, opened = heading(room, "Plans", str(total)), False
         for project in self._projects():
             repo, plans = project["repo"], project["plans"]
             folded = repo in self.folded
@@ -536,11 +699,14 @@ class Screen:
                 room,
                 f"{'▸' if folded else '▾'} {project['name']}",
                 str(len(plans)) if folded else "",
-                "head",
+                "dim",
             )
             # Folding is the set's own toggle, so the row stays where the selection is.
             toggle = partial(self.folded.symmetric_difference_update, [repo])
-            rows += [Row(Line()), Row(title, ("project", repo), toggle)]
+            # Folded projects stand together as a list; an open one keeps its plans apart.
+            rows += [Row(Line())] if opened else []
+            rows.append(Row(title, ("project", repo), toggle))
+            opened = not folded
             if not folded:
                 rows += [self._plan_row(room, project, plan) for plan in plans]
         return rows
@@ -612,6 +778,56 @@ class Screen:
             return rows
         return rows + ticket_rows(room, view.data)
 
+    def _triage_rows(self, view: View, room: int) -> list[Row]:
+        inner, report = room - 4, view.data
+        safe = [Row(Line("Read-only · nothing is sent to Claude", style="dim"))]
+        picked = view.picked
+        if not view.loading and report and (found := report["candidate"]):
+            picked = (found["repository"], found["number"])
+        name = issue_name({"repository": picked[0], "number": picked[1]}) if picked else ""
+        title = fit(inner, "Triage", name, "head")._replace(tail="next")
+        if view.loading:
+            done, now, later = ("✓ ", "ok", "dim"), ("● ", "need", ""), ("○ ", "dim", "dim")
+            marks = (done, now) if picked else (now, later)
+            names = ("Pick the next issue to triage", "Read its thread, code and duplicates")
+            under_way = [
+                Row(phrase(inner, (mark, colour), (name, style)))
+                for (mark, colour, style), name in zip(marks, names)
+            ]
+            return card(room, title, under_way, waiting=False) + safe
+        if view.failure:
+            why = section(inner, "! Watch out", "bad", wrapped(inner, view.failure))
+            again = section(inner, "→ Next", "next", steps(inner, ("Press g", "to try again")))
+            return card(room, title, why, again, waiting=True) + safe
+        if report is None:
+            return []
+        if report["candidate"] is None:
+            nothing = section(inner, "✓ Result", "ok", [Row(Line("No issue waits for triage"))])
+            return card(room, title, nothing, waiting=False) + safe
+        return self._report_rows(room, title, report) + safe + evidence_rows(room, report)
+
+    def _report_rows(self, room: int, title: Line, report: dict) -> list[Row]:
+        inner = room - 4
+        provider = (self._status() or {}).get("providers", {}).get("claude-code", {})
+        quota = provider.get("quota") or {}
+        code, duplicates = len(report["code"]), len(report["duplicates"])
+        results = [
+            "Issue thread collected" if report["thread"] == "included" else "",
+            f"{code} code excerpt{'s' * (code > 1)} collected" if code else "",
+            f"{duplicates} possible duplicate{'s' * (duplicates > 1)} found" if duplicates else "",
+            "No duplicate issue found" if report["no_duplicate_found"] else "",
+        ]
+        result = [row for text in results if text for row in wrapped(inner, text)]
+        warned = [row for text in triage_warnings(report, quota) for row in wrapped(inner, text)]
+        return card(
+            room,
+            title,
+            section(inner, "✓ Result", "ok", result),
+            section(inner, "! Watch out", "bad", warned),
+            section(inner, "→ Next", "next", steps(inner, *triage_actions(report, quota))),
+            waiting=True,
+        )
+
     def _output_rows(self, view: View, room: int) -> list[Row]:
         rows = []
         if view.failure:
@@ -629,7 +845,7 @@ class Screen:
     def _layout(self) -> tuple[list[Line], list[Row], list[Line], int]:
         """(head, body rows, foot, rows of the body in sight) at the size last drawn."""
         width, height = self.size
-        room = max(min(width, WIDTH) - 2, 1)
+        room = max(min(width, WIDTH) - 2, 6)  # a card needs its borders and a cell between them
         view = self.views[-1]
         head = self._head(view, room)
         foot = self._foot(room, height)
@@ -637,22 +853,10 @@ class Screen:
         return head, rows, foot, max(height - len(head) - len(foot), 1)
 
     def _head(self, view: View, room: int) -> list[Line]:
-        if view.kind != "main":
-            title = view.target[1] if view.kind == "plan" else view.target[0]
-            return [fit(room, f"‹ {title}", "", "head"), Line()]
-        status = self._status() or {}
-        halted = status.get("operator_intent") in HALTED
-        word = status.get("operator_intent") if halted else status.get("mode", "")
-        if held := status.get("slots_held"):
-            word = f"{word} · {held} held"
-        if "error" in status:
-            word = "unavailable"
-        providers = status.get("providers", {}).items()
-        return [
-            fit(room, "Dispatcher", str(word or ""), "head"),
-            *(quota_line(room, route, provider) for route, provider in providers),
-            Line(),
-        ]
+        if view.kind in ("main", "triage"):
+            return []  # their card carries the title, and scrolls with what it holds
+        title = view.target[1] if view.kind == "plan" else view.target[0]
+        return [fit(room, f"‹ {title}", "", "head"), Line()]
 
     def _foot(self, room: int, height: int) -> list[Line]:
         said = []
@@ -663,18 +867,21 @@ class Screen:
             said += wrapped(room, f"overview failed: {self.failure} — press g to retry", "need")
         # Always there, so that a read starting or ending moves no other line.
         reading = "loading the overview…" if self.loading else ""
-        hints = "  ".join(hint for _, hint, _ in self._offered().values())
         kind = self.views[-1].kind
+        hints = [hint for _, hint, _ in self._offered().values()]
+        if kind == "main" and self._workspace():
+            hints.append("t triage")
         keys = {
-            "main": "↑↓ move  ⏎ open  g refresh  q quit",
-            "plan": "↑↓ move  ⏎ open  esc back  q quit",
-            "worker": "↑↓ scroll  esc back  q quit",
-            "unread": "↑↓ scroll  esc back  q quit",
+            "main": ("↑↓ move", "⏎ open", "g refresh", "q quit"),
+            "plan": ("↑↓ move", "⏎ open", "esc back", "q quit"),
+            "worker": ("↑↓ scroll", "esc back", "q quit"),
+            "unread": ("↑↓ scroll", "esc back", "q quit"),
+            "triage": ("↑↓ scroll", "g again", "esc back", "q quit"),
         }[kind]
         return [
             *(row.line for row in said[: max(height // 2, 1)]),
             Line(reading, style="dim"),
-            *(fit(room, line, style="dim") for line in (hints, keys) if line),
+            *(keys_line(room, *line) for line in (hints, keys) if line),
         ]
 
     def _found(self, view: View, rows: list[Row]) -> int | None:
@@ -721,6 +928,8 @@ class Screen:
             self.views.pop()
         elif key == "g":
             self.refresh(queue=True)
+        elif key == "t" and len(self.views) == 1 and (workspace := self._workspace()):
+            self._open(View("triage", (workspace,)))
         elif key in self._offered():
             label, _, work = self._offered()[key]
             self._act(label, work)
@@ -789,26 +998,43 @@ KEYS = {
 
 def palette() -> dict[str, int]:
     curses.use_default_colors()
-    colours = {"work": curses.COLOR_CYAN, "need": curses.COLOR_YELLOW, "ok": curses.COLOR_GREEN}
+    colours = {
+        "work": curses.COLOR_CYAN,
+        "need": curses.COLOR_YELLOW,
+        "ok": curses.COLOR_GREEN,
+        "next": curses.COLOR_BLUE,
+        "bad": curses.COLOR_RED,
+    }
     styles = {"": 0, "dim": curses.A_DIM, "head": curses.A_BOLD}
     for number, (style, colour) in enumerate(colours.items(), 1):
         curses.init_pair(number, colour, -1)
         styles[style] = curses.color_pair(number)
+        styles[f"{style} head"] = styles[style] | curses.A_BOLD
     return styles
 
 
 def draw(window, screen: Screen, styles: dict[str, int]) -> None:
     height, width = window.getmaxyx()
+    end = min(width, WIDTH) - 1
     window.erase()
     for y, line in enumerate(screen.frame(width, height)):
         attr = styles[line.style] | (curses.A_REVERSE if line.selected else 0)
+        inset = 2 if line.edge else 0
         # A terminal too narrow or short for a row loses that row, not the screen.
         with contextlib.suppress(curses.error):
+            if line.edge:
+                window.addstr(y, 1, "│", styles[line.edge])
+                window.addstr(y, end - 1, "│", styles[line.edge])
             if line.selected:
-                window.addstr(y, 0, " " * (min(width, WIDTH) - 1), attr)
-            window.addstr(y, 1, line.left, attr)
+                window.addstr(y, inset, " " * (end - 2 * inset), attr)
+            window.addstr(y, 1 + inset, line.left, attr)
+            # A selected row is one colour throughout, so that it reads as one thing.
+            for start, stop, style in () if line.selected else line.spans:
+                at = 1 + inset + cells(line.left[:start])
+                window.addstr(y, at, line.left[start:stop], styles[style])
             if line.right:
-                window.addstr(y, min(width, WIDTH) - 1 - cells(line.right), line.right, attr)
+                tail = attr if line.selected or not line.tail else styles[line.tail]
+                window.addstr(y, end - inset - cells(line.right), line.right, tail)
     window.refresh()
 
 

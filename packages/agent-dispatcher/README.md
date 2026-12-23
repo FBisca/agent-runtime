@@ -50,8 +50,9 @@ and a newer version there wins over the local wheel.
 hc run --name dispatcher agent-dispatcher tui
 ```
 
-One narrow column, made for a phone on Herdr Mobile: the dispatcher, what needs
-you, then every project's active plans. It reads what `overview --json` prints
+One narrow column, made for a phone on Herdr Mobile: a card with the dispatcher,
+what needs you and what comes next, then every project's active plans. The card's
+border is amber while something needs you. It reads what `overview --json` prints
 every 20 seconds, and the issue queue from GitHub only when it starts and when
 you press `g`.
 
@@ -61,7 +62,14 @@ you press `g`.
 | `⏎` | open a plan or a live worker's recent output; fold or unfold a project; on a held triage slot, [reconcile it](#releasing-a-held-attempt) |
 | `esc` | go back |
 | `p` `d` `r` `u` | pause, drain, resume, refresh quota; offered only when they apply |
+| `t` | collect the evidence of the next issue to triage, once the queue is read |
 | `g` `q` | read everything again; leave |
+
+The triage screen shows the [local evidence report](#local-evidence-report) as a
+card: what was collected, each gap with its fixed reason, whether Claude's quota
+holds, and what to do next. The references follow below it. It reads GitHub and
+the code only when you open it or press `g`, shows no issue text, and can't
+approve or send anything: the pilot still needs your approval in a plain terminal.
 
 It reports `blocked` while anything needs you, `working` while a worker slot is
 held and `idle` otherwise, so Herdr lists it as an agent.

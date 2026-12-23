@@ -46,17 +46,20 @@ def selection(root: Path) -> tuple[str, int] | None:
     return None if first is None else (first["repository"], first["number"])
 
 
-def investigation(root: Path) -> triage_evidence.Packet | None:
-    """Select once and investigate that issue; a stale investigation is discarded, never replaced."""
+def investigation(root: Path, picked=lambda selected: None) -> triage_evidence.Packet | None:
+    """Select once and investigate that issue; a stale investigation is discarded, never replaced.
+
+    `picked` hears which issue it is before the long read of its evidence starts."""
     selected = selection(root)
     if selected is None:
         return None
+    picked(selected)
     evidence, code = triage_sources.investigate(root, *selected)
     return triage_evidence.packet(*selected, evidence, code)
 
 
-def investigate(root: Path) -> dict:
-    built = investigation(root)
+def investigate(root: Path, picked=lambda selected: None) -> dict:
+    built = investigation(root, picked)
     return {"candidate": None} if built is None else triage_evidence.report(built)
 
 

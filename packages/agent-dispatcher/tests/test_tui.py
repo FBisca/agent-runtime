@@ -1,5 +1,7 @@
 """The TUI's screen driven by its keys, with the overview, the controls and the other reads faked."""
 
+import itertools
+
 import pytest
 from agent_dispatcher import controls, overview, quota, tui
 
@@ -93,6 +95,7 @@ class World:
         self.output = ""
         self.refusal = None
         self.collected = "ok"
+        self.report = {"candidate": None}
         self.ran = []
         self.read = []
         self.jobs = []
@@ -130,6 +133,14 @@ class World:
             "container": "",
         }
 
+    def triage(self, workspace, picked):
+        self.read.append(("triage", workspace))
+        if isinstance(self.report, Exception):
+            raise self.report
+        if found := self.report["candidate"]:
+            picked((found["repository"], found["number"]))
+        return self.report
+
     def refresh_quota(self, provider):
         self.control("quota", provider)
         return [
@@ -151,6 +162,7 @@ def world(monkeypatch):
     monkeypatch.setattr(controls, "reconcile", built.reconcile)
     monkeypatch.setattr(quota, "refresh", built.refresh_quota)
     monkeypatch.setattr(tui, "read_queue", lambda: built.queue)
+    monkeypatch.setattr(tui, "read_triage", built.triage)
     monkeypatch.setattr(
         tui, "read_tickets", lambda path, repo: built.read.append((path, repo)) or built.tickets
     )
@@ -211,7 +223,9 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
         lines.index(line)
         for line in (
             shown(screen, "Dispatcher"),
-            shown(screen, "Needs you"),
+            shown(screen, "? Needs you"),
+            shown(screen, "→ Next"),
+            shown(screen, "Plans"),
             "▾ alpha",
             "! plan-a  1 to merge 1/2",
             "▾ beta",
@@ -223,9 +237,185 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
     assert shown(screen, "Dispatcher") == "Dispatcher  disabled"
     assert "83% ok" in shown(screen, "Claude")
     assert shown(screen, "OpenAI").endswith("  no reading")
-    assert shown(screen, "#986").endswith("next verify")
+    assert shown(screen, "#986") == "app #986  verify"
     shown(screen, "8 verify · 32 triage")
     assert "merge #12" in shown(screen, "alpha · plan-a")
+
+
+def borders(screen):
+    return {line.style for line in screen.frame(46, 60) if line.left[:1] in ("╭", "╰")}
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_the_card_is_amber_only_while_something_needs_the_operator(world):
+    world.overview = answer(projects=[("alpha", [plan("plan-a")])])
+    screen = world.screen()
+    assert borders(screen) == {"dim"}
+    assert not [line for line in text(screen) if "Needs you" in line]
+
+    world.overview = answer(
+        projects=[("alpha", [plan("plan-a")])], needs=[need("driver_gone", "alpha", "plan-a")]
+    )
+    screen.refresh()
+    world.settle()
+
+    assert borders(screen) == {"need"}
+
+
+QUEUE = {
+    "queue": {"workspace": "/work/plans", "next": None, "by_step": {"triage": 3}},
+    "way_out": None,
+}
+
+
+def report(*, gaps=(), duplicates=(), thread="included", negative=True, code=2):
+    return {
+        "candidate": {"repository": "acme/app", "number": 742},
+        "thread": thread,
+        "duplicates": [
+            {"repository": "acme/app", "number": n, "state": "open", "reason": "same-error"}
+            for n in duplicates
+        ],
+        "no_duplicate_found": negative,
+        "code": [
+            {
+                "repository": "acme/app",
+                "revision": "abc",
+                "path": f"src/file{n}.py",
+                "first_line": 1,
+                "last_line": 9,
+            }
+            for n in range(code)
+        ],
+        "gaps": [
+            {"source": source, "repository": "acme/app", "reason": reason}
+            for source, reason in gaps
+        ],
+        "complete": not gaps,
+    }
+
+
+def section(screen, label):
+    """The lines under one label of the card, up to an empty one or the card's border."""
+    lines = text(screen)
+    assert label in lines, "\n".join(lines)
+    found = itertools.takewhile(
+        lambda line: line and line[0] != "╰", lines[lines.index(label) + 1 :]
+    )
+    return list(found)
+
+
+@pytest.mark.spec("Triage screen")
+def test_triage_lists_its_steps_as_they_are_done_then_its_result(world):
+    world.queue = QUEUE
+    world.report = report()
+    screen = world.screen()
+
+    screen.press("t")
+
+    assert "● Pick the next issue to triage" in text(screen)
+    assert "○ Read its thread, code and duplicates" in text(screen)
+    screen.views[-1].picked = ("acme/app", 742)
+    assert "✓ Pick the next issue to triage" in text(screen)
+    assert "● Read its thread, code and duplicates" in text(screen)
+    assert shown(screen, "Triage") == "Triage  app #742"
+
+    world.settle()
+
+    assert world.read == [("triage", "/work/plans")]
+    assert shown(screen, "Triage") == "Triage  app #742"
+    assert not [line for line in text(screen) if "Pick the next issue" in line]
+    assert section(screen, "✓ Result") == [
+        "Issue thread collected",
+        "2 code excerpts collected",
+        "No duplicate issue found",
+    ]
+    assert "! Watch out" not in text(screen), "nothing is missing"
+    shown(screen, "triage-one --pilot")
+    shown(screen, "src/file1.py:1-9")
+    assert shown(screen, "file1", width=16) == "…/file1.py:1-9", "a long path keeps its file"
+    screen.press("escape")
+    shown(screen, "Dispatcher")
+
+
+@pytest.mark.spec("Triage screen")
+def test_triage_names_each_gap_and_the_quota_and_numbers_what_to_do(world):
+    world.queue = QUEUE
+    held = status()
+    held["providers"]["claude-code"]["quota"] = {"state": "held", "reason": "daily-discontinuity"}
+    world.overview = answer(dispatcher=held)
+    world.report = report(
+        gaps=[("duplicates", "bound-reached"), ("thread", "sensitive-content")],
+        duplicates=[12],
+        thread="withheld",
+        negative=False,
+        code=0,
+    )
+    screen = world.screen()
+    screen.press("t")
+    world.settle()
+
+    assert section(screen, "✓ Result") == ["1 possible duplicate found"]
+    assert section(screen, "! Watch out") == [
+        "Duplicates, app: too many matches to",
+        "read them all",
+        "Issue thread, app: held back, it may",
+        "contain a secret",
+        "No code excerpt was collected",
+        "Claude's daily usage is unknown",
+    ]
+    steps = section(screen, "→ Next")
+    assert steps[:3] == [
+        "1. Check the gaps before you conclude",
+        "2. Compare the possible duplicates below",
+        "3. Wait for the midnight quota reading",
+    ]
+    assert borders(screen) == {"need"}
+    assert shown(screen, "app #12") == "app #12  open"
+
+
+@pytest.mark.spec("Triage screen")
+def test_triage_never_claims_that_duplicates_are_ruled_out_when_they_are_not(world):
+    world.queue = QUEUE
+    world.report = report(negative=False)
+    screen = world.screen()
+    screen.press("t")
+    world.settle()
+
+    assert not [line for line in text(screen) if "No duplicate" in line]
+    assert "Duplicates are not ruled out" in section(screen, "! Watch out")
+
+
+@pytest.mark.spec("Triage screen")
+def test_triage_is_collected_when_it_opens_and_on_refresh_only(world):
+    world.queue = QUEUE
+    world.report = ValueError("GitHub refused the read")
+    screen = world.screen()
+    screen.press("t")
+    world.settle()
+    shown(screen, "GitHub refused the read")
+    shown(screen, "1. Press g to try again")
+
+    screen.refresh()
+    world.settle()
+    assert len(world.read) == 1, "the timer collects nothing"
+
+    world.report = {"candidate": None}
+    screen.press("g")
+    world.settle()
+    assert len(world.read) == 2
+    assert section(screen, "✓ Result") == ["No issue waits for triage"]
+    assert borders(screen) == {"dim"}
+
+
+@pytest.mark.spec("Triage screen")
+def test_triage_is_not_offered_without_a_workspace(world):
+    screen = world.screen()
+
+    screen.press("t")
+
+    assert not [line for line in text(screen) if "triage" in line.lower()]
+    assert not world.jobs
 
 
 @pytest.mark.spec("TUI navigation")
@@ -570,7 +760,7 @@ def test_a_need_row_never_opens_the_plan_of_a_repository_that_took_its_name(worl
 
     world.overview = of("/first/app")
     screen = world.screen()
-    assert selected(screen) == ["! app · plan-a"]
+    assert selected(screen) == ["app · plan-a"]
 
     world.overview = of("/second/app")
     screen.refresh()
