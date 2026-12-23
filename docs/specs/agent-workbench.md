@@ -1,6 +1,6 @@
 # Agent workbench
 
-The workbench is a person's view of the orchestrator from one Herdr pane: the plans and, for an opened plan, its live workers, its pull requests to merge and its tickets. It has two halves. The read commands (`agent-orchestrator plans list`, `workbench plans`, `workbench plan`, `workbench totals`, all `--json`) read the orchestrator's own plan loader and ledger, write nothing and guess no join. The Herdr mod in `herdr/agent-workbench/` draws the answers of `workbench plans` and `workbench plan`; its logic is in pure modules (`model.js`, `data.js`) that the repository suite runs under `node --test`. The only commands the mod gives Herdr beyond the read verbs are Open and the panel button's layout commands; they change no file and no ledger. The installer side of the mod is in [installer-contract.md](installer-contract.md).
+The workbench is a person's view of the dispatcher and every project's plans from one Herdr panel: the dispatcher, what needs the person, the active plans and, for an opened plan, its live workers, its pull requests to merge and its tickets. It has two halves. The read commands (`agent-dispatcher overview` and `queue`, `agent-orchestrator plans list`, `workbench plans` and `workbench plan`, all `--json`) read the dispatcher's status and the orchestrator's own plan loader and ledger, write nothing and guess no join. The Herdr mod in `herdr/agent-workbench/` draws the answers of `overview`, `queue` and `workbench plan`; its logic is in pure modules (`model.js`, `data.js`) that the repository suite runs under `node --test`. Beyond those reads the mod runs the operator's `agent-dispatcher` actions, and the only commands it gives Herdr are Open and the panel button's `layout.toggle`; it writes no file. The installer side of the mod is in [installer-contract.md](installer-contract.md).
 
 ## Requirements
 
@@ -60,6 +60,66 @@ The overview SHALL carry a `needs_you` list of only what is stuck until the oper
 - WHEN a worker slot is held and no live terminal holds its worker
 - THEN `needs_you` holds an item with that slot's reservation id
 
+### Requirement: Dispatcher TUI
+`agent-dispatcher tui` SHALL draw the overview as one column for a phone-width terminal.
+
+#### Scenario: the sections
+- WHEN the overview has needs and plans in two projects
+- THEN the screen shows Dispatcher, Needs you and the plans by project, in that order
+
+#### Scenario: a wide row
+- WHEN a row is wider than the terminal
+- THEN its name is shortened and its state stays whole on the same line
+
+#### Scenario: loading or failing
+- WHEN the overview is still loading or fails
+- THEN the screen says so and keeps the last answer it had
+
+### Requirement: TUI navigation
+The TUI SHALL open what the operator selects and return, with arrow, Enter and Escape keys.
+
+#### Scenario: a plan
+- WHEN the operator presses Enter on a plan
+- THEN the screen shows its live workers, its pull requests to merge and its tickets
+
+#### Scenario: a live worker
+- WHEN the operator presses Enter on a live worker
+- THEN the screen shows that terminal's recent output
+
+#### Scenario: going back
+- WHEN the operator presses Escape on an opened screen
+- THEN the previous screen returns with its selection
+
+### Requirement: TUI actions
+The TUI SHALL run the operator's actions through the dispatcher's own controls and show their outcome.
+
+#### Scenario: pause, drain, resume and refresh quota
+- WHEN the operator presses the key of pause, drain, resume or refresh quota
+- THEN that one control runs
+
+#### Scenario: a refusal
+- WHEN a control refuses
+- THEN the screen shows its reason
+
+#### Scenario: releasing a held triage slot
+- WHEN the operator presses Enter on a held triage slot
+- THEN that reservation is reconciled
+
+### Requirement: TUI program status
+The TUI SHALL report its state to the terminal with OSC 7501, so that Herdr lists it as an agent.
+
+#### Scenario: something needs the operator
+- WHEN `needs_you` holds an item
+- THEN it reports `blocked`
+
+#### Scenario: a worker is running
+- WHEN `needs_you` is empty and a slot is held
+- THEN it reports `working`
+
+#### Scenario: nothing to do
+- WHEN `needs_you` is empty and no slot is held
+- THEN it reports `idle`
+
 ### Requirement: Workbench plan list
 `workbench plans --json` SHALL print one JSON object with `schema_version` and one entry per plan, grouped, ordered and counted from the ledger and the plan file.
 
@@ -103,6 +163,39 @@ The workbench commands SHALL report a missing repository, a missing plan directo
 - WHEN the authored plan file changed after approval
 - THEN the view shows the approved snapshot's tickets with `revision.drift: true` and both digests (`approved_digest`, `current_digest`); the ledger is read under the snapshot's slug and ticket ids, so plan and ticket states survive an edit of the slug or the tickets, in `workbench plan` and in the `workbench plans` listing; a draft has no approval to drift from
 
+### Requirement: Held slot detail
+`agent-dispatcher status --json` SHALL describe every held worker slot by the work that holds it.
+
+#### Scenario: work that runs in a terminal
+- WHEN a slot is held for work that runs in a terminal
+- THEN its entry carries the repository, issue number, step, route, start time and terminal address
+
+#### Scenario: a triage attempt
+- WHEN a slot is held for a triage attempt, which has no terminal
+- THEN its entry carries the same fields with a null address
+
+### Requirement: Unreadable terminal records
+`agent-dispatcher status --json` SHALL list every held worker slot when the terminal addresses cannot be read, and say why they are missing.
+
+#### Scenario: the terminal records cannot be read
+- WHEN the store that records terminal addresses exists and cannot be read
+- THEN every held slot is still listed, with a null address and an `address_error` naming that store and the way out
+
+### Requirement: Operator frontends
+The dispatcher SHALL accept its operator's actions from Herdr App and from a terminal Herdr keeps alive.
+
+#### Scenario: an ancestry through Herdr
+- WHEN an action's process ancestry reaches the login session through Herdr App or herdr-core with no agent in it
+- THEN the action is accepted
+
+#### Scenario: the installed panel
+- WHEN the operator presses Pause and then Resume in the installed panel
+- THEN `agent-dispatcher status` reads paused and then running
+
+#### Scenario: the phone
+- WHEN the operator opens the TUI from Herdr Mobile's Inbox and pauses and resumes there
+- THEN `agent-dispatcher status` reads paused and then running
+
 ### Requirement: Attempt history
 `tickets[].attempts` SHALL list every ledger task of a ticket once, oldest first, and overwrite none.
 
@@ -120,6 +213,17 @@ An attempt's `address` SHALL be the runtime address the runtime returned, and nu
 #### Scenario: the driver records only what it got
 - WHEN the runtime returns an address, or none
 - THEN the driver records it on `agents[name].address` and on the task, or leaves both null, never the assignment id or the name
+
+### Requirement: Issue queue on request
+The dispatcher SHALL report the issue queue from GitHub only in its own command, `agent-dispatcher queue --json`.
+
+#### Scenario: a workspace lists its repositories
+- WHEN `agent-dispatcher queue --json` runs on a machine with a workspace whose config lists its repositories
+- THEN it prints that workspace's `next` issue and its count of issues per step in `by_step`, each issue as its repository, number, step and reason, never its text
+
+#### Scenario: no workspace lists its repositories
+- WHEN `agent-dispatcher queue --json` runs and no workspace lists its repositories
+- THEN `queue` is null and `way_out` names the config key to set and how to retry
 
 ### Requirement: Claimed versus verified
 A ticket SHALL be `verified` only when it is COMPLETE; an attempt's `claimed` is the worker's own report.
@@ -174,20 +278,32 @@ An opened plan SHALL show its live workers, its pull requests to merge and every
 ### Requirement: Mod failure states
 The mod SHALL show a failure in its scope with the way out and draw no placeholder data.
 
-#### Scenario: a command fails
-- WHEN the workbench command fails, times out, prints no JSON, returns a scoped plan error, or finds no plans
-- THEN the mod shows that state scoped to the plan or project with the way out (for no plans, `/start-planning`) and other plans stay usable; a plan that does not load is a row with its error and no progress, and a failed plan fetch is that plan's error and leaves the list and the other plans as they were
+#### Scenario: the overview fails
+- WHEN the overview command is missing, fails, times out or prints no JSON
+- THEN the panel shows that reason with the way out
+
+#### Scenario: the dispatcher fails
+- WHEN the overview carries an error in place of the dispatcher's status
+- THEN the Dispatcher section shows it and the plans stay usable
+
+#### Scenario: a plan fails to load
+- WHEN a plan in the overview carries an error
+- THEN it is a row with its error and no progress
 
 ### Requirement: Mod refresh
-The mod SHALL refresh with at most one fetch in flight, drop stale answers and write nothing.
+The mod SHALL refresh with at most one overview in flight, drop stale answers and write no file.
 
 #### Scenario: changes and the fallback timer
-- WHEN the selected plan's ledger or run directory changes (the watcher marks the view dirty and a 2-second flush turns any number of changes into one fetch) or the 30-second fallback timer fires
-- THEN the mod fetches with a fixed argv (no shell, the plan path one argument) in the space folder, at most one fetch in flight, drops any answer older than the latest request, and runs only `workbench plans` and `workbench plan`
+- WHEN the run ledgers change while an overview is in flight
+- THEN one more overview runs after it, however many changes arrived
+
+#### Scenario: the queue
+- WHEN the panel starts or the operator presses refresh
+- THEN the queue is read once, and no timer or ledger change reads it
 
 #### Scenario: a selected plan lives in a separate repository
-- WHEN a plan listed for the shown project lives in a separate plans repository
-- THEN the mod passes the listing's repository as `--repo` to `workbench plan`, so detail reads the same ledger as the list and shows the run's actual progress
+- WHEN an opened plan's file lives in a separate plans repository
+- THEN the mod passes the project's repository as `--repo` to `workbench plan`
 
 ### Requirement: Mod tests run under node
 The repository suite SHALL run the mod's pure modules under `node --test` and fail when a scenario's node tests did not run.
@@ -196,26 +312,79 @@ The repository suite SHALL run the mod's pure modules under `node --test` and fa
 - WHEN the suite runs
 - THEN each scenario's test requires that its node tests ran and none failed, and a missing `node` fails the test naming node instead of skipping
 
-### Requirement: Live terminal join
-The mod SHALL join an agent to Herdr's live terminals by its exact address only.
+### Requirement: Dispatcher section
+The panel's Dispatcher section SHALL show the dispatcher's state, slots, weekly quota and queue from the overview.
 
-#### Scenario: live, not live and unknown
-- WHEN the mod joins an agent to the live terminals
-- THEN an address that is a live terminal is `live` with Herdr's status and an Open that runs `agent.focus` for that terminal; a local address that is no longer live is `not live`; a null address, no `terminals()` to ask, or a space on another machine is `unknown`; the last two and `not live` offer no Open, and a terminal with the same name elsewhere is never used
+#### Scenario: paused or draining
+- WHEN the operator has paused or drained the dispatcher
+- THEN the state reads paused or draining instead of the mode
+
+#### Scenario: a route with no weekly reading
+- WHEN a route has a weekly reading and another has none
+- THEN the first shows its percentage left and quota state and the second reads `no reading`, never 0
+
+#### Scenario: the queue
+- WHEN the queue has been read
+- THEN the section shows the next issue with its step and the count per step
+
+### Requirement: Panel actions
+The panel SHALL run the operator's actions through the dispatcher's own commands and show their outcome.
+
+#### Scenario: pause, drain, resume and refresh quota
+- WHEN the operator presses Pause, Drain, Resume or Refresh quota
+- THEN the mod runs that one `agent-dispatcher` command
+
+#### Scenario: a refusal
+- WHEN the dispatcher refuses an action
+- THEN the panel shows the dispatcher's own reason
+
+#### Scenario: releasing a held triage slot
+- WHEN the operator presses Release on a held triage slot
+- THEN the mod runs `agent-dispatcher reconcile` with that slot's reservation id
+
+### Requirement: Offered actions
+The panel and the TUI SHALL offer only the actions that apply to what is shown.
+
+#### Scenario: paused or draining
+- WHEN the dispatcher is paused or draining
+- THEN Resume is offered in place of Pause and Drain
+
+#### Scenario: a slot that is not a triage attempt
+- WHEN a held slot is not a triage attempt
+- THEN no Release is offered for it
+
+### Requirement: Live terminal join
+The mod SHALL join a worker to Herdr's live terminals by its exact address only.
+
+#### Scenario: live
+- WHEN a worker's address is a live terminal
+- THEN its row shows Herdr's status and an Open that runs `agent.focus` for that terminal
+
+#### Scenario: not live
+- WHEN a worker's address is null or is not a live terminal
+- THEN its row offers no Open, even when another terminal has the same name
 
 ### Requirement: Panel button
-The workbench layout's tab bar SHALL have a Workbench button that opens and closes the side panel on the workbench.
+The workbench layout's tab bar SHALL end with one icon that opens and closes the panel.
 
-#### Scenario: the button
-- WHEN the workbench layout is shown
-- THEN its tab bar has a Workbench button beside Herdr's Files and Changes (drawn by the mod, props `{ toggle: true }`): a click opens the panel on the workbench or closes it when it shows the workbench, with `layout.select`, `layout.show` and `layout.hide`; a layout whose side panel holds no workbench gets no button, and the button adds `workbench` once to `workspace.panels`, after the person's own choices
+#### Scenario: the click
+- WHEN the operator clicks the icon
+- THEN the mod runs `layout.toggle` for the panel's column
+
+#### Scenario: the icon
+- WHEN the tab bar is drawn with the panel open or closed
+- THEN the button is the mirror image of Herdr's sidebar icon with no text
 
 ### Requirement: Panel size
-The shipped workbench layout SHALL let a weight-1 panel fill the work area.
+The shipped workbench layout SHALL dock the panel as its own column at the window's right edge.
 
-#### Scenario: the layout
-- WHEN the shipped workbench layout is installed
-- THEN its panel keeps `size.px` 520 and `min` 280 and has no `max`
+#### Scenario: the column
+- WHEN the shipped workbench layout is read
+- THEN the panel is the last column of the window, 320 pixels wide and resizable between 260 and 520
+
+#### Scenario: Files and Changes
+- WHEN the shipped workbench layout is read
+- THEN the side panel holds only Files and Changes
 
 ### Requirement: No Runtime section
 The mod SHALL NOT list terminals that no attempt names.
@@ -225,19 +394,20 @@ The mod SHALL NOT list terminals that no attempt names.
 - THEN there is no Runtime section
 
 ### Requirement: Workbench home
-The mod SHALL open on a home of Needs me, the active plans and the older plans.
+The panel SHALL show Dispatcher, Needs you and the active plans of every project, in that order.
 
-#### Scenario: the home screen
-- WHEN the mod opens on a repository with plans
-- THEN home draws the header with refresh, Needs me, the active plans in the command's order (each with how recently it moved, its live agents, the count of the others and its PRs to merge as `#n` links), and one collapsed "N older" line that expands to the older plans
+#### Scenario: the sections
+- WHEN the overview has needs and active plans in two projects
+- THEN the three sections are drawn in order, with the plans grouped by project and newest activity first
 
-#### Scenario: Needs me shows explicit requests
-- WHEN the plans answer includes both requests for an answer and plan or driver notices
-- THEN Needs me shows one row per `needs_you` or `lead_pending` request, in the command's order within each plan, each with its own glyph and an Answer action; other notices do not add rows and all plans remain listed as before
+#### Scenario: nothing needs the operator
+- WHEN `needs_you` is empty
+- THEN no Needs you section is drawn
 
-#### Scenario: navigation
-- WHEN the person opens the mod, a plan, and goes back
-- THEN the mod opens on home, a plan opens over it, back returns home, and there is no plan picker
+#### Scenario: another space is shown
+- WHEN the operator switches to another space
+- THEN the panel keeps what it shows
+
 ### Requirement: Plan header
 An open plan's header SHALL be a way back, the plan's name and one line of where it stands.
 

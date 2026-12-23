@@ -1,0 +1,570 @@
+"""The TUI's screen driven by its keys, with the overview, the controls and the other reads faked."""
+
+import pytest
+from agent_dispatcher import controls, overview, quota, tui
+
+pytestmark = pytest.mark.unit
+
+BLOCKED = b"\x1b]7501;state=blocked:app=agent-dispatcher\x1b\\"
+WORKING = b"\x1b]7501;state=working:app=agent-dispatcher\x1b\\"
+IDLE = b"\x1b]7501;state=idle:app=agent-dispatcher\x1b\\"
+
+
+def hold(reservation, *, step="triage", number=7):
+    return {
+        "reservation_id": reservation,
+        "assignment_id": f"assignment-{reservation}",
+        "repository": "acme/app",
+        "number": number,
+        "step": step,
+        "route": "claude-code",
+        "started_at": 0.0,
+        "address": None,
+    }
+
+
+def status(*holds, intent="running"):
+    return {
+        "mode": "disabled",
+        "operator_intent": intent,
+        "slots_held": len(holds),
+        "unresolved_operations": list(holds),
+        "providers": {
+            "claude-code": {
+                "available": True,
+                "observation": {"weekly": {"used_percent": 17}},
+                "quota": {"state": "eligible"},
+            },
+            "pi-openai": {"available": False, "quota": {"state": "held"}},
+        },
+    }
+
+
+def agent(name, address, *, live=True, state="working"):
+    return {"name": name, "address": address, "live": live, "status": state, "ticket": "T1"}
+
+
+def plan(slug, *, agents=(), merges=(), state="RUNNING", done=0, total=2):
+    return {
+        "slug": slug,
+        "path": f"/work/{slug}/plan.yaml",
+        "format": "yaml",
+        "state": state,
+        "tickets": {"total": total, "by_state": {"COMPLETE": done}},
+        "agents": list(agents),
+        "awaiting_merge": [
+            {"ticket": ticket, "pr": f"https://github.com/acme/app/pull/{number}"}
+            for ticket, number in merges
+        ],
+    }
+
+
+def need(kind, project, slug=None, *, ticket=None, pr=None, reservation=None):
+    return {
+        "kind": kind,
+        "project": project,
+        "plan": slug,
+        "ticket": ticket,
+        "pr": pr,
+        "reservation_id": reservation,
+    }
+
+
+def answer(projects=(), needs=(), dispatcher=None, errors=()):
+    return {
+        "schema_version": 1,
+        "dispatcher": status() if dispatcher is None else dispatcher,
+        "needs_you": list(needs),
+        "projects": [
+            {"name": name, "repo": f"/repos/{name}", "plans": list(plans)}
+            for name, plans in projects
+        ],
+        "errors": list(errors),
+    }
+
+
+class World:
+    """What the screen reads, and every command it runs; `jobs` holds what runs off its thread."""
+
+    def __init__(self):
+        self.overview = answer()
+        self.queue = {"queue": None, "way_out": "no workspace lists its repositories"}
+        self.tickets = []
+        self.output = ""
+        self.refusal = None
+        self.collected = "ok"
+        self.ran = []
+        self.read = []
+        self.jobs = []
+        self.written = []
+
+    def start(self, work, done, *, keep=False):
+        self.jobs.append((work, done))
+
+    def settle(self):
+        while self.jobs:
+            work, done = self.jobs.pop(0)
+            try:
+                result = work()
+            except Exception as error:
+                done(None, error)
+            else:
+                done(result, None)
+
+    def answer_overview(self):
+        if isinstance(self.overview, Exception):
+            raise self.overview
+        return self.overview
+
+    def control(self, *command):
+        self.ran.append(command)
+        if self.refusal:
+            raise controls.ControlError(self.refusal)
+
+    def reconcile(self, reservation):
+        self.control("reconcile", reservation)
+        return {
+            "released": True,
+            "reservation_id": reservation,
+            "state": "stopped",
+            "container": "",
+        }
+
+    def refresh_quota(self, provider):
+        self.control("quota", provider)
+        return [
+            {"route": "claude-code", "attempt_reason": self.collected, "remedy": "Sign in again."}
+        ]
+
+    def screen(self):
+        built = tui.Screen(self.start, self.written.append)
+        built.refresh(queue=True)
+        self.settle()
+        return built
+
+
+@pytest.fixture
+def world(monkeypatch):
+    built = World()
+    monkeypatch.setattr(overview, "overview", built.answer_overview)
+    monkeypatch.setattr(controls, "request", built.control)
+    monkeypatch.setattr(controls, "reconcile", built.reconcile)
+    monkeypatch.setattr(quota, "refresh", built.refresh_quota)
+    monkeypatch.setattr(tui, "read_queue", lambda: built.queue)
+    monkeypatch.setattr(
+        tui, "read_tickets", lambda path, repo: built.read.append((path, repo)) or built.tickets
+    )
+    monkeypatch.setattr(
+        tui, "read_output", lambda address: built.read.append((address,)) or built.output
+    )
+    return built
+
+
+def text(screen, width=46, height=60):
+    """The screen as the lines a person reads, each row's state after two spaces."""
+    return [f"{line.left}  {line.right}".rstrip() for line in screen.frame(width, height)]
+
+
+def shown(screen, part, **size):
+    found = [line for line in text(screen, **size) if part in line]
+    assert found, f"no line holds {part!r} in:\n" + "\n".join(text(screen, **size))
+    return found[0]
+
+
+def selected(screen, **size):
+    frame = screen.frame(size.get("width", 46), size.get("height", 60))
+    return [line.left for line in frame if line.selected]
+
+
+def select(screen, part):
+    """Moves down from the top until the selected row holds `part`."""
+    for _ in range(60):
+        if any(part in left for left in selected(screen)):
+            return
+        screen.press("down")
+    raise AssertionError(f"{part!r} cannot be selected in:\n" + "\n".join(text(screen)))
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(world):
+    world.overview = answer(
+        projects=[
+            ("alpha", [plan("plan-a", merges=[("T2", 12)], done=1)]),
+            ("beta", [plan("plan-b", state="DRAFT")]),
+        ],
+        needs=[need("merge", "alpha", "plan-a", ticket="T2", pr="https://github.com/a/b/pull/12")],
+        errors=[{"checkout": "/repos/gamma", "reason": "bad config"}],
+    )
+    world.queue = {
+        "queue": {
+            "workspace": "/repos/alpha",
+            "next": {"repository": "acme/app", "number": 986, "step": "release-verification"},
+            "by_step": {"release-verification": 8, "triage": 32},
+        },
+        "way_out": None,
+    }
+
+    screen = world.screen()
+
+    lines = text(screen)
+    order = [
+        lines.index(line)
+        for line in (
+            shown(screen, "Dispatcher"),
+            shown(screen, "Needs you"),
+            "alpha",
+            "! plan-a  1 to merge 1/2",
+            "beta",
+            "○ plan-b  needs approval 0/2",
+            shown(screen, "bad config"),
+        )
+    ]
+    assert order == sorted(order), lines
+    assert shown(screen, "Dispatcher") == "Dispatcher  disabled"
+    assert "83% ok" in shown(screen, "Claude")
+    assert shown(screen, "OpenAI").endswith("  no reading")
+    assert shown(screen, "#986").endswith("next verify")
+    shown(screen, "8 verify · 32 triage")
+    assert "merge #12" in shown(screen, "alpha · plan-a")
+
+
+@pytest.mark.spec("Dispatcher TUI")
+@pytest.mark.parametrize("slug", ["a-plan-name-far-wider-than-a-phone", "計画" * 20])
+def test_a_wide_row_shortens_its_name_and_keeps_its_state(world, slug):
+    world.overview = answer(projects=[("alpha", [plan(slug, merges=[("T2", 12)], done=1)])])
+
+    screen = world.screen()
+
+    rows = [line for line in screen.frame(30, 40) if line.right == "1 to merge 1/2"]
+    assert len(rows) == 1, text(screen, width=30)
+    row = rows[0]
+    assert row.left.startswith(f"! {slug[:3]}") and row.left.endswith("…"), row
+    assert tui.cells(row.left) + 1 + tui.cells(row.right) <= 28, row
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_loading_and_failure_are_said_and_the_last_answer_stays(world):
+    screen = tui.Screen(world.start, world.written.append)
+    screen.refresh()
+
+    shown(screen, "loading")
+
+    world.overview = answer(projects=[("alpha", [plan("plan-a")])])
+    world.settle()
+    assert not [line for line in text(screen) if "loading" in line]
+    shown(screen, "plan-a")
+
+    world.overview = RuntimeError("the state directory cannot be read")
+    screen.refresh()
+    world.settle()
+
+    shown(screen, "the state directory cannot be read", width=80)
+    shown(screen, "plan-a")
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_a_part_that_cannot_be_read_says_why_and_leaves_the_plans(world, monkeypatch):
+    world.overview = answer(
+        projects=[("alpha", [plan("plan-a")])],
+        dispatcher={"error": "the runtime is missing", "way_out": "install it"},
+    )
+
+    def no_queue():
+        raise ValueError("gh is not signed in")
+
+    monkeypatch.setattr(tui, "read_queue", no_queue)
+    screen = world.screen()
+
+    assert shown(screen, "Dispatcher") == "Dispatcher  unavailable"
+    for part in ("the runtime is missing", "install it", "queue not read: gh is not signed in"):
+        shown(screen, part)
+    shown(screen, "plan-a")
+    assert "p pause" not in " ".join(text(screen))
+
+    unread = {"address_error": "Terminal addresses are unreadable; check the dispatch store."}
+    world.overview = answer(dispatcher=status({**hold("a"), **unread}, {**hold("b"), **unread}))
+    screen.refresh()
+    world.settle()
+
+    said = [line for line in text(screen, width=80) if "addresses are unreadable" in line]
+    assert said == [unread["address_error"]], text(screen, width=80)
+
+
+@pytest.mark.spec("TUI navigation")
+def test_enter_opens_a_plan_then_a_worker_and_escape_returns_to_each_selection(world):
+    workers = [
+        agent("worker-one", "t1"),
+        agent("worker-two", "t2"),
+        agent("gone", "t3", live=False),
+    ]
+    world.overview = answer(
+        projects=[
+            ("alpha", [plan("plan-a"), plan("plan-b", agents=workers, merges=[("T2", 12)])]),
+        ]
+    )
+    world.tickets = [
+        {"id": "T1", "delivers": "the first thing", "state": "IN PROGRESS"},
+        {"id": "T2", "delivers": "the second thing", "state": "COMPLETE"},
+    ]
+    world.output = "first line\nlast line of the worker\n"
+    screen = world.screen()
+    select(screen, "plan-b")
+
+    screen.press("enter")
+    world.settle()
+
+    assert world.read == [("/work/plan-b/plan.yaml", "/repos/alpha")]
+    for part in ("plan-b", "worker-one", "worker-two", "T2 to merge", "the first thing"):
+        shown(screen, part)
+    assert shown(screen, "#12")
+    assert shown(screen, "T1  in progress")
+    assert not [line for line in text(screen) if "gone" in line]
+
+    select(screen, "worker-two")
+    screen.press("enter")
+    world.settle()
+
+    assert world.read[-1] == ("t2",)
+    shown(screen, "last line of the worker")
+
+    screen.press("escape")
+    assert selected(screen) == ["● worker-two"]
+    screen.press("escape")
+    assert selected(screen) == ["! plan-b"]
+
+
+@pytest.mark.spec("TUI navigation")
+def test_a_long_worker_output_opens_at_its_end_and_scrolls(world):
+    world.overview = answer(projects=[("alpha", [plan("plan-a", agents=[agent("one", "t1")])])])
+    world.output = "\n".join(f"line {number}" for number in range(100))
+    screen = world.screen()
+    select(screen, "plan-a")
+    screen.press("enter")
+    world.settle()
+    select(screen, "one")
+    screen.press("enter")
+    world.settle()
+
+    lines = text(screen, height=12)
+    assert "line 99" in lines and "line 0" not in lines and len(lines) <= 12, lines
+
+    for _ in range(200):
+        screen.press("up")
+        screen.frame(46, 12)
+    assert "line 0" in text(screen, height=12)
+
+
+@pytest.mark.spec("TUI actions")
+@pytest.mark.parametrize(
+    ("key", "intent", "command"),
+    [
+        ("p", "running", ("pause",)),
+        ("d", "running", ("drain",)),
+        ("r", "paused", ("resume",)),
+        ("u", "running", ("quota", "all")),
+    ],
+)
+def test_the_key_of_a_control_runs_that_one_control(world, key, intent, command):
+    world.overview = answer(dispatcher=status(intent=intent))
+    screen = world.screen()
+
+    screen.press(key)
+    world.settle()
+
+    assert world.ran == [command]
+    shown(screen, "done")
+
+
+@pytest.mark.spec("TUI actions")
+def test_a_refusal_shows_its_reason(world):
+    world.refusal = "Agent sessions cannot change operator intent. Use a plain terminal."
+    screen = world.screen()
+
+    screen.press("p")
+    world.settle()
+
+    reason = " ".join(line.strip() for line in text(screen))
+    assert world.ran == [("pause",)] and world.refusal in reason, reason
+
+    # A route that a refresh could not read is a refusal too, though the command itself ran.
+    world.refusal, world.collected = None, "collector-failed"
+    screen.press("u")
+    world.settle()
+
+    shown(screen, "claude-code: collector-failed — Sign in again.", width=80)
+
+
+@pytest.mark.spec("TUI actions")
+def test_enter_on_a_held_triage_slot_reconciles_that_reservation(world):
+    slots = [hold("first", number=1), hold("second", number=2)]
+    world.overview = answer(
+        dispatcher=status(*slots),
+        needs=[need("held_slot", "acme/app", reservation="second")],
+    )
+    screen = world.screen()
+
+    select(screen, "#2")
+    screen.press("enter")
+    world.settle()
+
+    assert world.ran == [("reconcile", "second")]
+    shown(screen, "released")
+
+
+@pytest.mark.spec("Offered actions")
+@pytest.mark.parametrize("intent", ["paused", "draining"])
+def test_a_halted_dispatcher_offers_resume_in_place_of_pause_and_drain(world, intent):
+    world.overview = answer(dispatcher=status(intent=intent))
+    screen = world.screen()
+
+    assert shown(screen, "Dispatcher") == f"Dispatcher  {intent}"
+    hints = " ".join(text(screen))
+    assert "r resume" in hints and "p pause" not in hints and "d drain" not in hints, hints
+    screen.press("p")
+    screen.press("d")
+    world.settle()
+    assert world.ran == []
+
+
+@pytest.mark.spec("Offered actions")
+def test_a_running_dispatcher_offers_pause_and_drain_and_no_resume(world):
+    screen = world.screen()
+
+    hints = " ".join(text(screen))
+    assert "p pause" in hints and "d drain" in hints and "r resume" not in hints, hints
+    screen.press("r")
+    world.settle()
+    assert world.ran == []
+
+
+@pytest.mark.spec("Offered actions")
+def test_a_slot_that_is_not_a_triage_attempt_offers_no_release(world):
+    world.overview = answer(
+        dispatcher=status(hold("work", step="planning", number=3)),
+        needs=[need("held_slot", "acme/app", reservation="work")],
+    )
+    screen = world.screen()
+
+    assert "release" not in " ".join(text(screen)).lower()
+    assert len([line for line in text(screen) if "#3" in line]) == 2
+    for _ in range(5):
+        screen.press("enter")
+        screen.press("down")
+    world.settle()
+    assert world.ran == []
+
+
+@pytest.mark.spec("TUI actions")
+def test_a_refresh_never_moves_an_action_to_another_row(world):
+    def slots(*names):
+        return answer(dispatcher=status(*(hold(name, number=int(name)) for name in names)))
+
+    world.overview = slots("1", "2")
+    screen = world.screen()
+    select(screen, "#2")
+
+    world.overview = slots("3", "2", "1")
+    screen.refresh()
+    world.settle()
+    assert ["#2" in left for left in selected(screen)] == [True]
+    screen.press("enter")
+    world.settle()
+    assert world.ran == [("reconcile", "2")]
+
+    world.ran.clear()
+    world.overview = slots("3", "1")
+    screen.refresh()
+    world.settle()
+    assert selected(screen) == []
+    screen.press("enter")
+    world.settle()
+
+    assert world.ran == []
+    shown(screen, "gone")
+
+
+@pytest.mark.spec("TUI navigation")
+def test_a_refresh_never_opens_another_plan_or_worker(world):
+    def plans(*slugs):
+        return answer(
+            projects=[
+                ("alpha", [plan(slug, agents=[agent(f"of-{slug}", f"t-{slug}")]) for slug in slugs])
+            ]
+        )
+
+    world.overview = plans("plan-a", "plan-b")
+    screen = world.screen()
+    select(screen, "plan-b")
+
+    world.overview = plans("plan-c", "plan-b", "plan-a")
+    screen.refresh()
+    world.settle()
+    screen.press("enter")
+    world.settle()
+    select(screen, "of-plan-b")
+
+    world.overview = plans("plan-a")
+    screen.refresh()
+    world.settle()
+    world.read.clear()
+    screen.press("enter")
+    world.settle()
+
+    assert world.read == []
+    shown(screen, "gone")
+
+
+@pytest.mark.spec("TUI navigation")
+def test_a_need_row_never_opens_the_plan_of_a_repository_that_took_its_name(world):
+    def of(repo):
+        built = answer(
+            projects=[("app", [plan("plan-a")])], needs=[need("driver_gone", "app", "plan-a")]
+        )
+        built["projects"][0]["repo"] = repo
+        return built
+
+    world.overview = of("/first/app")
+    screen = world.screen()
+    assert selected(screen) == ["! app · plan-a"]
+
+    world.overview = of("/second/app")
+    screen.refresh()
+    world.settle()
+    screen.press("enter")
+    world.settle()
+
+    assert world.read == []
+    shown(screen, "gone")
+
+
+@pytest.mark.spec("TUI program status")
+@pytest.mark.parametrize(
+    ("needs", "holds", "report"),
+    [
+        ([need("driver_gone", "alpha", "plan-a")], [hold("a")], BLOCKED),
+        ([], [hold("a")], WORKING),
+        ([], [], IDLE),
+    ],
+    ids=["blocked", "working", "idle"],
+)
+def test_the_program_status_says_whether_the_operator_is_needed(world, needs, holds, report):
+    world.overview = answer(needs=needs, dispatcher=status(*holds))
+    screen = world.screen()
+
+    screen.refresh()
+    world.settle()
+
+    assert world.written == [report]
+
+
+@pytest.mark.spec("TUI program status")
+def test_a_failed_overview_keeps_the_reported_state_and_a_change_is_reported(world):
+    world.overview = answer(needs=[need("driver_gone", "alpha", "plan-a")])
+    screen = world.screen()
+
+    for current in (RuntimeError("unreadable"), answer()):
+        world.overview = current
+        screen.refresh()
+        world.settle()
+
+    assert world.written == [BLOCKED, IDLE]

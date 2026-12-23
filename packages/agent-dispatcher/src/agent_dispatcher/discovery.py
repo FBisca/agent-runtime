@@ -47,8 +47,12 @@ def workspace_checkouts(root: Path) -> list[Path]:
 
 
 def read_snapshot(root: Path) -> list[dict]:
+    return snapshot(workspace_checkouts(root))
+
+
+def snapshot(checkouts: list[Path]) -> list[dict]:
     issues = {}
-    for directory in workspace_checkouts(root):
+    for directory in checkouts:
         for issue in read_issues(directory):
             identity = (issue["repository"].casefold(), issue["number"])
             issues.setdefault(identity, issue)

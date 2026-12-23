@@ -198,6 +198,23 @@ def test_a_slug_in_several_checkouts_is_listed_once_from_its_newest_copy(machine
     assert [plan["path"] for plan in listed(shown())] == [str(newest)]
 
 
+# The panel draws the order it is given, so newest first is decided here.
+@pytest.mark.spec("Workbench home")
+def test_projects_and_their_plans_come_newest_activity_first(machine, shown):
+    idle, busy = machine.repository("aaa"), machine.repository("zzz")
+    machine.plan(idle, "early", modified=1_000_000)
+    machine.plan(busy, "first", modified=2_000_000)
+    machine.plan(busy, "second", modified=3_000_000)
+    machine.open(idle, busy)
+
+    answer = shown()
+
+    assert [(p["name"], [plan["slug"] for plan in p["plans"]]) for p in answer["projects"]] == [
+        ("zzz", ["second", "first"]),
+        ("aaa", ["early"]),
+    ]
+
+
 @pytest.mark.spec("Partial overview")
 def test_an_unreadable_checkout_is_named_and_the_rest_is_listed(machine, shown):
     healthy = machine.repository("healthy")
@@ -375,6 +392,27 @@ def test_what_is_stuck_needs_you_once_each(machine, shown):
         item("fix_plan", "broken"),
         item("merge", "merging", ticket="T2", pr=PULL),
         item("driver_gone", "stopped"),
+    ]
+
+
+@pytest.mark.spec("Overview needs you")
+def test_the_pull_request_that_archives_a_plan_needs_you_until_it_is_archived(machine, shown):
+    repo = machine.repository("app")
+    waiting = {"packet": {"unit": "archive"}, "gate": "awaiting-merge", "pr": PULL}
+    for slug, state, tasks in (
+        ("archiving", "ACCEPTED", {"archive": waiting}),
+        ("accepted", "ACCEPTED", {}),
+        ("archived", "ARCHIVED", {"archive": waiting}),
+    ):
+        machine.plan(repo, slug)
+        machine.ledger(repo, slug, state=state, tasks=tasks)
+    machine.open(repo)
+
+    answer = shown()
+
+    assert answer["needs_you"] == [item("merge", "archiving", ticket="archive", pr=PULL)]
+    assert [(plan["slug"], plan["awaiting_merge"]) for plan in listed(answer)] == [
+        ("archiving", [{"ticket": "archive", "pr": PULL}])
     ]
 
 
