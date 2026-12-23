@@ -1,4 +1,4 @@
-"""The issue queue command: one workspace's next issue and its count per step, read only on request."""
+"""The issue queue command: this machine's workspace next issue and its count per step, read only on request."""
 
 import json
 import subprocess
@@ -26,8 +26,17 @@ def issue(number, *labels, title="private issue title", created_at="2026-01-01T0
 
 
 @pytest.fixture
-def github(monkeypatch, tmp_path):
-    """Git and gh answers for each checkout directory, by the directory's name; gh calls are recorded."""
+def machine(monkeypatch, tmp_path):
+    """What the machine knows: a fresh HOME with no ledgers, and the open terminals a test adds."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    return SimpleNamespace(home=home, terminals=[])
+
+
+@pytest.fixture
+def github(monkeypatch, machine):
+    """Git, gh and hc answers by directory name; a directory whose name is no repository is not a checkout."""
     issues = {}
     calls = []
 
@@ -35,7 +44,11 @@ def github(monkeypatch, tmp_path):
         calls.append(command)
         cwd = kwargs["cwd"]
         if command == ["git", "rev-parse", "--show-toplevel"]:
-            output = str(cwd)
+            if cwd.name not in REMOTES:
+                return SimpleNamespace(returncode=128, stdout=b"", stderr=b"not a git repository")
+            output = str(cwd.resolve())
+        elif command == ["hc", "ls", "--all", "--json"]:
+            output = json.dumps({"terminals": machine.terminals})
         elif command == ["git", "remote", "get-url", "origin"]:
             output = REMOTES[cwd.name]
         elif command[0:4] == ["gh", "api", "--method", "GET"]:
@@ -49,7 +62,7 @@ def github(monkeypatch, tmp_path):
 
 
 def workspace(tmp_path, config):
-    """A plans checkout at tmp_path/plans with the given config, beside two code checkouts."""
+    """A plans checkout at tmp_path/plans with the given config, beside the code checkouts."""
     for name in REMOTES:
         (tmp_path / name).mkdir()
     root = tmp_path / "plans"
@@ -59,15 +72,37 @@ def workspace(tmp_path, config):
     return root
 
 
-def queue(monkeypatch, root, capsys):
-    monkeypatch.chdir(root)
+def elsewhere(tmp_path):
+    """A directory outside every checkout, where the command is run from."""
+    folder = tmp_path / "elsewhere"
+    folder.mkdir()
+    return folder
+
+
+def ledger(machine, *checkouts):
+    """A run ledger in the orchestrator's state folder that names each checkout as a task's checkout."""
+    folder = machine.home / ".local" / "state" / "orchestrate" / "agent-runtime-0123456789ab"
+    folder.mkdir(parents=True)
+    tasks = {
+        f"t{number}": {"packet": {"checkout": str(path)}}
+        for number, path in enumerate(checkouts, 1)
+    }
+    (folder / "dispatcher-panel.json").write_text(
+        json.dumps({"version": 1, "kind": "agent-orchestrator/ledger", "tasks": tasks}),
+        encoding="utf-8",
+    )
+
+
+def queue(monkeypatch, cwd, capsys):
+    monkeypatch.chdir(cwd)
     assert cli.main(["queue", "--json"]) == 0
     return json.loads(capsys.readouterr().out)
 
 
 @pytest.mark.spec("Issue queue on request")
-def test_a_workspace_that_lists_its_repositories_prints_its_next_issue_and_counts(
-    github, tmp_path, monkeypatch, capsys
+@pytest.mark.parametrize("source", ["the checkout it runs in", "an open terminal", "a run ledger"])
+def test_a_workspace_known_to_the_machine_prints_its_next_issue_and_counts(
+    github, machine, tmp_path, monkeypatch, capsys, source
 ):
     issues, calls = github
     issues["plans"] = []
@@ -80,8 +115,15 @@ def test_a_workspace_that_lists_its_repositories_prints_its_next_issue_and_count
         tmp_path,
         f"repos:\n  app: {tmp_path / 'app'}\n  lib: {tmp_path / 'lib'}\n",
     )
+    run_from = root
+    if source == "an open terminal":
+        machine.terminals.append({"cwd": str(root)})
+        run_from = elsewhere(tmp_path)
+    elif source == "a run ledger":
+        ledger(machine, root)
+        run_from = elsewhere(tmp_path)
 
-    result = queue(monkeypatch, root, capsys)
+    result = queue(monkeypatch, run_from, capsys)
 
     assert result == {
         "queue": {
@@ -121,5 +163,25 @@ def test_no_workspace_listing_its_repositories_prints_a_null_queue_with_its_way_
     result = queue(monkeypatch, root, capsys)
 
     assert result["queue"] is None
-    assert isinstance(result["way_out"], str) and "repos" in result["way_out"]
+    # The way out names the config that may hold the map: a plans repository's, which holds only repos.
+    assert "holds only `repos`" in result["way_out"]
+    assert not any(command[0:3] == ["gh", "api", "--method"] for command in calls)
+
+
+@pytest.mark.spec("Issue queue on request")
+def test_a_known_checkout_with_an_unreadable_config_prints_a_null_queue_naming_it(
+    github, machine, tmp_path, monkeypatch, capsys
+):
+    issues, calls = github
+    issues["plans"] = [issue(1)]
+    root = workspace(
+        tmp_path,
+        f"repos:\n  app: {tmp_path / 'app'}\nplans:\n  dir: docs/plans\n",
+    )
+    ledger(machine, root)
+
+    result = queue(monkeypatch, elsewhere(tmp_path), capsys)
+
+    assert result["queue"] is None
+    assert ".orchestrate/config.yaml" in result["way_out"]
     assert not any(command[0:3] == ["gh", "api", "--method"] for command in calls)

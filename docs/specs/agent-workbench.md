@@ -158,11 +158,11 @@ An attempt's `address` SHALL be the runtime address the runtime returned, and nu
 The dispatcher SHALL report the issue queue from GitHub only in its own command, `agent-dispatcher queue --json`.
 
 #### Scenario: a workspace lists its repositories
-- WHEN `agent-dispatcher queue --json` runs in a checkout whose config lists its repositories
+- WHEN `agent-dispatcher queue --json` runs on a machine with a workspace whose config lists its repositories
 - THEN it prints that workspace's `next` issue and its count of issues per step in `by_step`, each issue as its repository, number, step and reason, never its text
 
 #### Scenario: no workspace lists its repositories
-- WHEN `agent-dispatcher queue --json` runs and the checkout's config lists no repositories
+- WHEN `agent-dispatcher queue --json` runs and no workspace lists its repositories
 - THEN `queue` is null and `way_out` names the config key to set and how to retry
 
 ### Requirement: Claimed versus verified
