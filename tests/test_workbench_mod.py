@@ -361,7 +361,8 @@ def test_a_project_folds_and_stays_folded_after_a_restart():
 @pytest.mark.spec("Overview needs you")
 def test_a_driven_plan_shows_its_lead_its_time_and_what_the_lead_left_undone():
     node_passes(
-        "a driven plan says what its lead does, its live agents or what is open, and its total time",
+        "a driven plan says what its lead does, what is open, and its total time",
+        "each live worker has a row under the lead with what it does and its time, and opens its terminal",
         "the lead's grid lights one dot at a time as its brightest, clockwise",
         "what needs the operator says how long it waits and what the lead left undone",
         "each started ticket shows its time until it was done, and one not started what it comes after",

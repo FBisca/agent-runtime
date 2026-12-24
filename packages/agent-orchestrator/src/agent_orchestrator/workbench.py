@@ -118,6 +118,30 @@ def agents_of(data, ids):
     return found
 
 
+def working_agents_of(data, ids):
+    """The agents of the tickets `ids`, in the plan's order: who each is, the `step` it was last started on (build,
+    fix or review) and since when. The driver binds a reviewer again for every round, and a worker only once."""
+    attempts = {ticket_id: attempts_of(ticket_id, data) for ticket_id in ids}
+    shown = []
+    for ticket, name, role, address in agents_of(data, ids):
+        step, since = "review", data["agents"][name].get("bound_at")
+        if role != "reviewer":
+            mine = [a for a in attempts[ticket] if address and a["address"] == address]
+            step = "fix" if mine and mine[-1]["kind"] == "fix" else "build"
+            since = mine[-1]["started_at"] if mine else since
+        shown.append(
+            {
+                "name": name,
+                "role": role,
+                "ticket": ticket,
+                "address": address,
+                "step": step,
+                "since": since,
+            }
+        )
+    return sorted(shown, key=lambda agent: ids.index(agent["ticket"]))
+
+
 def awaiting_merge_of(data, ids):
     """[{ticket, pr}] for each task the driver holds at the awaiting-merge gate, in ledger order."""
     by_unit = {ticket_id.lower(): ticket_id for ticket_id in ids}
@@ -192,10 +216,7 @@ def listing(entry, repo, args):
     if status and ledger.is_file():
         data = driver.read_ledger_file(ledger)
         ids = [t["id"] for t in tickets]
-        shown["agents"] = [
-            {"name": name, "role": role, "ticket": ticket, "address": address}
-            for ticket, name, role, address in agents_of(data, ids)
-        ]
+        shown["agents"] = working_agents_of(data, ids)
         shown["awaiting_merge"] = awaiting_merge_of(data, ids)
         shown.update(run_of(data, ids))
     return shown, workbench_needs.needs_of(

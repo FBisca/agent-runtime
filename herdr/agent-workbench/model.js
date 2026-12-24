@@ -192,6 +192,8 @@ export function workersOf(agents, live) {
       state: terminal.state,
       word: terminal.word,
       status: terminal.state === "live" ? (live.live.get(a.address)?.status ?? null) : null,
+      step: a.step ?? null,
+      since: a.since ?? null,
       open: terminal.open,
     };
   });
@@ -274,19 +276,33 @@ const LEADS = {
 };
 const mergeWord = (n) => `${n} to merge`;
 
-/** A driven plan's line: what its lead does, what is open or who works, and the time since its first launch. Null for a
- *  plan that was never driven or is finished. */
-export function runningLine(listed, needs, live, now) {
+// How a live worker's state reads under its plan. One at work needs no word.
+const RESTING = { word: "waiting", tone: "muted", glyph: "◇" };
+const WORKERS = { working: { word: null, tone: "lead", glyph: null }, blocked: { word: "blocked", tone: "blocked", glyph: null }, done: RESTING, idle: RESTING };
+
+/** The live workers of a driven plan, as its rows under the lead name them. */
+const workerLines = (listed, live, now) => workersOf(listed.agents, live).filter((w) => w.state === "live").map((w) => ({
+  name: w.name,
+  does: [w.ticket, w.step].filter(Boolean).join(" "),
+  ...(WORKERS[w.status] ?? { word: null, tone: "muted", glyph: null }),
+  time: lasted(w.since, now),
+  open: w.open,
+}));
+
+/** A driven plan's line: what its lead does, what is open, and the time since its first launch. Null for a plan that was
+ *  never driven or is finished. Its live workers are counted where no rows name them, or no lead is known. */
+export function runningLine(listed, needs, live, now, { counted = true } = {}) {
   if (!listed.started_at || listed.finished_at) return null;
   const working = workersOf(listed.agents, live).filter((w) => w.state === "live").length;
   const merges = list(listed.awaiting_merge).length;
   const kind = needs[0]?.kind;
+  const lead = LEADS[listed.lead?.state] ?? null;
   const open = kind === "lead_pending" ? "decision open" : kind && (NEEDS[kind] ?? kind);
   const said = [
-    open ?? (working ? `${working} agent${working === 1 ? "" : "s"}` : null),
+    open ?? (working && (counted || !lead) ? `${working} agent${working === 1 ? "" : "s"}` : null),
     merges ? mergeWord(merges) : null,
   ].filter(Boolean).join(" · ");
-  return { lead: LEADS[listed.lead?.state] ?? null, said, time: lasted(listed.started_at, now) };
+  return { lead, said, time: lasted(listed.started_at, now) };
 }
 
 const needsOf = (overview, project, slug) => overview.needs_you.filter((n) => n.project === project && n.plan === slug);
@@ -317,11 +333,12 @@ export function homeView(overview, live = null, now = Date.now()) {
       const row = planRow(listed);
       const { done, total } = row.progress ?? {};
       const waiting = needsOf(overview, project.name, listed.slug);
-      const running = runningLine(listed, waiting, live, now);
+      const running = runningLine(listed, waiting, live, now, { counted: false });
       return {
         ...row,
         ...standing(listed, row, live, running, waiting),
         running,
+        workers: running ? workerLines(listed, live, now) : [],
         lead: listed.lead?.state ?? null,
         counts: row.progress ? `${done}/${total}` : null,
         open: row.selectable ? { repo: project.repo, path: listed.path } : null,

@@ -56,9 +56,11 @@ border is amber while something needs you. It reads what `overview --json` print
 every 20 seconds, and the issue queue from GitHub only when it starts and when
 you press `g`.
 
-A plan being driven has a second line: what its lead does, its live agents and its
-total time since the first launch, waiting included. The dots turn only while the
-lead works.
+A plan being driven has a second line: what its lead does and its total time since
+the first launch, waiting included. The dots turn only while the lead works. Under
+it, each live worker has a row: its ticket, whether it builds, fixes or reviews, and
+its time since it was last started. `●` is working, `◇` waits for its next step and
+`!` is blocked.
 
 | The line says | Meaning |
 |---|---|

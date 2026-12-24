@@ -152,7 +152,7 @@ test("an opened plan is read with its project's repository even when its file is
   assert.equal(call.options.cwd, "/work/alpha");
 });
 
-const worker = (name, address) => ({ name, role: "worker", ticket: "T1", address });
+const worker = (name, address) => ({ name, role: "worker", ticket: "T1", address, step: "build", since: null });
 const terminal = (address, name, status = "working") => ({ address, state: "live", name, status });
 
 const openedRunner = async (agents, terminals) => {
@@ -289,15 +289,15 @@ const LIVE = [terminal("t9a", "one"), terminal("t9b", "two")];
 const withNeeds = (plan, ...needs) => overview({ needs_you: needs, projects: [{ name: "app", repo: "/work/app", plans: [plan] }] });
 
 // spec: Plan running line
-test("a driven plan says what its lead does, its live agents or what is open, and its total time", async () => {
+test("a driven plan says what its lead does, what is open, and its total time", async () => {
   const waits = (kind) => need(kind, "app", "runner", { ticket: "T1", since: ago(6) });
   const cases = [
-    [running("working"), [], /runner 3\/5 .*lead working · 2 agents 21m$/],
-    [running("idle"), [], /runner 3\/5 ◇ lead idle · 2 agents 21m$/],
+    [running("working"), [], /runner 3\/5 .*lead working 21m$/],
+    [running("idle"), [], /runner 3\/5 ◇ lead idle 21m$/],
     [running("stopped"), [waits("lead_pending")], /◇ lead stopped · decision open 21m$/],
     [running("gone"), [waits("driver_gone")], /✕ lead gone · driver stopped 21m$/],
     [running(null), [], /runner 3\/5 2 agents 21m$/],
-    [running("idle", { awaiting_merge: [{ ticket: "T3", pr: GH(3) }] }), [], /lead idle · 2 agents · 1 to merge 21m$/],
+    [running("idle", { awaiting_merge: [{ ticket: "T3", pr: GH(3) }] }), [], /lead idle · 1 to merge 21m$/],
   ];
   for (const [plan, needs, line] of cases) {
     const view = await panel({ terminals: LIVE, answers: { overview: withNeeds(plan, ...needs) } });
@@ -306,6 +306,28 @@ test("a driven plan says what its lead does, its live agents or what is open, an
     await view.press(row("/work/app", "runner"));
     assert.match(view.text("header") ?? "", line.source.includes("lead") ? /lead/ : /2 agents 21m/, view.text());
   }
+});
+
+// spec: Plan running line
+test("each live worker has a row under the lead with what it does and its time, and opens its terminal", async () => {
+  const agent = (name, address, ticket, step, minutes) => ({ ...worker(name, address), ticket, step, since: minutes ? ago(minutes) : null });
+  const plan = running("idle", { agents: [
+    agent("one", "t9a", "T1", "fix", 5), agent("two", "t9b", "T1", "review", 1), agent("three", "t9c", "T2", "build", 64),
+    agent("gone", "t9d", "T3", "build", 9), agent("four", "t9e", "T4", "build", 0),
+  ] });
+  const terminals = [
+    terminal("t9a", "a", "done"), terminal("t9b", "b"), terminal("t9c", "c", "blocked"), terminal("t9e", "e", null),
+  ];
+  const view = await panel({ terminals, answers: { overview: withNeeds(plan) } });
+  const at = (name) => `${row("/work/app", "runner")}-${name}`;
+  assert.equal(view.text(at("one")), "◇ T1 fix waiting 5m", view.text());
+  assert.equal(view.text(at("two")), "T1 review 1m");
+  assert.equal(view.text(at("three")), "T2 build blocked 1h 04m");
+  assert.equal(view.text(at("gone")), null, "a closed terminal has no row");
+  assert.equal(view.text(at("four")), "T4 build");
+  await view.press(at("two"));
+  assert.deepEqual(view.runs, [["agent.focus", { terminal: "t9b" }]]);
+  assert.ok(view.text(row("/work/app", "runner")), "the plans stay on screen");
 });
 
 // spec: Plan running line

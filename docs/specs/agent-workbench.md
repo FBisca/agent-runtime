@@ -85,10 +85,10 @@ The overview SHALL say of each driven plan whether the agent that leads it is wo
 
 #### Scenario: a lead nobody can tell
 - WHEN the ledger names no lead or the terminals cannot be listed
-- THEN no state is claimed
+- THEN no state is claimed, and the plan's line counts its live agents instead
 
 ### Requirement: Plan running line
-A driven plan SHALL show on the terminal screen and in the panel what its lead does, its live agents and its total time.
+A driven plan SHALL show on the terminal screen and in the panel what its lead does, its live workers and its total time.
 
 #### Scenario: a lead at work
 - WHEN the lead is working
@@ -96,7 +96,15 @@ A driven plan SHALL show on the terminal screen and in the panel what its lead d
 
 #### Scenario: something waits
 - WHEN `needs_you` holds an item of the plan
-- THEN the line says what is open in place of the agents
+- THEN the line says what is open
+
+#### Scenario: a row for each live worker
+- WHEN a worker or reviewer of the plan has a live terminal
+- THEN a row under the lead names its ticket, whether it builds, fixes or reviews, whether it works, waits or is blocked, and its time since it was last started
+
+#### Scenario: opening a worker
+- WHEN the operator opens a worker's row
+- THEN the terminal screen shows that terminal's recent output, and the panel focuses the terminal
 
 #### Scenario: total time
 - WHEN a plan was driven
@@ -152,8 +160,8 @@ The TUI SHALL open what the operator selects and return, with arrow, Enter and E
 - THEN nothing runs
 
 #### Scenario: left closes
-- WHEN the operator presses Left on an opened screen, on a plan or on an open project
-- THEN the previous screen returns, the plan's project is selected, or the project folds
+- WHEN the operator presses Left on an opened screen, on a worker, on a plan or on an open project
+- THEN the previous screen returns, the worker's plan is selected, the plan's project is selected, or the project folds
 
 #### Scenario: a plan
 - WHEN the operator presses Enter on a plan
@@ -215,6 +223,10 @@ The TUI SHALL report its state to the terminal with OSC 7501, so that Herdr list
 #### Scenario: groups and order
 - WHEN plans are in every state
 - THEN each entry's `group` is `active` (RUNNING, APPROVED never driven, DRAFT, or a plan that fails to load with no final ledger state) or `older` (ARCHIVED, ACCEPTED, a Markdown-only plan, or a plan that fails to load with a final ledger state); `last_activity` is the newest `at` in `events.jsonl`, else the plan file's mtime, else null; entries order active before older, newest activity first, null last
+
+#### Scenario: what each agent does
+- WHEN an active plan has a worker or a reviewer in its ledger
+- THEN that agent's entry carries `step` (`build`, `fix` or `review`) and `since` (when that attempt or review round started, or null), and the agents of one ticket stand together in the plan's order
 
 #### Scenario: who leads and since when
 - WHEN an active plan was driven

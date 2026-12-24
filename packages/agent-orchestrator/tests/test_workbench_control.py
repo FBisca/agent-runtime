@@ -156,14 +156,63 @@ class AgentTests(PanelFixture):
         )
         entry = self.by_slug(self.listing())["bench"]
         self.assertEqual(
-            sorted(entry["agents"], key=lambda a: a["name"]),
+            [(a["name"], a["role"], a["ticket"], a["address"]) for a in entry["agents"]],
             [
-                {"name": "bench-t1", "role": "worker", "ticket": "T1", "address": "t9a"},
-                {"name": "bench-t1-review", "role": "reviewer", "ticket": "T1", "address": "t9b"},
-                {"name": "bench-t2", "role": "worker", "ticket": "T2", "address": None},
+                ("bench-t1", "worker", "T1", "t9a"),
+                ("bench-t1-review", "reviewer", "T1", "t9b"),
+                ("bench-t2", "worker", "T2", None),
             ],
         )
         self.assertEqual(entry["awaiting_merge"], [{"ticket": "T2", "pr": PR % 7}])
+
+    @pytest.mark.spec("Workbench plan list")
+    def test_an_agent_says_what_it_was_last_started_on_and_when(self):
+        self.approved("bench", [], [], [])
+
+        def task(task_id, unit, address, minute):
+            return {
+                "packet": {"task_id": task_id, "unit": unit},
+                "status": "ACTIVE",
+                "address": address,
+                "started_at": f"2026-12-01T10:{minute}:00+00:00",
+            }
+
+        def agent(role, unit, address, minute):
+            bound = f"2026-12-01T10:{minute}:00+00:00"
+            return {"role": role, "unit": unit, "address": address, "bound_at": bound}
+
+        self.ledger(
+            "bench",
+            {"T1": "IN PROGRESS", "T2": "IN PROGRESS", "T3": "IN PROGRESS"},
+            "RUNNING",
+            tasks={
+                "t1": task("t1", "t1", "t9a", "01"),
+                "t2": task("t2", "t2", "t9c", "02"),
+                # The same worker, sent back with what the review found.
+                "t1r1": task("t1r1", "t1", "t9a", "20"),
+                # A second attempt by another worker: no fix, and not the first one's time.
+                "t2d1": task("t2d1", "t2", "t9d", "30"),
+            },
+            agents={
+                "bench-t1": agent("worker", "t1", "t9a", "01"),
+                "bench-t2": agent("worker", "t2", "t9d", "31"),
+                "bench-t3": agent("worker", "t3", "t9e", "05"),
+                "bench-t1-review": agent("reviewer", "t1", "t9b", "25"),
+            },
+        )
+
+        self.assertEqual(
+            [
+                (a["name"], a["step"], a["since"][11:16])
+                for a in self.by_slug(self.listing())["bench"]["agents"]
+            ],
+            [
+                ("bench-t1", "fix", "10:20"),
+                ("bench-t1-review", "review", "10:25"),
+                ("bench-t2", "build", "10:30"),
+                ("bench-t3", "build", "10:05"),
+            ],
+        )
 
     def test_S2_an_older_plan_lists_no_agents_and_nothing_awaiting_merge(self):
         self.approved("done")
