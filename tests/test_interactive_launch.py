@@ -3,6 +3,7 @@ provider peers."""
 
 import os
 import threading
+import time
 from functools import partial
 from types import SimpleNamespace
 
@@ -15,6 +16,7 @@ from agent_runtime import triage_containment as containment
 from interactive_agents import agent  # noqa: F401
 from test_interactive_pi import Watching
 from test_interactive_triage import CLICK, operator, states  # noqa: F401
+from test_managed_triage import policy, publish
 from test_pilot_guest import stand_in  # noqa: F401
 from test_triage_containment import MAC, machine  # noqa: F401
 
@@ -26,7 +28,7 @@ BOUNDARY = pytest.mark.spec("Inactive live triage boundary")
 SPENDING = pytest.mark.spec("Supervised interactive assignment spending")
 PRIVATE = b"triage acme/app#7 with PRIVATE-EVIDENCE"
 # What a launch takes from its supervised channel besides `starting`.
-SUPERVISED = ("dial", "ended", "require", "passed_organization", "personal")
+SUPERVISED = ("dial", "ended", "require", "organization", "passed_organization", "personal")
 
 
 def approve(operator, agent):  # noqa: F811
@@ -255,7 +257,8 @@ def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatc
         assert stopped.wait(15)
         return {"evidence": ["read before the end"]}
 
-    def asking_twice(task, *, control, **kwargs):
+    def asking_twice(task, *, control, channel, **kwargs):
+        channel.require(agent.account)
         answered.extend(control.reads(number) for number in (1, 2))
         raise containment.ContainmentError(control.reason)
 
@@ -267,6 +270,77 @@ def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatc
 
     assert reservation is None and "operator-paused" in said, said
     assert (asked, answered) == ([1], [None, None])
+
+
+@MAC
+@VERIFICATION
+@pytest.mark.spec("Provider parity")
+def test_nothing_is_answered_before_the_guest_was_accepted(
+    guest,
+    operator,  # noqa: F811
+    monkeypatch,
+    agent,  # noqa: F811
+):
+    reservation, _ = run(approve(operator, agent), b"\r\x03")
+    operator.answers(CLICK)
+    interactive.verify_check(reservation)
+    asked = []
+
+    def asking_early(task, *, control, **kwargs):
+        assert control.reads({"tool": "triage_read"}) is None
+        raise containment.ContainmentError(control.reason)
+
+    monkeypatch.setattr(agent.module, "_launch", asking_early)
+    launch = partial(interactive_launch.investigate, task=PRIVATE.decode(), serve=asked.append)
+
+    reservation, said = run(private_grant(operator, agent), b"", launch)
+
+    assert reservation is None and "not-handed-over" in said, said
+    assert asked == []
+
+
+ONE = {"organization": "One", "organization_id": "org-one"}
+OTHER = {"organization": "Other", "organization_id": "org-other"}
+
+
+@MAC
+@pytest.mark.spec("Confined native Claude conversation")
+@pytest.mark.parametrize("daily", [15, None], ids=["daily-policy", "reserve-only"])
+@pytest.mark.parametrize(
+    "readings, login, accepted",
+    [
+        ((OTHER, OTHER), {"orgId": "org-one"}, False),
+        ((ONE, OTHER), {"orgId": "org-one"}, False),
+        ((ONE, {**ONE, "organizations_disagree": True}), {"orgId": "org-one"}, False),
+        (({}, {"organization": "Other"}), {"orgName": "One"}, False),
+        ((ONE, ONE), {"orgId": "org-one", "orgName": "One, renamed"}, True),
+        ((ONE, ONE), {}, True),
+    ],
+    ids=["another", "another-since", "conflicting", "another-name", "same", "not-given"],
+)
+@pytest.mark.parametrize("agent", ["claude-code"], indirect=True)
+def test_a_claude_guest_of_another_organization_receives_nothing(
+    guest,
+    operator,  # noqa: F811
+    agent,  # noqa: F811
+    readings,
+    login,
+    accepted,
+    daily,
+):
+    given = {"organization": None, "organization_id": None}
+    rules = policy() if daily else policy(daily_limit_percent=None, timezone=None)
+    controls.configure_quota({agent.provider: rules})
+    for ago, reading in zip((1, 0), readings, strict=True):
+        publish(agent.provider, time.time() - ago, account=agent.account, **{**given, **reading})
+    guest.configure(report=agent.report(**login))
+
+    reservation, said = run(approve(operator, agent), b"\r\x03")
+
+    assert bool(guest.received()) == accepted, said
+    assert bool(reservation) == accepted, said
+    if not accepted:
+        assert "organization-mismatched" in said and "org-" not in said, said
 
 
 def admission_ids(grant):

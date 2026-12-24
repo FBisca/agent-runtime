@@ -397,8 +397,7 @@ def _require_report(report, channel, investigating):
             "signed in to its own Claude subscription, so nothing was sent to it. Sign the guest "
             "in with agent-dispatcher triage-interactive --sign-in-claude."
         )
-    billed = controls.organization_evidence(ROUTE) or channel.passed_organization() or {}
-    if None not in (billed.get("id"), login.get("orgId")) and billed["id"] != login["orgId"]:
+    if not _same_organization(login, channel.organization()):
         raise containment.ContainmentError(
             "Interactive Claude denied: organization-mismatched; the guest is signed in to another "
             "organization of the account than the quota readings are of, so nothing was sent to it. "
@@ -413,6 +412,19 @@ def _require_report(report, channel, investigating):
             % ("the two triage tools alone" if investigating else "no tool, no MCP server")
         )
     return email
+
+
+def _same_organization(login, billed):
+    """Whether the login contradicts nothing the readings gave of who is billed since the review.
+
+    An id tells two organizations of one name apart, so names count only where an id is missing.
+    """
+    if billed is None:  # the readings contradict each other
+        return False
+    for field, key in (("id", "orgId"), ("name", "orgName")):
+        if None not in (billed[field], login.get(key)):
+            return billed[field] == login[key]
+    return True
 
 
 def _program(reads=False):

@@ -40,6 +40,7 @@ from collections.abc import Callable
 from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, replace
 from functools import partial
+from typing import NamedTuple
 
 from . import interactive_jobs as jobs
 from . import managed_admission as admission
@@ -287,7 +288,7 @@ class Grant:
         self.synthetic = synthetic
         # The limits set aside in the review that named them, by kind, and the pause among them.
         self.passed, self._intent = dict(passed), intent
-        # What the reading on the review named, see _named.
+        # Who the reading on the review named, which every later one is held to.
         self._named = named
         self._approved = _sealed(approved)
         self._build = build
@@ -456,16 +457,25 @@ def _check_scope(assignment_id, provider, model, effort) -> Scope:
     )
 
 
-def _named(db, route):
-    """When the route's current reading was taken and the organization name and id it gave.
+class Named(NamedTuple):
+    """Who the readings said is billed at a review, and since when later ones are held to it.
 
     A name with no id identifies no organization, so the scope carries none, but a later reading
     that names another is still a change of who is billed.
     """
-    reading = provider_status_at(db, controls.time.time()).get(route, {}).get("observation")
+
+    since: float
+    read: bool  # whether there was a reading at all
+    organization: dict | None  # its name and id; None if the reading contradicts itself
+
+
+def _named(db, route) -> Named:
+    now = controls.time.time()
+    reading = provider_status_at(db, now).get(route, {}).get("observation")
     if not reading:
-        return None
-    return reading["observed_at"], organizations_since(db, route, reading["observed_at"])
+        return Named(now, False, None)
+    since = reading["observed_at"]
+    return Named(since, True, organizations_since(db, route, since))
 
 
 def _intent(db):
@@ -473,11 +483,16 @@ def _intent(db):
     return db.execute("SELECT intent,updated_at FROM pool WHERE singleton=1").fetchone()
 
 
-def _require_same_name(db, route, named, passed):
+def _require_same_name(db, route, grant, passed):
     """No reading since the reviewed one gave another organization name or id."""
-    if not named and admission.SPENDING in passed:
-        return  # the operator approved it with no reading at all
-    if not named or named[1] is None or organizations_since(db, route, named[0]) != named[1]:
+    named, found = grant._named, organizations_since(db, route, grant._named.since)
+    if named.read or admission.SPENDING not in passed:
+        same = named.read and found is not None and found == named.organization
+    else:
+        # The operator approved it with no reading at all: later ones may tell who is billed, but
+        # not two, and none at all for Pi, whose account is confirmed to be a personal one.
+        same = found is not None and not (route == PI and any(found.values()))
+    if not same:
         raise Refused(
             "Interactive triage denied: organization-mismatched; the quota readings no longer give "
             "the organization name that was there at the review. " + REVIEW_AGAIN.capitalize() + "."
@@ -640,7 +655,6 @@ class Supervised:
         self._grant, self._reservation, self._since = grant, reservation_id, since
         self._assignment, self._route = scope["assignment_id"], scope["provider"]
         self._recipient, self._dial = scope["recipient"], dial
-        self._named = grant._named
         # Whether the operator confirmed a personal subscription, as both Pi reviews ask.
         self.personal = self._route == PI
         self._lock, self._over, self._connections = threading.Lock(), threading.Event(), []
@@ -727,14 +741,14 @@ class Supervised:
                 _require_ready(db, self._grant)
         self.handed = True
 
-    def passed_organization(self):
-        """The organization the guest's sign-in is held to where the readings need not stand.
+    def organization(self):
+        """The organization name and id the readings gave since the review, None if they conflict."""
+        with controls.control_database() as db:
+            return organizations_since(db, self._route, self._grant._named.since)
 
-        None unless the operator set the spending limits aside, or when the readings conflict.
-        """
-        if admission.SPENDING not in self._grant.passed:
-            return None
-        return self._named[1] if self._named else {"name": None, "id": None}
+    def passed_organization(self):
+        """That organization where the readings need not stand: the spending limits are set aside."""
+        return self.organization() if admission.SPENDING in self._grant.passed else None
 
     def cancel(self, cause):
         """End the assignment now: cut the channel and stop the guest."""
@@ -789,7 +803,7 @@ class Supervised:
             running=self.handed,
             passed=passed,
         )
-        _require_same_name(db, self._route, self._named, passed)
+        _require_same_name(db, self._route, self._grant, passed)
         if admission.SPENDING in passed:
             return float("inf")
         return admission.evidence_until(db, self._route, provider)
@@ -904,7 +918,7 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
             jobs.require_active(db, assignment)
             passed = grant.passing(db)
             provider = admission.require_launch(db, route, recipient, passed)
-            _require_same_name(db, route, grant._named, passed)
+            _require_same_name(db, route, grant, passed)
             readings.append((provider.get("observation") or {}).get("observed_at"))
             if grant.synthetic:
                 db.execute(
@@ -981,5 +995,5 @@ def _proof(scope: dict, build, named) -> str:
     recipient = scope["recipient"]
     proven = [build, scope["provider"], scope["model"], scope["effort"]]
     proven += [recipient.get("account"), recipient.get("organization")]
-    proven.append(named and named[1])
+    proven += [named.read, named.organization]
     return "sha256:" + hashlib.sha256(json.dumps(proven).encode()).hexdigest()

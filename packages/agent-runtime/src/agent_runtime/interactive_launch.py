@@ -109,6 +109,13 @@ def investigate(
 
         def answer(request):
             try:
+                if not held.handed:
+                    raise interactive.Refused(
+                        "Interactive triage denied: not-handed-over; the guest asked for the "
+                        "issue before its sign-in was accepted, so nothing was read. "
+                        + interactive.REVIEW_AGAIN.capitalize()
+                        + "."
+                    )
                 held.require_open()
                 answered = serve(request)
                 held.require_open()

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from agent_dispatcher import controls, interactive_consent
+from agent_dispatcher import controls, interactive_consent, triage_sources
 from agent_dispatcher.discovery import PreviewError
 from agent_runtime import interactive_triage
 from test_cli import HEAD, ISSUE
@@ -161,6 +161,73 @@ def test_a_revision_that_cannot_be_fetched_is_never_offered_for_approval(
     with pytest.raises(PreviewError, match="acme/app"):
         review(investigation)
     assert operator.shown() == []
+
+
+@pytest.mark.spec("Approved source is readable")
+def test_a_partial_checkout_whose_files_are_missing_is_never_offered_for_approval(
+    investigation, subscription, operator, pushed
+):
+    """A clone made with a filter has every commit but fetches a file only once it is read."""
+    revision, _, upstream = pushed
+    git = shutil.which("git") or "git"
+    blobs = [
+        line.split()[2]
+        for line in subprocess.run(
+            [git, "ls-tree", "-r", revision], cwd=upstream, capture_output=True, text=True
+        ).stdout.splitlines()
+    ]
+    review(investigation)  # everything is here once
+    objects = investigation.repo / ".git/objects"
+    for blob in blobs:
+        (objects / blob[:2] / blob[2:]).unlink()
+    shown = len(operator.shown())
+
+    with pytest.raises(PreviewError, match="acme/app.*partial clone.*--refetch"):
+        review(investigation)
+
+    assert len(operator.shown()) == shown, "nothing was asked"
+
+
+@pytest.mark.spec("Approved source is readable")
+def test_a_partial_clones_own_filter_leaves_no_file_of_a_fetched_revision_out(
+    investigation, subscription, operator, pushed
+):
+    revision, _, upstream = pushed
+    for where, name, value in (
+        (upstream, "uploadpack.allowFilter", "true"),
+        (investigation.repo, "remote.origin.promisor", "true"),
+        (investigation.repo, "remote.origin.partialclonefilter", "blob:none"),
+    ):
+        subprocess.run(["git", "config", name, value], cwd=where, check=True)
+    grant = review(investigation)
+    assert grant.approved()["revisions"] == [["acme/app", revision]]
+    assert "rules are AGENTS.md" in interactive_consent.task(investigation.repo, grant.approved())
+
+
+@pytest.mark.spec("Approved source is readable")
+def test_only_the_review_fetches_and_never_at_the_operators_terminal(
+    investigation, subscription, operator, pushed, monkeypatch
+):
+    ran, real = [], subprocess.run
+
+    def recorded(command, **kwargs):
+        if "fetch" in command:
+            ran.append((kwargs.get("start_new_session"), kwargs["env"].get("SSH_ASKPASS_REQUIRE")))
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(triage_sources.subprocess, "run", recorded)
+    grant = review(investigation)
+    assert ran == [(True, "never")], "ssh could ask at the terminal of the assignment"
+    grant.claim(ID)
+
+    # A newer revision ends the approval; nothing of it is fetched for that.
+    moved = "f" * 40
+    url = f"https://api.github.com/repos/acme/app/commits/{moved}"
+    investigation.answers[HEAD] = [{"sha": moved, "url": url}]
+    investigation.publish()
+    with pytest.raises(interactive_triage.Refused, match="revisions changed"):
+        grant.authorize(ID)
+    assert len(ran) == 1
 
 
 @pytest.mark.spec("Project rules in triage")

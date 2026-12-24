@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import subprocess
 from datetime import datetime, timezone
 
 import pytest
@@ -1632,6 +1633,33 @@ def test_a_refused_start_says_why_and_may_be_tried_again(world, monkeypatch):
         world.settle()
     assert world.ran == ["start", "start"]
     assert "guest-unprepared" in " ".join(text(screen, width=72))
+
+
+@pytest.mark.spec("One start at a time")
+def test_a_start_that_timed_out_may_have_opened_its_job_so_it_is_looked_for_first(
+    world, monkeypatch
+):
+    offering(world, monkeypatch)
+
+    def slow(*args):
+        world.ran.append("start")
+        raise subprocess.TimeoutExpired("agent-dispatcher", 120)
+
+    monkeypatch.setattr(tui, "start_agent", slow)
+    world.overview = answer(dispatcher=ready())
+    screen = world.screen()
+    select(screen, "Check Claude")
+    screen.press("enter")
+    work, done = world.jobs.pop()
+    with pytest.raises(subprocess.TimeoutExpired) as late:
+        work()
+    done(None, late.value)
+    screen.press("enter")
+    assert world.ran == ["start"], "its job may be open and is not listed yet"
+    world.settle()
+    screen.press("enter")
+    world.settle()
+    assert world.ran == ["start", "start"]
 
 
 @pytest.mark.spec("Operator override lifetime")

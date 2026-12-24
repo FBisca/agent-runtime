@@ -896,13 +896,16 @@ class Screen:
         self._load(view)
 
     def _start(self, label: str, work) -> None:
-        """One press starts one assignment, however often it is pressed until its job is listed."""
+        """One press starts one assignment, however often it is pressed until its job is listed.
+
+        A start that failed is looked for too: one that ran out of time may have opened its job.
+        """
         if self.starting:
             return
         self.starting = "command"
 
         def ended(error):
-            self.starting = None if error else "listing"
+            self.starting = "listing"
 
         self._act(label, work, ended)
 

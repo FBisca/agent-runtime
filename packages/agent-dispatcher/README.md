@@ -788,8 +788,9 @@ and returns, printing the assignment id. In that child:
 
 1. Choose **Review** or run `agent-dispatcher approve`. It names the model, account,
    organization, issue and repository revisions, and any part of the issue's
-   discussion that could not be read. An approved revision that your checkout
-   lacks is fetched first, without changing its branches or files.
+   discussion that could not be read. A published revision that your checkout
+   lacks is fetched first, without changing its branches or files. A partial clone
+   that lacks files of it is refused, with the command that completes it.
 2. The agent investigates without asking you anything. It has two tools and no other:
    - `triage_read` reads the approved issue, related issues and committed source
      at the approved revisions, each answer cited and with its omissions named.

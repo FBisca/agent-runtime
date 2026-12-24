@@ -86,7 +86,14 @@ def git(checkout: Path, *args: str, stdin: bytes | None = None, seconds: int = 3
             input=stdin,
             capture_output=True,
             timeout=seconds,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
+            # Git and its ssh fail where they would ask: the terminal is the assignment's.
+            start_new_session=True,
+            env={
+                **os.environ,
+                "GIT_NO_LAZY_FETCH": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+                "SSH_ASKPASS_REQUIRE": "never",
+            },
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise PreviewError("git read unavailable — check git and retry") from error
@@ -114,27 +121,31 @@ def published_revision(checkout: Path, repository: str) -> str | None:
 
 
 def obtain(checkout: Path, repository: str, revision: str) -> None:
-    """Have the published revision's objects here, fetching them if needed, or refuse.
+    """Have the published revision and its every file here, fetching them if needed, or refuse.
 
     Only objects are added: no branch, tracking ref, FETCH_HEAD or file of the checkout changes.
     """
-    for attempt in ("held", "fetched"):
-        try:
+    # A partial clone's own filter would leave the files out.
+    quiet = ("--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
+    whole = ("--no-filter", "--no-auto-maintenance", "--refmap=")
+    with contextlib.suppress(PreviewError):
+        tree(checkout, revision)
+        return
+    with contextlib.suppress(PreviewError):  # the second look says whether it arrived
+        git(checkout, "fetch", *quiet, *whole, "origin", revision, seconds=FETCH_SECONDS)
+    try:
+        tree(checkout, revision)
+    except PreviewError as error:
+        why = "which could not be fetched"
+        way_out = "run git fetch in that checkout"
+        with contextlib.suppress(PreviewError):
             git(checkout, "cat-file", "-e", f"{revision}^{{commit}}")
-            return
-        except PreviewError as error:
-            if attempt == "fetched":
-                raise PreviewError(
-                    f"{repository} is published at {revision[:12]}, which could not be fetched, so "
-                    "it cannot be approved — run git fetch in that checkout and review again"
-                ) from error
-        quiet = ("--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
-        with contextlib.suppress(PreviewError):  # the second look says whether it arrived
-            git(
-                checkout,
-                *("fetch", *quiet, "--no-auto-maintenance", "--refmap=", "origin", revision),
-                seconds=FETCH_SECONDS,
-            )
+            why = "but this checkout is a partial clone without some of its files"
+            way_out = "run git fetch --refetch --no-filter origin in it"
+        raise PreviewError(
+            f"{repository} is published at {revision[:12]}, {why}, so it cannot be approved — "
+            f"{way_out} and review again"
+        ) from error
 
 
 def tree(checkout: Path, revision: str) -> list[Entry]:

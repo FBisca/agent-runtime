@@ -783,11 +783,11 @@ An override SHALL cover one assignment and leave the operator in control of it.
 Dispatcher SHALL hold every revision it asks the operator to approve before it asks.
 
 #### Scenario: a published revision is missing from the local checkout
-- WHEN a published revision is missing from the local checkout
+- WHEN a published revision or any of its files is missing from the local checkout
 - THEN it is fetched before the review without changing the checkout's branch or files
 
 #### Scenario: a revision cannot be fetched
-- WHEN a revision cannot be fetched
+- WHEN a revision or any of its files cannot be fetched
 - THEN no approval is asked for and the refusal names the repository
 
 ### Requirement: Project rules in triage

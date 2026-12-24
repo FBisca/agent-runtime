@@ -302,6 +302,37 @@ def test_a_change_of_who_is_billed_ends_it_whatever_limit_was_passed(
         hold(approve(), provider, during=during)
 
 
+@OVERRIDE
+@pytest.mark.parametrize(
+    "route,readings",
+    [
+        ("claude-code", [{"organization": "One"}, {"organization": "Another"}]),
+        ("pi-openai", [{}, {"organization": "One"}]),  # its account is a personal one
+    ],
+)
+def test_readings_after_a_review_without_any_still_say_who_is_billed(
+    proven,  # noqa: F811
+    provider,  # noqa: F811
+    answer,
+    monkeypatch,
+    route,
+    readings,
+):
+    never_read(route, monkeypatch)
+    grant, seen = approve(route), []
+
+    def during(held):
+        for reading in readings:
+            observe(route, **reading)
+            held._read("eligibility", held._eligibility, 11)
+            seen.append(held.lost)
+        held.require_open()
+
+    with pytest.raises(interactive.Refused, match="organization-mismatched"):
+        hold(grant, provider, during=during)
+    assert seen[0] == "" and seen[1], seen
+
+
 @pytest.mark.spec("Supervised interactive assignment spending")
 @pytest.mark.parametrize(
     "spoil,reason",

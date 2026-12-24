@@ -6,10 +6,13 @@ volumes. They also need the pinned linux-arm64 release, named by AGENT_RUNTIME_I
 which they run at its own terminal against a local stand-in with a made-up sign-in.
 """
 
+import contextlib
 import json
 import os
 import re
 import select
+import signal
+import socket
 import ssl
 import subprocess
 import sys
@@ -88,6 +91,7 @@ def unsupervised(**given):
         "starting": lambda name: None,
         "ended": lambda: None,
         "require": lambda account: None,
+        "organization": lambda: {"name": None, "id": None},
         "passed_organization": lambda: None,
     }
     return SimpleNamespace(**{"dial": pilot_guest.dial, **nothing, **given})
@@ -503,6 +507,98 @@ def test_the_client_converses_at_the_guests_own_terminal_until_its_input_closes(
         guest.wait(5)
         guest.stdout.close()
         guest.stderr.close()
+
+
+# A stand-in client that takes its tools as the pinned one does, then what is typed, and proposes.
+WITH_TOOLS = r"""
+import json, os, signal, sys, time, tty, urllib.request
+mode, port = %r, %d
+if mode == "ignores-the-end":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+tty.setraw(0)
+os.write(1, b"drawn\n")
+def ask(method, **params):
+    asked = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with direct.open("http://127.0.0.1:%%d/mcp" %% port, asked) as reply:
+        return json.load(reply)["result"]
+if mode != "never-lists":
+    ask("tools/list")
+typed = b""
+while not typed.endswith(b"\r"):
+    typed += os.read(0, 4096)
+os.write(1, b"typed %%r\n" %% typed)
+said = ask("tools/call", name="triage_propose", arguments={"outcome": "ready"})
+os.write(1, b"told " + said["content"][0]["text"].encode() + b"\n")
+time.sleep(30)
+"""
+
+
+@ROUTE
+@pytest.mark.spec("Connected interactive investigation")
+@pytest.mark.parametrize(
+    "mode, status", [("proposes", 0), ("ignores-the-end", 0), ("never-lists", 128 + 9)]
+)
+def test_the_guest_types_the_task_once_its_client_has_the_tools_and_ends_it_when_accepted(
+    tmp_path, monkeypatch, mode, status
+):
+    relay = socket.create_server(("127.0.0.1", 0))
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        monkeypatch.setattr(interactive_guest, "SERVER_PORT", free.getsockname()[1])
+    monkeypatch.setattr(pilot_guest, "PROXY_PORT", relay.getsockname()[1])
+    monkeypatch.setattr(interactive_guest, "CLOSING_SECONDS", 0.3)
+    monkeypatch.setattr(interactive_guest, "LISTING_SECONDS", 1 if mode == "never-lists" else 60)
+    asked = []
+
+    def answer():
+        """The host's end of the relay, which accepts whatever is proposed."""
+        with contextlib.suppress(OSError):
+            while True:
+                connection, _ = relay.accept()
+                with connection, connection.makefile("rb") as received:
+                    asked.append(received.readline().split()[1].decode())
+                    received.readline()
+                    asked.append(json.loads(received.readline()))
+                    connection.sendall(b'HTTP/1.1 200 OK\r\n\r\n{"accepted": true}\n')
+
+    threading.Thread(target=answer, daemon=True).start()
+    client, saved = tmp_path / "client", tmp_path / "saved"
+    port = interactive_guest.SERVER_PORT
+    client.write_text("#!%s\n%s" % (sys.executable, WITH_TOOLS % (mode, port)))
+    client.chmod(0o755)
+    head, call = interactive_guest._keeper(reads=True).rsplit("keep_terminal(", 1)
+    stubs = (
+        "given, refused, restrict = lambda: [], lambda found: None, lambda *_: %r\n"
+        "unverified, report, settle = lambda *_: [], lambda: None, lambda *_: None\n"
+        "carry_login = lambda *way: print(*way, file=open(%r, 'a'))\n"
+        "os.mkdir = lambda *_: None\n" % (str(client), str(saved))
+    )
+    guest = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", head + stubs + "keep_terminal(" + call, "claude"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,  # its server ends with its VM, which here is this group
+    )
+    assert guest.stdin and guest.stdout
+    try:
+        guest.stdin.write(b"\n" + b"/first line\nsecond\0")
+        guest.stdin.flush()
+        assert guest.wait(15) == status
+    finally:
+        os.killpg(guest.pid, signal.SIGKILL)
+        shown = guest.stdout.read()
+        relay.close()
+    # The client's sign-in outlives it, however it ended.
+    assert saved.read_text().splitlines() == ["/login /tmp/claude", "/tmp/claude /login"]
+    if mode == "never-lists":
+        assert b"drawn" in shown and b"typed" not in shown and asked == []
+        return
+    # One message, pasted whole, that is no command.
+    assert rb"typed b'\x1b[200~ /first line\nsecond\x1b[201~\r'" in shown, shown
+    assert asked == [
+        interactive_channel.READS,
+        {"tool": "triage_propose", "arguments": {"outcome": "ready"}},
+    ]
 
 
 # Real VMs from here on: disposable guests with no network and test-only volumes.
