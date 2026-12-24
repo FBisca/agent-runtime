@@ -54,12 +54,18 @@ def state(tmp_path, monkeypatch):
     return tmp_path / "state"
 
 
+def board_now():
+    seen = team_board.read(RUN)
+    assert seen is not None
+    return seen
+
+
 def test_the_board_holds_the_latest_of_each_agent_decision_and_pull_request():
     board = team_board.Board(RUN, clock=lambda: 100.0)
     for told in (GATHER, DECISION, PULL):
         assert board.tell(told) == {"kept": True}
     team_board.Board(RUN, clock=lambda: 160.0).tell({**GATHER, "state": "done", "doing": "Done."})
-    seen = team_board.read(RUN)
+    seen = board_now()
     assert seen["agents"] == [{"name": "gather", "state": "done", "doing": "Done.", "since": 160.0}]
     assert [row["id"] for row in seen["decisions"]] == ["D1"]
     assert seen["decisions"][0]["why"] == DECISION["why"]
@@ -71,14 +77,14 @@ def test_the_board_holds_the_latest_of_each_agent_decision_and_pull_request():
 def test_an_agent_keeps_its_time_while_it_only_says_more_of_the_same():
     team_board.Board(RUN, clock=lambda: 100.0).tell(GATHER)
     team_board.Board(RUN, clock=lambda: 130.0).tell({**GATHER, "doing": "Reads the code."})
-    (agent,) = team_board.read(RUN)["agents"]
+    (agent,) = board_now()["agents"]
     assert (agent["doing"], agent["since"]) == ("Reads the code.", 100.0)
 
 
 def test_a_reviewers_concern_is_kept_for_the_operator_to_read():
     board = team_board.Board(RUN)
     assert board.tell(CONCERN) == {"kept": True}
-    (kept,) = team_board.read(RUN)["concerns"]
+    (kept,) = board_now()["concerns"]
     assert (kept["about"], kept["concern"]) == ("T1", CONCERN["concern"])
     assert team_board.waiting(RUN) == []  # it holds nothing up by itself
 
@@ -154,7 +160,7 @@ def test_an_answer_belongs_to_the_question_that_was_read():
     team_board.answer(RUN, "Q1", "Yes.")
     assert board.tell({**ASK, "question": "May everything be deleted?"})["kept"] is False
     assert board.tell(ASK) == {"kept": True}  # said again by an agent that lost its reply
-    assert team_board.read(RUN)["questions"][0]["question"] == ASK["question"]
+    assert board_now()["questions"][0]["question"] == ASK["question"]
 
 
 @pytest.mark.parametrize("said", ["", "  \n", "\x1b[2J", "x" * 4_001, "ghp_" + "a1" * 18])
