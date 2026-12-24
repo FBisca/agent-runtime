@@ -61,6 +61,17 @@ PROGRAMS = (
 )
 # A rule for the file tools, and the folder it names: `//` is this Mac's root, `/` the repository's.
 OPENS = re.compile(r"(?:Read|Edit|Write|Glob|Grep|NotebookEdit)(?:\((.*)\))?")
+# Claude's tools that reach the web, the operator's other sessions, or a time after the run.
+BEYOND = (
+    "WebFetch",
+    "WebSearch",
+    "SendMessage",
+    "ListAgents",
+    "PushNotification",
+    "RemoteTrigger",
+    "CronCreate",
+    "ScheduleWakeup",
+)
 PACKAGES = (
     "extensions/agent-runtime",
     "npm/node_modules/@gotgenes/pi-permission-system",
@@ -266,8 +277,7 @@ def claude_settings(place, hidden=()):
                 *(f"Edit(/{folder}/**)" for folder in place["write"]),
             ],
             "deny": [
-                "WebFetch",
-                "WebSearch",
+                *BEYOND,
                 *(f"Read(/{home}/{name}/**)" for name in (".ssh", ".aws", ".gnupg", ".config")),
                 # Claude adds these to the sandbox's own list, where one for the links would also stop
                 # a commit; it refuses to write a `.git` by itself.

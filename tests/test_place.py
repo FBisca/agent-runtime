@@ -89,6 +89,11 @@ def test_a_folder_to_read_is_never_written_by_either_cli(made, tmp_path):
         made(read=[tmp_path])
 
 
+def test_an_agent_reaches_no_other_session_and_no_later_time(made):
+    denied = place.claude_settings(loaded(made()))["permissions"]["deny"]
+    assert {"WebFetch", "SendMessage", "ListAgents", "CronCreate", "ScheduleWakeup"} <= set(denied)
+
+
 def test_agents_settings_are_kept_wherever_a_folder_could_be_moved_from(made, tmp_path):
     denied = place._commands(loaded(made()))["filesystem"]["denyWrite"]
     for folder in ("work", "scratch"):
