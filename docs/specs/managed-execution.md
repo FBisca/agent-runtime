@@ -65,7 +65,15 @@ The controller SHALL accept only time-bounded samples for the configured account
 - THEN the failure does not extend the last valid observation’s lifetime
 
 ### Requirement: All-use daily allowance
-The controller SHALL limit total observed consumption since local midnight in percentage points of weekly capacity when a daily rule is configured.
+The controller SHALL limit all observed consumption from the local day's opening in percentage points of weekly capacity when a daily rule is configured.
+
+#### Scenario: a first weekly reading arrives at 21:00 with no previous balance
+- WHEN the first trustworthy reading for the mapped subscription arrives at 21:00 without a prior balance
+- THEN that reading opens the local day once, reserves apply immediately and all later increases count
+
+#### Scenario: an older monitor kept only the current day's latest reading without an opening
+- WHEN a compatible publication follows that retained reading on the same day
+- THEN the retained reading opens the day and the increase since it counts, without claiming to measure earlier usage
 
 #### Scenario: weekly consumption rises from 20 to 35 percent entirely through manual sessions under a 15 point daily limit
 - WHEN weekly consumption rises from 20 to 35 percent entirely through manual sessions under a 15 point daily limit
@@ -96,7 +104,7 @@ The controller SHALL withhold daily permission where a defensible upper bound on
 
 #### Scenario: a daily limit is active with no trustworthy opening observation
 - WHEN a daily limit is active with no trustworthy opening observation
-- THEN the result is unknown rather than a zero spend assumption
+- THEN the result is unknown until a trustworthy reading can open the day; a binding change, dispute or lost opening cannot grant a new allowance
 
 #### Scenario: the weekly window resets during the local day without evidence covering both sides
 - WHEN the weekly window resets during the local day without evidence covering both sides

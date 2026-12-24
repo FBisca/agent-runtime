@@ -1049,9 +1049,15 @@ organizations. All use in the gap counts toward the new day, so
 still be within `max_age_seconds`. Where this file says today's readings, a day
 opened this way also counts those back to the reading it opened from.
 
-Otherwise the day stays unknown, as it does after a weekly reset during the gap.
-Nothing reconstructs lost data: a day already unknown stays unknown, and use that
-fell and grew back while nothing read it is not seen.
+If there is no previous balance, the first trustworthy weekly reading opens
+the day, even at 21:00. Usage before that reading is outside the daily count.
+On upgrade, if the old monitor kept only today's latest reading and no opening,
+the next compatible refresh counts from that retained reading. For example,
+60% followed by 63% counts three points. A 30% reserve still stops use at 70%.
+
+Missing evidence is different from contradictory evidence. Changing the account
+or invalidating an opening cannot restart the allowance. An unproven reset,
+decrease or conflicting identity still leaves the day unknown.
 
 ### Daily allowance across a weekly reset
 

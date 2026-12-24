@@ -103,7 +103,13 @@ def configure_sampling(routes: dict, *, version: int = 1) -> dict:
             config = json.dumps(configured[route], sort_keys=True) if route in configured else None
             previous = db.execute("SELECT config FROM sampling WHERE route=?", (route,)).fetchone()
             if previous is None or previous[0] != config:
-                db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
+                # Forget the old subscription, but not that this route already had a day.
+                # A rebind (including removal then re-addition) is not a first reading.
+                db.execute(
+                    "UPDATE quota SET history=? WHERE route=? AND (history IS NOT NULL OR "
+                    "EXISTS (SELECT 1 FROM sampling WHERE sampling.route=quota.route AND sample IS NOT NULL))",
+                    (json.dumps({"reason": "daily-baseline-missing"}), route),
+                )
                 db.execute("DELETE FROM billing WHERE route=?", (route,))
                 db.execute("DELETE FROM organization_seen WHERE route=?", (route,))
             if route not in configured:
@@ -415,7 +421,7 @@ def accept_observation(db, route: str, sample: dict, previous: dict | None, conf
     if previous is None or sample["observed_at"] > previous["observed_at"]:
         from .managed_quota import record_observation
 
-        record_observation(db, route, sample, config)
+        record_observation(db, route, sample, config, previous)
         db.execute(
             "UPDATE sampling SET sample=?, conflict_at=NULL WHERE route=?",
             (json.dumps(sample), route),
