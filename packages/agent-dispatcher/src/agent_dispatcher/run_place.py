@@ -38,6 +38,7 @@ SETTLE = {
 SCRATCH = ("home", "tmp", "copies")
 # What the sandbox itself is started with: some programs it starts by name, outside itself.
 OUTER = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": "/tmp"}  # its socket needs a short one
+ENGINE = "engine"
 RUN = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
 
 
@@ -137,7 +138,7 @@ def _created(
     (home / ".gitconfig").write_text(_git_identity(), encoding="utf-8")
     # A plan is written from text; only building starts the tools that need a copy.
     copies = [_copied(each, copied) for each in where.copies] if step == "building" else []
-    engine = _engine(own / "engine")
+    engine = _engine(own / ENGINE)
     programs = [
         engine,
         *(each / "bin" for each in copies if (each / "bin").is_dir()),
@@ -192,7 +193,7 @@ def run(file: Path, command: str, folder: Path, timeout: int = 120) -> subproces
 
 def close(run: str) -> None:
     """Drop what only the run needed; its place's settings stay as a record of what was open."""
-    for name in SCRATCH:
+    for name in (*SCRATCH, ENGINE):
         _removed(folder(run) / name)
 
 

@@ -39,7 +39,10 @@ EFFORT = "high"
 SKILLS = ("start-planning", "orchestrate", "grilling")
 # How often a plan goes back to the lead, and how long one turn of an agent may take.
 ROUNDS, TURN_SECONDS, WAIT_SECONDS = 4, 5_400, 2.0
-OVER = ("ready", "failed", "stopped")
+OVER = ("ready", "failed", "stopped", "set aside")
+ROUTES = {"claude": "claude-code", "pi": "pi-openai"}
+# How long a run may take to open its terminal.
+OPEN_SECONDS = 60
 # A plan is read from text: pictures and films would only be copied.
 PICTURES = ("png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "pdf")
 PLAN = re.compile(r"PLAN (\d{4}-\d\d-\d\d-[a-z0-9][a-z0-9-]*)\s*\Z")
@@ -81,7 +84,8 @@ class Run:
         if phase in OVER:
             self.ended = time.time()
         self.save()
-        print(f"{time.strftime('%H:%M')}  {phase}{f': {note}' if note else ''}", flush=True)
+        with contextlib.suppress(OSError):  # its terminal may be gone
+            print(f"{time.strftime('%H:%M')}  {phase}{f': {note}' if note else ''}", flush=True)
 
 
 def _runs() -> Path:
@@ -106,6 +110,85 @@ def runs() -> list[Run]:
     return sorted(found, key=lambda run: -run.began)
 
 
+def listed() -> list[dict]:
+    """Every run the operator has not set aside, as the screen shows a run of the Dispatcher."""
+    found = []
+    for run in runs():
+        if run.phase == "set aside":
+            continue
+        live = run.phase not in OVER and (lives(run) or time.time() - run.began < OPEN_SECONDS)
+        gone = run.phase not in OVER and not live
+        found.append(
+            {
+                "assignment_id": run.id,
+                "repository": run.repository,
+                "number": run.number,
+                "title": run.title,
+                "route": ROUTES[run.cli],
+                "phase": "failed" if gone else run.phase,
+                "note": "its terminal is gone" if gone else run.note,
+                "live": live,
+                "address": _terminal(run) if live else "",
+                "began_at": run.began,
+                "ended_at": run.ended,
+                "plan": run.plan,
+                "goal": run.goal,
+                "tickets": run.tickets,
+                "board": team_board.read(run.id),
+            }
+        )
+    return found
+
+
+def offered(repository: str) -> list[str]:
+    """The agents that can plan for this repository now; none where planning has no sandbox."""
+    try:
+        if places.place("planning", repository).kind != "sandbox":
+            return []
+    except Refused:
+        return []
+    return [ROUTES[cli] for cli in MODELS if shutil.which(cli)]
+
+
+def brief(name: str) -> str:
+    """The plan as the owner reads it, and the contract under it."""
+    run = load(name)
+    if run.phase != "ready":
+        raise Refused("this run has no whole plan")
+    contract = (run.folder / "plan.yaml").read_text(encoding="utf-8")
+    said = (run.folder / "brief.md").read_text(encoding="utf-8")
+    return f"{said}\n\n## The contract\n\n```yaml\n{contract}```\n"
+
+
+def stop(name: str) -> str:
+    """End a run by its terminal; the run then notes that it was stopped."""
+    run = load(name)
+    if not lives(run):
+        raise Refused("this run's terminal is gone already")
+    said = subprocess.run(
+        ["hc", "kill", _terminal(run)], capture_output=True, text=True, timeout=30
+    )
+    if said.returncode:
+        raise Failed((said.stderr or said.stdout).strip()[-300:])
+    return "Stopped."
+
+
+def set_aside(name: str) -> str:
+    """Take a run that is over off the screen; its files stay on this Mac."""
+    run = load(name)
+    if run.phase not in OVER and lives(run):
+        raise Refused("this run still goes on; stop it first")
+    run.phase, run.ended = "set aside", run.ended or time.time()
+    run.save()
+    return f"Set aside. Its files stay in {run.folder}."
+
+
+def _terminal(run: Run) -> str:
+    with contextlib.suppress(OSError):
+        return (run.folder / "terminal").read_text(encoding="utf-8")
+    return ""
+
+
 def start(checkout: Path, repository: str, number: int, cli: str) -> Run:
     """Open the terminal that plans this issue. Only the operator starts one."""
     runtime = controls.runtime_boundary()
@@ -118,8 +201,13 @@ def start(checkout: Path, repository: str, number: int, cli: str) -> Run:
     if places.place("planning", repository).kind != "sandbox":
         raise Refused("planning runs only in a sandbox")
     run_place.sandbox()
-    if any(each.phase not in OVER and lives(each) for each in runs()):
-        raise Refused("another plan is being written; one runs at a time")
+    for each in runs():
+        if each.phase not in OVER:
+            if lives(each) or time.time() - each.began < OPEN_SECONDS:
+                raise Refused("another plan is being written; one runs at a time")
+            each.enter("failed", "its terminal closed")
+            for opened in (each.id, f"{each.id}-review"):
+                run_place.close(opened)
     issue = _gh("issue", "view", str(number), "-R", repository, "--json", ISSUE)
     run = Run(f"planning-{secrets.token_hex(6)}", repository, number, issue["title"], cli)
     run.save()
@@ -148,7 +236,9 @@ ISSUE = "title,body,comments,labels,url"
 def lives(run: Run) -> bool:
     """Whether the terminal that holds the run is still there."""
     with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
-        address = (run.folder / "terminal").read_text(encoding="utf-8")
+        address = _terminal(run)
+        if not address:
+            return False
         said = subprocess.run(
             ["hc", "get", address, "--json"], capture_output=True, text=True, timeout=15
         )
@@ -162,7 +252,8 @@ def hold(name: str) -> int:
     run = load(name)
     if run.phase != "starting":
         raise Refused(f"{name} was started already")
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    for each in (signal.SIGTERM, signal.SIGHUP):  # a closed terminal says the second
+        signal.signal(each, lambda *_: sys.exit(1))
     try:
         _plan(run)
     except PreviewError as error:

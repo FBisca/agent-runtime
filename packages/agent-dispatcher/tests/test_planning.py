@@ -234,7 +234,8 @@ def test_a_run_is_held_once(home, phase):
 
 def test_only_the_operator_starts_a_run_and_one_at_a_time(home, monkeypatch, capsys):
     ran = []
-    monkeypatch.chdir(home / "work/app")
+    monkeypatch.chdir(home / "work/plans")
+    on_github(home)
     monkeypatch.setattr(planning.shutil, "which", lambda _name: "/x")
     monkeypatch.setattr(planning, "_gh", lambda *_a: {"title": "Last row"})
     assert cli.main(["plan", "acme/app#7"]) == 2, "no person is at this terminal"
@@ -259,9 +260,64 @@ def test_only_the_operator_starts_a_run_and_one_at_a_time(home, monkeypatch, cap
     assert len(planning.runs()) == 1
 
 
+def on_github(home):
+    for name in ("app", "plans"):
+        url = f"https://github.com/acme/{name}.git"
+        git(home / "work" / name, "remote", "set-url", "origin", url)
+
+
+def waiting(phase="planning", terminal="t1"):
+    run = planning.Run("planning-0123456789ab", REPOSITORY, 7, "Last row", "pi", phase=phase)
+    run.began -= 2 * planning.OPEN_SECONDS
+    run.save()
+    (run.folder / "terminal").write_text(terminal)
+    return run
+
+
+def test_a_run_whose_terminal_is_gone_is_shown_as_failed_and_can_be_set_aside(home, monkeypatch):
+    run = waiting()
+    monkeypatch.setattr(planning, "lives", lambda _run: True)
+    assert [(row["phase"], row["live"], row["address"]) for row in planning.listed()] == [
+        ("planning", True, "t1")
+    ]
+    with pytest.raises(planning.Refused, match="still goes on"):
+        planning.set_aside(run.id)
+    monkeypatch.setattr(planning, "lives", lambda _run: False)
+    (row,) = planning.listed()
+    assert (row["phase"], row["note"], row["live"]) == ("failed", "its terminal is gone", False)
+    planning.set_aside(run.id)
+    assert planning.listed() == [] and len(planning.runs()) == 1
+
+
+def test_only_a_whole_plan_is_read_as_one(home):
+    run = waiting()
+    with pytest.raises(planning.Refused, match="no whole plan"):
+        planning.brief(run.id)
+    for name, text in (("plan.yaml", PLAN), ("brief.md", BRIEF)):
+        (run.folder / name).write_text(text)
+    run.enter("ready")
+    assert BRIEF in planning.brief(run.id) and PLAN in planning.brief(run.id)
+
+
+@pytest.mark.parametrize(
+    ("settings", "agents"),
+    [
+        ("steps:\n  planning: sandbox\nsandbox:\n  app: {}\n", ["claude-code", "pi-openai"]),
+        ("steps:\n  building: sandbox\nsandbox:\n  app: {}\n", []),
+        ("steps: nonsense\n", []),
+    ],
+)
+def test_planning_is_offered_only_where_it_has_a_sandbox(home, monkeypatch, settings, agents):
+    monkeypatch.setattr(planning.shutil, "which", lambda _name: "/x")
+    places.path().write_text(settings)
+    assert planning.offered(REPOSITORY) == agents
+
+
 def test_planning_without_a_place_starts_nothing(home, monkeypatch, capsys):
     monkeypatch.setattr(controls.runtime_boundary(), "require_operator", lambda: None)
     monkeypatch.setattr(planning.shutil, "which", lambda _name: "/x")
+    monkeypatch.chdir(home / "work/plans")
+    on_github(home)
     places.path().write_text("sandbox:\n  app: {}\n")
     assert cli.main(["plan", "acme/app#7"]) == 2
     assert "planning has no place yet" in capsys.readouterr().err

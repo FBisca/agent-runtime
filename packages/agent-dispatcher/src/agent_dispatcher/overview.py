@@ -43,7 +43,9 @@ TRIAGE_NEEDS = {"approval": "triage_approval", "blocked": "triage_blocked"}
 HELD = "triage_held"
 # A question an agent of a run put to the operator, and waits on.
 QUESTION = "run_question"
-RUN_NEEDS = (*TRIAGE_NEEDS.values(), HELD, QUESTION)
+# A whole plan that waits for the operator.
+PLANNED = "plan_ready"
+RUN_NEEDS = (*TRIAGE_NEEDS.values(), HELD, QUESTION, PLANNED)
 # The phases of a run that ended by itself or was stopped, with nothing left to settle.
 ENDED = ("completed", "failed", "cancelled")
 # While in these a job accounts for its own slot. An outcome is published once its supervisor has
@@ -313,7 +315,11 @@ def names(repos) -> dict[Path, str]:
 
 
 def dispatcher_status() -> dict:
-    from . import interactive_result, team_board  # which import modules that import this one
+    from . import (  # which import modules that import this one
+        interactive_result,
+        planning,
+        team_board,
+    )
 
     try:
         status = controls.request("status")
@@ -323,6 +329,8 @@ def dispatcher_status() -> dict:
                 job["update"] = interactive_result.update_of(job["assignment_id"])
                 job["asks"] = interactive_result.asks(job["assignment_id"])
                 job["answered"] = interactive_result.answered(job["assignment_id"])
+                job["plan_with"] = planning.offered(job["repository"])
+        status["planning"] = planning.listed()
         return status
     except Exception as error:
         return {
@@ -438,14 +446,15 @@ def triage_needs(status: dict) -> list[dict]:
     found += [(HELD, job) for of, job in latest.items() if of not in again and is_held(job)]
     return [_run_need(kind, job) for kind, job in found] + [
         {**_run_need(QUESTION, job, asked["since"]), "question": asked["id"]}
-        for job in running
+        for job in (*running, *status.get("planning", ()))
         for asked in open_questions(job)
     ]
 
 
 def open_questions(job: dict) -> list[dict]:
     """What the run's agents asked and wait for; a run that is over waits for nothing."""
-    board = job.get("board") if job["phase"] in RUNNING_PHASES else None
+    goes_on = job.get("live", job["phase"] in RUNNING_PHASES)
+    board = job.get("board") if goes_on else None
     return [asked for asked in board["questions"] if asked["answer"] is None] if board else []
 
 
@@ -469,7 +478,9 @@ def run_needs(status: dict, live: dict | None) -> list[dict]:
     """What the dispatcher's own runs hold for the operator."""
     # With no listing, whether a slot's worker is alive is unknown.
     held = held_slots(status, live) if live is not None else []
-    return held + triage_needs(status)
+    ready = [plan for plan in status.get("planning", ()) if plan["phase"] == "ready"]
+    waits = [_run_need(PLANNED, plan, plan["ended_at"]) for plan in ready]
+    return held + triage_needs(status) + waits
 
 
 def listed_terminals(errors: list) -> tuple[list | None, dict | None]:

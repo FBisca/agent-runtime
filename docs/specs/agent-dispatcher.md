@@ -1004,6 +1004,25 @@ A run SHALL plan one issue without a person present and end with a whole plan th
 - WHEN planning has no place, another plan is being written, or nobody is at the terminal
 - THEN nothing starts
 
+### Requirement: Plans drawn in Dispatcher
+The screen SHALL show each plan a team writes with its team, its questions and its decisions, and offer what the operator can do with it.
+
+#### Scenario: S1
+- WHEN a plan is being written
+- THEN its row shows how far it is, each agent and what it does, and a question it asks stands under Needs you
+
+#### Scenario: S2
+- WHEN a plan is whole
+- THEN it waits under Needs you, where the operator reads it, its decisions and its concerns
+
+#### Scenario: S3
+- WHEN a triaged issue is opened and planning has a place
+- THEN the operator can have it planned with Claude or with Pi, one plan at a time
+
+#### Scenario: S4
+- WHEN a plan is no longer wanted
+- THEN the operator stops it while it goes on, and sets it aside once it is over
+
 ### Requirement: A place for every step
 Each step SHALL run only in the place that the operator's own file, outside every repository, gives it.
 

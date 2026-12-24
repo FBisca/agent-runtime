@@ -35,6 +35,7 @@ from . import (
     controls,
     interactive_result,
     overview,
+    planning,
     quota,
     reading,
     team_board,
@@ -74,6 +75,7 @@ NEEDS = {
     "triage_blocked": ("blocked", "blocked"),
     "triage_held": ("proposal waits", "proposal waits"),
     "run_question": ("asks you", "asks you"),
+    "plan_ready": ("plan waits", "plan waits"),
 }
 # What a lead that will not act left behind; the operator's own step has no such line.
 UNDONE = {
@@ -109,6 +111,17 @@ JOB_LOOKS = {
     "blocked": ("!", "blocked", "need"),
     "failed": ("✕", "failed", "bad"),
     "cancelled": ("○", "cancelled", "dim"),
+}
+# The same for a run that plans an issue.
+PLAN_LOOKS = {
+    "starting": ("●", "starts", "work"),
+    "preparing": ("●", "preparing", "work"),
+    "planning": ("●", "planning", "work"),
+    "reviewing": ("●", "in review", "work"),
+    "asking": ("!", "asks you", "need"),
+    "ready": ("✓", "plan waits", "need"),
+    "failed": ("✕", "failed", "bad"),
+    "stopped": ("○", "stopped", "dim"),
 }
 # The same for one agent of a run's team.
 AGENT_LOOKS = {
@@ -524,6 +537,14 @@ def start_agent(provider: str, workspace: str, issue: str | None, opened=None) -
     return "opened; choose Review when ready"
 
 
+def start_plan(provider: str, workspace: str, issue: str) -> str:
+    """Let a team plan this issue in a terminal of its own; the choice is the approval of the run."""
+    command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "plan", issue]
+    agent = next(cli for cli, route in planning.ROUTES.items() if route == provider)
+    run_command([*command, "--agent", agent], 120, cwd=workspace)
+    return "opened; it waits for you when the plan is whole"
+
+
 def answer_choice(start: dict, over: threading.Event) -> str:
     """Approve the run the operator chose once it asks; what is left for them to do, or "".
 
@@ -679,6 +700,9 @@ def ask_for(job: dict, question: dict) -> str:
 
 def goes_on(assignment: str) -> bool:
     """Whether the run still goes on, asked anew: it may have ended while the operator typed."""
+    if planning.RUN.fullmatch(assignment):
+        run = planning.load(assignment)
+        return run.phase not in planning.OVER and planning.lives(run)
     jobs = overview.triage_jobs(controls.request("status"), overview.RUNNING_PHASES)
     return any(job["assignment_id"] == assignment for job in jobs)
 
@@ -977,7 +1001,8 @@ class Screen:
         """Whether a run is under way, or may be: one was just started, or the last try to read
         them failed."""
         running = overview.triage_jobs(status, overview.RUNNING_PHASES)
-        return bool(running) or self.starting == "listing" or "error" in status
+        plans = any(plan["live"] for plan in status.get("planning", ()))
+        return bool(running) or plans or self.starting == "listing" or "error" in status
 
     def _loaded(self, answer, error) -> None:
         self.loading = False
@@ -1111,7 +1136,8 @@ class Screen:
         return (self._status() or {}).get("unresolved_operations", [])
 
     def _job(self, assignment_id: str) -> dict | None:
-        jobs = (self._status() or {}).get("interactive_jobs", ())
+        status = self._status() or {}
+        jobs = (*status.get("interactive_jobs", ()), *status.get("planning", ()))
         return next((job for job in jobs if job["assignment_id"] == assignment_id), None)
 
     def _projects(self) -> list[dict]:
@@ -1266,6 +1292,8 @@ class Screen:
             return self._job_rows(view, room)
         if view.kind == "team":
             return self._team_card(view, room)
+        if view.kind == "planned":
+            return self._planned_card(view, room)
         if view.kind == "triage":
             return self._triage_rows(view, room)
         inner, needs = room - 4, self._needs()
@@ -1276,6 +1304,7 @@ class Screen:
             self._dispatcher_rows(inner),
             section(inner, "? Needs you", "need", need_rows, str(len(needs))),
             section(inner, "◷ Triage runs", "work", self._run_rows(inner), "→ to open"),
+            section(inner, "◷ Plans", "work", self._planned_rows(inner), "→ to open"),
             section(inner, "→ Next issue", "next", self._queue_rows(inner)),
             section(inner, "Actions", "work", self._action_rows(inner), "Enter to run"),
             waiting=bool(needs),
@@ -1362,6 +1391,87 @@ class Screen:
             fold = partial(self._fold, EARLIER)
             rows.append(Row(Line(said, style="dim"), ("earlier",), fold, enters=not opened))
             rows += [self._job_row(room, job) for job in earlier] if opened else []
+        return rows
+
+    def _planned_rows(self, room: int) -> list[Row]:
+        """Every plan a team writes or wrote, with the team under one that goes on."""
+        rows = []
+        for plan in (self._status() or {}).get("planning", ()):
+            mark, word, style = PLAN_LOOKS[plan["phase"]]
+            since = plan["ended_at"] or plan["began_at"]
+            right = f"{word} {spelled(self.clock() - since):>{8 if room >= 50 else 0}}"
+            name = (job_name(plan), "")
+            view = View("planned", (job_name(plan), plan["assignment_id"]))
+            line = phrase(room, (f"{mark} ", style), name, right=right, tail=style)
+            key = ("planned", plan["assignment_id"])
+            rows.append(Row(line, key, partial(self._open, view), enters=True))
+            if plan["live"]:
+                rows += wrapped(room, plan["note"], "dim", "  ") + self._team_rows(room, plan)
+        return rows
+
+    def _planned_card(self, view: View, room: int) -> list[Row]:
+        """One plan: what it is for, how far it is, and what the operator can do with it."""
+        inner, plan = room - 4, self._job(view.target[1])
+        if plan is None:
+            return wrapped(room, "This plan is no longer listed.", "dim")
+        name = plan["assignment_id"]
+        mark, word, style = PLAN_LOOKS[plan["phase"]]
+        title = phrase(inner, (f"{mark} {word}", f"{style} head"), right=job_name(plan), tail="dim")
+        rows = wrapped(inner, triage_consent.inert(plan["title"]), "head")
+        rows += quoted(inner, plan["goal"]) if plan["goal"] else []
+        rows += wrapped(inner, plan["note"], "dim") if plan["note"] else []
+        if plan["tickets"]:
+            rows += wrapped(inner, counted(plan["tickets"], "ticket"), "dim")
+        actions = []
+        if plan["phase"] == "ready":
+            read = partial(planning.brief, name)
+            actions.append(self._read_row(inner, "plan", plan["plan"], read, "markdown"))
+        if plan["board"]:
+            row = self._team_row(inner, plan, "")
+            line = action_line(inner, "Read decisions", team_counts(plan["board"]))
+            actions.append(row._replace(line=line))
+        if plan["live"]:
+            if plan["address"]:
+                target = ("attach", plan["address"], name[:32])
+                line = action_line(inner, "Open its terminal", r"Ctrl+\ back")
+                act = partial(self._foreground, *target)
+                actions.append(Row(line, target, act, enters=True))
+            line = action_line(inner, "Stop", issue_name(plan), "bad")
+            act = partial(self._act, "stop", partial(planning.stop, name))
+            actions.append(Row(line, ("stop", name), act))
+        else:
+            line = action_line(inner, "Set aside", issue_name(plan))
+            act = partial(self._act, "set aside", partial(planning.set_aside, name))
+            actions.append(Row(line, ("aside", name), act))
+        team = [row for row in self._team_rows(inner, plan) if not row.enters]
+        return card(
+            room,
+            title,
+            rows,
+            section(inner, "Team", "work", team),
+            section(inner, "Actions", "work", actions, "Enter to run"),
+            waiting=plan["phase"] in ("ready", "asking"),
+        )
+
+    def _plan_menu(self, room: int, job: dict) -> list[Row]:
+        """The agents that can plan the issue of this triage run, where planning has a place."""
+        offered, workspace = job.get("plan_with") or [], self._workspace()
+        if not offered or not workspace:
+            return []
+        opened, target = "Plan" in self.menus, issue_name(job)
+        parts = (f"{'▾' if opened else '▸'} ", "work"), ("Plan", "head")
+        line = phrase(room, *parts, right=target, tail="dim")
+        rows = [Row(line, ("menu", "Plan"), partial(self._toggle, "Plan"), enters=not opened)]
+        busy = any(plan["live"] for plan in (self._status() or {}).get("planning", ()))
+        if opened and busy:
+            return [*rows, *wrapped(room, "Another plan is being written.", "dim", "  ")]
+        issue = f"{job['repository']}#{job['number']}"
+        for provider in offered if opened else ():
+            work = partial(start_plan, provider, workspace, issue)
+            label = f"Plan with {AGENTS[provider]}, {target}"
+            start = None if self.starting else partial(self._start, label, work)
+            line = phrase(room, ("  ↳ ", "work"), (AGENTS[provider], "head"))
+            rows.append(Row(line, ("plan", provider, issue), start))
         return rows
 
     def _team_rows(self, room: int, job: dict) -> list[Row]:
@@ -1512,6 +1622,7 @@ class Screen:
                 self._read_row(inner, "conversation", job["ran_at"], lambda: view.data, "txt")
             )
         if job.get("result") and (workspace := self._workspace()):
+            actions += self._plan_menu(inner, job)
             # The queue passes over it until something on it changes; the operator need not wait.
             issue, installed = f"{job['repository']}#{job['number']}", self._installed()
             target = issue_name(job)
@@ -1699,6 +1810,10 @@ class Screen:
         if kind == overview.QUESTION and (job := self._job(item["assignment_id"])):
             row = self._team_row(room, job, "")
             return [row._replace(line=line, key=("asked", job["assignment_id"], item["question"]))]
+        if kind == overview.PLANNED and (job := self._job(item["assignment_id"])):
+            view = View("planned", (job_name(job), job["assignment_id"]))
+            key = ("plan ready", job["assignment_id"])
+            return [Row(line, key, partial(self._open, view), enters=True)]
         if kind == overview.HELD and (job := self._job(item["assignment_id"])):
             view = View("run", (job_name(job), job["assignment_id"]))
             return [
@@ -1965,6 +2080,7 @@ class Screen:
             "run": ("↑↓ move", "→ open", "← back", "q quit"),
             "job": ("↑↓ scroll", "← back", "q quit"),
             "team": ("↑↓ move", "← back", "q quit"),
+            "planned": ("↑↓ move", "← back", "q quit"),
             "triage": ("↑↓ scroll", "g again", "← back", "q quit"),
         }[kind]
         return [

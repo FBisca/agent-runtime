@@ -58,7 +58,9 @@ def test_a_runs_commands_get_a_home_and_copies_of_their_own(mac):
     environment = said["environment"]
     assert (environment["HOME"], environment["TMPDIR"]) == (str(own / "home"), str(own / "tmp"))
     assert environment["PUB_CACHE"] == str(own / "copies" / ".pub-cache")
-    assert environment["PATH"].startswith(str(own / "copies" / "flutter" / "bin"))
+    first, second = environment["PATH"].split(":")[:2]
+    assert (first, second) == (str(own / "engine"), str(own / "copies" / "flutter" / "bin"))
+    assert first not in said["write"], "an agent cannot change the checker of its plan"
     assert (own / "copies" / ".pub-cache" / "hosted").is_dir()
     assert str(mac / "tools" / "flutter") not in said["write"] + said["read"]
     assert not any(str(own / "place").startswith(folder) for folder in said["write"])

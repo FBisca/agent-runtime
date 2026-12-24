@@ -280,7 +280,7 @@ def places_command(args: argparse.Namespace) -> int:
 
 
 def plan_command(args: argparse.Namespace) -> int:
-    from . import planning
+    from . import planning, queue_report, triage_evidence
 
     try:
         if args.run:
@@ -290,7 +290,12 @@ def plan_command(args: argparse.Namespace) -> int:
                 print(f"{run.id}  {run.phase:<10} {run.repository}#{run.number} {run.title}")
             return 0
         repository, _, number = args.issue.partition("#")
-        run = planning.start(Path.cwd(), repository, int(number), args.agent)
+        workspace, refusals = queue_report.find_workspace(Path.cwd())
+        if workspace is None:
+            raise PreviewError(queue_report.way_out(refusals))
+        known = triage_evidence.configured_repositories(workspace)
+        repository, checkout = triage_evidence.selected_repository(known, repository)
+        run = planning.start(checkout, repository, int(number), args.agent)
     except (PreviewError, controls.ControlError, ValueError) as error:
         print(f"agent-dispatcher: {error}", file=sys.stderr)
         return 2
