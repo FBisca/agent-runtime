@@ -2075,6 +2075,7 @@ def test_choosing_an_agent_for_an_issue_approves_that_run_and_says_so_first(
     screen = world.screen(menu="Investigate")
     said = " ".join(" ".join(text(screen)).split())
     assert "Choosing one approves it" in said and "Anthropic (Claude) or OpenAI (Pi)" in said
+    assert "then adds labels and a Next step to the issue" in said
     assert "personal ChatGPT" in said
 
     select(screen, f"↳ {agent}")

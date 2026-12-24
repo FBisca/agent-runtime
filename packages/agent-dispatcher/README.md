@@ -834,7 +834,8 @@ It takes the issue `triage-one` would pick, opens a child terminal named for it
 and returns, printing the assignment id. In that child:
 
 1. Choosing the agent in Dispatcher is your approval of that one run: Dispatcher says
-   first what is sent and to whom, and the run starts by itself once its evidence
+   first what is sent, to whom and [what it then changes on GitHub](#what-it-changes-on-github),
+   and the run starts by itself once its evidence
    is collected. What was approved is printed in the run's own terminal, with the
    account and any part of the discussion that could not be read. It asks for a
    **Review** instead when a limit holds it, when it was started by this command, or
@@ -857,6 +858,9 @@ and returns, printing the assignment id. In that child:
    slot. An uncertain shutdown keeps the reservation. After shutdown open
    the run under **Triage runs** and choose **Read proposal**, or reopen it with the printed id:
    `agent-dispatcher triage-result <assignment>`.
+5. A proposal that was not applied stands under **Needs you** as **proposal waits**. Open it
+   for the reason, then choose **Apply proposal**, which applies it to the issue as it is now,
+   or **Leave issue as it is**.
 
 The tools' requests leave the guest over its one relay, for a name this Mac
 answers itself and never dials. Nothing the terminal shows or you type there is

@@ -543,7 +543,7 @@ def consequence(offered: list[str]) -> str:
     personal = " Pi must use your personal ChatGPT plan." if "pi-openai" in offered else ""
     return (
         f"Choosing {'one' if len(offered) > 1 else AGENTS[offered[0]]} approves it: this issue, related issues and your repositories’ code go to "
-        f"{to}.{personal}"
+        f"{to}.{personal} Dispatcher then adds labels and a Next step to the issue."
     )
 
 
