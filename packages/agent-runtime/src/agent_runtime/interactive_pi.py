@@ -346,7 +346,7 @@ def command(model, effort=None, *, reads=False):
 
 
 def _require_prepared():
-    how = "with agent-dispatcher triage-interactive --prepare-pi <archive>"
+    how = "with agent-dispatcher triage-interactive --prepare-pi"
     pilot_guest._require_prepared(*_volumes(), how=how)
 
 
@@ -407,7 +407,8 @@ def sign_in(*, timeout=pilot_guest.SIGN_IN_SECONDS):
     _require_prepared()
     guest = _guest(_program(carry=True), SIGN_IN_HOSTS, writable_login=True)
     attended = replace(guest, converse=pilot_guest._attend)
-    result = containment.run(SIGN_IN, b"\0", timeout=timeout, guest=attended)
+    with guest_releases.way_back(ROUTE):
+        result = containment.run(SIGN_IN, b"\0", timeout=timeout, guest=attended)
     if result.status:
         raise containment.ContainmentError(
             "Sign-in failed: the guest exited %d, with any reason the client gave above. Run it "
@@ -545,7 +546,7 @@ def _launch(
         size = tuple(reversed(os.get_terminal_size(terminal.screen)))
     investigating = control.reads is not None
     hosts = CONVERSATION_HOSTS + ((READS,) if investigating else ())
-    with Reads(control.reads) as served:
+    with guest_releases.way_back(ROUTE), Reads(control.reads) as served:
 
         def dial(destination):
             return served.connect() if destination == READS else channel.dial(destination)

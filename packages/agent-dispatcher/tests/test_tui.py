@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 from agent_dispatcher import controls, overview, quota, triage_terminal, tui
+from agent_runtime import guest_releases, managed_controls
 
 pytestmark = pytest.mark.unit
 
@@ -1687,6 +1688,27 @@ def test_an_agent_with_a_newer_version_is_offered_its_update_until_it_is_install
 
     assert world.ran == [["triage-interactive", "--prepare-claude", "2.1.100"]]
     assert not any("↳ Update" in line for line in text(screen))
+
+
+@pytest.mark.spec("Guest client versions")
+def test_an_update_that_runs_out_of_time_says_to_run_it_again(monkeypatch):
+    def slow(command, seconds):
+        raise subprocess.TimeoutExpired(command, seconds)
+
+    monkeypatch.setattr(tui, "run_command", slow)
+    with pytest.raises(ValueError, match="20 minutes.*update Pi again"):
+        tui.update_client("pi-openai", "1.12.0")
+
+
+@pytest.mark.spec("Guest client versions")
+def test_one_publisher_that_does_not_answer_leaves_the_others_offer(monkeypatch):
+    def latest(route):
+        if route == "claude-code":
+            raise managed_controls.ControlError("no answer")
+        return "1.12.0"
+
+    monkeypatch.setattr(guest_releases, "latest", latest)
+    assert controls.newest_clients() == {"pi-openai": "1.12.0"}
 
 
 @pytest.mark.spec("Guest client versions")

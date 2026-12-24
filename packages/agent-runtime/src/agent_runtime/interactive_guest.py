@@ -299,7 +299,8 @@ def sign_in(*, timeout=pilot_guest.SIGN_IN_SECONDS):
         channel=lambda name: pilot_guest._connection(name, pilot_guest.dial),
         converse=pilot_guest._attend,
     )
-    result = containment.run(pilot_guest.SIGN_IN, b"", timeout=timeout, guest=guest)
+    with guest_releases.way_back(ROUTE):
+        result = containment.run(pilot_guest.SIGN_IN, b"", timeout=timeout, guest=guest)
     if result.status:
         raise containment.ContainmentError(
             "Sign-in failed: the guest exited %d, with any reason the client gave above. Run it "
@@ -359,7 +360,7 @@ def _launch(
         channel.require(_require_report(report, channel, investigating))
 
     hosts = pilot_guest.PROVIDER + ((READS,) if investigating else ())
-    with Reads(control.reads) as served:
+    with guest_releases.way_back(ROUTE), Reads(control.reads) as served:
 
         def dial(destination):
             return served.connect() if destination == READS else channel.dial(destination)
@@ -408,8 +409,9 @@ def _require_report(report, channel, investigating):
     if not managed_triage._restricted(report, *allowed):
         raise containment.ContainmentError(
             "Interactive Claude denied: tools-unverified; the guest's client did not report a "
-            "session with %s and no added plugin or API key, so nothing was sent to it. Prepare "
-            "the guest again with the pinned release."
+            "session with %s and no added plugin or API key, so nothing was sent to it. This "
+            "version may not work here: install another with agent-dispatcher triage-interactive "
+            "--prepare-claude VERSION."
             % ("the two triage tools alone" if investigating else "no tool, no MCP server")
         )
     return email

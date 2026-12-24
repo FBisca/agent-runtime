@@ -23,9 +23,11 @@ class Publisher:
 
     def __init__(self):
         self.pages, self.asked = {}, []
+        self.meanwhile = lambda url: None  # what else happens while an address is read
 
     def open(self, url):
         self.asked.append(url)
+        self.meanwhile(url)
         if url not in self.pages:
             raise OSError("no such page")
         body, landed = self.pages[url]

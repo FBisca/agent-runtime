@@ -661,10 +661,12 @@ real sign-in and model.
 Each agent's guest runs the one release you installed in it. No new build is
 needed to change it:
 
-- **See them:** `agent-dispatcher status` names the version each guest runs.
+- **See them:** `agent-dispatcher status` names the version each guest runs, or
+  would run once prepared.
 - **Update:** in Dispatcher, **Update Claude** or **Update Pi** appears when the
   publisher has a newer version. It is looked up with the queue, when the screen
-  opens and when you refresh it with `g`. Nothing updates by itself.
+  opens and when you refresh it with `g`, and shown with the actions of a queue
+  that could be read. Nothing updates by itself.
 - **Choose one**, also an older one to go back:
 
   ```sh
@@ -675,13 +677,14 @@ needed to change it:
 The release comes from its publisher (`downloads.claude.ai`, or the
 `earendil-works/pi` releases on GitHub) and is installed only with the checksum
 listed there; every guest checks it again. That proves it is what the publisher
-offers, not that it was reviewed. The sign-in stays. The agent then needs its
-[readiness check](#interactive-readiness-check) again, which is where a version
-that does not work here shows. No client is replaced while an assignment holds a
-slot.
+offers, not that it was reviewed. The sign-in stays. Another version than the
+one last checked needs its own
+[readiness check](#interactive-readiness-check), which is where a version that
+does not work here shows. No client is replaced while an assignment holds a
+slot, or while another one is being installed.
 
-Until you install one, a guest holds the release this build was tested with:
-Claude Code 2.1.357 and Pi 1.11.0.
+This build was tested with Claude Code 2.1.357 and Pi 1.11.0. A guest you
+prepared before versions could be chosen holds those and stays as it is.
 
 ### The conversation's terminal
 

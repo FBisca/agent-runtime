@@ -488,7 +488,13 @@ def update_client(provider: str, version: str) -> str:
     """Install this version of the client in its guest."""
     agent = AGENTS[provider]
     command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "triage-interactive"]
-    run_command([*command, f"--prepare-{agent.lower()}", version], UPDATE_SECONDS)
+    try:
+        run_command([*command, f"--prepare-{agent.lower()}", version], UPDATE_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(
+            f"not installed within {UPDATE_SECONDS // 60} minutes; check the network and update "
+            f"{agent} again"
+        ) from error
     return f"installed; check {agent} again"
 
 

@@ -1,15 +1,26 @@
 """Which client each interactive guest runs: chosen by version, proven by its publisher."""
 
+import contextlib
+import io
+import os
 import tarfile
+from contextlib import ExitStack
+from http.client import BadStatusLine, IncompleteRead
 
 import pytest
 from agent_runtime import guest_releases, interactive_pi, managed_controls
 from agent_runtime import interactive_triage as interactive
+from agent_runtime import triage_containment as containment
+from agent_runtime.triage_containment import ContainmentError
+from guest_publisher import stand_in_publisher
 from interactive_agents import agent  # noqa: F401
 from test_interactive_launch import approve, guest, private_grant, run  # noqa: F401
 from test_interactive_pi import ARCHIVE_FILE, archive_of
 from test_interactive_triage import CLICK, operator  # noqa: F401
-from test_pilot_guest import stand_in  # noqa: F401
+from test_pilot_guest import (
+    sha256,
+    stand_in,  # noqa: F401
+)
 from test_triage_containment import MAC, machine  # noqa: F401
 
 pytest_plugins = ["test_managed_admission"]
@@ -95,11 +106,104 @@ def test_no_client_is_replaced_while_an_assignment_may_use_it(agent, operator): 
     assert len(agent.publisher.asked) == asked
 
 
+@MAC
+def test_an_assignment_that_starts_during_the_download_keeps_its_client(agent, machine, operator):  # noqa: F811
+    route, before = agent.provider, guest_releases.installed(agent.provider)
+    agent.publisher.release(route, NEWER[route], "9.10.0")
+    (machine.root / "installed").unlink()
+    grant = approve(operator, agent)
+    with ExitStack() as running:
+
+        def starts(url):
+            if url == guest_releases.CLIENTS[route].file("9.10.0"):
+                held = interactive.supervise(grant, stop=lambda: None, dial=lambda _: None)
+                running.enter_context(held)
+
+        agent.publisher.meanwhile = starts
+        assert "assignment-running" in refusal(agent.module.prepare)
+    assert not (machine.root / "installed").exists()
+    assert guest_releases.installed(route) == before
+
+
+@MAC
+def test_one_client_is_installed_at_a_time(agent):  # noqa: F811
+    route, seen = agent.provider, []
+    agent.publisher.release(route, NEWER[route], "9.10.0")
+
+    def another(url):
+        agent.publisher.meanwhile = lambda url: None
+        seen.append(refusal(agent.module.prepare))
+
+    agent.publisher.meanwhile = another
+    assert agent.module.prepare() == "9.10.0"
+    assert len(seen) == 1 and "preparation-running" in seen[0]
+
+
+@MAC
+def test_every_guest_is_checked_against_the_release_last_installed(
+    guest,  # noqa: F811
+    agent,  # noqa: F811
+    machine,  # noqa: F811
+    operator,  # noqa: F811
+    monkeypatch,
+):
+    route = agent.provider
+    agent.publisher.release(route, NEWER[route], "9.10.0")
+    agent.module.prepare()
+    digest = sha256(NEWER[route])
+    if route == "pi-openai":
+        digest = interactive_pi.archive_digest(io.BytesIO(NEWER[route]))
+    assert guest_releases.installed(route).digest == digest
+
+    reservation, said = run(approve(operator, agent), b"\r\x03")
+    assert reservation, said
+    assert digest in (machine.root / "created.json").read_text()
+
+    (machine.root / "created.json").unlink()
+    monkeypatch.setattr(os, "isatty", lambda _: True)
+    with contextlib.suppress(ContainmentError):  # the stand-in has no one to sign in
+        agent.module.sign_in(timeout=2)
+    assert digest in (machine.root / "created.json").read_text()
+
+
+@MAC
+def test_a_guest_left_with_another_client_says_how_to_install_it_again(
+    guest,  # noqa: F811
+    agent,  # noqa: F811
+    operator,  # noqa: F811
+):
+    """What an installation that was cut short before its record leaves."""
+    guest.configure(guard="guarantee-missing: client")
+    reservation, said = run(approve(operator, agent), b"\r\x03")
+    assert (
+        reservation is None
+        and f"run agent-dispatcher triage-interactive --prepare-{agent.option}" in said
+    )
+
+
+@MAC
+@pytest.mark.parametrize("fault", [IncompleteRead(b""), BadStatusLine("?")])
+def test_a_reply_cut_short_is_a_refusal_with_a_way_out(agent, monkeypatch, fault):  # noqa: F811
+    def cut(url):
+        raise fault
+
+    agent.publisher.meanwhile = cut
+    assert "newest version" in refusal(agent.module.prepare)
+    assert "client-not-downloaded" in refusal(agent.module.prepare, "9.10.0")
+
+
 @pytest.mark.parametrize("text", ["{", "[]", '{"pi-openai": {"version": "1.0.0"}}'])
-def test_an_unreadable_record_is_never_taken_for_the_tested_release(pool, text):
+def test_an_unreadable_record_is_never_taken_for_the_tested_release(
+    pool, text, monkeypatch, tmp_path
+):
     path = managed_controls.state_path().with_name("guest-clients.json")
     path.write_text(text)
     assert str(path) in refusal(guest_releases.installed, "pi-openai")
+    # Nothing is downloaded or replaced that could then not be recorded.
+    publisher = stand_in_publisher(monkeypatch, tmp_path)
+    monkeypatch.setattr(containment, "_require_installation", lambda: None)
+    assert str(path) in refusal(interactive_pi.prepare)
+    assert publisher.asked == []
     assert guest_releases.versions()["pi-openai"] is None
 
 

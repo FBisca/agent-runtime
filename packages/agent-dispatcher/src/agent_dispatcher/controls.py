@@ -237,7 +237,7 @@ def render_text(status: dict) -> str:
                 for route, provider in status["providers"].items()
             ],
             *[
-                f"Guest client: {route} {version or 'unknown; prepare its guest again'}"
+                f"Guest client: {route} {version or 'unknown; prepare its guest again to see why'}"
                 for route, version in status.get("guest_clients", {}).items()
             ],
         ]

@@ -5,6 +5,7 @@ only if it has the checksum the publisher lists for it. The digest kept here is 
 guest checks its client against, so nothing but the installed release runs.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -13,15 +14,19 @@ import tempfile
 import urllib.request
 from collections.abc import Generator
 from contextlib import contextmanager
+from http.client import HTTPException
 from pathlib import Path
 from typing import IO, NamedTuple
 
 from . import managed_admission as admission
 from . import managed_controls as controls
+from . import triage_containment as containment
 
 VERSION = re.compile(r"\d{1,5}\.\d{1,5}\.\d{1,5}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 ANSWER_SECONDS = 20
+# How a publisher can fail to answer, or answer something else than was asked.
+UNREAD = (OSError, HTTPException, ValueError, LookupError, TypeError)
 # Above what either publisher's release, or a page about one, holds.
 RELEASE_BYTES, PAGE_BYTES = 900_000_000, 1_000_000
 
@@ -34,7 +39,7 @@ class Release(NamedTuple):
 class Claude:
     """Claude Code, by the checksum in its publisher's manifest."""
 
-    name = "Claude Code"
+    name, option = "Claude Code", "--prepare-claude"
     base = "https://downloads.claude.ai/claude-code-releases/"
     # The release this build was tested with, which stands until another one is installed.
     tested = Release(
@@ -55,7 +60,7 @@ class Claude:
 class Pi:
     """Pi, by the checksum in its publisher's SHA256SUMS."""
 
-    name = "Pi"
+    name, option = "Pi", "--prepare-pi"
     base = "https://github.com/earendil-works/pi/releases/"
     tested = Release(
         "1.11.0", "sha256:23841a398a7c7b36cfac9bf4aad0a14e927e130c2a54bd5e6442ac58d2973610"
@@ -146,7 +151,7 @@ def latest(route: str) -> str:
     client = CLIENTS[route]
     try:
         version = client.latest()
-    except (OSError, ValueError) as error:
+    except UNREAD as error:
         raise controls.ControlError(
             "The newest version of %s could not be read from its publisher. Check the network and "
             "try again, or name a version." % client.name
@@ -162,6 +167,48 @@ def newer(version: str, than: str) -> bool:
     return [int(part) for part in version.split(".")] > [int(part) for part in than.split(".")]
 
 
+def _require_idle() -> None:
+    if admission.status()["slots_held"]:
+        raise controls.ControlError(
+            "Preparation denied: assignment-running; a guest may be using the client. End it, or "
+            "reconcile its slot in Dispatcher, and run this again."
+        )
+
+
+@contextmanager
+def _alone() -> Generator[None]:
+    """One preparation at a time, so that the record always names what was installed last."""
+    path = _path().with_suffix(".lock")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise controls.ControlError(
+                "Preparation denied: preparation-running; another one is installing a client. "
+                "Wait until it ends and run this again."
+            ) from error
+        yield
+
+
+@contextmanager
+def way_back(route: str) -> Generator[None]:
+    """Say how to install the client again when a guest finds another than the recorded one.
+
+    An installation that was cut short leaves that.
+    """
+    try:
+        yield
+    except containment.ContainmentError as error:
+        missing = re.search(r"guarantee-missing: ([^;]*)", str(error))
+        if not missing or "client" not in missing[1].split(", "):
+            raise
+        raise containment.ContainmentError(
+            "%s The guest does not hold the client that was last installed: run agent-dispatcher "
+            "triage-interactive %s." % (error, CLIENTS[route].option)
+        ) from error
+
+
 @contextmanager
 def download(route: str, version: str | None = None) -> Generator[tuple[Release, IO[bytes]]]:
     """The published release and its file, proven by its publisher's checksum, or a refusal.
@@ -174,13 +221,10 @@ def download(route: str, version: str | None = None) -> Generator[tuple[Release,
             "Preparation denied: version-unknown; name a published version of %s such as %s, or "
             "none for the newest." % (client.name, client.tested.version)
         )
-    if admission.status()["slots_held"]:
-        raise controls.ControlError(
-            "Preparation denied: assignment-running; a guest may be using the client. End it, or "
-            "reconcile its slot in Dispatcher, and run this again."
-        )
-    version = version or latest(route)
-    with tempfile.TemporaryFile() as file:
+    _require_idle()
+    with _alone(), tempfile.TemporaryFile() as file:
+        installed(route)  # what could not be recorded in the end is refused before it is fetched
+        version = version or latest(route)
         try:
             listed = "sha256:" + client.listed(version)
             total = hashlib.sha256()
@@ -190,7 +234,7 @@ def download(route: str, version: str | None = None) -> Generator[tuple[Release,
                     total.update(data)
                     if file.tell() > RELEASE_BYTES:
                         raise ValueError("too large")
-        except (OSError, ValueError, LookupError, TypeError) as error:
+        except UNREAD as error:
             raise controls.ControlError(
                 "Preparation failed: client-not-downloaded; %s %s for linux-arm64 could not be "
                 "fetched from its publisher. Check the version and the network, and run it again. "
@@ -203,4 +247,5 @@ def download(route: str, version: str | None = None) -> Generator[tuple[Release,
                 % (client.name, version)
             )
         file.seek(0)
+        _require_idle()  # again, as the download took a while
         yield Release(version, listed), file

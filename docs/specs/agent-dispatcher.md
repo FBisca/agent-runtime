@@ -828,7 +828,7 @@ The operator SHALL choose which published release of its client each interactive
 
 #### Scenario: the operator installs a release, by its version or the newest
 - WHEN the operator installs a release, by its version or the newest
-- THEN it is installed only with the checksum its publisher lists, and that agent needs a new readiness check
+- THEN it is installed only with the checksum its publisher lists, and that agent needs a readiness check of that release
 
 #### Scenario: a release cannot be proven or an assignment may be using the client
 - WHEN a release cannot be fetched or proven, or an assignment may be using the client
