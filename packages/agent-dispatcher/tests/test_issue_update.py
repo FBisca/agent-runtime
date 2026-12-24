@@ -46,6 +46,7 @@ class GitHub:
 
     def send(self, _checkout, method, endpoint, payload):
         self.before(method)
+        self.issue["updated_at"] = f"2026-12-24T11:00:0{len(self.writes)}Z"
         self.writes.append((method, endpoint, payload))
         if method == "PATCH":
             assert (endpoint, set(payload)) == (f"repos/{REPO}/issues/7", {"body"})
@@ -96,6 +97,7 @@ def test_labels_are_added_and_the_next_step_written_then_read_back(github):
         "reason": "",
         "added": ["status:ready-to-plan"],
         "next_step": True,
+        "seen": "2026-12-24T11:00:01Z",  # after both writes
     }
     assert made.names() == ["bug", "keep-me", "status:ready-to-plan"]
     assert made.issue["body"] == "It loses a row.\n\n## Next step\n\nPlan it.\n"
@@ -368,6 +370,30 @@ def test_labels_that_cannot_be_read_hold_the_proposal(github, monkeypatch, answe
     done = applied(scope)
     assert (done["state"], made.writes) == ("held", [])
     assert "labels could not be read" in done["reason"]
+
+
+@pytest.mark.spec("One issue triage selection")
+@pytest.mark.parametrize(
+    ("commented", "seen"),
+    [(False, "2026-12-24T11:00:01Z"), (True, "2026-12-24T10:00:00Z")],
+    ids=["nothing-new", "a-comment-since"],
+)
+def test_applying_later_does_not_hide_what_was_said_since(github, commented, seen):
+    made = github()
+    if commented:
+        made.comments.append("Only the web app does.")
+        made.issue["updated_at"] = "2026-12-24T10:30:00Z"
+    done = issue_update.apply(HERE, proposal(), None, "2026-12-24T10:00:00Z")
+    assert (done["state"], done["seen"]) == ("updated", seen)
+
+
+@pytest.mark.spec("One issue triage selection")
+def test_what_was_held_keeps_how_the_issue_was_seen(github):
+    made = github()
+    scope = approved()
+    made.comments.append("Only the web app does.")
+    done = issue_update.apply(HERE, proposal(), scope, "2026-12-24T10:00:00Z")
+    assert (done["state"], done["seen"]) == ("held", "2026-12-24T10:00:00Z")
 
 
 def test_an_unmapped_repository_holds_the_proposal(monkeypatch):

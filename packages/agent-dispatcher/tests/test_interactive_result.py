@@ -265,12 +265,20 @@ def test_only_the_operator_settles_what_was_held(monkeypatch, tmp_path):
     interactive_result.note_update(ASSIGNMENT, HELD)
     said = issue_update.settle(tmp_path, ASSIGNMENT)
     assert said == "Updated on GitHub: added bug."
-    [(root, kept_result, approved)] = applied
+    [(root, kept_result, approved, seen)] = applied
     assert (root, kept_result["assignment"], approved) == (tmp_path, ASSIGNMENT, None)
+    assert seen == SEEN_AT
 
 
-HELD = {"state": "held", "reason": "it changed", "added": [], "next_step": False}
-UPDATED = {"state": "updated", "reason": "", "added": ["bug"], "next_step": False}
+SEEN_AT = "2026-01-02T00:00:00Z"
+HELD = {
+    "state": "held",
+    "reason": "it changed",
+    "added": [],
+    "next_step": False,
+    "seen": SEEN_AT,
+}
+UPDATED = {**HELD, "state": "updated", "reason": "", "added": ["bug"]}
 
 
 @pytest.fixture
@@ -355,7 +363,7 @@ def test_a_later_try_forgets_nothing_the_first_one_did(
 @pytest.mark.spec("Issue update after triage")
 def test_a_later_try_replaces_what_the_first_one_noted(state):
     offer()
-    held = {"state": "held", "reason": "it changed", "added": [], "next_step": False}
+    held = HELD
     interactive_result.note_update(ASSIGNMENT, held)
     done = {**held, "state": "updated", "reason": ""}
     interactive_result.note_update(ASSIGNMENT, done)
@@ -365,19 +373,26 @@ def test_a_later_try_replaces_what_the_first_one_noted(state):
 
 
 @pytest.mark.spec("One issue triage selection")
-def test_an_issue_counts_as_investigated_from_its_latest_note(state):
+def test_an_issue_counts_as_investigated_as_it_was_last_seen(state):
     assert interactive_result.investigated() == {}
-    for name in ("first", "second", "no-note", "damaged"):
+    seen = {"first": "2026-01-01T00:00:00Z", "second": "2026-01-02T00:00:00Z", "unread": ""}
+    for name in (*seen, "no-note", "damaged", "older-build"):
         offer(assignment=name)
-    for name, at in (("first", 1000), ("second", 2000), ("damaged", 3000)):
-        interactive_result.note_update(name, HELD)
-        [note] = [path for path in kept(state) if path.name == f"{name}.update.json"]
-        if name == "damaged":
-            note.write_text("{")
-        os.utime(note, (at, at))
-    interactive_result.note_update("no-proposal", HELD)
+    for name, at in seen.items():
+        interactive_result.note_update(name, {**HELD, "seen": at})
+    interactive_result.note_update("damaged", {**HELD, "seen": "2026-01-03T00:00:00Z"})
+    interactive_result.note_update("no-proposal", {**HELD, "seen": "2026-01-04T00:00:00Z"})
+    notes = {path.name: path for path in kept(state)}
+    notes["damaged.update.json"].write_text("{")
 
-    assert interactive_result.investigated() == {("acme/app", 7): 2000}
+    assert interactive_result.investigated() == {("acme/app", 7): seen["second"]}
+
+    # A note written before the time was kept counts from when it was written.
+    old = {name: value for name, value in HELD.items() if name != "seen"}
+    interactive_result.note_update("older-build", old)
+    [note] = [path for path in kept(state) if path.name == "older-build.update.json"]
+    os.utime(note, (1767571200, 1767571200))
+    assert interactive_result.investigated() == {("acme/app", 7): "2026-01-05T00:00:00Z"}
 
 
 @pytest.mark.spec("Issue update after triage")

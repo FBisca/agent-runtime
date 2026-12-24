@@ -176,10 +176,11 @@ def _open_investigation(args, launcher) -> None:
     from . import cli  # which imports this module
 
     route = _route(args, launcher)
-    selected = cli.selection(Path.cwd())
-    if args.issue and (not selected or args.issue != f"{selected[0]}#{selected[1]}"):
+    selected = cli.selection(Path.cwd(), args.issue)
+    if args.issue and not selected:
         raise controls.ControlError(
-            "The triage candidate changed. Refresh Dispatcher before starting."
+            f"The triage candidate changed: {args.issue} is not next, or is closed or has a "
+            "status by now. Refresh Dispatcher (g) before starting."
         )
     if selected is None:
         print("Candidate: none")
@@ -235,6 +236,8 @@ def _investigate(args, launcher, refusals) -> None:
     root = Path.cwd()
     jobs = controls.interactive_boundary().jobs
     jobs.phase(args.attend, "collecting")
+    # Before the review reads it, so that nothing said later counts as known to this run.
+    seen = issue_update.last_change(root, repository, int(number))
     grant = interactive_consent.review(
         root, args.attend, repository, int(number), route, **_asked(args)
     )
@@ -253,7 +256,9 @@ def _investigate(args, launcher, refusals) -> None:
         offered = json.dumps(arguments, ensure_ascii=False).encode("utf-8", "surrogatepass")
         try:
             # Stands until the run applies it: one that ends any other way leaves it to the operator.
-            waits = issue_update.outcome_of("held", "the run ended before it was applied")
+            waits = issue_update.outcome_of(
+                "held", "the run ended before it was applied", seen=seen
+            )
             interactive_result.note_update(args.attend, waits)
             interactive_result.retain(
                 args.attend,

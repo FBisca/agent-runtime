@@ -63,39 +63,52 @@ def _write(root: Path, assignment: str, approved: dict | None, noted: dict) -> N
     # Stands only if this is cut off, when nobody can say how much of it arrived.
     cut = {**noted, "state": "unknown", "reason": "it was cut off while it was being applied"}
     interactive_result.note_update(assignment, cut)
-    done = apply_from(root, kept, approved)
+    done = apply_from(root, kept, approved, noted["seen"])
     state = done["state"]
     if noted["state"] == "unknown" and state == "held":
         state = "unknown"
     added = list(dict.fromkeys([*noted["added"], *done["added"]]))
     stepped = noted["next_step"] or done["next_step"]
-    outcome = {"state": state, "reason": done["reason"], "added": added, "next_step": stepped}
+    outcome = {**done, "state": state, "added": added, "next_step": stepped}
     interactive_result.note_update(assignment, outcome)
 
 
-def apply_from(root: Path, kept: dict, approved: dict | None) -> dict:
+def last_change(root: Path, repository: str, number: int) -> str:
+    """The date GitHub gives the issue now, or "" when it cannot be read."""
+    try:
+        repositories = triage_evidence.configured_repositories(root)
+        _, checkout = triage_evidence.selected_repository(repositories, repository)
+        return triage_evidence.read_issue(checkout, repository, number).get("updated_at") or ""
+    except PreviewError:
+        return ""
+
+
+def apply_from(root: Path, kept: dict, approved: dict | None, seen: str | None = "") -> dict:
     """apply() in the checkout that `root` maps to the issue's repository."""
     try:
         repositories = triage_evidence.configured_repositories(root)
         _, checkout = triage_evidence.selected_repository(repositories, kept["issue"]["repository"])
     except PreviewError as error:
-        return outcome_of("held", str(error))
-    return apply(checkout, kept, approved)
+        return outcome_of("held", str(error), seen=seen)
+    return apply(checkout, kept, approved, seen)
 
 
-def apply(checkout: Path, kept: dict, approved: dict | None) -> dict:
+def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = "") -> dict:
     """Write the proposal to its issue and read it back; what happened, as a record to keep.
 
     `approved` is how the issue read when the run was approved, or None where the operator, having
     read the proposal, asks for it anyway: their word settles what was held for them. The state is
     "updated" only when the issue was seen to say it, "held" when nothing was written, "failed"
     when it was seen not to say all of it, and "unknown" when it could not be read back.
+
+    `seen` is the date the issue had when the run knew all it said. It moves on to the date of this
+    update, unless something the run did not know was said in between.
     """
     repository, number = kept["issue"]["repository"], kept["issue"]["number"]
     try:
-        before, body, added = _decided(checkout, kept, approved)
+        before, body, added, changed = _decided(checkout, kept, approved)
     except PreviewError as error:
-        return outcome_of("held", str(error))
+        return outcome_of("held", str(error), seen=seen)
     endpoint, lost = f"repos/{repository}/issues/{number}", ""
     try:
         if body != before:
@@ -107,18 +120,21 @@ def apply(checkout: Path, kept: dict, approved: dict | None) -> dict:
     try:
         after, stamp, _ = triage_evidence.read_thread(checkout, repository, number)
     except PreviewError:
-        return outcome_of("unknown", "the issue could not be read back; check it on GitHub")
+        return outcome_of("unknown", "the issue could not be read back; check it", seen=seen)
+    if approved or (seen and changed and changed <= seen):
+        seen = stamp.updated_at or seen
     arrived = [label for label in added if label in stamp.labels]
     stepped = body != before and _same(after.body, body)
     if arrived == added and _same(after.body, body):
-        return outcome_of("updated", "", added, stepped)
+        return outcome_of("updated", "", added, stepped, seen)
     said = "only part of it arrived" if arrived or stepped else "nothing changed"
-    return outcome_of("failed", f"{said}: {lost or 'the issue does not say it'}", arrived, stepped)
+    why = f"{said}: {lost or 'the issue does not say it'}"
+    return outcome_of("failed", why, arrived, stepped, seen)
 
 
-def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple[str, str, list[str]]:
-    """The issue's text, the text to give it and the labels to add. Raises where the operator has
-    to settle it."""
+def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple:
+    """The issue's text, the text to give it, the labels to add and the date of the issue's last
+    change. Raises where the operator has to settle it."""
     repository, number = kept["issue"]["repository"], kept["issue"]["number"]
     known = _labels(checkout, repository)
     read = triage_evidence.read_thread(checkout, repository, number)
@@ -146,11 +162,17 @@ def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple[str, st
     labels = tuple(sorted(label["name"] for label in now.get("labels", [])))
     if (now.get("body") or "", now["state"], labels) != (before.body, "open", had):
         raise Held("the issue changed while it was being read")
-    return before.body, body, added
+    return before.body, body, added, read[1].updated_at
 
 
-def outcome_of(state: str, reason: str, added=(), next_step=False) -> dict:
-    return {"state": state, "reason": reason, "added": list(added), "next_step": next_step}
+def outcome_of(state: str, reason: str, added=(), next_step=False, seen: str | None = "") -> dict:
+    return {
+        "state": state,
+        "reason": reason,
+        "added": list(added),
+        "next_step": next_step,
+        "seen": seen,
+    }
 
 
 def _same(one: str, other: str) -> bool:

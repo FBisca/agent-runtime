@@ -124,7 +124,7 @@ The dispatcher SHALL select at most one eligible triage issue from a complete wo
 - THEN the triage preview returns no candidate without collecting issue content
 
 #### Scenario: an issue was investigated and nothing on it changed since
-- WHEN an issue's investigation kept a proposal and nothing on the issue changed since it was noted
+- WHEN an issue's investigation kept a proposal and nothing on the issue changed since the run knew all it said, apart from the run's own update
 - THEN the issue waits and the next one is selected, until it changes or the operator investigates it again
 
 #### Scenario: any configured repository cannot be read completely

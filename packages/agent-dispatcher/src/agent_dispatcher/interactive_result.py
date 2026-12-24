@@ -11,6 +11,7 @@ import os
 import re
 import tempfile
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import triage, triage_consent, triage_routes
@@ -41,7 +42,15 @@ RECORD = {
 }
 
 # What is noted, beside the record, of its proposal on GitHub. It is written anew by a later try.
-UPDATE = {"state": str, "reason": str, "added": [str], "next_step": bool}
+# `seen` is the date GitHub gave the issue when all it said was known to the run: "" when that could
+# not be read, None in a note of a build that did not keep it.
+UPDATE = {
+    "state": str,
+    "reason": str,
+    "added": [str],
+    "next_step": bool,
+    "seen": (str, type(None)),
+}
 # The states in which it still waits for the operator's word.
 WAITS = ("held", "failed", "unknown")
 
@@ -170,23 +179,28 @@ def update_of(assignment: str) -> dict | None:
         noted = triage.parsed(_path(assignment).with_suffix(".update.json").read_bytes())
     except OSError:
         return None
+    noted = {"seen": None, **noted} if isinstance(noted, dict) else noted
     return noted if _shaped(noted, UPDATE) else None
 
 
-def investigated() -> dict[tuple[str, int], float]:
-    """When each issue was last settled or handed to the operator after an investigation, by its
-    repository in lower case and its number."""
-    found: dict[tuple[str, int], float] = {}
+def investigated() -> dict[tuple[str, int], str]:
+    """How each issue whose investigation kept a proposal was last seen, as the date GitHub gave
+    it, by its repository in lower case and its number."""
+    found: dict[tuple[str, int], str] = {}
     for note in _path("any").parent.glob("*.update.json"):
         assignment = note.name.removesuffix(".update.json")
         try:
-            if update_of(assignment) is None:
+            if (noted := update_of(assignment)) is None:
                 continue
-            issue, at = reopen(assignment)["issue"], note.stat().st_mtime
+            issue, seen = reopen(assignment)["issue"], noted["seen"]
+            if seen is None:
+                written = datetime.fromtimestamp(note.stat().st_mtime, timezone.utc)
+                seen = written.strftime("%Y-%m-%dT%H:%M:%SZ")
         except (Unavailable, OSError):
             continue
-        key = (issue["repository"].casefold(), issue["number"])
-        found[key] = max(at, found.get(key, 0))
+        if seen:
+            key = (issue["repository"].casefold(), issue["number"])
+            found[key] = max(seen, found.get(key, ""))
     return found
 
 

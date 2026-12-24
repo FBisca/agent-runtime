@@ -140,7 +140,7 @@ def test_the_queue_passes_over_an_issue_already_investigated(
     root = workspace(tmp_path, "repos: {app: ../app}\n")
     old = "2026-01-01T00:00:00Z"
     issues.update(plans=[], app=[{**issue(7), "updated_at": old}, {**issue(8), "updated_at": old}])
-    monkeypatch.setattr(interactive_result, "investigated", lambda: {("acme/app", 7): 9e9})
+    monkeypatch.setattr(interactive_result, "investigated", lambda: {("acme/app", 7): old})
 
     found = queue(monkeypatch, root, capsys)["queue"]
 
@@ -148,6 +148,11 @@ def test_the_queue_passes_over_an_issue_already_investigated(
     assert found["by_step"] == {"triage": 1, "waiting": 1}
     # The command that picks one by itself agrees.
     assert cli.selection(root) == ("acme/app", 8)
+    assert cli.main(["run-once", "--dry-run", "--step", "triage", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["first_candidate"]["number"] == 8
+    # The operator may name the one it passed over, and no other.
+    named = [cli.selection(root, f"acme/app#{number}") for number in (7, 8, 9)]
+    assert named == [("acme/app", 7), ("acme/app", 8), None]
 
 
 def expected_queue(root):
