@@ -5,7 +5,6 @@ import json
 import os
 import pty
 import select
-import signal
 import subprocess
 import sys
 import termios
@@ -377,6 +376,13 @@ WRITTEN = {
     "lines": (b"One.\nTwo.\n\n", "One.\nTwo."),
     "a-paste": (b"One.\n\nTwo, pasted\n\n", "One.\n\nTwo, pasted"),
     "a-marked-paste": (b"\x1b[200~One.\r\rTwo\x1b[201~\r\r", "One.\n\nTwo"),
+    "a-marked-paste-that-pauses": (
+        b"\x1b[200~But:\r\r|only here.\r\r|\x1b[201~\r",
+        "But:\n\nonly here.",
+    ),
+    "a-cut-escape": (b"Up\x1b|[|A\x1b[20|0~.\x1b[201~\n\n", "Up."),
+    "escape-alone": (b"Yes\x1b|, keep it.\n\n", "Yes, keep it."),
+    "spaces": ("Keep 1\t2, 10\u00a0% of it.\n\n".encode(), "Keep 1 2, 10 % of it."),
     "an-open-paste": (b"One.\n\nTwo, unfinished", "One.\n\nTwo, unfinished"),
     # Its empty line ends what arrives first: this terminal is written 512 bytes at a time.
     "a-paste-in-parts": (b"x" * 510 + b"\n\nTwo\n\n", "x" * 510 + "\n\nTwo"),
@@ -384,7 +390,7 @@ WRITTEN = {
     "corrected": ("Não, à noitf\x7fe.\x1b[D\n\n".encode(), "Não, à noite."),
     "nothing": (b"\n", ""),
     "ctrl-c": (b"Half\n\x03", ""),
-    "ctrl-d": (b"Half\n\x04", "Half"),
+    "ctrl-d-and-z": (b"Half\x04\x1a\n|\n", "Half"),
 }
 
 
@@ -393,7 +399,6 @@ WRITTEN = {
 def test_what_the_operator_writes_is_read_whole(keys, said):
     def own_terminal():
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
-        signal.signal(signal.SIGINT, signal.SIG_DFL)  # a shell's background job ignores it
 
     keyboard, own = pty.openpty()
     code = (
@@ -410,19 +415,24 @@ def test_what_the_operator_writes_is_read_whole(keys, said):
         preexec_fn=own_terminal,
     )
     os.close(own)
-    shown, left = b"", keys
+    shown, parts = b"", keys.split(b"|")  # a pause at each
+    pause = 0.1 if b"[|A" in keys else 0.4  # a key cut in two goes on at once
     try:
         while b"END" not in shown:
-            ready, _, _ = select.select([keyboard], [], [], 0.2)
-            if ready:
+            if select.select([keyboard], [], [], pause)[0]:
                 shown += os.read(keyboard, 4096)
-            if b"> " in shown and left:
-                left = left[os.write(keyboard, left[:512]) :]
-            elif not ready and keys.endswith(b"unfinished") and not left:
+                if b"> " not in shown or len(shown) > 5_000 and not parts:
+                    continue
+            elif len(parts) > 1 or keys.endswith(b"unfinished"):
                 assert b"SAID" not in shown, "a pause in a paste is no end"
-                left, keys = b"\n\n", b""
+                parts = parts[1:] or [b"\n\n"]
+                keys = b""
+            if parts and parts[0] and b"> " in shown:
+                parts[0] = parts[0][os.write(keyboard, parts[0][:512]) :]
+        flags = termios.tcgetattr(keyboard)[3]
     finally:
         child.kill()
         child.wait()
         os.close(keyboard)
+    assert all(flags & each for each in (termios.ICANON, termios.ECHO, termios.ISIG))
     assert shown.decode().partition("SAID")[2].partition("END")[0] == ascii(said), shown

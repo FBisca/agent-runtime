@@ -481,9 +481,18 @@ def test_a_run_that_breaks_after_its_proposal_leaves_it_to_the_operator(world, g
         overview.HELD
     ]
     # While another run of the issue goes on, nobody has to settle what that one replaces.
-    again = {**job, "assignment_id": "again", "phase": "investigating", "result": 0}
+    again = {
+        **job,
+        "assignment_id": "again",
+        "phase": "investigating",
+        "result": 0,
+        "address": "t9",
+    }
     other = {**again, "number": 8}
     assert overview.triage_needs({"interactive_jobs": [again, job]}) == []
+    # A start that was cut off never got a terminal, so nothing works on the issue.
+    cut = {**again, "phase": "preparing", "address": None}
+    assert len(overview.triage_needs({"interactive_jobs": [cut, job]})) == 1
     assert len(overview.triage_needs({"interactive_jobs": [other, job]})) == 1
 
 

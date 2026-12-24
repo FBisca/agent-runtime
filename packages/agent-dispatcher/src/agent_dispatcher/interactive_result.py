@@ -186,7 +186,18 @@ def asks(assignment: str) -> bool:
         return False
 
 
-def answers(repository: str, number: int) -> list[tuple[str, str]]:
+def asked(kept: dict) -> list[str]:
+    """What a proposal asks the operator, numbered when it is more than one question."""
+    lines = [kept["next_step"], *kept["open_questions"]]
+    return [f"{at}. {line}" for at, line in enumerate(lines, 1)] if len(lines) > 1 else lines
+
+
+def answered(assignment: str) -> bool:
+    """Whether the operator's answer to this assignment's proposal is kept."""
+    return _path(assignment).with_suffix(".answer.json").exists()
+
+
+def answers(repository: str, number: int) -> list[tuple[list[str], str]]:
     """What the operator was asked about this issue and answered, the latest last."""
     found = []
     for note in _path("any").parent.glob("*.answer.json"):
@@ -197,8 +208,8 @@ def answers(repository: str, number: int) -> list[tuple[str, str]]:
             continue
         issue = (kept["issue"]["repository"].casefold(), kept["issue"]["number"])
         if _shaped(said, {"answer": str}) and issue == (repository.casefold(), number):
-            found.append((at, kept["next_step"], said["answer"]))
-    return [(asked, said) for _, asked, said in sorted(found)][-ANSWERS:]
+            found.append((at, asked(kept), said["answer"]))
+    return [(lines, said) for _, lines, said in sorted(found)][-ANSWERS:]
 
 
 def _note(path: Path, value: dict, what: str) -> None:

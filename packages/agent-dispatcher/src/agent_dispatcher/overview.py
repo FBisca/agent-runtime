@@ -319,6 +319,7 @@ def dispatcher_status() -> dict:
             if job.get("result"):
                 job["update"] = interactive_result.update_of(job["assignment_id"])
                 job["asks"] = interactive_result.asks(job["assignment_id"])
+                job["answered"] = interactive_result.answered(job["assignment_id"])
         return status
     except Exception as error:
         return {
@@ -428,7 +429,9 @@ def triage_needs(status: dict) -> list[dict]:
     for job in status.get("interactive_jobs", ()):  # the newest comes first
         if job.get("result"):
             latest.setdefault((job["repository"], job["number"]), job)
-    again = {(job["repository"], job["number"]) for job in triage_jobs(status, RUNNING_PHASES)}
+    running = triage_jobs(status, RUNNING_PHASES)
+    # Without an address its start was cut off, or it is about to have one.
+    again = {(job["repository"], job["number"]) for job in running if job.get("address")}
     found += [(HELD, job) for of, job in latest.items() if of not in again and is_held(job)]
     return [
         {

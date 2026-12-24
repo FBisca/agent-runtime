@@ -87,7 +87,7 @@ def task(root: Path, scope: dict) -> str:
         else "The project publishes no rules; propose only labels you saw on its issues."
     )
     answered = "".join(
-        f"\n\nAsked: {triage_consent.inert(asked)}\nTheir answer: {said}"
+        "\n\n" + "\n".join(["Asked:", *map(triage_consent.inert, asked), "Their answer:", said])
         for asked, said in interactive_result.answers(scope["repository"], scope["number"])
     )
     if answered:

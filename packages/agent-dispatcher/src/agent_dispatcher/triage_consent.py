@@ -12,6 +12,7 @@ import select
 import sys
 import termios
 import tty
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -32,8 +33,10 @@ evidence lists gaps).
 RULE = "-" * 40
 # The first combining mark: the review draws nothing from here up.
 DRAWN_BELOW = "\u0300"
-# What a terminal sends for an arrow, a function key or the ends of a paste.
-ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|O.|.)?")
+# One key as a terminal sends it, an arrow or a paste's ends included, and one that is cut off.
+KEY = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|O.|[^\[O])|.", re.DOTALL)
+CUT = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|O)?\Z")
+PASTE = {"\x1b[200~": True, "\x1b[201~": False}
 REVIEW_AGAIN = "run that agent-dispatcher triage-one command again to review anew"
 
 
@@ -227,32 +230,52 @@ def written() -> str:
     """What the operator writes at this terminal, up to an empty line; "" once they leave it.
 
     The keys are read as they come: macOS cuts a line off after 1,024 bytes when it edits it
-    itself, and an empty line inside a paste ends nothing while more of it arrives.
+    itself. An empty line inside a paste ends nothing, nor does one that more follows at once,
+    which is a paste from a terminal that marks none.
     """
-    said, ended = "", False
+    said, cut, ended, pasting = "", "", False, False
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     before = termios.tcgetattr(0)
-    tty.setcbreak(0)  # keys pressed before are dropped, and Ctrl+C still interrupts
-    print("> ", end="", flush=True)
+    tty.setcbreak(0)  # keys pressed before are dropped
+    mode = termios.tcgetattr(0)
+    mode[3] &= ~termios.ISIG  # as a signal, Ctrl+C would reach what Dispatcher still runs too
+    termios.tcsetattr(0, termios.TCSANOW, mode)
+    print("\x1b[?2004h> ", end="", flush=True)
     try:
         while not ended and (keys := os.read(0, 4096)):
-            for key in ESCAPE.sub("", decoder.decode(keys)).replace("\r", "\n"):
-                if key in "\x7f\b":
+            text = cut + decoder.decode(keys)
+            cut = found[0] if (found := CUT.search(text)) else ""
+            text = text.removesuffix(cut)
+            if cut and not _more():  # the Escape key by itself
+                cut = ""
+            for key in KEY.findall(text):
+                if key in PASTE:
+                    pasting = PASTE[key]
+                elif key == "\x03" and not pasting:
+                    return ""
+                elif key in "\x7f\b":
                     if said and said[-1] != "\n":
                         said = said[:-1]
                         print("\b \b", end="")
-                elif key == "\n" or key.isprintable():
-                    said += key
-                    print(key, end="")
+                elif key in "\r\n":
+                    said += "\n"
+                    print()
+                elif key.isprintable() or key == "\t" or unicodedata.category(key[0]) == "Zs":
+                    said += key if key.isprintable() else " "
+                    print(said[-1], end="")
+                empty = said.endswith("\n\n") or not said.strip()
+                ended = key in "\r\n" and not pasting and empty
             sys.stdout.flush()
-            empty = said.endswith("\n\n") or (said and not said.strip("\n"))
-            ended = b"\x04" in keys or bool(empty and not select.select([0], [], [], 0.05)[0])
-    except KeyboardInterrupt:
-        return ""
+            ended = ended and not _more()
     finally:
+        print("\x1b[?2004l")
         termios.tcsetattr(0, termios.TCSANOW, before)
-        print()
     return said.strip()
+
+
+def _more() -> bool:
+    """Whether the terminal sends more at once, as a paste or a key of several bytes does."""
+    return bool(select.select([0], [], [], 0.2)[0])
 
 
 def approved(built: Transmission) -> bool:

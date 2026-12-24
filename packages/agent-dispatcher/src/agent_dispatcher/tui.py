@@ -626,15 +626,15 @@ def ask(assignment: str, agent: str, company: str) -> str:
     """Show what a proposal asks and read the operator's answer; "" when they give none."""
     kept = interactive_result.reopen(assignment)
     room = min(curses.COLS - 1, reading.WIDTH)
-    asked = [kept["next_step"], *kept["open_questions"]]
     with lent():
         print(f"\n{kept['issue']['repository']}#{kept['issue']['number']} asks you\n")
-        for line in asked:
+        for line in interactive_result.asked(kept):
             print(textwrap.fill(triage_consent.inert(line), room) + "\n")
         said = (
             f"Your answer goes to {company} with the issue and your repositories’ code, and "
-            f"{agent} starts again with it. What follows from it is written on the issue. "
-            "An empty line ends it; Ctrl+C leaves without an answer."
+            f"{agent} starts again with it. A later run of this issue reads it too. What follows "
+            "from it is written on the issue. An empty line ends it; Ctrl+C leaves without an "
+            "answer."
         )
         print(textwrap.fill(said, room) + "\n", flush=True)
         return triage_consent.written()
@@ -1339,6 +1339,9 @@ class Screen:
         actions = self._settle_rows(inner, job)
         if job.get("update"):
             rows += wrapped(inner, became(job["update"]), "need" if actions else "")
+            if actions and job.get("answered"):
+                said = "Your answer is kept for the next run. A new answer replaces it."
+                rows += wrapped(inner, said, "dim")
             if actions and not self._workspace():
                 rows += wrapped(inner, "You can apply it once the triage queue is read.", "dim")
         if job.get("result"):

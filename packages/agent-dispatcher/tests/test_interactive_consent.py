@@ -279,10 +279,13 @@ def test_the_task_hands_on_what_the_operator_answered(
     grant = review(investigation)
     monkeypatch.setattr(interactive_result, "answers", lambda *_issue: [])
     assert "already decided" not in interactive_consent.task(investigation.repo, grant.approved())
-    asked = {("acme/app", 7): [("Keep the \u202eheader?", "Yes.\nAlways.")]}
+    asked = {
+        ("acme/app", 7): [(["1. Keep the \u202eheader?", "2. And the footer?"], "Yes.\nAlways.")]
+    }
     monkeypatch.setattr(interactive_result, "answers", lambda *issue: asked[issue])
     task = interactive_consent.task(investigation.repo, grant.approved())
     assert "already decided" in task and "Yes.\nAlways." in task
+    assert "2. And the footer?" in task
     assert "Keep the \\u202eheader?" in task, "an agent wrote the question, so it is drawn inert"
 
 

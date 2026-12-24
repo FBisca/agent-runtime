@@ -418,13 +418,22 @@ def test_the_operators_answers_are_kept_for_the_next_run_of_that_issue(state):
     note.write_text("{")
     interactive_result.note_answer("no-proposal", "to nothing")
 
-    asked = asks["next_step"]
+    # Every question it asked goes with the answer, by the number the operator saw.
+    asked = ["1. Keep the header? I would.", f"2. {GOOD['open_questions'][0]}"]
     assert interactive_result.answers("Acme/App", 7) == [
         (asked, "Yes.\nAlways."),
         (asked, "Drop it."),
     ]
+    assert interactive_result.asked({**asks, "open_questions": []}) == [asks["next_step"]]
     assert interactive_result.answers("acme/app", 8) == []
     assert interactive_result.investigated() == {}, "an answer is no sight of the issue"
+    assert interactive_result.answered("first") and not interactive_result.answered("plain")
+
+    for number in range(interactive_result.ANSWERS):
+        offer(asks, assignment=f"later-{number}")
+        interactive_result.note_answer(f"later-{number}", f"answer {number}")
+    said = [said for _, said in interactive_result.answers("acme/app", 7)]
+    assert len(said) == interactive_result.ANSWERS and "Drop it." not in said
 
 
 @pytest.mark.spec("Answer to a held decision")

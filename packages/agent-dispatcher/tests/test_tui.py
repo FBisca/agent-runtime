@@ -1,5 +1,6 @@
 """The TUI's screen driven by its keys, with the overview, the controls and the other reads faked."""
 
+import contextlib
 import itertools
 import json
 import subprocess
@@ -15,6 +16,7 @@ from agent_dispatcher import (
     overview,
     quota,
     reading,
+    triage_consent,
     triage_terminal,
     tui,
 )
@@ -1493,7 +1495,8 @@ def test_a_held_proposal_is_settled_from_what_needs_you(world, monkeypatch, verb
     select(screen, "acme/app")
     screen.press("enter")
     world.settle()
-    assert "it needs your decision" in " ".join(text(screen))
+    said = " ".join(text(screen))
+    assert "it needs your decision" in said and "Answer and continue" not in said
     select(screen, f"↳ {verb}")
     screen.press("enter")
     world.settle()
@@ -1532,6 +1535,38 @@ def test_an_answer_starts_the_same_agent_again_at_one_word(world, monkeypatch):
 
 
 @pytest.mark.spec("Answer to a held decision")
+def test_the_question_is_shown_whole_and_inert_before_it_is_answered(monkeypatch, capsys):
+    kept = {
+        "issue": {"repository": "acme/app", "number": 7},
+        "next_step": "Keep the \u202eheader?",
+        "open_questions": ["And the footer?"],
+    }
+    monkeypatch.setattr(interactive_result, "reopen", {"kept": kept}.get)
+    monkeypatch.setattr(tui, "lent", contextlib.nullcontext)
+    monkeypatch.setattr(tui.curses, "COLS", 60, raising=False)
+    monkeypatch.setattr(triage_consent, "written", lambda: "Both.")
+    assert tui.ask("kept", "Pi", "OpenAI") == "Both."
+    said = " ".join(capsys.readouterr().out.split())
+    assert "acme/app#7 asks you 1. Keep the \\u202eheader? 2. And the footer?" in said
+    assert "goes to OpenAI" in said and "Ctrl+C" in said
+
+
+@pytest.mark.spec("Answer to a held decision")
+def test_a_question_that_comes_back_says_an_answer_is_kept(world, monkeypatch):
+    kept, terminal = over("kept", "completed", result=1)
+    hc(monkeypatch, terminal, "words")
+    needs = [{**need("triage_held", "acme/app", ticket="#7"), "assignment_id": "kept"}]
+    held = {**kept, "update": HELD, "asks": True, "answered": True}
+    world.overview = answer(needs=needs, dispatcher={**ready(), "interactive_jobs": [held]})
+    offering(world, monkeypatch)
+    screen = world.screen()
+    select(screen, "acme/app")
+    screen.press("enter")
+    world.settle()
+    assert "Your answer is kept" in " ".join(text(screen))
+
+
+@pytest.mark.spec("Answer to a held decision")
 def test_an_empty_answer_changes_nothing(world, monkeypatch):
     screen, noted = asking(world, monkeypatch, "")
     assert (noted, world.ran) == ([], [])
@@ -1547,9 +1582,14 @@ def test_an_answer_past_a_limit_is_kept_and_its_run_asks_first(world, monkeypatc
 
 
 @pytest.mark.spec("Answer to a held decision")
-def test_an_answer_while_that_agent_is_busy_is_kept_for_later(world, monkeypatch):
-    busy = job("other", "investigating", number=8, route="pi-openai")
-    screen, noted = asking(world, monkeypatch, "Keep it.", running=[busy])
+@pytest.mark.parametrize("why", ["busy", "not-installed"])
+def test_an_answer_that_agent_cannot_take_now_is_kept_for_later(world, monkeypatch, why):
+    if why == "busy":
+        busy = job("other", "investigating", number=8, route="pi-openai")
+        screen, noted = asking(world, monkeypatch, "Keep it.", running=[busy])
+    else:
+        world.agents = {"claude-code": None, "pi-openai": tui.NOT_INSTALLED}
+        screen, noted = asking(world, monkeypatch, "Keep it.")
     assert noted and world.ran == []
     said = " ".join(text(screen))
     assert "answer is kept" in said and "Investigate again" in said
