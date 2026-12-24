@@ -206,8 +206,7 @@ def start(checkout: Path, repository: str, number: int, cli: str) -> Run:
             if lives(each) or time.time() - each.began < OPEN_SECONDS:
                 raise Refused("another plan is being written; one runs at a time")
             each.enter("failed", "its terminal closed")
-            for opened in (each.id, f"{each.id}-review"):
-                run_place.close(opened)
+            _cleared(each)
     issue = _gh("issue", "view", str(number), "-R", repository, "--json", ISSUE)
     run = Run(f"planning-{secrets.token_hex(6)}", repository, number, issue["title"], cli)
     run.save()
@@ -264,17 +263,27 @@ def hold(name: str) -> int:
         run.enter("failed", _line(f"{type(error).__name__}: {error}"))
         raise
     finally:
-        for each in (run.id, f"{run.id}-review"):
-            run_place.close(each)
+        _cleared(run)
     return 0 if run.phase == "ready" else 1
+
+
+def _cleared(run: Run) -> None:
+    """Drop the run's copies. What it wrote, its logs and the record of its places stay."""
+    for each in (run.id, f"{run.id}-review"):
+        run_place.close(each)
+    for name in ("desk", "given", "review"):
+        run_place._removed(run.folder / name)
 
 
 def _plan(run: Run) -> None:
     checkout = Path((run.folder / "checkout").read_text(encoding="utf-8"))
     board = team_board.Board(run.id)
     run.enter("preparing", "copies the repositories and the latest skills")
-    file = run_place.create(run.id, "planning", run.repository, [])
-    desk = _desk(run, checkout, file)
+    desk = _desk(run, checkout)
+    file = run_place.create(run.id, "planning", run.repository, [desk.cwd], desk.read)
+    home = Path(json.loads(file.read_bytes())["environment"]["HOME"])
+    for each in desk.cwd.iterdir():  # so that the settings that name a repository by `~` hold too
+        (home / each.name).symlink_to(each)
     lead = Agent(run, board, "lead", file, desk.cwd, LARGE)
     run.enter("planning")
     said = lead.turn(_prompt("plan-lead.md", desk.words))
@@ -305,51 +314,52 @@ def _plan(run: Run) -> None:
 
 @dataclass
 class Desk:
-    """Where the run's own copies are, and the words its instructions need."""
+    """Where the run's own copies are, which of them are only read, and what its instructions say."""
 
-    home: Path
     cwd: Path
+    read: list[Path]
     plans: Path
     question: Path
     words: dict[str, str]
 
 
-def _desk(run: Run, checkout: Path, file: Path) -> Desk:
-    """The run's own copy of each repository, where the home folder has the original, so that the
-    settings that name one another by `~` or `../` hold in the copy too."""
-    home = Path(json.loads(file.read_bytes())["environment"]["HOME"])
+def _desk(run: Run, checkout: Path) -> Desk:
+    """The run's own copy of each repository, laid out as in the home folder, so that the settings
+    that name one another by `~` or `../` hold in the copy too. The lead writes only in the plans
+    repository and at the top; the code, the skills and its instructions it can only read."""
+    desk, given = run.folder / "desk", run.folder / "given"
+    for each in (desk, given):
+        each.mkdir(mode=0o700)
     ours = config.load(checkout)
     beside = _top(ours.plans_dir)
     sources = {_top(checkout), beside, *map(_top, config.load(beside).repos.values())}
     for source in sources:
-        run.revisions[source.name] = _copied(source, home / _under_home(source))
+        run.revisions[source.name] = _copied(source, desk / _under_home(source))
     run.revisions["code"] = run.revisions[_top(checkout).name]
-    skills = home / "skills"
+    skills = given / "skills"
     run.revisions["skills"] = _skills(skills)
-    instructions = home / "instructions"
-    instructions.mkdir()
-    for name in ("plan-decision.md",):
-        (instructions / name).write_text(_prompt(name, {}), encoding="utf-8")
-    (home / "issue.md").write_text(_issue(run), encoding="utf-8")
+    (given / "plan-decision.md").write_text(_prompt("plan-decision.md", {}), encoding="utf-8")
+    (given / "issue.md").write_text(_issue(run), encoding="utf-8")
     run.save()
-    code, plans = home / _under_home(_top(checkout)), home / _under_home(ours.plans_dir)
+    code, plans = desk / _under_home(_top(checkout)), desk / _under_home(ours.plans_dir)
     plans.mkdir(parents=True, exist_ok=True)
     words = {
         "repository": run.repository,
         "number": str(run.number),
         "skills": str(skills),
-        "issue": str(home / "issue.md"),
+        "issue": str(given / "issue.md"),
         "code": str(code),
-        "cwd": str(code.parent),
+        "cwd": str(desk),
         "plans": str(plans),
-        "prompts": str(instructions),
-        "question": str(home / "question.json"),
+        "prompts": str(given),
+        "question": str(desk / "question.json"),
         "date": date.today().isoformat(),
         "cli": run.cli,
         "medium": MODELS[run.cli][MEDIUM],
         "large": MODELS[run.cli][LARGE],
     }
-    return Desk(home, code.parent, plans, home / "question.json", words)
+    read = [given, *(desk / _under_home(source) for source in sources if source != beside)]
+    return Desk(desk, read, plans, desk / "question.json", words)
 
 
 def _under_home(folder: Path) -> Path:
@@ -493,9 +503,12 @@ def _asked(run: Run, board: team_board.Board, file: Path) -> str:
 
 def _reviewed(run: Run, board: team_board.Board, desk: Desk) -> None:
     """Let another agent read the plan where nothing of it can be written, and keep its concerns."""
-    file = run_place.create(f"{run.id}-review", "planning", run.repository, [], read=[desk.home])
+    own = run.folder / "review"
+    own.mkdir(mode=0o700)
+    read = [desk.cwd, run.folder / "given"]
+    file = run_place.create(f"{run.id}-review", "planning", run.repository, [own], read)
     words = {**desk.words, "plan": str(desk.plans / run.plan)}
-    reviewer = Agent(run, board, "reviewer", file, desk.cwd, LARGE)
+    reviewer = Agent(run, board, "reviewer", file, own, LARGE)
     said = reviewer.turn(_prompt("plan-review.md", words))
     for left in reversed(range(2)):
         refused = _concerns(board, said)

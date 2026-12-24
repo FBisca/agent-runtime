@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
+from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 
@@ -112,6 +113,8 @@ def create(
         from agent_runtime import place  # noqa: F401 - asked here, before anything is made
     except ImportError as error:
         raise Refused(f"the installed runtime has no place for {step}; update it") from error
+    if step == "planning":  # a plan is written from text, without the tools that need a copy
+        where = replace(where, copies=())
     command = sandbox()
     own = folder(name)
     own.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -136,8 +139,7 @@ def _created(
     for each in (home, temporary, copied):
         each.mkdir(parents=True, mode=0o700)
     (home / ".gitconfig").write_text(_git_identity(), encoding="utf-8")
-    # A plan is written from text; only building starts the tools that need a copy.
-    copies = [_copied(each, copied) for each in where.copies] if step == "building" else []
+    copies = [_copied(each, copied) for each in where.copies]
     engine = _engine(own / ENGINE)
     programs = [
         engine,

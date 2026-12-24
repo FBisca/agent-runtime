@@ -31,7 +31,7 @@ turns = json.loads((here / "turns.json").read_text())
 at = len(list(here.glob("turn-*")))
 (here / f"turn-{{at}}").write_text(json.dumps([sys.argv[1:], dict(os.environ), os.getcwd()]))
 turn = turns[at]
-home = pathlib.Path(os.getcwd()).parents[0]
+home = pathlib.Path(os.getcwd())
 for name, text in turn.get("files", {{}}).items():
     file = home / name
     file.parent.mkdir(parents=True, exist_ok=True)
@@ -153,15 +153,17 @@ def test_a_plan_is_corrected_reviewed_and_waits_for_the_owner(plan):
     corrected = given[1][0]
     assert "D1 does not give its reasoning" in corrected[-1]
     assert "conversation-1" in corrected, "the same conversation goes on"
-    assert not run_place.folder(run.id).joinpath("home").exists(), "the copies are gone"
+    left = {each.name for each in run.folder.iterdir()}
+    assert not left & {"desk", "given", "review"}, "the copies are gone"
+    assert not run_place.folder(run.id).joinpath("home").exists()
 
 
 def test_the_lead_works_on_copies_of_what_is_published(plan, home):
     (home / "work/app/src/export.py").write_text("not published\n")
     run, given = plan(WRITTEN, REVIEWED)
     message, env, cwd = given[0][0][-1], given[0][1], Path(given[0][2])
-    assert cwd == run_place.folder(run.id) / "home/work"
-    for said in (f"{REPOSITORY}#7", str(cwd / "plans/app"), str(cwd.parent / "skills")):
+    assert cwd == run.folder.resolve() / "desk"
+    for said in (f"{REPOSITORY}#7", str(cwd / "work/plans/app"), str(cwd.parent / "given/skills")):
         assert said in message
     assert "{" not in message.replace("{>>", ""), "every word of the instructions is filled in"
     assert set(run.revisions) == {"app", "plans", "code", "skills"}
@@ -171,10 +173,11 @@ def test_the_lead_works_on_copies_of_what_is_published(plan, home):
 def test_the_reviewer_cannot_write_the_plan(plan):
     run, given = plan(WRITTEN, REVIEWED)
     lead, reviewer = (json.loads(Path(g[1]["AGENT_RUNTIME_PLACE"]).read_text()) for g in given)
-    written = str(run_place.folder(run.id) / "home")
-    assert written in lead["write"]
-    assert not any(written.startswith(folder) for folder in reviewer["write"])
-    assert written in reviewer["read"]
+    desk = str(run.folder.resolve() / "desk")
+    assert lead["work"] == [desk] and f"{desk}/work/app" in lead["read"]
+    assert f"{desk}/work/plans" not in lead["read"], "the plan is written there"
+    assert not any(desk.startswith(folder) for folder in reviewer["write"])
+    assert desk in reviewer["read"]
 
 
 def test_a_question_waits_for_the_owner_and_the_answer_goes_on(plan, monkeypatch):
