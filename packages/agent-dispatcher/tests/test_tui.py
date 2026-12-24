@@ -467,9 +467,9 @@ def test_a_weekly_quota_stands_above_the_week_it_must_last_and_when_that_resets(
     lines = text(screen)
     at = lines.index("Claude  ▰▰▰▰▰▰▰▰▰▱  89%")
     assert lines[at + 1 : at + 4] == [
-        "  week  ▰▰▰▰▰▰▰▰▱▱  5d 22h  ↻ Wed 08:05",
+        "  week  ▰▰▰▰▰▰▰▰▱▱  5d 22h  Wed 08:05 ↻",
         "OpenAI  ▰▱▱▱▱▱▱▱▱▱  8% held",
-        "  week  ▰▰▰▰▰▰▰▰▱▱  5d 22h  ↻ Wed 08:05",
+        "  week  ▰▰▰▰▰▰▰▰▱▱  5d 22h  Wed 08:05 ↻",
     ]
     wide = "  week  ▰▰▰▰▰▰▰▰▰▰▱▱  5d 22h  resets Wed 9 Dec, 08:05"
     assert text(screen, width=72).count(wide) == 2

@@ -307,7 +307,7 @@ def quota_rows(room: int, route: str, provider: dict, now: float) -> list[Row]:
     if resets and minutes:
         rest, at = resets - now, datetime.fromtimestamp(resets)
         week = f"  week  {blocks(count, rest / (minutes * 60))}  {spelled(rest)}"
-        when = f"resets {at:%a} {at.day} {at:%b, %H:%M}" if wide else f"↻ {at:%a %H:%M}"
+        when = f"resets {at:%a} {at.day} {at:%b, %H:%M}" if wide else f"{at:%a %H:%M} ↻"
         # On a terminal too narrow for both, the time left stays.
         fits = cells(week) + 1 + cells(when) <= room
         rows.append(Row(fit(room, week, when if fits else "", "dim")))

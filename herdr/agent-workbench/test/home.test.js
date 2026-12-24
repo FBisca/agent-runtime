@@ -105,6 +105,21 @@ test("ledger changes while an overview is in flight get one more overview after 
   assert.equal(view.calls("overview").length, 2);
 });
 
+// spec: Refresh button
+test("the refresh button is a line icon with no text, on home and on an open plan", async () => {
+  const view = await panel();
+  const drawn = () => {
+    const found = view.nodes().find((node) => node.id === "refresh");
+    const icon = found.kids[0].node;
+    return [found.kids.length, icon.tag, icon.path];
+  };
+  const expected = [1, "svg", "mods/agent-workbench/refresh.svg"];
+  assert.deepEqual(drawn(), expected, "home");
+  await view.press(row("/work/zulu", "runner"));
+  assert.ok(view.nodes().some((node) => node.id === "back"), "the plan is open");
+  assert.deepEqual(drawn(), expected, "an open plan");
+});
+
 // spec: Mod refresh
 test("the queue is read on start and on refresh, never by a timer or a ledger change", async () => {
   const view = await panel();

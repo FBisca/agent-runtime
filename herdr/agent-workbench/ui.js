@@ -1,7 +1,7 @@
 // The look: every colour comes from the theme (`done` verified, `working` in progress, `blocked` attention, `lead` an
 // agent leading a plan, `broken` what cannot go on by itself, dim to do),
 // and a glyph and a word always carry the state too, so no state is told by colour alone.
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { theme } from "herdr";
 
@@ -18,6 +18,14 @@ export const control = (id, label, onClick, t, active = false) =>
   div().id(id).flex_none().px(6).py(2).rounded(5).text_size(11).cursor_pointer()
     .text_color(active ? t.foreground : t.dim).when(active, (el) => el.bg(t.raised))
     .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click(onClick).child(label);
+
+/** The circling arrow, of one size wherever it stands. */
+export const refreshIcon = () => svg("mods/agent-workbench/refresh.svg").size(14).flex_none();
+
+/** The button that reads everything again, like the tab bar's own icons. Its icon is inset by 6 on every side. */
+export const refreshButton = (onRefresh, t) => div().id("refresh").size(26).flex_none().flex().items_center()
+  .justify_center().rounded(6).cursor_pointer().text_color(t.muted)
+  .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => onRefresh(cx)).child(refreshIcon());
 
 // The eight outer dots of a three by three grid, clockwise from the top left, as [column, row].
 const RING = [[0, 0], [1, 0], [2, 0], [2, 1], [2, 2], [1, 2], [0, 2], [0, 1]];

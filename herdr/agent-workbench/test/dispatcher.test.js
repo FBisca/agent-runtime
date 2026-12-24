@@ -24,7 +24,8 @@ const STUBS = {
         },
       });
       return element;
-    }`,
+    }
+    export const svg = div;`,
   "gpui-base": `export { div as h_flex, div as v_flex } from "gpui-kit";`,
   herdr: `export const theme = () => new Proxy({}, { get: (_, name) => name });`,
 };
@@ -138,7 +139,7 @@ test("a weekly quota stands above how much of its week is left and when that res
   const weekly = { used_percent: 11, window_minutes: 10080, resets_at: new Date(2026, 11, 9, 8, 5).getTime() / 1000 };
   const providers = { "claude-code": route(11, "eligible", { observation: { weekly } }) };
   const section = mount({ dispatcher: status({ providers }) });
-  assert.equal(section.text("quota-claude-code"), "Claude ▰▰▰▰▰▰▰▰▰▱ 89% week ▰▰▰▰▰▰▰▰▱▱ 5d 22h ↻ Wed 08:05");
+  assert.equal(section.text("quota-claude-code"), "Claude ▰▰▰▰▰▰▰▰▰▱ 89% week ▰▰▰▰▰▰▰▰▱▱ 5d 22h Wed 08:05");
 });
 
 // spec: Dispatcher section

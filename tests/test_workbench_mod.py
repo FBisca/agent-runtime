@@ -265,6 +265,11 @@ def test_the_queue_is_read_on_start_and_on_refresh_only():
     node_passes("the queue is read on start and on refresh, never by a timer or a ledger change")
 
 
+@pytest.mark.spec("Refresh button")
+def test_the_refresh_button_is_a_line_icon_on_home_and_on_an_open_plan():
+    node_passes("the refresh button is a line icon with no text, on home and on an open plan")
+
+
 @pytest.mark.spec("Mod refresh")
 def test_an_opened_plan_is_read_with_its_projects_repository():
     node_passes(

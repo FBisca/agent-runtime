@@ -9,7 +9,7 @@
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme } from "herdr";
-import { colorOf } from "../ui.js";
+import { colorOf, refreshIcon } from "../ui.js";
 import { openTerminal, spelled, weekTime } from "../model.js";
 
 const COMMAND = "agent-dispatcher";
@@ -81,7 +81,8 @@ function quotaRow(route, provider, t) {
   const rest = resets * 1000 - Date.now();
   const week = div().pl(10).text_size(12).text_color(t.dim).child("week");
   return row.child(barLine(week, rest / (minutes * 60000), spelled(rest), t.dim)
-    .child(div().flex_none().text_size(12).text_color(t.dim).child(`↻ ${weekTime(resets * 1000)}`)));
+    .child(h_flex().flex_none().gap(8).items_center().text_size(12).text_color(t.dim)
+      .child(weekTime(resets * 1000)).child(refreshIcon())));
 }
 
 /** One triage job by its issue and provider. It is a button only with an address the overview verified as the job's

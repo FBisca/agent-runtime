@@ -454,7 +454,7 @@ The panel's Dispatcher section SHALL show the dispatcher's state, slots, weekly 
 
 #### Scenario: the week of a quota
 - WHEN a weekly reading says when its week resets
-- THEN a line under the route shows how much of that week is left, as a bar and a time, and the weekday and time it resets in the operator's time zone
+- THEN a line under the route shows how much of that week is left, as a bar and a time, and the weekday and time it resets in the operator's time zone, followed by a reset icon
 
 #### Scenario: the queue
 - WHEN the queue has been read
@@ -507,6 +507,13 @@ The workbench layout's tab bar SHALL end with one icon that opens and closes the
 #### Scenario: the icon
 - WHEN the tab bar is drawn with the panel open or closed
 - THEN the button is the mirror image of Herdr's sidebar icon with no text
+
+### Requirement: Refresh button
+The panel's refresh button SHALL be a line icon like those of the tab bar, with no text.
+
+#### Scenario: home and an open plan
+- WHEN home or an open plan is drawn
+- THEN its refresh button holds the icon alone
 
 ### Requirement: Panel size
 The shipped workbench layout SHALL dock the panel as its own column at the window's right edge.
