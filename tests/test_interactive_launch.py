@@ -13,7 +13,7 @@ from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
 from agent_runtime import triage_containment as containment
 from test_interactive_pi import MODEL, REPORT, Watching, prepared, sampled  # noqa: F401
-from test_interactive_triage import operator, states  # noqa: F401
+from test_interactive_triage import CLICK, operator, states  # noqa: F401
 from test_pilot_guest import stand_in  # noqa: F401
 from test_triage_containment import MAC, machine  # noqa: F401
 
@@ -25,11 +25,11 @@ BOUNDARY = pytest.mark.spec("Inactive live triage boundary")
 SPENDING = pytest.mark.spec("Supervised interactive assignment spending")
 PRIVATE = b"triage acme/app#7 with PRIVATE-EVIDENCE"
 # What a launch takes from its supervised channel besides `starting`.
-SUPERVISED = ("dial", "ended", "require", "excepted_organization")
+SUPERVISED = ("dial", "ended", "require", "budgeted_organization", "personal")
 
 
 def approve(operator, route="pi-openai", model=MODEL):  # noqa: F811
-    operator.answers("check " + route)
+    operator.answers(CLICK)
     return interactive.review_check(route, model, "high")
 
 
@@ -90,7 +90,7 @@ def test_a_check_gives_pi_only_the_fixed_prompt_and_follow_up_on_its_supervised_
     assert guest.received() == f"{prompt}\0{follow_up}\r\x03".encode()
     # Its own reservation, settled on the record of the VM the channel was given.
     assert states(grant.approved()["assignment_id"]) == ["stopped"]
-    operator.answers("verified pi-openai")
+    operator.answers(CLICK)
     interactive.verify_check(reservation)  # only a supervised hand-over and dial can be verified
 
 
@@ -221,7 +221,7 @@ def test_a_check_that_did_not_finish_properly_proves_nothing(
 
     assert reservation is None and reason in said, said
     (held,) = admission_ids(grant)
-    operator.answers("verified pi-openai")
+    operator.answers(CLICK)
     with pytest.raises(interactive.Refused, match="check-unproven"):
         interactive.verify_check(held)
 
@@ -230,7 +230,7 @@ def test_a_check_that_did_not_finish_properly_proves_nothing(
 @pytest.mark.spec("Connected interactive investigation")
 def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatch):  # noqa: F811
     reservation, _ = run(approve(operator), b"\r\x03")
-    operator.answers("verified pi-openai")
+    operator.answers(CLICK)
     interactive.verify_check(reservation)
     stopped, asked, answered = threading.Event(), [], []
 

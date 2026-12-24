@@ -61,8 +61,8 @@ def token(email=ACCOUNT, plan="plus"):
     claims = {
         "https://api.openai.com/profile": {"email": email},
         "https://api.openai.com/auth": {
-            "chatgpt_plan_type": plan,
             "chatgpt_account_id": ACCOUNT_ID,
+            **({"chatgpt_plan_type": plan} if plan else {}),
         },
     }
     body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
@@ -399,7 +399,8 @@ def unsupervised(**given):
         "starting": lambda name: None,
         "ended": lambda: None,
         "require": lambda account: None,
-        "excepted_organization": lambda: None,
+        "budgeted_organization": lambda: None,
+        "personal": False,
     }
     return SimpleNamespace(**{"dial": pilot_guest.dial, **nothing, **given})
 
@@ -521,8 +522,14 @@ def failed_read():
 
 
 UNPROVEN = [
-    pytest.param({"email": "another@example.invalid"}, None, "login-mismatched", id="account"),
-    pytest.param({"plan": "team"}, None, "login-mismatched", id="workspace-plan"),
+    pytest.param({"email": "another@example.invalid"}, None, "account-mismatched", id="account"),
+    # Only a check's dialog has the operator confirm what these two leave open.
+    pytest.param({"email": ACCOUNT.upper()}, None, "account-mismatched", id="letter-case"),
+    pytest.param({"plan": None}, None, "plan-mismatched", id="no-plan"),
+    pytest.param({"plan": "team"}, None, "plan-mismatched", id="workspace-plan"),
+    pytest.param(
+        {"plan": "self_serve_business_prolite"}, None, "plan-mismatched", id="business-pro"
+    ),
     pytest.param({"expires": 1000}, None, "login-expiring", id="expiring"),
     pytest.param(None, None, "login-unverified", id="unreported"),
     pytest.param({}, unsampled, "subscription-unsampled", id="unmapped"),
@@ -530,7 +537,7 @@ UNPROVEN = [
     pytest.param(
         {}, lambda: sample(limited=False), "subscription-unsampled", id="no-reading-for-today"
     ),
-    pytest.param({}, lambda: sample("Synthetic Org"), "login-mismatched", id="organization-billed"),
+    pytest.param({}, lambda: sample("Synthetic Org"), "plan-mismatched", id="organization-billed"),
 ]
 
 
@@ -552,6 +559,29 @@ def test_a_login_not_proven_to_be_the_sampled_subscription_receives_nothing(
     assert said.startswith(UNAVAILABLE + reason), said
     assert (prepared.received(), shown) == (b"", b"")
     assert_only_pi(prepared)
+
+
+@MAC
+@PI
+@pytest.mark.parametrize("plan", ["pro", "prolite", "promax"])
+def test_each_personal_pro_plan_is_accepted(prepared, plan):
+    reports(prepared, plan=plan)
+
+    said, _ = launch(b"follow-up\r")
+
+    assert said.startswith("released: "), said
+
+
+@PI
+def test_a_sign_in_that_names_no_plan_is_still_reported_without_one(tmp_path):
+    bare = token(plan=None)
+    (tmp_path / "auth.json").write_text(json.dumps({"openai-codex": chatgpt(access=bare)}))
+
+    assert interactive_pi.signed_in(str(tmp_path)) == {
+        "email": ACCOUNT,
+        "plan": None,
+        "expires": LONG_LIVED,
+    }
 
 
 def assert_only_pi(prepared):
@@ -1151,7 +1181,7 @@ def test_a_substituted_client_or_account_receives_nothing_in_a_real_guest(instal
     other = Conversation(installed.started, TASK)
     other.runner.join(90)
     other.leave()
-    assert (other.ended or "").startswith(UNAVAILABLE + "login-mismatched"), other.ended
+    assert (other.ended or "").startswith(UNAVAILABLE + "account-mismatched"), other.ended
 
     sample()
     monkeypatch.setattr(interactive_pi, "CLIENT_DIGEST", "sha256:" + "0" * 64)

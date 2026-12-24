@@ -164,11 +164,12 @@ def migrate(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS interactive_trial "
         "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), reservation_id TEXT NOT NULL)"
     )
-    # The one claim of the interactive Pi check's attended exception, kept for good. Additive, like
-    # the tables above.
+    # Each session of the interactive Pi check's test budget, kept for good. Additive, like the
+    # tables above. A pool can also hold interactive_exception, the row of the dated exception this
+    # replaced: it stays as it is and nothing reads it.
     db.execute(
-        "CREATE TABLE IF NOT EXISTS interactive_exception (singleton INTEGER PRIMARY KEY "
-        "CHECK(singleton=1), day TEXT NOT NULL, reservation_id TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS interactive_budget "
+        "(session INTEGER PRIMARY KEY CHECK(session IN (1,2)), reservation_id TEXT NOT NULL UNIQUE)"
     )
     db.execute("PRAGMA user_version=6")
 

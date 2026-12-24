@@ -153,7 +153,7 @@ def rows(table):
 
 def proven(operator):  # noqa: F811
     """A verified readiness check of Pi's route on this installation, model and account."""
-    operator.answers("check pi-openai")
+    operator.answers("Approve")
     grant = interactive.review_check("pi-openai", MODEL, "high")
     with interactive.supervise(
         grant, stop=lambda: None, dial=lambda _: socket.socketpair()[0]
@@ -162,7 +162,7 @@ def proven(operator):  # noqa: F811
         held.dial("chatgpt.com:443").close()
         held.require(ACCOUNT)
         held.ended()
-    operator.answers("verified pi-openai")
+    operator.answers("Approve")
     interactive.verify_check(held.reservation_id)
 
 

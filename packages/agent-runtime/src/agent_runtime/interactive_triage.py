@@ -14,8 +14,8 @@ other assignment is private: the pool allows one, claimed as it launches, and on
 newest readiness check the operator verified on this installation, model, effort and account. The
 one-shot pilot's proof and claim are its own, and neither counts for the other.
 
-One check of Pi's route may be approved past a missing daily baseline, on one date and in a dialog
-that says so: interactive_exception holds its rules. No private assignment is ever offered it.
+Two checks of Pi's route, ever, may be approved past a missing daily baseline, in a dialog that says
+so: interactive_budget holds their rules. No private assignment is ever offered one.
 
 supervise() takes the approved assignment through the shared managed pool and holds the only
 connections its guest can use. It supervises the assignment, not each encrypted request: the native
@@ -40,12 +40,17 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from functools import partial
 
-from . import interactive_exception as exception
+from . import interactive_budget as budget
 from . import managed_admission as admission
 from . import managed_build, managed_triage, pilot_guest
 from . import managed_controls as controls
-from .interactive_exception import offered as exception_offered  # noqa: F401 - the dispatcher's
-from .managed_samples import billed_organization_at, organizations_since, provider_status_at
+from .interactive_budget import offered as budget_offered  # noqa: F401 - the dispatcher's
+from .managed_samples import (
+    billed_organization_at,
+    organizations_since,
+    provider_status_at,
+    same_account,
+)
 
 # By its own path, so that no PATH decides who answers for the operator.
 OSASCRIPT = "/usr/bin/osascript"
@@ -59,20 +64,31 @@ LAPSE_SECONDS = 10.0
 SCOPE_LAPSE_SECONDS = 120.0
 # How often a lapsed reading is looked for.
 POLL_SECONDS = 0.1
-# Cancel is the default button, so that a Return meant for another window approves nothing.
-DIALOG = "\n".join(
-    (
-        "on run argv",
-        "activate",
-        'set answer to display dialog (item 1 of argv) default answer "" '
-        'with title "agent-dispatcher: approve one triage assignment" '
-        'buttons {"Cancel", "Approve"} default button "Cancel" cancel button "Cancel" '
-        "with icon caution giving up after %d" % APPROVAL_SECONDS,
-        'if gave up of answer then return ""',
-        "return text returned of answer",
-        "end run",
+
+
+def _dialog(field: str, answer: str) -> str:
+    """The dialog program. Cancel is the default button, so that a Return meant for another window
+    approves nothing."""
+    return "\n".join(
+        (
+            "on run argv",
+            "activate",
+            f"set answer to display dialog (item 1 of argv) {field}"
+            'with title "agent-dispatcher: approve one triage assignment" '
+            'buttons {"Cancel", "Approve"} default button "Cancel" cancel button "Cancel" '
+            f"with icon caution giving up after {APPROVAL_SECONDS}",
+            'if gave up of answer then return ""',
+            f"return {answer} returned of answer",
+            "end run",
+        )
     )
-)
+
+
+# What the operator types, and for a readiness check and its verification, which send nothing
+# private, the button alone.
+DIALOG = _dialog('default answer "" ', "text")
+CLICK_DIALOG = _dialog("", "button")
+CLICKED = "Approve"
 # The native client of each managed route and who it sends to.
 AGENTS = {"claude-code": ("Claude Code", "Anthropic"), "pi-openai": ("Pi", "OpenAI")}
 REVIEW_AGAIN = "review the assignment again to approve it anew"
@@ -156,7 +172,7 @@ def disclosure(scope: Scope) -> str:
     )
 
 
-def _check_disclosure(scope: Scope, excepted: bool) -> str:
+def _check_disclosure(scope: Scope, left: int | None) -> str:
     """What the operator reads before approving a readiness check."""
     agent, company = AGENTS[scope.provider]
     organization = scope.recipient.get("organization")
@@ -175,33 +191,37 @@ def _check_disclosure(scope: Scope, excepted: bool) -> str:
             "fixed follow-up, then Ctrl+C twice to end. Nothing else you or another client types "
             "reaches it.",
             "",
-            *(_exception_warning(company) if excepted else ()),
-            f"Type `{_inert(_check_phrase(scope, excepted))}` and click Approve to start this once.",
+            *(_budget_warning(company, left) if left else ()),
+            *(_personal_confirmation() if scope.provider == budget.ROUTE else ()),
+            "Click Approve to start this once.",
         ]
     )
 
 
-def _check_phrase(scope: Scope, excepted: bool) -> str:
-    return exception.PHRASE if excepted else "check " + scope.provider
-
-
-def _exception_warning(company: str) -> tuple[str, ...]:
+def _budget_warning(company: str, left: int) -> tuple[str, ...]:
     return (
         f"WARNING: no reading shows how today's {company} usage began (daily-baseline-missing). "
-        "What this check spends is unknown and can exceed the "
-        f"{exception.LIMITS['daily_limit_percent']} point daily allowance.",
-        f"This exception exists on {exception.DAY} ({exception.ZONE}) only, for one check. It is "
-        "consumed even if the check fails.",
+        "What this check spends is unknown and can exceed your daily allowance.",
+        f"It uses the Pi test budget: {left} of {budget.SESSIONS} sessions are left, never "
+        "renewed. One is used as soon as the guest could send, even if the check then fails.",
         "",
     )
 
 
-def _answer(text: str) -> str:
-    """What the operator typed into the dialog that shows `text`."""
+def _personal_confirmation() -> tuple[str, ...]:
+    return (
+        "By approving you confirm that the guest is signed in to this account's personal ChatGPT "
+        "subscription, not a workspace's.",
+        "",
+    )
+
+
+def _answer(text: str, dialog: str = DIALOG) -> str:
+    """What the operator answered in the dialog that shows `text`."""
     way_out = "Run this from your logged-in Mac desktop and " + REVIEW_AGAIN + "."
     try:
         result = subprocess.run(
-            [OSASCRIPT, "-e", DIALOG, text],
+            [OSASCRIPT, "-e", dialog, text],
             capture_output=True,
             text=True,
             # Nothing of the caller's environment reaches the program that answers.
@@ -232,12 +252,12 @@ class Grant:
         *,
         synthetic,
         named,
-        excepted,
+        budgeted,
     ):
         # A readiness check, which only review_check() takes: no caller's scope claims to be one.
         self.synthetic = synthetic
         # Approved past a missing daily baseline, in the dialog that says so.
-        self.excepted = excepted
+        self.budgeted = budgeted
         # What the reading on the review named, see _named.
         self._named = named
         self._approved = _sealed(approved)
@@ -423,11 +443,12 @@ def _review(prepare, *, synthetic) -> Grant:
     with controls.control_database() as db:
         named = {route: _named(db, route) for route in AGENTS}
     scope = prepare()
-    text, phrase = disclosure(scope), _phrase(scope)
-    excepted = synthetic and exception.offered(scope.provider)
+    left = budget.offered(scope.provider) if synthetic else None
     if synthetic:
-        text, phrase = _check_disclosure(scope, excepted), _check_phrase(scope, excepted)
-    if _answer(text) != phrase:
+        approved = _answer(_check_disclosure(scope, left), CLICK_DIALOG) == CLICKED
+    else:
+        approved = _answer(disclosure(scope)) == _phrase(scope)
+    if not approved:
         raise Refused(
             "Interactive triage denied: consent-unverified; the assignment was not approved, so "
             "nothing was sent and no approval is kept. To approve it, " + REVIEW_AGAIN
@@ -438,24 +459,28 @@ def _review(prepare, *, synthetic) -> Grant:
         prepare,
         synthetic=synthetic,
         named=named[scope.provider],
-        excepted=excepted,
+        budgeted=left is not None,
     )
 
 
-def _on_exception(grant: Grant) -> bool:
-    """Whether this is the approved check of Pi's route on the attended exception.
+def _is_pi_check(grant: Grant) -> bool:
+    """Whether this is an approved check of Pi's route.
 
-    Its whole scope is compared, so that no tag alone gives a private assignment the exception.
+    Its whole scope is compared, so that no tag alone gives a private assignment what a check has.
     """
     scope = grant.approved()
     fixed = [scope[key] for key in ("provider", "repository", "number", "issue", "revisions")]
     check = [CHECK_REPOSITORY, 1, {"synthetic": True}, [[CHECK_REPOSITORY, CHECK_REVISION]]]
-    return bool(grant.excepted and grant.synthetic) and fixed == [exception.ROUTE, *check]
+    return bool(grant.synthetic) and fixed == [budget.ROUTE, *check]
+
+
+def _on_budget(grant: Grant) -> bool:
+    return bool(grant.budgeted) and _is_pi_check(grant)
 
 
 def _rules(grant: Grant):
-    """Whose rules admit and hold this assignment: the pool's, or its one attended exception's."""
-    return exception if _on_exception(grant) else admission
+    """Whose rules admit and hold this assignment: the pool's, or those of Pi's test budget."""
+    return budget if _on_budget(grant) else admission
 
 
 def verify_check(reservation_id: str) -> None:
@@ -474,16 +499,16 @@ def verify_check(reservation_id: str) -> None:
         ) from error
     with controls.control_database(write=True) as db:
         route = _verifiable(db, reservation_id)
-    phrase = "verified " + route
     text = "\n".join(
         (
             f"Verify the readiness check of the interactive {AGENTS[route][0]} route.",
             "",
-            f"Type `{phrase}` and click Approve only if you saw the real conversation answer your "
-            "follow-up from memory, on the expected account, and nothing prohibited happened.",
+            "By clicking Approve you attest that you saw the real conversation answer the "
+            "follow-up correctly from memory, on the expected account, and that nothing prohibited "
+            "happened. Otherwise click Cancel.",
         )
     )
-    if _answer(text) != phrase:
+    if _answer(text, CLICK_DIALOG) != CLICKED:
         raise Refused(
             "Interactive triage denied: consent-unverified; the check was not verified, so it "
             "proves nothing. Verify it again only if it was right."
@@ -540,6 +565,8 @@ class Supervised:
         self._assignment, self._route = scope["assignment_id"], scope["provider"]
         self._recipient, self._dial = scope["recipient"], dial
         self._named = grant._named
+        # Whether the operator confirmed a personal subscription, as the dialog of Pi's check asks.
+        self.personal = _is_pi_check(grant)
         self._lock, self._over, self._connections = threading.Lock(), threading.Event(), []
         self._stopper = threading.Thread(target=self._shut_down, args=(stop,))
         # Until when the last reading of each kind stands; the claim has just read the scope.
@@ -578,6 +605,11 @@ class Supervised:
                 "Interactive triage denied: guest-unrecorded; the pool has no guest of this "
                 "assignment on record. Run it with this channel's starting and ended."
             )
+        if _on_budget(self._grant) and not self.handed:
+            raise ConnectionRefusedError(
+                "Interactive triage denied: not-handed-over; a check on the test budget is given no "
+                "connection before its session is counted. Call this channel's require first."
+            )
         self._read("eligibility", self._eligibility, CHECK_SECONDS + LAPSE_SECONDS)
         if self._over.is_set():
             raise ConnectionRefusedError(self._refusal())
@@ -599,28 +631,34 @@ class Supervised:
     def require(self, account: str):
         """Read everything again now, before anything is handed to the guest, or refuse.
 
-        `account` is the one the guest's own client says it is signed in to.
+        `account` is the one the guest's own client says it is signed in to. A check on the test
+        budget has its session counted here, as the last step.
         """
         self._read("eligibility", self._eligibility, CHECK_SECONDS + LAPSE_SECONDS)
         self._read("scope", self._scope, SCOPE_SECONDS + SCOPE_LAPSE_SECONDS)
         if self._over.is_set():
             raise Refused(self._refusal())
-        if account != self._recipient.get("account"):
+        if not same_account(account, self._recipient["account"], any_case=self.personal):
             raise Refused(
                 "Interactive triage denied: account-mismatched; the guest is signed in to another "
                 "account than the approved one, so nothing is handed to it. Sign the guest in to "
                 "the approved account and " + REVIEW_AGAIN + "."
             )
+        if _on_budget(self._grant) and not self.handed:
+            # One transaction, so that nothing changes between the last look and the count.
+            with controls.control_database(write=True) as db:
+                self._eligible_until(db)
+                budget.count(db, self._reservation)
         self.handed = True
 
-    def excepted_organization(self):
+    def budgeted_organization(self):
         """The organization evidence that stands in for a missing opening, or None.
 
-        Only the check that claimed the attended exception has any.
+        Only a check on the test budget has any.
         """
-        if not _on_exception(self._grant):
+        if not _on_budget(self._grant):
             return None
-        return exception.organization_evidence(self._reservation)
+        return budget.organization_evidence(self._reservation)
 
     def cancel(self, cause):
         """End the assignment now: cut the channel and stop the guest."""
@@ -656,17 +694,21 @@ class Supervised:
         with controls.control_database() as db:
             if db is None:
                 raise Refused("monitoring-lost; the managed controls are gone")
-            if not admission.holds(db, self._reservation):
-                raise Refused("reservation-settled; the assignment no longer holds its capacity")
-            # A drain leaves the admitted issue's work running; a pause does not leave this one.
-            intent = admission.operator_intent(db)
-            if intent not in ("running", "draining"):
-                raise Refused("operator-%s" % intent)
-            provider = _rules(self._grant).require_evidence(
-                db, self._route, self._recipient, since=self._since
-            )
-            _require_same_name(db, self._route, self._named)
-            return admission.evidence_until(db, self._route, provider)
+            return self._eligible_until(db)
+
+    def _eligible_until(self, db) -> float:
+        """When what the pool shows now stops standing, or a refusal."""
+        if not admission.holds(db, self._reservation):
+            raise Refused("reservation-settled; the assignment no longer holds its capacity")
+        # A drain leaves the admitted issue's work running; a pause does not leave this one.
+        intent = admission.operator_intent(db)
+        if intent not in ("running", "draining"):
+            raise Refused("operator-%s" % intent)
+        provider = _rules(self._grant).require_evidence(
+            db, self._route, self._recipient, since=self._since
+        )
+        _require_same_name(db, self._route, self._named)
+        return admission.evidence_until(db, self._route, provider)
 
     def _scope(self) -> float:
         self._grant.authorize(self._assignment)
@@ -791,8 +833,6 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
                 "INSERT INTO containment (reservation_id,state) VALUES (?,'unstarted')",
                 (permit["reservation_id"],),
             )
-            if _on_exception(grant):
-                exception.claim(db, permit["reservation_id"])
 
         claimed = False
         try:

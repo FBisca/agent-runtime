@@ -165,7 +165,8 @@ READABLE = ("/client", "/etc", "/proc", "/dev/urandom")
 WRITABLE = ("/tmp", "/dev/null")
 # The plans a person holds alone, so that the account's email names the one subscription. A
 # workspace can share it, and nothing the client holds says which workspace a reading was of.
-PERSONAL_PLANS = ("plus", "pro")
+# The Pro variants are those OpenAI's own client names (openai/codex, protocol/src/auth.rs).
+PERSONAL_PLANS = ("plus", "pro", "prolite", "promax")
 # The client renews a login this close to its expiry, which a conversation cannot.
 RENEWAL_SECONDS = 300
 UNAVAILABLE = "Pi interactive route unavailable: "
@@ -177,10 +178,11 @@ REFUSALS = {
     "run agent-dispatcher quota refresh --provider pi-openai and retry.",
     "login-unverified": "the guest holds no readable ChatGPT sign-in. Sign it in again with "
     "agent-dispatcher triage-interactive --sign-in-pi.",
-    "login-mismatched": "the guest's ChatGPT sign-in is not shown to be the sampled subscription: "
-    "it needs the sampled account on a personal Plus or Pro plan and readings that name no "
-    "organization. Sign the guest in to that account with "
-    "agent-dispatcher triage-interactive --sign-in-pi.",
+    "account-mismatched": "the guest's ChatGPT sign-in is of another account than the sampled one. "
+    "Sign the guest in to that account with agent-dispatcher triage-interactive --sign-in-pi.",
+    "plan-mismatched": "the guest's ChatGPT sign-in is of the sampled account, but not shown to be "
+    "on a personal Plus or Pro plan, or the quota readings name an organization. Sign the guest in "
+    "to the personal plan with agent-dispatcher triage-interactive --sign-in-pi.",
     "login-expiring": "the guest's sign-in could expire before the assignment ends, and a "
     "conversation cannot renew it. Sign it in again with "
     "agent-dispatcher triage-interactive --sign-in-pi.",
@@ -377,7 +379,7 @@ def signed_in(folder):
         claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
         return {
             "email": claims["https://api.openai.com/profile"]["email"],
-            "plan": claims["https://api.openai.com/auth"]["chatgpt_plan_type"],
+            "plan": claims["https://api.openai.com/auth"].get("chatgpt_plan_type"),
             "expires": credential["expires"],
         }
     except (OSError, ValueError, LookupError, TypeError, AttributeError, RecursionError):
@@ -529,29 +531,33 @@ def _refusal(reason):
     return containment.ContainmentError(UNAVAILABLE + reason + "; " + REFUSALS[reason])
 
 
-def _unproven(login, timeout, excepted):
+def _unproven(login, timeout, channel):
     """Why the guest's `login` is not shown to be the sampled subscription, or None.
 
-    `excepted` gives the organization evidence of a day with no opening reading, which only the
-    check on the attended exception has; it is held to the same proof as an opened day's.
+    `channel.budgeted_organization` gives the organization evidence of a day with no opening
+    reading, which only a check on the test budget has; it is held to the same proof as an opened
+    day's. `channel.personal` says the operator confirmed the account as a personal subscription,
+    which stands in for a plan the login leaves out, never for one it gives.
     """
     sampled = controls.sampling_routes().get(ROUTE)
     status = managed_samples.provider_status().get(ROUTE)
     billed = controls.organization_evidence(ROUTE)
     if billed is None:
-        billed = excepted()
+        billed = channel.budgeted_organization()
     if not (sampled and status and status["available"] and billed is not None):
         return "subscription-unsampled"
     if status["last_read_reason"] != "ok":  # a failed read can hide a changed account
         return "subscription-unsampled"
     if not (isinstance(login, dict) and managed_samples.number(login.get("expires"))):
         return "login-unverified"
-    if (
-        login.get("email") != sampled["account"]
-        or login.get("plan") not in PERSONAL_PLANS
-        or any(billed.values())
+    if not managed_samples.same_account(
+        login.get("email"), sampled["account"], any_case=channel.personal
     ):
-        return "login-mismatched"
+        return "account-mismatched"
+    plan = login.get("plan")
+    confirmed = plan is None and channel.personal
+    if any(billed.values()) or not (confirmed or plan in PERSONAL_PLANS):
+        return "plan-mismatched"
     if login["expires"] / 1000 < time.time() + timeout + RENEWAL_SECONDS:
         return "login-expiring"
     return None
@@ -615,8 +621,8 @@ def _launch(
     `task` is the client's first prompt, `control` the supervisor's hold, `timeout` the longest the
     assignment may live. `channel` is the supervised one (interactive_triage.Supervised) and has no
     default: every connection goes through its `dial`, the VM is recorded by its `starting` before
-    it is asked for and by its `ended` once it exited, its `excepted_organization` answers for a day
-    with no opening reading, and its `require(email)`, given the account the guest's own sign-in
+    it is asked for and by its `ended` once it exited, its `budgeted_organization` and `personal` are
+    what _unproven asks of it, and its `require(email)`, given the account the guest's own sign-in
     names, withholds the task by raising.
 
     The caller sets up its own terminal. Returns containment.run's Result once the VM is proven
@@ -636,7 +642,7 @@ def _launch(
     def proven():
         _refuse_stopped(control)
         login = pilot_guest._report(said)
-        reason = _unproven(login, timeout, channel.excepted_organization)
+        reason = _unproven(login, timeout, channel)
         if reason:
             raise _refusal(reason)
         channel.require(login.get("email"))
