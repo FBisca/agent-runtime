@@ -451,7 +451,7 @@ The interactive Pi route SHALL require its own qualified native Pi client and ve
 - THEN the Pi route stays unavailable without switching to Claude
 
 ### Requirement: Assignment scope consent
-Dispatcher SHALL require a one-use operator decision for the displayed issue, agent, account, model, effort, repositories, revisions and conversation exposure before private transmission.
+Dispatcher SHALL require a one-use operator decision, given in a review or by choosing the agent for the displayed issue in Dispatcher, for the issue, agent, account, model, effort, repositories, revisions and conversation exposure before private transmission.
 
 #### Scenario: the operator reviews a pending assignment
 - WHEN the operator reviews a pending assignment
@@ -728,7 +728,19 @@ Dispatcher SHALL let the operator start and review a check or the eligible queue
 
 #### Scenario: the operator selects Claude or Pi under Investigate for the displayed issue
 - WHEN the operator selects Claude or Pi under Investigate for the displayed issue
-- THEN Dispatcher presents that issue's pending scope on that agent for approval in place before any private handoff
+- THEN that keypress approves that one run on that agent, which starts without a review and keeps what was approved in its terminal
+
+#### Scenario: the operator opens Investigate and has not chosen an agent
+- WHEN the operator opens Investigate and has not chosen an agent
+- THEN Dispatcher says what choosing one approves and which company it is sent to, and nothing is approved
+
+#### Scenario: a limit holds the chosen run, or its choice cannot be answered
+- WHEN a limit holds the chosen run by the time it asks, or Dispatcher closed or could not answer for it
+- THEN the run waits for the operator's review as before
+
+#### Scenario: a run was started by a command or by anyone but the operator in Dispatcher
+- WHEN a run was started by a command or by anyone but the operator in Dispatcher
+- THEN no choice approves it and it needs a review
 
 #### Scenario: the candidate or request is no longer the one displayed
 - WHEN the candidate or request is no longer the one displayed

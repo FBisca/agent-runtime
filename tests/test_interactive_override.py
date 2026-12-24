@@ -46,13 +46,20 @@ PEERS = {"claude-code": "api.anthropic.com:443", "pi-openai": "chatgpt.com:443"}
 OTHER = {"host": "github.com", "repository": "acme/app", "number": 8}
 
 
+class Asked(list):
+    """What each question said; `start` is what choosing the last one would have to match."""
+
+    start = None
+
+
 @pytest.fixture
 def answer(monkeypatch):
     """The operator answers y in their own terminal; what each question said."""
-    asked = []
+    asked = Asked()
 
     def ask(subject, text, announce, **kwargs):
         asked.append(text)
+        asked.start = kwargs["start"]
         return True
 
     monkeypatch.setattr(ssh_approval, "ask", ask)
@@ -148,6 +155,7 @@ def test_the_operator_runs_one_assignment_past_the_limit_it_names(  # noqa: PLR0
     (shown,) = answer
     assert re.search(reason, shown), shown
     assert "for this assignment only" in shown and "run it anyway" in shown
+    assert answer.start is None, "choosing the agent does not pass a limit; its review asks"
     assert states(ID) == ["stopped"]
 
 
@@ -159,6 +167,24 @@ def test_an_assignment_nothing_holds_is_offered_no_override(
 ):
     hold(approve(), provider)
     assert "LIMITS" not in answer[0] and "anyway" not in answer[0]
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
+@pytest.mark.parametrize("route", PEERS)
+def test_only_a_private_run_that_nothing_holds_can_be_approved_by_choosing_it(
+    ready,  # noqa: F811
+    answer,
+    capsys,
+    route,
+):
+    approve(route)
+    assert answer.start == {"assignment": ID, "issue": "acme/app#7", "provider": route}
+    said = capsys.readouterr().out
+    assert "owner@example.invalid" in said or "Account: local" in said
+    assert "Approved in Dispatcher" in said and "Answer y" not in said, "what was approved is kept"
+
+    interactive.review_check(route, scoped(route).model, scoped(route).effort, ssh=print)
+    assert answer.start is None
 
 
 @OVERRIDE

@@ -12,6 +12,7 @@ import curses
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import textwrap
@@ -33,11 +34,16 @@ from . import controls, overview, quota, reading, triage_routes, triage_terminal
 from .reading import REASONS, clean
 
 REFRESH_SECONDS = 20
+# How often a run that was chosen is looked at until it asks for its approval.
+ANSWER_SECONDS = 1
+# The phases of a run that has not been approved yet.
+BEFORE_APPROVAL = ("preparing", "collecting", "approval")
 # A wider terminal would only push a row's state away from its name.
 WIDTH = 72
 ROUTES = {"claude-code": "Claude", "pi-openai": "OpenAI"}
 # The agent each route's guest runs, as the actions name it.
 AGENTS = {"claude-code": "Claude", "pi-openai": "Pi"}
+COMPANIES = {"claude-code": "Anthropic", "pi-openai": "OpenAI"}
 # A release is a few hundred megabytes to download, then to install.
 UPDATE_SECONDS = 1200
 STEPS = {
@@ -474,16 +480,39 @@ def run_command(argv: list[str], timeout: float, *, cwd=None) -> str:
     return result.stdout
 
 
-def start_agent(provider: str, workspace: str, issue: str | None) -> str:
+def start_agent(provider: str, workspace: str, issue: str | None, opened=None) -> str:
     """Open the child that checks this provider's route or investigates `issue` on it.
 
     It names the route, so a limit does not refuse it here: its Review names the limit and asks.
+    `opened` is told the assignment of an investigation whose choice is its approval.
     """
     step = ["--investigate", "--issue", issue] if issue else ["--check"]
     route = triage_routes.name_of(triage_routes.built_in(provider))
     command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "triage-interactive"]
-    run_command([*command, *step, "--route", route], 120, cwd=workspace)
+    said = run_command([*command, *step, "--route", route], 120, cwd=workspace)
+    if opened and (found := re.search(r"\btriage-[0-9a-f]{32}\b", said)):
+        opened(found[0])
+        return "opened; it starts by itself"
     return "opened; choose Review when ready"
+
+
+def answer_choice(start: dict, over: threading.Event) -> str:
+    """Approve the run the operator chose once it asks; what is left for them to do, or "".
+
+    Nothing is approved once `over` is set: the run ended, or the operator left Dispatcher.
+    """
+    jobs = controls.interactive_boundary().jobs
+    while not over.is_set():
+        listed = jobs.status().get("interactive_jobs", ())
+        job = next((job for job in listed if job["assignment_id"] == start["assignment"]), None)
+        if job and job["phase"] == "approval" and job["request"] and not over.is_set():
+            if controls.ssh_boundary().answer(job["request"], start):
+                return ""
+            return "A limit holds this run now, so it needs your Review."
+        if job and job["phase"] not in BEFORE_APPROVAL:
+            return ""
+        over.wait(ANSWER_SECONDS)
+    return ""
 
 
 def update_client(provider: str, version: str) -> str:
@@ -498,6 +527,16 @@ def update_client(provider: str, version: str) -> str:
             f"{agent} again"
         ) from error
     return "installed"
+
+
+def consequence(offered: list[str]) -> str:
+    """What choosing one of these agents for an issue approves, said before it is chosen."""
+    to = " or ".join(f"{COMPANIES[provider]} ({AGENTS[provider]})" for provider in offered)
+    personal = " Pi must use your personal ChatGPT plan." if "pi-openai" in offered else ""
+    return (
+        f"Choosing {'one' if len(offered) > 1 else AGENTS[offered[0]]} approves it: this issue, related issues and your repositories’ code go to "
+        f"{to}.{personal}"
+    )
 
 
 def limits_on(status: dict, provider: str) -> list[str]:
@@ -768,6 +807,8 @@ class Screen:
         # When each run that is over began and ended, by assignment: read once, it cannot change.
         self.times: dict[str, tuple | None] = {}
         self.outcomes: list[dict] = []
+        # The runs chosen here, whose approval is on its way or given, and what ends the wait.
+        self.chosen: dict[str, threading.Event] = {}
         self.notice = ""
         self.reported: str | None = None
         # A start in flight: its command, then the first overview asked for after it, which lists
@@ -805,7 +846,7 @@ class Screen:
         if error:
             self.failure = str(error) or type(error).__name__
         else:
-            self.answer, self.failure = answer, None
+            self.answer, self.failure = self._spared(answer), None
             if self.listing and "error" not in answer["dispatcher"]:
                 self.starting = None
             self._report()
@@ -820,6 +861,29 @@ class Screen:
         if self.again:
             self.again = False
             self.refresh()
+
+    def _spared(self, answer: dict) -> dict:
+        """The answer without the approvals that a choice made here gives: what was read before
+        one was given, or before its run went on, still lists it as waiting."""
+        if not self.chosen:
+            return answer
+        status = dict(answer["dispatcher"])
+        for job in status.get("interactive_jobs", ()):
+            if job["assignment_id"] in self.chosen and job["phase"] not in overview.RUNNING_PHASES:
+                self.chosen[job["assignment_id"]].set()
+        status["interactive_jobs"] = [
+            {**job, "phase": "collecting", "request": None}
+            if job["assignment_id"] in self.chosen and job["phase"] == "approval"
+            else job
+            for job in status.get("interactive_jobs", ())
+        ]
+        needs = [
+            need
+            for need in answer["needs_you"]
+            if need["kind"] != overview.TRIAGE_NEEDS["approval"]
+            or need["assignment_id"] not in self.chosen
+        ]
+        return {**answer, "dispatcher": status, "needs_you": needs}
 
     def _timed(self, times, error) -> None:
         self.times.update(times or {})
@@ -945,7 +1009,43 @@ class Screen:
         self.views.append(view)
         self._load(view)
 
-    def _start(self, label: str, work) -> None:
+    def _choose(self, label: str, provider: str, workspace: str, issue: str) -> None:
+        """Start an investigation whose choice is also the operator's approval of it."""
+        found: list[str] = []
+        work = partial(start_agent, provider, workspace, issue, opened=found.append)
+
+        def opened():
+            if found:
+                start = {"assignment": found[0], "issue": issue, "provider": provider}
+                self._answer(label, start)
+
+        self._start(label, work, opened)
+
+    def _answer(self, label: str, start: dict) -> None:
+        over = self.chosen[start["assignment"]] = threading.Event()
+
+        def done(left, error):
+            if error or left:
+                # Its Review is what is left, so it is shown again.
+                del self.chosen[start["assignment"]]
+                said = f"{label}: {left or str(error) or type(error).__name__}"
+                self.outcomes = [old for old in self.outcomes if old["label"] != label]
+                self.outcomes.append(
+                    {"label": label, "text": said, "failed": True, "running": False}
+                )
+            self.refresh()
+
+        self.start(partial(answer_choice, start, over), done)
+
+    def close(self) -> None:
+        """The operator left: no choice approves anything more, and its run waits for a review.
+
+        A command that is still finishing can keep the process alive after this.
+        """
+        for over in self.chosen.values():
+            over.set()
+
+    def _start(self, label: str, work, then=lambda: None) -> None:
         """One press starts one assignment, however often it is pressed until its job is listed.
 
         A start that failed is looked for too: one that ran out of time may have opened its job.
@@ -956,6 +1056,7 @@ class Screen:
 
         def ended(error):
             self.starting = "listing"
+            then()
 
         self._act(label, work, ended)
 
@@ -1201,6 +1302,11 @@ class Screen:
         parts = (f"{'▾' if opened else '▸'} ", "work"), (menu, "head")
         line = phrase(room, *parts, right=target, tail="dim")
         rows = [Row(line, ("menu", menu), partial(self._toggle, menu), enters=not opened)]
+        status = self._status() or {}
+        busy = {job["route"] for job in overview.triage_jobs(status, overview.RUNNING_PHASES)}
+        plain = [name for name in installed if name not in busy and not limits_on(status, name)]
+        if opened and issue and plain:
+            rows += wrapped(room, consequence(plain), "dim", "  ")
         for provider in installed if opened else ():
             rows += self._agent_rows(room, menu, target, workspace, provider, issue)
         return rows
@@ -1213,13 +1319,16 @@ class Screen:
         if any(job["route"] == provider for job in running):  # its sign-in serves one at a time
             return [Row(fit(room, f"  ↳ {agent}", "conversation open", "dim"))]
         held = limits_on(status, provider)
-        said = f"{agent} is held: {', '.join(held)}. “Anyway” is for that one run."
+        said = f"{agent} is held: {', '.join(held)}. “Anyway” is for that one run and asks first."
         rows = wrapped(room, said, "dim", "  ") if held else []
         name = f"{agent} anyway" if held else agent
-        work = partial(start_agent, provider, workspace, issue)
         key = ("start", workspace, provider, issue, bool(held))
         label = f"{menu} with {name}, {target}"
-        start = None if self.starting else partial(self._start, label, work)
+        if issue and not held:
+            start = partial(self._choose, label, provider, workspace, issue)
+        else:
+            start = partial(self._start, label, partial(start_agent, provider, workspace, issue))
+        start = None if self.starting else start
         return [*rows, Row(phrase(room, ("  ↳ ", "work"), (name, "head")), key, start)]
 
     def _update_row(self, room: int, provider: str, has: str, newest: str) -> Row:
@@ -1772,8 +1881,11 @@ def run(debug: bool = False) -> int:
     terminal = partial(os.write, sys.stdout.fileno())
     screen = Screen(background(results), terminal, folds=folds_path(), debug=debug)
     try:
-        with triage_terminal.undisturbed():
-            curses.wrapper(loop, screen, results)
+        try:
+            with triage_terminal.undisturbed():
+                curses.wrapper(loop, screen, results)
+        finally:
+            screen.close()
     except KeyboardInterrupt:
         pass
     except curses.error as error:
