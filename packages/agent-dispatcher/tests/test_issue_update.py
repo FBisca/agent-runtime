@@ -326,7 +326,7 @@ def test_a_public_issue_waits_for_the_operator(github):
     assert issue_update.apply(HERE, proposal(), None)["state"] == "updated"
 
 
-@pytest.mark.parametrize("answer", ["not a list", PreviewError("offline")])
+@pytest.mark.parametrize("answer", [[{"name": None}], PreviewError("offline")])
 def test_labels_that_cannot_be_read_hold_the_proposal(github, monkeypatch, answer):
     made = github()
     scope, get = approved(), made.get
@@ -339,7 +339,9 @@ def test_labels_that_cannot_be_read_hold_the_proposal(github, monkeypatch, answe
         return answer
 
     monkeypatch.setattr(triage_evidence, "github", broken)
-    assert (applied(scope)["state"], made.writes) == ("held", [])
+    done = applied(scope)
+    assert (done["state"], made.writes) == ("held", [])
+    assert "labels could not be read" in done["reason"]
 
 
 def test_an_unmapped_repository_holds_the_proposal(monkeypatch):

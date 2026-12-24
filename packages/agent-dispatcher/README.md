@@ -744,11 +744,22 @@ itself cannot write to GitHub.
 
 It writes nothing, and says why with the proposal, when:
 
-- the issue changed after the run started
+- the issue changed after the run started, or while it was being updated
 - the proposal needs your decision (`needs-decision`)
 - it proposes a status that isn’t triage’s to give, such as `status:ready-to-build`
-- it would give the issue a second type, or a label the repository doesn’t have
-- the text may hold a secret, or the issue’s own “Next step” can’t be told apart
+- it would give the issue a second type or status, or a label the repository doesn’t have
+- the issue’s repository is public, because the agent may have read private code
+- the text may hold a secret, or the issue’s own “Next step” can’t be told apart or holds
+  more than plain text
+- the run ended before the proposal could be applied
+
+The agent’s Next step is written as plain text: it mentions nobody and loads no picture. Any
+other label the repository has is added without asking, including one that starts an
+automation of yours.
+
+**Apply proposal** settles what waits for your word, but can’t create a label, publish what
+may be a secret, reopen a closed issue or give an issue two statuses. If a change to GitHub is
+cut off or can’t be checked, Dispatcher says that it doesn’t know, and applying again is safe.
 
 ### Interactive readiness check
 

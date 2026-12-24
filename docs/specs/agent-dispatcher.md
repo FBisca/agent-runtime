@@ -536,6 +536,10 @@ Dispatcher SHALL apply a completed proposal to the investigated issue by adding 
 - WHEN the proposal needs a decision, a status or type that is the operator's to give, or the issue changed
 - THEN nothing is written and the reason is kept with the proposal
 
+#### Scenario: a run or an update is cut off after the proposal is kept
+- WHEN the run ends or the update is cut off after the proposal is kept
+- THEN the proposal waits for the operator, who is told whether it is known what reached GitHub
+
 #### Scenario: the operator applies a held proposal
 - WHEN the operator applies a held proposal
 - THEN it is applied to the open issue as it reads now, without creating a label or publishing what may be a secret
