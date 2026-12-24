@@ -42,15 +42,9 @@ RECORD = {
 }
 
 # What is noted, beside the record, of its proposal on GitHub. It is written anew by a later try.
-# `seen` is the date GitHub gave the issue when all it said was known to the run: "" when that could
-# not be read, None in a note of a build that did not keep it.
-UPDATE = {
-    "state": str,
-    "reason": str,
-    "added": [str],
-    "next_step": bool,
-    "seen": (str, type(None)),
-}
+# `seen` is the date GitHub gave the issue when all it said was known to the run, or "" when that
+# could not be read.
+UPDATE = {"state": str, "reason": str, "added": [str], "next_step": bool, "seen": str}
 # The states in which it still waits for the operator's word.
 WAITS = ("held", "failed", "unknown")
 
@@ -175,11 +169,14 @@ def note_update(assignment: str, outcome: dict) -> None:
 
 def update_of(assignment: str) -> dict | None:
     """What was noted of this assignment's proposal on GitHub; None when nothing readable was."""
+    path = _path(assignment).with_suffix(".update.json")
     try:
-        noted = triage.parsed(_path(assignment).with_suffix(".update.json").read_bytes())
+        noted, written = triage.parsed(path.read_bytes()), path.stat().st_mtime
     except OSError:
         return None
-    noted = {"seen": None, **noted} if isinstance(noted, dict) else noted
+    if isinstance(noted, dict) and "seen" not in noted:  # a build that did not keep it
+        date = datetime.fromtimestamp(written, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        noted = {**noted, "seen": date}
     return noted if _shaped(noted, UPDATE) else None
 
 
@@ -192,14 +189,11 @@ def investigated() -> dict[tuple[str, int], str]:
         try:
             if (noted := update_of(assignment)) is None:
                 continue
-            issue, seen = reopen(assignment)["issue"], noted["seen"]
-            if seen is None:
-                written = datetime.fromtimestamp(note.stat().st_mtime, timezone.utc)
-                seen = written.strftime("%Y-%m-%dT%H:%M:%SZ")
-        except (Unavailable, OSError):
+            issue = reopen(assignment)["issue"]
+        except Unavailable:
             continue
         key = (issue["repository"].casefold(), issue["number"])
-        found[key] = max(seen, found.get(key, ""))
+        found[key] = max(noted["seen"], found.get(key, ""))
     return found
 
 

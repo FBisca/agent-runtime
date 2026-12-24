@@ -393,6 +393,11 @@ def test_an_issue_counts_as_investigated_as_it_was_last_seen(state):
     [note] = [path for path in kept(state) if path.name == "older-build.update.json"]
     os.utime(note, (1767571200, 1767571200))
     assert interactive_result.investigated() == {("acme/app", 7): "2026-01-05T00:00:00Z"}
+    # The date stays when the operator settles it later.
+    noted = interactive_result.update_of("older-build")
+    assert noted is not None
+    interactive_result.note_update("older-build", {**noted, "state": "left"})
+    assert interactive_result.investigated() == {("acme/app", 7): "2026-01-05T00:00:00Z"}
 
 
 @pytest.mark.spec("Issue update after triage")

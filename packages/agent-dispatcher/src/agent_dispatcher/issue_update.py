@@ -106,25 +106,26 @@ def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = 
     """
     repository, number = kept["issue"]["repository"], kept["issue"]["number"]
     try:
-        before, body, added, changed = _decided(checkout, kept, approved)
+        (before, stamp), body, added = _decided(checkout, kept, approved)
     except PreviewError as error:
         return outcome_of("held", str(error), seen=seen)
     endpoint, lost = f"repos/{repository}/issues/{number}", ""
     try:
-        if body != before:
+        if body != before.body:
             send(checkout, "PATCH", endpoint, {"body": body})
         if added:
             send(checkout, "POST", f"{endpoint}/labels", {"labels": added})
     except PreviewError as error:
         lost = str(error)
     try:
-        after, stamp, _ = triage_evidence.read_thread(checkout, repository, number)
+        after, stamped, _ = triage_evidence.read_thread(checkout, repository, number)
     except PreviewError:
         return outcome_of("unknown", "the issue could not be read back; check it", seen=seen)
-    if approved or (seen and changed and changed <= seen):
-        seen = stamp.updated_at or seen
-    arrived = [label for label in added if label in stamp.labels]
-    stepped = body != before and _same(after.body, body)
+    known = approved or (seen and stamp.updated_at and stamp.updated_at <= seen)
+    if known and after.comments == before.comments:
+        seen = stamped.updated_at or seen
+    arrived = [label for label in added if label in stamped.labels]
+    stepped = body != before.body and _same(after.body, body)
     if arrived == added and _same(after.body, body):
         return outcome_of("updated", "", added, stepped, seen)
     said = "only part of it arrived" if arrived or stepped else "nothing changed"
@@ -133,8 +134,8 @@ def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = 
 
 
 def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple:
-    """The issue's text, the text to give it, the labels to add and the date of the issue's last
-    change. Raises where the operator has to settle it."""
+    """How the issue reads, the text to give it and the labels to add. Raises where the operator
+    has to settle it."""
     repository, number = kept["issue"]["repository"], kept["issue"]["number"]
     known = _labels(checkout, repository)
     read = triage_evidence.read_thread(checkout, repository, number)
@@ -162,7 +163,7 @@ def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple:
     labels = tuple(sorted(label["name"] for label in now.get("labels", [])))
     if (now.get("body") or "", now["state"], labels) != (before.body, "open", had):
         raise Held("the issue changed while it was being read")
-    return before.body, body, added, read[1].updated_at
+    return read[:2], body, added
 
 
 def outcome_of(state: str, reason: str, added=(), next_step=False, seen: str | None = "") -> dict:

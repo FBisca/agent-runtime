@@ -388,6 +388,14 @@ def test_applying_later_does_not_hide_what_was_said_since(github, commented, see
 
 
 @pytest.mark.spec("One issue triage selection")
+def test_a_comment_made_during_the_update_is_not_taken_for_its_own_change(github):
+    made = github()
+    made.before = lambda _method: made.comments.append("Wait, the app needs it.")
+    done = issue_update.apply(HERE, proposal(), approved(), "2026-12-24T10:00:00Z")
+    assert (done["state"], done["seen"]) == ("updated", "2026-12-24T10:00:00Z")
+
+
+@pytest.mark.spec("One issue triage selection")
 def test_what_was_held_keeps_how_the_issue_was_seen(github):
     made = github()
     scope = approved()

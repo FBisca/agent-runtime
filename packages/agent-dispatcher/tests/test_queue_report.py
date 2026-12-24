@@ -153,6 +153,13 @@ def test_the_queue_passes_over_an_issue_already_investigated(
     # The operator may name the one it passed over, and no other.
     named = [cli.selection(root, f"acme/app#{number}") for number in (7, 8, 9, 10)]
     assert named == [("acme/app", 7), ("acme/app", 8), None, None]
+    # Also once somebody commented on it, while an older issue is still the next one.
+    issues["app"][2]["updated_at"] = "2026-01-02T00:00:00Z"
+    monkeypatch.setattr(interactive_result, "investigated", lambda: {("acme/app", 10): old})
+    assert cli.selection(root) == ("acme/app", 7)
+    assert cli.selection(root, "acme/app#10") == ("acme/app", 10)
+    issues["app"][2]["labels"] = [{"name": "status:verify"}]
+    assert cli.selection(root, "acme/app#10") is None
 
 
 def expected_queue(root):
