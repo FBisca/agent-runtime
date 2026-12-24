@@ -1,0 +1,595 @@
+"""Plan one issue with a team of agents, in their place on this Mac, up to the owner's approval.
+
+This program holds the run, in a terminal of its own. A lead agent follows the published planning
+skill and starts its own gatherer and decision agent through agent-runtime. What they write is
+checked here; a plan that is not whole goes back to the lead with the reason. Another agent then
+reads the finished plan from a place where it cannot change it, and its concerns go to the owner.
+Nothing is approved, published or built.
+"""
+
+import contextlib
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import date
+from importlib import resources
+from pathlib import Path
+
+from agent_orchestrator import config
+
+from . import controls, interactive_result, places, plan_check, run_place, team_board, triage
+from .discovery import PreviewError
+from .places import Refused
+
+RUN = re.compile(r"planning-[0-9a-f]{12}")
+LARGE, MEDIUM = "large", "medium"
+MODELS = {
+    "claude": {LARGE: "claude-opus-5-6", MEDIUM: "claude-sonnet-5-6"},
+    "pi": {LARGE: "openai-codex/gpt-6.1-sol", MEDIUM: "openai-codex/gpt-6.1-terra"},
+}
+EFFORT = "high"
+SKILLS = ("start-planning", "orchestrate", "grilling")
+# How often a plan goes back to the lead, and how long one turn of an agent may take.
+ROUNDS, TURN_SECONDS, WAIT_SECONDS = 4, 5_400, 2.0
+OVER = ("ready", "failed", "stopped")
+# A plan is read from text: pictures and films would only be copied.
+PICTURES = ("png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "pdf")
+PLAN = re.compile(r"PLAN (\d{4}-\d\d-\d\d-[a-z0-9][a-z0-9-]*)\s*\Z")
+
+
+class Failed(PreviewError):
+    """The run ended without a plan; why, for the owner."""
+
+
+@dataclass
+class Run:
+    """What this Mac keeps of one run, for the screen and for the step after it."""
+
+    id: str
+    repository: str
+    number: int
+    title: str
+    cli: str
+    phase: str = "starting"
+    note: str = ""
+    began: float = field(default_factory=time.time)
+    ended: float | None = None
+    terminal: str = ""
+    plan: str = ""
+    goal: str = ""
+    tickets: int = 0
+    revisions: dict = field(default_factory=dict)
+
+    @property
+    def folder(self) -> Path:
+        return _runs() / self.id
+
+    def save(self) -> None:
+        self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
+        interactive_result._note(self.folder / "run.json", vars(self), "the run")
+
+    def enter(self, phase: str, note: str = "") -> None:
+        self.phase, self.note = phase, note
+        if phase in OVER:
+            self.ended = time.time()
+        self.save()
+        print(f"{time.strftime('%H:%M')}  {phase}{f': {note}' if note else ''}", flush=True)
+
+
+def _runs() -> Path:
+    return run_place.folder("runs").parents[1] / "planning"
+
+
+def load(run: str) -> Run:
+    if not RUN.fullmatch(run):
+        raise Refused(f"{run!r} is no planning run")
+    try:
+        return Run(**json.loads((_runs() / run / "run.json").read_bytes()))
+    except (OSError, ValueError, TypeError) as error:
+        raise Refused(f"{run} is not kept on this Mac") from error
+
+
+def runs() -> list[Run]:
+    """Every run this Mac keeps, the newest first."""
+    found = []
+    for each in _runs().glob("planning-*/run.json"):
+        with contextlib.suppress(Refused):
+            found.append(load(each.parent.name))
+    return sorted(found, key=lambda run: -run.began)
+
+
+def start(checkout: Path, repository: str, number: int, cli: str) -> Run:
+    """Open the terminal that plans this issue. Only the operator starts one."""
+    runtime = controls.runtime_boundary()
+    try:
+        runtime.require_operator()
+    except runtime.ControlError as error:
+        raise Refused(str(error)) from error
+    if cli not in MODELS or not shutil.which(cli):
+        raise Refused(f"{cli} is not installed on this Mac")
+    if places.place("planning", repository).kind != "sandbox":
+        raise Refused("planning runs only in a sandbox")
+    run_place.sandbox()
+    if any(each.phase not in OVER and lives(each) for each in runs()):
+        raise Refused("another plan is being written; one runs at a time")
+    issue = _gh("issue", "view", str(number), "-R", repository, "--json", ISSUE)
+    run = Run(f"planning-{secrets.token_hex(6)}", repository, number, issue["title"], cli)
+    run.save()
+    (run.folder / "issue.json").write_text(json.dumps(issue), encoding="utf-8")
+    (run.folder / "checkout").write_text(str(checkout.resolve()), encoding="utf-8")
+    command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "plan", "--run", run.id]
+    opened = subprocess.run(
+        ["hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--name", run.id[:32]]
+        + ["--cwd", str(run.folder), "--", *command],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    try:
+        run.terminal = json.loads(opened.stdout)["address"]
+    except (ValueError, KeyError, TypeError) as error:
+        run.enter("failed", "its terminal did not open")
+        raise Failed((opened.stderr or opened.stdout).strip()[-300:]) from error
+    (run.folder / "terminal").write_text(run.terminal, encoding="utf-8")
+    return run
+
+
+ISSUE = "title,body,comments,labels,url"
+
+
+def lives(run: Run) -> bool:
+    """Whether the terminal that holds the run is still there."""
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        address = (run.folder / "terminal").read_text(encoding="utf-8")
+        said = subprocess.run(
+            ["hc", "get", address, "--json"], capture_output=True, text=True, timeout=15
+        )
+        listed = json.loads(said.stdout)
+        return (listed.get("name"), listed.get("state")) == (run.id[:32], "live")
+    return False
+
+
+def hold(name: str) -> int:
+    """Plan to the end. What a refusal says is kept with the run, for the screen."""
+    run = load(name)
+    if run.phase != "starting":
+        raise Refused(f"{name} was started already")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
+    try:
+        _plan(run)
+    except PreviewError as error:
+        run.enter("failed", _line(str(error)))
+    except (KeyboardInterrupt, SystemExit):
+        run.enter("stopped", "you stopped it")
+    except Exception as error:
+        run.enter("failed", _line(f"{type(error).__name__}: {error}"))
+        raise
+    finally:
+        for each in (run.id, f"{run.id}-review"):
+            run_place.close(each)
+    return 0 if run.phase == "ready" else 1
+
+
+def _plan(run: Run) -> None:
+    checkout = Path((run.folder / "checkout").read_text(encoding="utf-8"))
+    board = team_board.Board(run.id)
+    run.enter("preparing", "copies the repositories and the latest skills")
+    file = run_place.create(run.id, "planning", run.repository, [])
+    desk = _desk(run, checkout, file)
+    lead = Agent(run, board, "lead", file, desk.cwd, LARGE)
+    run.enter("planning")
+    said = lead.turn(_prompt("plan-lead.md", desk.words))
+    for left in reversed(range(ROUNDS)):
+        if desk.question.exists():
+            said = lead.turn(_asked(run, board, desk.question))
+        try:
+            folder = _written(desk, said)
+            texts = [_text(folder / name) for name in ("plan.yaml", "brief.md")]
+            checked = plan_check.checked(checkout, run.revisions["code"], *texts)
+            break
+        except plan_check.Refused as error:
+            if not left:
+                raise Failed(f"the plan was still not whole: {error}") from error
+            run.enter("planning", f"corrects the plan: {_line(str(error))}")
+            said = lead.turn(
+                f"The plan is not accepted yet. {error}\nCorrect it and end as before."
+            )
+    for decision in checked.decisions:
+        board.tell({"tell": "decision", **{k: _line(v) for k, v in vars(decision).items()}})
+    run.plan, run.goal, run.tickets = folder.name, _line(checked.goal), checked.tickets
+    for name, text in zip(("plan.yaml", "brief.md"), texts, strict=True):
+        (run.folder / name).write_text(text, encoding="utf-8")
+    run.enter("reviewing", "another agent reads the plan and cannot change it")
+    _reviewed(run, board, desk)
+    run.enter("ready", "waits for you")
+
+
+@dataclass
+class Desk:
+    """Where the run's own copies are, and the words its instructions need."""
+
+    home: Path
+    cwd: Path
+    plans: Path
+    question: Path
+    words: dict[str, str]
+
+
+def _desk(run: Run, checkout: Path, file: Path) -> Desk:
+    """The run's own copy of each repository, where the home folder has the original, so that the
+    settings that name one another by `~` or `../` hold in the copy too."""
+    home = Path(json.loads(file.read_bytes())["environment"]["HOME"])
+    ours = config.load(checkout)
+    beside = _top(ours.plans_dir)
+    sources = {_top(checkout), beside, *map(_top, config.load(beside).repos.values())}
+    for source in sources:
+        run.revisions[source.name] = _copied(source, home / _under_home(source))
+    run.revisions["code"] = run.revisions[_top(checkout).name]
+    skills = home / "skills"
+    run.revisions["skills"] = _skills(skills)
+    instructions = home / "instructions"
+    instructions.mkdir()
+    for name in ("plan-decision.md",):
+        (instructions / name).write_text(_prompt(name, {}), encoding="utf-8")
+    (home / "issue.md").write_text(_issue(run), encoding="utf-8")
+    run.save()
+    code, plans = home / _under_home(_top(checkout)), home / _under_home(ours.plans_dir)
+    plans.mkdir(parents=True, exist_ok=True)
+    words = {
+        "repository": run.repository,
+        "number": str(run.number),
+        "skills": str(skills),
+        "issue": str(home / "issue.md"),
+        "code": str(code),
+        "cwd": str(code.parent),
+        "plans": str(plans),
+        "prompts": str(instructions),
+        "question": str(home / "question.json"),
+        "date": date.today().isoformat(),
+        "cli": run.cli,
+        "medium": MODELS[run.cli][MEDIUM],
+        "large": MODELS[run.cli][LARGE],
+    }
+    return Desk(home, code.parent, plans, home / "question.json", words)
+
+
+def _under_home(folder: Path) -> Path:
+    try:
+        return folder.resolve().relative_to(Path.home().resolve())
+    except ValueError:
+        raise Refused(f"{folder} is outside the home folder, so a run cannot copy it") from None
+
+
+def _git(*args: str, cwd: Path | None = None) -> str:
+    said = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=600)
+    if said.returncode:
+        raise Failed(f"git {args[0]} failed: {said.stderr.strip()[-300:]}")
+    return said.stdout.strip()
+
+
+def _top(folder: Path) -> Path:
+    while not folder.is_dir():
+        folder = folder.parent
+    return Path(_git("rev-parse", "--show-toplevel", cwd=folder))
+
+
+def _copied(source: Path, copy: Path) -> str:
+    """A copy of what is published on the default branch, with no way back to where it came from."""
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    _git("clone", "-q", "--no-checkout", "--no-tags", str(source), str(copy))
+    _git("remote", "set-url", "origin", _git("remote", "get-url", "origin", cwd=source), cwd=copy)
+    _git("fetch", "-q", "--no-tags", "origin", "HEAD", cwd=copy)
+    revision = _git("rev-parse", "FETCH_HEAD", cwd=copy)
+    _git(
+        "sparse-checkout", "set", "--no-cone", "/*", *(f"!*.{kind}" for kind in PICTURES), cwd=copy
+    )
+    _git("checkout", "-q", "--detach", revision, cwd=copy)
+    _git("remote", "remove", "origin", cwd=copy)
+    ours, theirs = source / config.CONFIG_PATH, copy / config.CONFIG_PATH
+    if ours.is_file():  # a repository may keep its settings on this Mac alone
+        theirs.parent.mkdir(exist_ok=True)
+        shutil.copyfile(ours, theirs)
+    return revision
+
+
+def _skills(into: Path) -> str:
+    """The planning skills as they are published now, whatever the operator's own copy holds."""
+    installed = Path.home() / ".claude" / "skills" / SKILLS[0]
+    if not installed.is_dir():
+        raise Refused(f"the {SKILLS[0]} skill is not installed in ~/.claude/skills")
+    source = _top(installed.resolve())
+    _git("fetch", "-q", "origin", "HEAD", cwd=source)
+    revision = _git("rev-parse", "FETCH_HEAD", cwd=source)
+    root = installed.resolve().parent.relative_to(source)
+    into.mkdir()
+    for name in SKILLS:
+        listed = _git("ls-tree", "-r", "--name-only", revision, f"{root}/{name}/", cwd=source)
+        for path in listed.splitlines():
+            target = into / Path(path).relative_to(root)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                _git("show", f"{revision}:{path}", cwd=source) + "\n", encoding="utf-8"
+            )
+        own = Path.home() / ".claude" / "skills" / name
+        if not listed and own.is_dir():  # one the operator keeps elsewhere
+            shutil.copytree(own, into / name)
+    return revision
+
+
+def _gh(*args: str) -> dict:
+    said = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=60)
+    if said.returncode:
+        raise Refused(f"GitHub did not answer: {said.stderr.strip()[-300:]}")
+    return json.loads(said.stdout)
+
+
+def _issue(run: Run) -> str:
+    issue = json.loads((run.folder / "issue.json").read_bytes())
+    lines = [f"# {issue['title']}", "", issue["url"], "", issue["body"] or "(no text)"]
+    for comment in issue["comments"]:
+        lines += ["", f"## Comment by {comment['author']['login']}", "", comment["body"]]
+    return "\n".join([*lines, ""])
+
+
+def _prompt(name: str, words: dict[str, str]) -> str:
+    text = resources.files("agent_dispatcher").joinpath("prompts", name).read_text(encoding="utf-8")
+    for word, value in words.items():
+        text = text.replace(f"{{{word}}}", value)
+    return text
+
+
+def _line(text) -> str:
+    """One plain line that the board takes, of whatever was said."""
+    if not isinstance(text, str):
+        return text
+    line = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return line if len(line) <= team_board.LINE_CHARS else line[: team_board.LINE_CHARS - 1] + "…"
+
+
+def _text(file: Path) -> str:
+    """A text the agents wrote: a file of its own, never a link to another of this Mac's."""
+    try:
+        opened = os.open(file, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(opened, "rb") as stream:
+            return stream.read(plan_check.TEXT_BYTES + 1).decode()
+    except (OSError, UnicodeDecodeError) as error:
+        raise plan_check.Refused(f"{file.name}: it is missing or no plain text") from error
+
+
+def _written(desk: Desk, said: str) -> Path:
+    """The folder the lead ended with."""
+    found = PLAN.search(said)
+    if not found:
+        raise plan_check.Refused("your last line must be PLAN and the name of the plan's folder")
+    folder = desk.plans / found[1]
+    if folder.is_symlink() or not folder.is_dir():
+        raise plan_check.Refused(f"{found[1]} is no folder in {desk.plans}")
+    return folder
+
+
+def _asked(run: Run, board: team_board.Board, file: Path) -> str:
+    """Put the lead's question to the owner and wait for the answer, which is the lead's next turn."""
+    try:
+        asked = triage.parsed(_text(file).encode())
+    except (ValueError, plan_check.Refused):
+        asked = None
+    file.unlink()
+    name = f"Q{len((team_board.read(run.id) or {}).get('questions', ())) + 1}"
+    row = asked if isinstance(asked, dict) else {}
+    told = {
+        "tell": "question",
+        "id": name,
+        "agent": "lead",
+        **{k: _line(v) for k, v in row.items()},
+    }
+    kept = board.tell(told)
+    if not kept["kept"]:
+        return f"Your question was not passed on: {kept['refused']}. Write it again."
+    run.enter("asking", "waits for your answer")
+    while (answer := board.answer_to(name)) is None:
+        time.sleep(WAIT_SECONDS)
+    run.enter("planning", "goes on with your answer")
+    return f"The owner answered your question: {answer}\nGo on from there."
+
+
+def _reviewed(run: Run, board: team_board.Board, desk: Desk) -> None:
+    """Let another agent read the plan where nothing of it can be written, and keep its concerns."""
+    file = run_place.create(f"{run.id}-review", "planning", run.repository, [], read=[desk.home])
+    words = {**desk.words, "plan": str(desk.plans / run.plan)}
+    reviewer = Agent(run, board, "reviewer", file, desk.cwd, LARGE)
+    said = reviewer.turn(_prompt("plan-review.md", words))
+    for left in reversed(range(2)):
+        refused = _concerns(board, said)
+        if not refused:
+            return
+        if left:
+            said = reviewer.turn(f"{refused} End with the JSON array alone.")
+    raise Failed("the plan is written, but its review could not be read")
+
+
+def _concerns(board: team_board.Board, said: str) -> str:
+    """Keep what the reviewer raised; what is wrong with its answer, or ""."""
+    at = said.find("[")
+    try:
+        found, _ = json.JSONDecoder().raw_decode(said[at:]) if at >= 0 else (None, 0)
+    except ValueError:
+        found = None
+    if not isinstance(found, list) or not all(isinstance(each, dict) for each in found):
+        return "Your answer held no JSON array."
+    for at, each in enumerate(found[:8], 1):
+        fields = {name: _line(value) for name, value in each.items()}
+        kept = board.tell({"tell": "concern", "id": f"C{at}", "agent": "reviewer", **fields})
+        if not kept["kept"]:
+            return f"Concern {at} was not kept: {kept['refused']}."
+    return ""
+
+
+class Agent:
+    """One agent this program starts itself. A turn is one run of its program, which ends with its
+    answer; the next turn goes on with the same conversation."""
+
+    def __init__(
+        self, run: Run, board: team_board.Board, name: str, file: Path, cwd: Path, size: str
+    ):
+        self._run, self._board, self._name = run, board, name
+        self._file, self._cwd, self._model = file, cwd, MODELS[run.cli][size]
+        self._session = ""
+        self._doing = "starts"
+        self._log = run.folder / f"{name}.jsonl"
+
+    def turn(self, message: str) -> str:
+        from agent_runtime import place
+
+        env = {**os.environ, place.VARIABLE: str(self._file)}
+        program = place.within(self._program(message), self._run.cli, env)
+        said, failed = "", ""
+        self._tell("working")
+        with open(self._log, "a", encoding="utf-8") as log:
+            child = subprocess.Popen(
+                program,
+                cwd=self._cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=log,
+                text=True,
+                errors="replace",
+                start_new_session=True,
+            )
+            assert child.stdout is not None
+            late = threading.Timer(TURN_SECONDS, _end, [child])
+            late.start()
+            helpers = threading.Event()
+            threading.Thread(target=self._helpers, args=[helpers], daemon=True).start()
+            try:
+                for line in child.stdout:
+                    log.write(line)
+                    heard = _heard(line)
+                    self._session = heard.session or self._session
+                    said, failed = heard.said or said, heard.failed or failed
+                    if heard.doing and heard.doing != self._doing:
+                        self._doing = heard.doing
+                        self._tell("working")
+                code = child.wait()
+            finally:
+                late.cancel()
+                helpers.set()
+                _end(child)
+        if code or failed or not said:
+            self._tell("failed")
+            why = failed or (f"it ended with code {code}" if code else "it gave no answer")
+            raise Failed(f"the {self._name} agent stopped: {why} — its log is {self._log}")
+        self._doing = _line(said.strip().splitlines()[-1])
+        self._tell("done")
+        return said
+
+    def _program(self, message: str) -> list[str]:
+        if self._run.cli == "claude":
+            options = ["-p", "--verbose", "--output-format", "stream-json", "--effort", EFFORT]
+            resume = ["--resume", self._session] if self._session else []
+            return ["claude", *options, "--model", self._model, *resume, message]
+        resume = ["--session", self._session] if self._session else []
+        options = ["-p", "--mode", "json", "--thinking", EFFORT]
+        return ["pi", *options, "--model", self._model, *resume, message]
+
+    def _tell(self, state: str) -> None:
+        row = {"tell": "agent", "name": self._name, "state": state, "doing": self._doing}
+        self._board.tell(row)
+
+    def _helpers(self, over: threading.Event) -> None:
+        """While the turn goes on, show each agent this one started, as hc lists it."""
+        seen: dict[str, str] = {}
+        while not over.wait(3):
+            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+                listed = _children()
+                for name, busy in listed.items():
+                    seen[name] = "working" if busy else "waiting"
+                for name in seen:
+                    state = seen[name] if name in listed else "done"
+                    self._board.tell(
+                        {
+                            "tell": "agent",
+                            "name": name,
+                            "state": state,
+                            "doing": f"for {self._name}",
+                        }
+                    )
+
+
+OTHERS: set[str] = set()  # the terminals known to be no child of this one
+
+
+def _children() -> dict[str, bool]:
+    """Each live terminal that this one started, and whether its agent is at work."""
+    me = os.environ.get("HC_TERMINAL_ID")
+    said = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=15)
+    listed = json.loads(said.stdout)["terminals"] if me else []
+    found = {}
+    for each in listed:
+        # The list does not say whose child a terminal is.
+        if each.get("name") and each.get("state") == "live" and each["address"] not in OTHERS:
+            asked = ["hc", "get", each["address"], "--json"]
+            one = subprocess.run(asked, capture_output=True, text=True, timeout=15)
+            if json.loads(one.stdout).get("parent") == me:
+                found[each["name"]] = each.get("status") == "working"
+            else:
+                OTHERS.add(each["address"])
+    return found
+
+
+def _end(child: subprocess.Popen) -> None:
+    with contextlib.suppress(OSError):
+        os.killpg(child.pid, signal.SIGTERM)
+
+
+@dataclass
+class Heard:
+    session: str = ""
+    said: str = ""
+    doing: str = ""
+    failed: str = ""
+
+
+def _heard(line: str) -> Heard:
+    """What one line of an agent's program says, whichever of the two it is."""
+    try:
+        event = json.loads(line)
+    except ValueError:
+        return Heard()
+    if not isinstance(event, dict):
+        return Heard()
+    kind = event.get("type")
+    if kind == "session":
+        return Heard(session=str(event.get("id", "")))
+    if kind == "result":
+        said = str(event.get("result") or "")
+        return (
+            Heard(failed=_line(said) or "it failed") if event.get("is_error") else Heard(said=said)
+        )
+    if kind not in ("assistant", "message_end", "system"):
+        return Heard()
+    message = event.get("message")
+    heard = Heard(session=str(event.get("session_id") or ""))
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        return heard
+    if message.get("stopReason") in ("error", "aborted"):
+        heard.failed = _line(str(message.get("errorMessage") or "its model stopped"))
+    parts = [each for each in message.get("content") or () if isinstance(each, dict)]
+    text = "\n".join(str(each.get("text", "")) for each in parts if each.get("type") == "text")
+    calls = [each for each in parts if each.get("type") in ("tool_use", "toolCall")]
+    if text.strip():
+        heard.doing = _line(text.strip().splitlines()[0])
+        heard.said = "" if calls else text
+    elif calls:
+        given = calls[0].get("input") or calls[0].get("arguments") or {}
+        detail = next((str(v) for v in given.values() if isinstance(v, str)), "")
+        heard.doing = _line(f"{calls[0].get('name', '')} {detail}")[:160]
+    return heard

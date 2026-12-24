@@ -981,6 +981,29 @@ Dispatcher SHALL show the team of a run under that run, and take the operator's 
 - WHEN the operator answers it
 - THEN the answer is kept for that agent, and nothing is started
 
+### Requirement: A plan by a team of agents
+A run SHALL plan one issue without a person present and end with a whole plan that waits for the owner, or with why there is none.
+
+#### Scenario: S1
+- WHEN the operator starts a plan for an issue whose repository has a place for planning
+- THEN a lead agent works on copies of what is published, with the planning skill as it is published now, and the run records the revision of each
+
+#### Scenario: S2
+- WHEN the lead ends with a plan that is not whole
+- THEN the reason goes back to the same conversation, and after four attempts the run fails with it
+
+#### Scenario: S3
+- WHEN the plan is whole
+- THEN an agent that cannot write to it reads it, its concerns stand beside the plan, and the plan waits for the owner unapproved
+
+#### Scenario: S4
+- WHEN the lead finds no safe option
+- THEN its question waits for the owner, and the same conversation goes on with the answer
+
+#### Scenario: S5
+- WHEN planning has no place, another plan is being written, or nobody is at the terminal
+- THEN nothing starts
+
 ### Requirement: A place for every step
 Each step SHALL run only in the place that the operator's own file, outside every repository, gives it.
 

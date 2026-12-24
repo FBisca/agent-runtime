@@ -279,6 +279,25 @@ def places_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def plan_command(args: argparse.Namespace) -> int:
+    from . import planning
+
+    try:
+        if args.run:
+            return planning.hold(args.run)
+        if not args.issue:
+            for run in planning.runs():
+                print(f"{run.id}  {run.phase:<10} {run.repository}#{run.number} {run.title}")
+            return 0
+        repository, _, number = args.issue.partition("#")
+        run = planning.start(Path.cwd(), repository, int(number), args.agent)
+    except (PreviewError, controls.ControlError, ValueError) as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+    print(f"Planning {args.issue} as {run.id}. Watch it: hc attach {run.terminal}")
+    return 0
+
+
 def overview_command(_args: argparse.Namespace) -> int:
     from . import overview  # loads the orchestrator, which no other command needs
 
@@ -336,6 +355,7 @@ PARSED_COMMANDS = {
     "triage-stop": stop_command,
     "overview": overview_command,
     "places": places_command,
+    "plan": plan_command,
     "queue": queue_command,
     "quota": quota_command,
     "reconcile": reconcile_command,
@@ -466,6 +486,14 @@ def command_parser() -> argparse.ArgumentParser:
         help="let Claude and Pi try to leave its sandbox, with made-up secrets and no login",
     )
     mode.add_argument("--prepare", action="store_true", help="install the pinned sandbox")
+    plan = commands.add_parser(
+        "plan",
+        help="let a team of agents plan one issue in the sandbox, up to your approval",
+        allow_abbrev=False,
+    )
+    plan.add_argument("issue", nargs="?", metavar="OWNER/NAME#NUMBER", help="none lists the runs")
+    plan.add_argument("--agent", choices=("claude", "pi"), default="claude")
+    plan.add_argument("--run", help=argparse.SUPPRESS)
     route = commands.add_parser(
         "triage-route",
         help="preview which model would investigate, without reserving or spending",

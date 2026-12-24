@@ -7,11 +7,13 @@ with one command, outside every folder a run can write to.
 """
 
 import ctypes
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Sequence
 from importlib import resources
 from pathlib import Path
@@ -133,8 +135,14 @@ def _created(
     for each in (home, temporary, copied):
         each.mkdir(parents=True, mode=0o700)
     (home / ".gitconfig").write_text(_git_identity(), encoding="utf-8")
-    copies = [_copied(source, copied) for source in where.copies]
-    programs = [*(each / "bin" for each in copies if (each / "bin").is_dir()), *where.programs]
+    # A plan is written from text; only building starts the tools that need a copy.
+    copies = [_copied(each, copied) for each in where.copies] if step == "building" else []
+    engine = _engine(own / "engine")
+    programs = [
+        engine,
+        *(each / "bin" for each in copies if (each / "bin").is_dir()),
+        *where.programs,
+    ]
     caches = {CACHES[each.name]: str(each) for each in copies if each.name in CACHES}
     try:
         file = place.create(
@@ -142,7 +150,7 @@ def _created(
             sandbox=command,
             work=work,
             scratch=[home, temporary, copied],
-            read=[*where.folders, *read],
+            read=[*where.folders, *read, engine, *_python()],
             programs=programs,
             sites=where.sites,
             local_ports=where.local_ports,
@@ -202,6 +210,22 @@ def _removed(folder: Path) -> None:
             shutil.rmtree(folder, onerror=opened)
         except OSError as error:
             raise Refused(f"{folder} could not be removed: {error}") from error
+
+
+def _engine(folder: Path) -> Path:
+    """A folder with this Dispatcher's own plan checker, so that agents run the same one."""
+    folder.mkdir(mode=0o700)
+    program = folder / "agent-orchestrator"
+    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -m agent_orchestrator "$@"\n')
+    program.chmod(0o700)
+    return folder
+
+
+def _python() -> list[Path]:
+    """What that checker is started from: its environment, its Python, and its source beside them."""
+    found = importlib.util.find_spec("agent_orchestrator")
+    assert found is not None and found.origin is not None
+    return [Path(sys.prefix), Path(sys.base_prefix), Path(found.origin).parents[1]]
 
 
 def _git_identity() -> str:
