@@ -304,18 +304,28 @@ def test_a_fresh_pre_midnight_reading_charges_the_entire_crossing_interval(
 
 
 @pytest.mark.spec("Uncertain consumption")
-@pytest.mark.parametrize("binding_change", ["new-account", "remove-and-readd", "disputed"])
+@pytest.mark.parametrize(
+    "binding_change",
+    ["new-account", "remove-and-readd", "disputed", "limit-after-rebind", "policy-removed"],
+)
 def test_rebinding_sampling_cannot_reuse_an_old_daily_baseline(quota_pool, binding_change):
     controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
     publish(quota_pool, instant("2026-03-08T00:00:00"), 20)
     config = controls.sampling_routes()
     if binding_change == "disputed":
         publish(quota_pool, instant("2026-03-08T00:00:00"), 25)
+    if binding_change == "policy-removed":
+        controls.configure_quota({})
     if binding_change == "new-account":
         config["pi-openai"]["account"] = "replacement@example.invalid"
+    elif binding_change in ("limit-after-rebind", "policy-removed"):
+        config["pi-openai"]["max_age_seconds"] = 300
     else:
         controls.configure_sampling({})
     controls.configure_sampling(config)
+    if binding_change in ("limit-after-rebind", "policy-removed"):
+        limit = 10 if binding_change == "limit-after-rebind" else 15
+        controls.configure_quota({"pi-openai": {"daily_limit_percent": limit, "timezone": "UTC"}})
     at = instant("2026-03-08T12:00:00")
     quota_pool[0] = at
     controls.publish_observation(

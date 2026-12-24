@@ -119,7 +119,13 @@ def _opening(db, route, local, history, sample, prior) -> dict:
     date = local.date().isoformat()
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     if history.get("date") != date:
-        first = not history and prior is None
+        first = (
+            not history
+            and prior is None
+            and not db.execute(
+                "SELECT 1 FROM sampling_reset WHERE route=? AND observed_at>=?", (route, midnight)
+            ).fetchone()
+        )
         previous = history.get("latest")
         history = {"date": date, "baseline": None, "baseline_at": None}
         if sample["observed_at"] == midnight or (
