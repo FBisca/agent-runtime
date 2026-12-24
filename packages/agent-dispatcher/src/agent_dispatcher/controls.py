@@ -78,6 +78,19 @@ def interactive_boundary():
     return interactive_triage
 
 
+def ssh_boundary():
+    """The runtime's question that the operator answers from their own SSH session."""
+    runtime_boundary()
+    try:
+        from agent_runtime import ssh_approval
+    except ImportError as error:
+        raise ControlError(
+            "The installed runtime cannot take an approval over SSH; upgrade agent-runtime and "
+            "agent-dispatcher together and retry."
+        ) from error
+    return ssh_approval
+
+
 def launcher_boundary():
     """The runtime's interactive launcher, Pi's preparation and the errors both refuse with."""
     runtime = runtime_boundary()

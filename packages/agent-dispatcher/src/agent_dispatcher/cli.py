@@ -266,6 +266,12 @@ def interactive_command(args: argparse.Namespace) -> int:
     return interactive_session.command(args)
 
 
+def approve_command(args: argparse.Namespace) -> int:
+    from . import interactive_session
+
+    return interactive_session.approve(args)
+
+
 def result_command(args: argparse.Namespace) -> int:
     from . import interactive_result  # which imports modules that import this one
 
@@ -279,6 +285,7 @@ def result_command(args: argparse.Namespace) -> int:
 
 
 PARSED_COMMANDS = {
+    "approve": approve_command,
     "triage-interactive": interactive_command,
     "triage-result": result_command,
     "overview": overview_command,
@@ -288,6 +295,57 @@ PARSED_COMMANDS = {
     "triage-route": route_command,
     "tui": tui_command,
 }
+
+
+def _interactive_parsers(commands) -> None:
+    interactive = commands.add_parser(
+        "triage-interactive",
+        help="prepare Pi's guest, run its synthetic readiness check or investigate one issue",
+        allow_abbrev=False,
+    )
+    step = interactive.add_mutually_exclusive_group()
+    step.add_argument(
+        "--prepare-pi", metavar="ARCHIVE", help="install the pinned Pi release in the guest"
+    )
+    step.add_argument(
+        "--sign-in-pi", action="store_true", help="sign the guest's Pi in at your own terminal"
+    )
+    step.add_argument(
+        "--check",
+        action="store_true",
+        help="open a child terminal that tries one synthetic conversation",
+    )
+    step.add_argument("--attend", metavar="ASSIGNMENT", help=argparse.SUPPRESS)
+    step.add_argument(
+        "--investigate",
+        action="store_true",
+        help="open a child terminal that investigates the queue's triage pick, once approved",
+    )
+    interactive.add_argument("--issue", help=argparse.SUPPRESS)  # the attending child's
+    interactive.add_argument(
+        "--difficulty", choices=tuple(triage_routes.APPROVED), default=triage_routes.DEFAULT_TIER
+    )
+    interactive.add_argument("--route", metavar="PROVIDER/MODEL@EFFORT")
+    interactive.add_argument(
+        "--ssh",
+        action="store_true",
+        help="approve and verify with `approve` in your own SSH session, not in a Mac dialog",
+    )
+    approve = commands.add_parser(
+        "approve",
+        help="read and answer, in a plain SSH session, the approval that --ssh waits for",
+        allow_abbrev=False,
+    )
+    approve.add_argument(
+        "request", nargs="?", help="which one, when several wait: the request its terminal shows"
+    )
+    result = commands.add_parser(
+        "triage-result",
+        help="reopen the proposal an interactive assignment kept",
+        allow_abbrev=False,
+    )
+    result.add_argument("assignment", help="the assignment id the proposal was kept under")
+    result.add_argument("--json", action="store_true", help="print the record as JSON")
 
 
 def command_parser() -> argparse.ArgumentParser:
@@ -345,41 +403,7 @@ def command_parser() -> argparse.ArgumentParser:
         help="use this approved route for this run instead of ranking the defaults",
     )
     route.add_argument("--json", action="store_true", help="print the route as JSON")
-    interactive = commands.add_parser(
-        "triage-interactive",
-        help="prepare Pi's guest, run its synthetic readiness check or investigate one issue",
-        allow_abbrev=False,
-    )
-    step = interactive.add_mutually_exclusive_group()
-    step.add_argument(
-        "--prepare-pi", metavar="ARCHIVE", help="install the pinned Pi release in the guest"
-    )
-    step.add_argument(
-        "--sign-in-pi", action="store_true", help="sign the guest's Pi in at your own terminal"
-    )
-    step.add_argument(
-        "--check",
-        action="store_true",
-        help="open a child terminal that tries one synthetic conversation",
-    )
-    step.add_argument("--attend", metavar="ASSIGNMENT", help=argparse.SUPPRESS)
-    step.add_argument(
-        "--investigate",
-        action="store_true",
-        help="open a child terminal that investigates the queue's triage pick, once approved",
-    )
-    interactive.add_argument("--issue", help=argparse.SUPPRESS)  # the attending child's
-    interactive.add_argument(
-        "--difficulty", choices=tuple(triage_routes.APPROVED), default=triage_routes.DEFAULT_TIER
-    )
-    interactive.add_argument("--route", metavar="PROVIDER/MODEL@EFFORT")
-    result = commands.add_parser(
-        "triage-result",
-        help="reopen the proposal an interactive assignment kept",
-        allow_abbrev=False,
-    )
-    result.add_argument("assignment", help="the assignment id the proposal was kept under")
-    result.add_argument("--json", action="store_true", help="print the record as JSON")
+    _interactive_parsers(commands)
     for action in ("status", "pause", "drain", "resume"):
         control = commands.add_parser(action, help=f"{action} local automation", allow_abbrev=False)
         control.add_argument("--json", action="store_true", help="print status as JSON")

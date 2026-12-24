@@ -61,11 +61,12 @@ def _recipient(provider: str) -> dict:
     return {**mapped, "organization": organization}
 
 
-def review(root: Path, assignment_id: str, repository: str, number: int, route: dict):
+def review(root: Path, assignment_id: str, repository: str, number: int, route: dict, **asked):
     """Take the operator's one approval of this assignment; returns the runtime's Grant.
 
     `route` is the one triage_routes.resolve chose. Raises PreviewError when the scope cannot be
-    confirmed, and ControlError when there is no approval.
+    confirmed, and ControlError when there is no approval. `asked` goes to the runtime's
+    review(): `ssh`, or nothing for its dialog.
     """
     runtime = controls.interactive_boundary()
 
@@ -85,6 +86,6 @@ def review(root: Path, assignment_id: str, repository: str, number: int, route: 
         )
 
     try:
-        return runtime.review(scope)
+        return runtime.review(scope, **asked)
     except controls.runtime_boundary().ControlError as error:
         raise controls.ControlError(str(error)) from error

@@ -626,14 +626,16 @@ or writes to GitHub. The one-shot pilot and the previews are unchanged.
 | `triage-interactive --sign-in-pi` | signs that guest's Pi in, at your own terminal |
 | `triage-interactive --check` | runs one synthetic readiness conversation |
 | `triage-interactive --investigate` | investigates the queue's triage pick, once approved |
+| `approve [REQUEST]` | answers, in your own SSH session, what `--ssh` waits for |
 | `triage-result ASSIGNMENT [--json]` | reopens a kept proposal as inert text |
 
 ### Interactive readiness check
 
-Run it from a terminal that `hc run` opened, on your logged-in Mac desktop:
+Run it from a terminal that `hc run` opened, on your logged-in Mac desktop or
+with [`--ssh`](#approving-over-ssh):
 
 ```sh
-agent-dispatcher triage-interactive --check [--difficulty simple] [--route <provider/model@effort>]
+agent-dispatcher triage-interactive --check [--ssh] [--difficulty simple] [--route <provider/model@effort>]
 ```
 
 It picks the eligible route with most headroom, leaving out what cannot be
@@ -659,6 +661,37 @@ plan that is not a personal Plus or Pro one, or readings that name an
 organization) or `login-expiring`. A check ignores the letter case of the account
 and accepts a sign-in that names no plan, on your confirmation. A private
 investigation accepts neither, and is refused only after its one trial is claimed.
+
+### Approving over SSH
+
+Both `--check` and `--investigate` ask in a dialog on the Mac's desktop. With
+`--ssh` they ask in your own SSH session instead, for example from a phone:
+
+1. Start it from a terminal that `hc run` opened:
+   `agent-dispatcher triage-interactive --check --ssh`. The child terminal says
+   what to run, then waits up to 300 seconds.
+2. In a plain SSH session to this Mac, run `agent-dispatcher approve`. It shows
+   what the dialog would, and takes `y`. Any other answer refuses. There is
+   nothing else to type, for a private investigation either.
+3. Hold the conversation in the child terminal. After a check it asks again, for
+   the verification: run `agent-dispatcher approve` once more.
+
+Ctrl+C in the child terminal cancels the question. If several wait, `approve`
+lists them; name the request that your child terminal shows.
+
+The child terminal decides who may answer, from what macOS says of the process
+that is connected and not from what it sends: it is yours, in the foreground of
+a terminal that this Mac's own sshd opened, with no agent, HC terminal or
+multiplexer (`tmux`, `screen`) in between, and the login record (`who`) gives
+the address of another machine. So `ssh localhost` is refused, and so are Mosh
+and any session that `who` lists without an address. Anything refused is shown
+nothing, and the question stays open for you. Everything after the answer is as
+with the dialog: quota, holds, the build, and the scope read again before each
+use.
+
+This trusts your own installed programs, as the dialog does. It is no defence
+against hostile code already running as you, or against another machine that can
+sign in to this Mac as you.
 
 ### Synthetic test budget
 
@@ -695,10 +728,10 @@ approval.
 ### Private investigation
 
 Run it in the checkout whose queue you triage, from a terminal that `hc run`
-opened, on your logged-in Mac desktop:
+opened, on your logged-in Mac desktop or with [`--ssh`](#approving-over-ssh):
 
 ```sh
-agent-dispatcher triage-interactive --investigate [--difficulty simple] [--route <provider/model@effort>]
+agent-dispatcher triage-interactive --investigate [--ssh] [--difficulty simple] [--route <provider/model@effort>]
 ```
 
 It takes the issue `triage-one` would pick, opens a child terminal named for it

@@ -14,6 +14,7 @@ from agent_runtime import managed_controls as controls
 from test_interactive_pi import ARCHIVE, REPORT, Watching, prepared, sampled  # noqa: F401
 from test_interactive_triage import Terminal, operator, states  # noqa: F401
 from test_pilot_guest import sha256, stand_in  # noqa: F401
+from test_ssh_approval import session  # noqa: F401
 from test_triage_containment import MAC, machine  # noqa: F401
 from test_triage_terminal import Hc
 
@@ -116,6 +117,69 @@ def test_the_check_opens_its_verified_child_which_holds_the_synthetic_session(
     assert states(assignment) == ["stopped"]
     assert [row[-1] for row in rows("interactive_check")] == ["verified"]
     assert rows("interactive_trial") == [] and rows("pilot") == []
+
+
+@MAC
+@pytest.mark.spec("SSH approval")
+def test_a_check_started_for_ssh_is_approved_and_verified_from_the_phone(
+    guest,
+    hc,
+    operator,  # noqa: F811
+    session,  # noqa: F811
+    capsys,
+):
+    assert cli.main([*CHECK, "--ssh"]) == 0, capsys.readouterr().err
+    assert "agent-dispatcher approve" in capsys.readouterr().out
+    (run,) = [call for call in hc.calls() if call[0] == "run"]
+    program = run[run.index("--parent") + 2 :]
+
+    def answer():
+        child.until(b"cancels it)")
+        child.shown = b""
+        phone = Terminal(installed(["approve"]))
+        try:
+            phone.until(b"[y/N]")
+            phone.type(b"y\n")
+            assert phone.report() == 0, phone.shown
+            assert b"Approved" in phone.shown
+        finally:
+            phone.discard()
+
+    guest.configure(reply="converses", report=json.dumps(REPORT))
+    child = Terminal(installed(program[4:]))
+    try:
+        answer()
+        child.until(interactive_launch.CHECK_PROMPT.encode())
+        child.type(b"\r")
+        child.until(b"heard Which word")
+        child.type(b"\x03")
+        answer()
+        status = child.report()
+    finally:
+        child.discard()
+
+    assert status == 0, child.shown
+    assert [row[-1] for row in rows("interactive_check")] == ["verified"]
+    assert operator.shown() == [], "no dialog was opened"
+
+
+@pytest.mark.spec("SSH approval")
+@pytest.mark.parametrize(
+    "argv,reason",
+    [
+        (["triage-interactive", "--ssh"], "--investigate"),
+        (["triage-interactive", "--sign-in-pi", "--ssh"], "--ssh goes with"),
+        pytest.param(["approve"], "nothing-pending", marks=MAC),
+        pytest.param(["approve", "0123ab"], "as request 0123ab", marks=MAC),
+    ],
+)
+def test_ssh_approval_refuses_what_has_nothing_to_approve(
+    argv, reason, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    assert cli.main(argv) == 2
+    out, err = capsys.readouterr()
+    assert reason in err and out == "", err
 
 
 def closed_claude_route(monkeypatch):

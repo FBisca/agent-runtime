@@ -457,6 +457,29 @@ The dispatcher SHALL require a trusted one-use decision covering the selected ag
 - WHEN a grant is reused or its selected issue, eligibility, scope, revision, build or recipient changes, including while a session is running
 - THEN the grant cannot authorize further transmission or a replacement assignment
 
+### Requirement: SSH approval
+The dispatcher SHALL let the operator answer the approval of an interactive assignment, and the verification of a readiness check, from their own SSH session in place of the desktop dialog, only when they ask for it with `--ssh`.
+
+#### Scenario: a check or an investigation is started for SSH
+- WHEN the operator starts a check or an investigation with `--ssh`
+- THEN the child terminal says what to run before it waits, at the approval and again at a check's verification, and opens no dialog
+
+#### Scenario: the operator answers y in a plain SSH session
+- WHEN the operator runs `agent-dispatcher approve` in the foreground of a plain SSH session from another machine and answers y after the text is shown
+- THEN exactly the assignment or verification shown is approved, once, under the same checks as in the dialog
+
+#### Scenario: the question is declined, left or cancelled
+- WHEN the answer is anything else, no answer comes in 300 seconds or the asking terminal cancels
+- THEN nothing is approved, each side says so and the socket is gone
+
+#### Scenario: something other than the operator's SSH session answers
+- WHEN the answering process is not this user's, is in the background, has no terminal, runs under an agent, in an HC terminal or a multiplexer, or in a session opened from this Mac itself, or any of that cannot be read
+- THEN it is shown nothing of the assignment, approves nothing and the question stays open for the operator
+
+#### Scenario: an approval is supplied without the terminal
+- WHEN approval is offered through standard input, an argument, the environment or a reply to another question
+- THEN nothing is approved
+
 ### Requirement: Read-only interactive investigation
 The dispatcher SHALL expose only bounded attributable reads of the approved issue, related issues and permitted committed source through host-controlled operations.
 
