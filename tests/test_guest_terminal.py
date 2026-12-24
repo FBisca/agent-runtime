@@ -136,8 +136,9 @@ def test_the_screen_is_put_back_as_the_client_found_it():
 
 
 @pytest.mark.spec("Operate one investigation in Herdr")
-def test_the_guest_is_told_each_size_of_the_window_it_is_shown_in():
+def test_the_guest_is_told_each_size_of_the_window_it_is_shown_in(monkeypatch):
     """The client was started for a terminal of 120 lines, before a viewer opened it."""
+    monkeypatch.setattr(guest_terminal.pilot_guest, "POLL_SECONDS", 0.01)
     viewer, screen = os.openpty()
     keyboard, typing = os.pipe()
     received, stdin = os.pipe()
@@ -172,9 +173,9 @@ def test_the_guest_is_told_each_size_of_the_window_it_is_shown_in():
             termios.tcsetwinsize(viewer, (120, 200))  # the viewer left
             until(b"hello\r\x1b[8;120;80t")
             os.close(typing)
-            time.sleep(0.3)
-            termios.tcsetwinsize(viewer, (30, 60))  # after the keyboard closed: told to nobody
-            time.sleep(0.3)
+            assert os.read(received, 1) == b"", "the guest's keyboard closes with this one"
+            termios.tcsetwinsize(viewer, (30, 60))  # told to nobody any more
+            time.sleep(0.1)
             assert joined.is_alive()
         finally:
             os.close(printing)  # the client ends
