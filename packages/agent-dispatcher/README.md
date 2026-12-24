@@ -903,8 +903,9 @@ operator intent changes are part of start or stop.
 
 `agent-dispatcher status` shows whether the job is loaded on macOS. Check each
 route's last read and observation age separately: a loaded job doesn't prove a
-successful read. After sleep or a missed midnight sample, stale and missing
-evidence still block the affected route. Pause and drain don't stop sampling.
+successful read. Stale and missing evidence block the affected route until a
+fresh read; see [Daily allowance across sleep](#daily-allowance-across-sleep).
+Pause and drain don't stop sampling.
 
 `agent-dispatcher stop` unloads the job and removes its login entry without
 deleting the policy or samples. Stop it before changing the Python environment
@@ -1013,6 +1014,21 @@ reset time invalidates the reading. Reserves apply to the selected windows
 only; omitting a window removes its protection. A daily rule always needs
 weekly evidence. Changing the source or window set clears previous readings
 and daily history. Use matching dispatcher and runtime builds for these options.
+
+### Daily allowance across sleep
+
+A local day without a midnight reading opens from the newest reading of an
+earlier day, however old, if the first reading of the day is in the same weekly
+window, shows no less use, and the readings since name no two billing
+organizations. All use in the gap counts toward the new day, so
+`daily_used_percent` is an upper bound: a day read at 20% on Friday evening and
+30% on Monday morning starts with 10 points spent. The current reading must
+still be within `max_age_seconds`. Where this file says today's readings, a day
+opened this way also counts those back to the reading it opened from.
+
+Otherwise the day stays unknown, as it does after a weekly reset during the gap.
+Nothing reconstructs lost data: a day already unknown stays unknown, and use that
+fell and grew back while nothing read it is not seen.
 
 ### Daily allowance across a weekly reset
 
