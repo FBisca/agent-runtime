@@ -362,6 +362,11 @@ def test_a_project_folds_and_stays_folded_after_a_restart():
     )
 
 
+@pytest.mark.spec("Triage runs")
+def test_the_opened_runs_stay_open_after_a_restart():
+    node_passes("the runs without a proposal stay open after a restart once they were opened")
+
+
 @pytest.mark.spec("Plan running line")
 @pytest.mark.spec("Overview needs you")
 def test_a_driven_plan_shows_its_lead_its_time_and_what_the_lead_left_undone():

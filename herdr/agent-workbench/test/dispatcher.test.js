@@ -52,14 +52,14 @@ const status = (extra = {}) => ({
 
 // --- the mounted section -------------------------------------------------------------------------------------------
 
-function mount({ dispatcher = status(), queue = null, run, terminals = [] } = {}) {
+function mount({ dispatcher = status(), queue = null, run, terminals = [], runsOpen = false } = {}) {
   const calls = [];
   const opened = [];
   const tasks = [];
   const cx = { notify() {}, spawn: (body) => { tasks.push(body(cx)); } };
   const answer = run ?? (async () => ({ code: 0, stdout: "", stderr: "" }));
   const input = {
-    dispatcher, queue,
+    dispatcher, queue, runsOpen,
     terminals: () => terminals,
     open: (target) => { opened.push(target); },
     run: (command, args, options) => { calls.push([command, ...args]); return answer(command, args, options); },
@@ -147,13 +147,14 @@ test("the next issue shows its step, with the count of each step", () => {
   const answer = (next, by_step) => ({ queue: { workspace: "/work", next, by_step }, way_out: null });
   const next = { repository: "acme/app", number: 986, step: "release-verification", reason: "verify" };
   const section = mount({ queue: answer(next, { triage: 32, "release-verification": 8, waiting: 7 }) });
-  assert.equal(section.text("queue-next"), "app #986 next · verify");
+  assert.equal(section.text("part-next"), "Next issue verify app #986 32 triage · 8 verify · 7 waiting");
+  assert.equal(section.text("queue-next"), "app #986");
   assert.equal(section.text("queue-steps"), "32 triage · 8 verify · 7 waiting");
   assert.equal(mount({ queue: answer(null, { waiting: 2 }) }).text("queue-next"), "no next issue");
   // No workspace lists repositories: the way out, and no issue or count. Before the first read, nothing at all.
   const none = mount({ queue: { queue: null, way_out: "add `repositories` to a workspace config" } });
-  assert.equal(none.text("queue"), "add `repositories` to a workspace config");
-  assert.equal(mount({ queue: null }).text("queue"), null);
+  assert.equal(none.text("part-next"), "Next issue add `repositories` to a workspace config");
+  assert.equal(mount({ queue: null }).text("part-next"), null);
 });
 
 // spec: Offered actions
@@ -285,11 +286,11 @@ test("a healthy triage job reads as working for either provider and offers no Re
   const section = mount({ dispatcher: status({ slots_held: 1, unresolved_operations: [held] }) });
   // Drawn before the dispatcher said the hold is a running job's: pressed after, it releases nothing.
   const release = section.button("release-r1");
-  for (const [phase, word] of [["preparing", "◉ preparing"], ["collecting", "◉ collecting evidence"],
-    ["investigating", "◉ investigating"], ["approval", "! needs approval"]]) {
+  for (const [phase, [glyph, word]] of [["preparing", "◉ preparing"], ["collecting", "◉ collecting evidence"],
+    ["investigating", "◉ investigating"], ["approval", "! needs approval"]].map(([phase, look]) => [phase, look.split(/ (.*)/)])) {
     for (const [route, provider] of [["claude-code", "Claude"], ["pi-openai", "OpenAI"]]) {
       section.update({ dispatcher: running(phase, route) });
-      assert.equal(section.text("job-a"), `app #7 · ${provider} ${word}`);
+      assert.equal(section.text("job-a"), `${glyph} app #7 · ${provider} ${word}`);
       assert.equal(section.text("slot-r1"), null, phase);
       assert.deepEqual(section.buttons(), ["Pause", "Drain", "Refresh quota"], phase);
     }
@@ -299,17 +300,19 @@ test("a healthy triage job reads as working for either provider and offers no Re
 });
 
 // spec: Herdr triage visibility
-test("a finished triage job keeps its own outcome when its name is reused, and opens nothing", () => {
+test("a finished triage job keeps its own outcome when its name is reused, and opens no terminal of another", async () => {
   // The same issue again and again: each assignment keeps its own outcome.
   const jobs = ["completed", "failed", "blocked", "cancelled", "investigating"].map((phase) => job(`was-${phase}`, phase));
   const held = { ...hold("r1", "triage", 7), assignment_id: "was-failed" };
-  const section = mount({ dispatcher: { ...status({ unresolved_operations: [held] }), interactive_jobs: jobs } });
+  const section = mount({ dispatcher: { ...status({ unresolved_operations: [held] }), interactive_jobs: jobs }, runsOpen: true });
   assert.deepEqual(jobs.map(({ assignment_id }) => section.text(`job-${assignment_id}`)), [
-    "app #7 · Claude ✓ completed", "app #7 · Claude ✕ failed", "app #7 · Claude ✕ blocked",
-    "app #7 · Claude ○ cancelled", "app #7 · Claude ◉ investigating",
+    "✓ app #7 · Claude completed", "✕ app #7 · Claude failed", "✕ app #7 · Claude blocked",
+    "○ app #7 · Claude cancelled", "◉ app #7 · Claude investigating",
   ]);
-  // No job row is a button. A slot still held after the end keeps its Release.
-  assert.deepEqual(section.buttons(), ["Release", "Pause", "Drain", "Refresh quota"]);
+  // Only a run that is over is a button, to read it. A slot still held after the end keeps its Release.
+  const plain = section.buttons().filter((label) => !label.includes("app #7"));
+  assert.deepEqual(plain, ["Release", "▾ 3 without a proposal", "Pause", "Drain", "Refresh quota"]);
+  assert.ok(!section.buttons().some((label) => /investigating/.test(label)));
 });
 
 // spec: Herdr triage visibility
@@ -319,8 +322,8 @@ test("a running job opens only its verified address, for as long as its own chil
   const legacy = { ...hold("r1", "triage", 8) }; // its address is null
   const answer = (...jobs) => ({ ...status({ slots_held: 1, unresolved_operations: [legacy] }), interactive_jobs: jobs });
   const section = mount({ dispatcher: answer(running), terminals: [child] });
-  assert.equal(section.text("job-a"), "app #7 · Claude ◉ investigating");
-  assert.deepEqual(section.buttons(), ["app #7 · Claude ◉ investigating", "Release", "Pause", "Drain", "Refresh quota"]);
+  assert.equal(section.text("job-a"), "◉ app #7 · Claude investigating");
+  assert.deepEqual(section.buttons(), ["Release", "◉ app #7 · Claude investigating", "Pause", "Drain", "Refresh quota"]);
   await section.press("job-a");
   assert.deepEqual(section.opened, [{ command: "agent.focus", args: { terminal: "t9" } }]);
 
@@ -337,20 +340,63 @@ test("a running job opens only its verified address, for as long as its own chil
   section.update({ dispatcher: answer({ ...running, phase: "completed", address: null, child: null }) });
   await open();
   assert.equal(section.opened.length, 1);
-  assert.deepEqual(section.buttons(), ["Release", "Pause", "Drain", "Refresh quota"]);
+});
+
+// spec: Triage runs
+test("the triage runs have a header, a row for each and one line for those without a proposal", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 3, 10, 0) });
+  const ago = (minutes) => Date.now() / 1000 - 60 * minutes;
+  const jobs = [
+    { ...job("bad", "failed", 9), ended_at: ago(5) },
+    job("on", "investigating", 8),
+    { ...job("kept", "completed", 7, "pi-openai"), result: 1, ended_at: ago(308) },
+    { ...job("empty", "completed", 6), ended_at: null },
+  ];
+  const section = mount({ dispatcher: status({ interactive_jobs: jobs }) });
+  assert.equal(section.text("part-triage"), "Triage runs 4 ◉ app #8 · Claude investigating ✓ app #7 · OpenAI proposal 5h 08m ▸ 2 without a proposal");
+  section.update({ runsOpen: true });
+  assert.match(section.text("part-triage"), /▾ 2 without a proposal ✕ app #9 · Claude failed 5m ✓ app #6 · Claude completed$/);
+  assert.equal(mount().text("part-triage"), null);
+});
+
+// spec: Issue update after triage
+test("a proposal's row says what became of it on GitHub", () => {
+  const states = ["updated", "left", "held", "failed", "unknown", undefined];
+  const jobs = states.map((state, at) => ({
+    ...job(`run-${at}`, "completed", at), result: 1, ended_at: null, update: state ? { state } : null,
+  }));
+  // Its run is still going, so nothing waits yet.
+  jobs.push({ ...job("now", "investigating", 9), result: 1, update: { state: "held" } });
+  const section = mount({ dispatcher: status({ interactive_jobs: jobs }) });
+  assert.deepEqual(jobs.map(({ assignment_id: id }) => section.text(`job-${id}`).split("Claude ")[1].trim()),
+    ["updated", "left as it was", "not applied", "not applied", "not applied", "proposal", "proposal"]);
+});
+
+// spec: Triage runs
+test("a run that is over opens to be read in a terminal of its own", async () => {
+  const jobs = [{ ...job("kept", "completed"), result: 1 }, job("bad", "failed")];
+  let answer = { code: 0, stdout: '{"address":"t7"}', stderr: "" };
+  const section = mount({ dispatcher: status({ interactive_jobs: jobs }), runsOpen: true, run: async () => answer });
+  await section.press("job-kept");
+  await section.press("job-bad");
+  const read = (id) => ["hc", "run", "--bg", "--json", "--no-notify", "--rm", "agent-dispatcher", "triage-result", id, "--read"];
+  assert.deepEqual(section.calls, [read("kept"), read("bad")]);
+  assert.deepEqual(section.opened, Array(2).fill({ command: "agent.focus", args: { terminal: "t7" } }));
+  answer = { code: 1, stdout: "", stderr: "hc: no core" };
+  await section.press("job-kept");
+  assert.equal(section.opened.length, 2);
+  assert.match(section.text("dispatcher-outcome"), /hc: no core/);
 });
 
 // spec: Operate one investigation in Herdr
-test("the panel opens Dispatcher for review and targets Stop and Result by assignment", async () => {
+test("the panel opens Dispatcher for review and targets Stop by assignment", async () => {
   const active = { ...job("a", "investigating"), address: "t9", child: "pi-test", held: 1 };
-  const done = { ...job("b", "completed"), result: 1 };
-  const section = mount({ dispatcher: status({ interactive_jobs: [active, done] }),
+  const section = mount({ dispatcher: status({ interactive_jobs: [active, job("b", "investigating")] }),
     queue: { queue: { workspace: "/plans" } },
     run: async () => ({ code: 0, stdout: '{"address":"t7"}', stderr: "" }) });
   await section.press("triage-console");
   assert.deepEqual(section.calls[0], ["hc", "run", "--bg", "--json", "--no-notify", "--cwd", "/plans", "agent-dispatcher", "tui"]);
   assert.equal(section.opened.length, 1);
   await section.press("stop-a");
-  await section.press("result-b");
-  assert.deepEqual(section.calls.slice(1), [["agent-dispatcher", "triage-stop", "a"], ["agent-dispatcher", "triage-result", "b"]]);
+  assert.deepEqual(section.calls.slice(1), [["agent-dispatcher", "triage-stop", "a"]]);
 });

@@ -6,6 +6,7 @@ are read in every checkout, because a plan being written often exists only in it
 Nothing is written and GitHub is never asked.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -330,6 +331,53 @@ def triage_jobs(status: dict, phases: tuple = PHASES) -> list[dict]:
     return [job for job in status.get("interactive_jobs", ()) if job["phase"] in phases]
 
 
+def terminal_at(address: str) -> dict:
+    """What hc says of one terminal, live or over."""
+    result = subprocess.run(
+        ["hc", "get", address, "--json"], capture_output=True, text=True, timeout=15
+    )
+    if result.returncode:
+        raise ValueError((result.stderr or result.stdout).strip() or f"exit {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def its_terminal(job: dict) -> dict:
+    """What hc says of the terminal a run that is over had, while it is still that run's."""
+    listed = terminal_at(job["ran_at"])
+    if listed.get("name") != triage_terminal.child_name(job):
+        raise ValueError("that terminal is no longer this run's, so nothing was read")
+    return listed
+
+
+def run_times(job: dict) -> dict:
+    """When a run began and ended, in seconds; None while it runs, and once nothing says so any more."""
+    listed = {}
+    if job["ran_at"]:
+        with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+            listed = its_terminal(job)
+    over = listed.get("finished_ms")
+    began, ended = (listed["created_ms"] / 1000, over / 1000) if over else (None, None)
+    return {"began_at": began, "ended_at": ended}
+
+
+def with_times(status: dict, last: dict | None = None) -> dict:
+    """The status with each run's times. A run that `last`, an earlier status, already had as over
+    keeps what was found then, so following a run asks hc for nothing else."""
+    jobs = status.get("interactive_jobs")
+    if not jobs:
+        return status
+    found = {
+        job["assignment_id"]: {key: job[key] for key in ("began_at", "ended_at")}
+        for job in (last or {}).get("interactive_jobs", ())
+        if job.get("ran_at") and "ended_at" in job
+    }
+    new = [job for job in jobs if job["assignment_id"] not in found]
+    with ThreadPoolExecutor(8) as pool:
+        read = dict(zip((job["assignment_id"] for job in new), pool.map(run_times, new)))
+    timed = [{**job, **(found | read)[job["assignment_id"]]} for job in jobs]
+    return {**status, "interactive_jobs": timed}
+
+
 def with_children(status: dict, terminals: list | None) -> dict:
     """The status with each job's address kept only while hc lists that job's own child there.
 
@@ -416,12 +464,12 @@ def listed_terminals(errors: list) -> tuple[list | None, dict | None]:
 def runs_now(last: dict) -> dict:
     """`last`, an earlier overview, with the dispatcher's status and its runs read anew.
 
-    It starts one program where the whole overview starts several for each checkout, so a run can
-    be followed closely without slowing it down."""
+    It starts one program, and one more for a run that just ended, where the whole overview starts
+    several for each checkout, so a run can be followed closely without slowing it down."""
     # Only the listing's own error names no checkout.
     errors = [error for error in last["errors"] if error["checkout"] is not None]
     terminals, live = listed_terminals(errors)
-    status = with_children(dispatcher_status(), terminals)
+    status = with_times(with_children(dispatcher_status(), terminals), last["dispatcher"])
     kinds = ("held_slot", *RUN_NEEDS)
     others = [need for need in last["needs_you"] if need["kind"] not in kinds]
     needs = others + run_needs(status, live)
@@ -432,7 +480,7 @@ def overview() -> dict:
     errors: list = []
     terminals, live = listed_terminals(errors)
     folders = [row["cwd"] for row in terminals or () if row.get("cwd")]
-    status = with_children(dispatcher_status(), terminals)
+    status = with_times(with_children(dispatcher_status(), terminals))
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
         repos = repositories(folders + driven(errors), pool, errors)

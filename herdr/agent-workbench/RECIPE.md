@@ -28,9 +28,9 @@ Requirements: `docs/specs/agent-workbench.md`.
 
 - The mod renders the commands' order, states and nulls. It decides only how an answer, or the lack of one, reads.
 - Commands are a fixed argv with no shell: `agent-dispatcher overview|queue --json`, `agent-orchestrator workbench plan
-  <path> --json --repo <the project's repository>`, and the section's `agent-dispatcher` actions. Start or review runs
-  `hc run --bg --json --no-notify --cwd <workspace> agent-dispatcher tui` and opens that terminal. No panel
-  command supplies an answer. The mod writes no file.
+  <path> --json --repo <the project's repository>`, and the section's `agent-dispatcher` actions. Start triage
+  (`agent-dispatcher tui`) and a run that is over (`agent-dispatcher triage-result <id> --read`) each open in a terminal
+  of their own, made with `hc run --bg --json --no-notify`. No panel command supplies an answer. The mod writes no file.
 - Actions are clicks only, never mod commands, so `herdr-app do` cannot press them.
 - Herdr commands are `agent.focus` (Open) and the panel button's `layout.toggle`.
 - `open_url` takes only a URL `prLink` accepts, checked again where it is called.

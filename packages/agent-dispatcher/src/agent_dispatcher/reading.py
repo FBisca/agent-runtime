@@ -1,11 +1,14 @@
 """Text the operator reads in a pager of its own: what it says, how it is folded and what shows it."""
 
+import os
 import re
 import shlex
 import shutil
+import subprocess
 import textwrap
 
 from .triage_consent import inert
+from .triage_terminal import last_line
 
 # Longer lines are hard to follow, however wide the terminal is.
 WIDTH = 92
@@ -51,6 +54,19 @@ def viewer(language: str) -> list[str]:
         return LESS
     shown = ["--style=plain", "--color=always", "--wrap=never", "--paging=always"]
     return ["bat", f"--language={language}", *shown, f"--pager={shlex.join(LESS)}"]
+
+
+def show(text: str, language: str, room: int) -> None:
+    """Show the text in lines of at most `room` until the operator comes back."""
+    done = subprocess.run(
+        viewer(language),
+        input=folded(text, room, language).encode(),
+        env={**os.environ, **LESS_KEYS},
+        stderr=subprocess.PIPE,
+    )
+    if done.returncode:
+        why = last_line(done.stderr) or f"exit {done.returncode}"
+        raise ValueError(f"the reader stopped: {why}")
 
 
 def section(title: str, lines: list[str]) -> list[str]:

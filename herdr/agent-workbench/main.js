@@ -19,6 +19,8 @@ const STATE_DIR = "/.local/state/orchestrate";
 
 // The repositories whose plans the operator folded. Herdr keeps it, so the mod still writes no file.
 const FOLDED = "workbench.folded";
+// Whether the triage runs that ended without a proposal are listed. Herdr keeps this too.
+const RUNS_OPEN = "workbench.runs-open";
 
 // The one thing the mod opens: a GitHub pull request, and only a URL `prLink` accepts.
 const openPr = (url, cx) => { if (prLink(url)) cx.open_url(url); };
@@ -52,6 +54,8 @@ export default class AgentWorkbench extends View {
       run: this.command,
       terminals: () => terminals(),
       open: ({ command, args }) => run(command, args),
+      runsOpen: Boolean(shared(RUNS_OPEN)),
+      onRuns: (cx) => { setShared(RUNS_OPEN, !shared(RUNS_OPEN)); this.changed(cx); },
       headingInset: 24, // room for the refresh control drawn over the section's heading
     };
   }
@@ -138,7 +142,8 @@ export default class AgentWorkbench extends View {
         cx.notify();
       };
       const shown = { onPlan, onOpen, onUnread, onProject, folded, unreadOpen: this.unreadOpen };
-      return root.child(dispatcher()).child(body().child(homeScreen(homeView(overview, live), shown, t)));
+      // The opened runs can be longer than the window, so everything scrolls as one.
+      return root.child(body().child(dispatcher()).child(homeScreen(homeView(overview, live), shown, t)));
     }
     const plan = state.plan;
     const view = openedPlan(listed.plan, plan?.status === "ok" ? plan.value : null, { project: listed.project, needs: listed.needs, live });
