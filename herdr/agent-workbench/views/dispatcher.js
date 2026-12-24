@@ -10,7 +10,7 @@ import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme } from "herdr";
 import { colorOf } from "../ui.js";
-import { openTerminal } from "../model.js";
+import { openTerminal, spelled, weekTime } from "../model.js";
 
 const COMMAND = "agent-dispatcher";
 // A quota refresh waits up to a minute for the slowest collector.
@@ -53,19 +53,35 @@ const button = (id, label, onClick, t) => div().id(id).flex_none().px(10).py(3).
 
 const note = (text, t, colour = t.dim) => div().text_size(12).text_color(colour).whitespace_normal().child(text);
 
+/** A bar of ten blocks, `share` of them filled. */
+const blocks = (share) => {
+  const filled = Math.min(10, Math.max(0, Math.round(share * 10)));
+  return "▰".repeat(filled) + "▱".repeat(10 - filled);
+};
+
+/** A name, a bar and its value, in the same columns on every line. */
+const barLine = (name, share, value, colour) => h_flex().gap(8).items_center().child(name.w(52).flex_none())
+  .child(div().flex_none().text_size(12).text_color(colour).child(blocks(share)))
+  .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(colour).child(value));
+
+/** The share of the week's quota left, above the share of the week it must last. */
 function quotaRow(route, provider, t) {
   const left = weeklyLeft(provider);
+  const name = div().truncate().font_semibold().child(ROUTES[route] ?? route);
+  const row = v_flex().id(`quota-${route}`).gap(2);
+  if (left === null) {
+    return row.child(h_flex().gap(8).items_center().child(name.flex_1().min_w(0))
+      .child(div().text_size(12).text_color(t.dim).child("no reading")));
+  }
   const state = provider.quota?.state;
   const eligible = state === "eligible";
-  const colour = eligible ? t.done : t.blocked;
-  const head = h_flex().gap(8).items_center()
-    .child(div().flex_1().min_w(0).truncate().font_semibold().child(ROUTES[route] ?? route));
-  const row = v_flex().id(`quota-${route}`).gap(4);
-  if (left === null) return row.child(head.child(div().text_size(12).text_color(t.dim).child("no reading")));
-  return row
-    .child(head.child(div().text_size(12).text_color(t.muted).child(`${left}% left`))
-      .child(div().text_size(12).text_color(colour).child(eligible ? "ok" : state ?? "unknown")))
-    .child(div().h(3).rounded(2).bg(t.raised).child(div().h(3).rounded(2).bg(colour).w(`${Math.max(left, 0)}%`)));
+  row.child(barLine(name, left / 100, `${left}%${eligible ? "" : ` ${state ?? "unknown"}`}`, eligible ? t.done : t.blocked));
+  const { resets_at: resets, window_minutes: minutes } = provider.observation.weekly;
+  if (!resets || !minutes) return row;
+  const rest = resets * 1000 - Date.now();
+  const week = div().pl(10).text_size(12).text_color(t.dim).child("week");
+  return row.child(barLine(week, rest / (minutes * 60000), spelled(rest), t.dim)
+    .child(div().flex_none().text_size(12).text_color(t.dim).child(`↻ ${weekTime(resets * 1000)}`)));
 }
 
 /** One triage job by its issue and provider. It is a button only with an address the overview verified as the job's

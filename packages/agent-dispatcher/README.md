@@ -62,6 +62,10 @@ For example, the next issue can need verification while **Investigate** targets
 a different issue. **Stop** is red. If the Pi reading expires, **Refresh quota**
 replaces the start commands until there is a new reading. It never starts work.
 
+Each provider has two bars: the weekly quota left, and under it in grey how much of
+that week is left, with the time it resets. A quota bar shorter than the grey one
+means you're spending faster than the week passes.
+
 A plan being driven has a second line: what its lead does and its total time since
 the first launch, waiting included. The dots turn only while the lead works. Under
 it, each live worker has a row: its ticket, whether it builds, fixes or reviews, and

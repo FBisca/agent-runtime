@@ -125,11 +125,20 @@ test("a route with no weekly reading reads no reading, never 0", () => {
     spent: route(100, "held"),
   };
   const section = mount({ dispatcher: status({ providers }) });
-  assert.equal(section.text("quota-claude-code"), "Claude 17% left held");
+  assert.equal(section.text("quota-claude-code"), "Claude ▰▰▱▱▱▱▱▱▱▱ 17% held");
   assert.equal(section.text("quota-pi-openai"), "OpenAI no reading");
   assert.equal(section.text("quota-stale"), "stale no reading");
   assert.equal(section.text("quota-short"), "short no reading");
-  assert.match(section.text("quota-spent"), /^spent 0% left held/);
+  assert.equal(section.text("quota-spent"), "spent ▱▱▱▱▱▱▱▱▱▱ 0% held");
+});
+
+// spec: Dispatcher section
+test("a weekly quota stands above how much of its week is left and when that resets", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 11, 3, 10, 0) });
+  const weekly = { used_percent: 11, window_minutes: 10080, resets_at: new Date(2026, 11, 9, 8, 5).getTime() / 1000 };
+  const providers = { "claude-code": route(11, "eligible", { observation: { weekly } }) };
+  const section = mount({ dispatcher: status({ providers }) });
+  assert.equal(section.text("quota-claude-code"), "Claude ▰▰▰▰▰▰▰▰▰▱ 89% week ▰▰▰▰▰▰▰▰▱▱ 5d 22h ↻ Wed 08:05");
 });
 
 // spec: Dispatcher section

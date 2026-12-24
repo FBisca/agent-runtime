@@ -206,6 +206,13 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 // This runtime has no Intl: a day is worded by hand, in UTC like every day the CLI returns.
 const dayName = (ms) => { const d = new Date(ms); return `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`; };
 
+/** The weekday and time of a moment (ms) on the operator's own clock. */
+export function weekTime(ms) {
+  const at = new Date(ms);
+  const two = (n) => String(n).padStart(2, "0");
+  return `${WEEKDAYS[at.getDay()]} ${two(at.getHours())}:${two(at.getMinutes())}`;
+}
+
 /** When a thing happened, read against `end`: `5m ago`, `3h ago`, then the day. */
 export function relativeTime(iso, end) {
   const at = Date.parse(iso ?? "");
@@ -221,8 +228,12 @@ export function relativeTime(iso, end) {
 /** How long from `since` to `until` (ms), in at most two units; empty for a moment nothing recorded. */
 export function lasted(since, until) {
   const at = Date.parse(since ?? "");
-  if (!Number.isFinite(at)) return "";
-  const minutes = Math.max(0, Math.floor((until - at) / 60000));
+  return Number.isFinite(at) ? spelled(until - at) : "";
+}
+
+/** A length of time (ms) in at most two units. */
+export function spelled(ms) {
+  const minutes = Math.max(0, Math.floor(ms / 60000));
   if (minutes < 60) return minutes ? `${minutes}m` : "<1m";
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
