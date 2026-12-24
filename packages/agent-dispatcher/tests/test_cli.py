@@ -132,6 +132,39 @@ def test_the_installed_route_preview_without_quota_evidence_starts_nothing(works
     assert (tree(repo), tree(home)) == before
 
 
+@pytest.mark.spec("Inactive live triage boundary")
+@pytest.mark.parametrize(
+    "options,refusal",
+    [
+        ((), "private interactive triage is not available"),
+        (
+            ("--route", "pi-openai/openai-codex/gpt-6.1-sol@high"),
+            "private interactive triage is not available",
+        ),
+        (("--difficulty", "simple"), "private interactive triage is not available"),
+        (("--schedule", "daily"), "unrecognized arguments: --schedule"),
+        (("--publish",), "unrecognized arguments: --publish"),
+        (("--comment",), "unrecognized arguments: --comment"),
+        (("--yes",), "unrecognized arguments: --yes"),
+    ],
+    ids=["private", "route", "difficulty", "schedule", "publish", "comment", "yes-flag"],
+)
+def test_the_installed_interactive_command_launches_and_schedules_nothing_private(
+    workspace, options, refusal
+):
+    repo, home, requests, invoke = workspace
+    # What a caller can set or substitute: variables, and every tool the command could reach.
+    (home / "config").mkdir()
+    before = tree(repo), tree(home)
+    result = invoke([], *options, command="triage-interactive")
+
+    assert result.returncode == 2, result.stdout
+    assert result.stdout == ""
+    assert refusal in result.stderr, result.stderr
+    assert not requests.exists(), "no client, git, GitHub or scheduler command may run"
+    assert (tree(repo), tree(home)) == before, "no claim, permission, result or job is written"
+
+
 def tree(root):
     return {
         str(path.relative_to(root)): path.read_bytes() if path.is_file() else None

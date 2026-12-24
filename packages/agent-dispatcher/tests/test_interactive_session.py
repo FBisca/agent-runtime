@@ -1,0 +1,193 @@
+"""The attended commands of interactive triage, against a fake hc, the offline Pi guest and its
+provider peer. The child the check opens is run here at a pseudo-terminal of the test's own."""
+
+import json
+import os
+import sys
+
+import pytest
+from agent_dispatcher import cli, triage_terminal
+from agent_runtime import agent_runtime as runtime
+from agent_runtime import interactive_launch, interactive_pi, pilot_guest
+from agent_runtime import interactive_triage as interactive
+from agent_runtime import managed_controls as controls
+from test_interactive_pi import ARCHIVE, REPORT, Watching, prepared, sampled  # noqa: F401
+from test_interactive_triage import Terminal, operator, states  # noqa: F401
+from test_pilot_guest import sha256, stand_in  # noqa: F401
+from test_triage_containment import MAC, machine  # noqa: F401
+from test_triage_terminal import Hc
+
+pytest_plugins = ["test_managed_admission"]
+pytestmark = pytest.mark.integration
+
+VERIFICATION = pytest.mark.spec("Separate interactive verification")
+BOUNDARY = pytest.mark.spec("Inactive live triage boundary")
+VISIBILITY = pytest.mark.spec("Herdr triage visibility")
+REQUIRE_OPERATOR = controls.require_operator
+CHECK = ["triage-interactive", "--check"]
+
+
+@pytest.fixture
+def hc(tmp_path, monkeypatch):
+    """This process as the dispatcher's own terminal, t3, with the fake hc in a directory of its
+    own: the fake container logs its calls under the same name."""
+    root = tmp_path / "hc"
+    root.mkdir()
+    monkeypatch.setenv("PATH", f"{root}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("HC_TERMINAL_ID", "t3")
+    monkeypatch.delenv("HERDR_PANE_ID", raising=False)
+    return Hc(root)
+
+
+def answering(operator):  # noqa: F811
+    """The operator's answer to whichever of the two dialogs is shown."""
+    operator.path.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, sys\n"
+        f"with open({str(operator.seen)!r}, 'a') as log:\n"
+        "    log.write(json.dumps([sys.argv[-1], sorted(os.environ)]) + '\\n')\n"
+        "verifying = sys.argv[-1].startswith('Verify')\n"
+        "print('verified pi-openai' if verifying else 'check pi-openai')\n",
+        encoding="utf-8",
+    )
+
+
+def installed(argv):
+    """The command as a child terminal's own program, writing to that terminal."""
+
+    def program():
+        sys.stdout = sys.stderr = open(1, "w", buffering=1, closefd=False)
+        return cli.main(argv)
+
+    return program
+
+
+def rows(table):
+    with controls.control_database() as db:
+        assert db is not None
+        return db.execute("SELECT * FROM %s" % table).fetchall()
+
+
+@pytest.fixture
+def guest(prepared, operator, monkeypatch):  # noqa: F811
+    """The prepared Pi guest, whose client connects to the provider as soon as it can."""
+    monkeypatch.setattr(interactive_pi, "Control", Watching)
+    answering(operator)
+    return prepared
+
+
+@MAC
+@VERIFICATION
+@VISIBILITY
+def test_the_check_opens_its_verified_child_which_holds_the_synthetic_session(
+    guest,
+    hc,
+    operator,  # noqa: F811
+    capsys,
+):
+    assert cli.main(CHECK) == 0, capsys.readouterr().err
+
+    out = capsys.readouterr().out
+    (run,) = [call for call in hc.calls() if call[0] == "run"]
+    name = run[run.index("--name") + 1]
+    assert run[run.index("--parent") + 1] == "t3"
+    program = run[run.index("--parent") + 2 :]
+    assert program[:5] == [sys.executable, "-P", "-m", "agent_dispatcher.cli", "triage-interactive"]
+    assignment = program[program.index("--attend") + 1]
+    job = {"assignment_id": assignment, "repository": interactive.CHECK_REPOSITORY, "number": 1}
+    assert name == triage_terminal.child_name({**job, "route": "pi-openai"})
+    assert f"{name} at t9" in out, out
+    assert operator.shown() == [], "the parent asks for no approval and holds nothing"
+
+    guest.configure(reply="converses", report=json.dumps(REPORT))
+    child = Terminal(installed(program[4:]))
+    try:
+        child.until(b"ready")
+        child.type(b"triage acme/app#7\r")
+        child.until(b"heard Which word")
+        child.type(b"\x03")
+        status = child.report(seconds=20)
+    finally:
+        child.discard()
+
+    assert status == 0, child.shown
+    assert b"Readiness recorded" in child.shown
+    prompt, follow_up = interactive_launch.CHECK_PROMPT, interactive_launch.CHECK_FOLLOW_UP
+    assert guest.received() == f"{prompt}\0{follow_up}\r\x03".encode()
+    assert states(assignment) == ["stopped"]
+    assert [row[-1] for row in rows("interactive_check")] == ["verified"]
+    assert rows("interactive_trial") == [] and rows("pilot") == []
+
+
+def closed_claude_route(monkeypatch):
+    return [*CHECK, "--route", "claude-code/claude-sonnet-5-6@high"], "clearance-pending"
+
+
+def unprepared_pi_guest(monkeypatch):
+    monkeypatch.setattr(pilot_guest, "_volume", lambda name: None)
+    return CHECK, "guest-unprepared"
+
+
+def agent_session(monkeypatch):
+    monkeypatch.setattr(controls, "require_operator", REQUIRE_OPERATOR)
+    monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "node /opt/bin/claude"))
+    return CHECK, "Agent sessions"
+
+
+def agent_attends(monkeypatch):
+    agent_session(monkeypatch)
+    child = ["triage-interactive", "--attend", interactive.check_id()]
+    return [*child, "--route", "pi-openai/openai-codex/gpt-6.1-sol@high"], "consent-unverified"
+
+
+@MAC
+@BOUNDARY
+@pytest.mark.parametrize(
+    "arrange", [closed_claude_route, unprepared_pi_guest, agent_session, agent_attends]
+)
+def test_a_check_that_cannot_run_opens_no_child_and_asks_for_no_approval(
+    guest,
+    hc,
+    operator,  # noqa: F811
+    monkeypatch,
+    capsys,
+    arrange,
+):
+    argv, reason = arrange(monkeypatch)
+
+    assert cli.main(argv) == 2
+
+    out, err = capsys.readouterr()
+    assert reason in err and out == "", err
+    assert [call for call in hc.calls() if call[0] == "run"] == []
+    assert operator.shown() == []
+    assert rows("reservations") == []
+
+
+@MAC
+@BOUNDARY
+def test_only_the_operator_prepares_pi_and_signs_its_guest_in(
+    machine,  # noqa: F811
+    pool,
+    operator,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    archive = tmp_path / "pi.tar.gz"
+    archive.write_bytes(ARCHIVE)
+    monkeypatch.setattr(interactive_pi, "ARCHIVE_DIGEST", sha256(ARCHIVE))
+
+    assert cli.main(["triage-interactive", "--prepare-pi", str(archive)]) == 0
+
+    assert "--sign-in-pi" in capsys.readouterr().out
+    assert machine.volumes() == [interactive_pi.CLIENT_VOLUME, interactive_pi.LOGIN_VOLUME]
+    before = machine.calls()
+    # pytest's own input is no terminal, so no guest is started to sign in.
+    assert cli.main(["triage-interactive", "--sign-in-pi"]) == 2
+    assert "terminal-required" in capsys.readouterr().err
+    agent_session(monkeypatch)
+    assert cli.main(["triage-interactive", "--prepare-pi", str(archive)]) == 2
+    assert "Agent sessions" in capsys.readouterr().err
+    assert cli.main(["triage-interactive", "--prepare-pi", str(tmp_path / "missing")]) == 2
+    assert machine.calls() == before

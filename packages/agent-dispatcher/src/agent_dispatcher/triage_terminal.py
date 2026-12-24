@@ -1,7 +1,8 @@
 """The terminal of one interactive triage assignment: a child of the dispatcher's own, named by its
 provider and issue, where the guest's client is conversed with.
 
-Nothing installed calls this module. What is typed and shown there passes the guest's filter
+Only a readiness check opens one (interactive_session). What is typed and shown there passes the
+guest's filter
 (agent_runtime.guest_terminal), and the program status of the terminal is this host's alone.
 
 A viewer that detaches leaves the terminal and this program as they are. A terminal that closes is

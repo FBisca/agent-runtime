@@ -218,7 +218,7 @@ The dispatcher SHALL exercise proposal generation with a controlled test worker 
 - THEN the command refuses that response without echoing raw output, writing to GitHub or trying another worker
 
 ### Requirement: Inactive live triage boundary
-The installed dispatcher SHALL keep general live dispatch and issue mutations closed, allowing only the separately authorized attended checks and one private pilot.
+The installed dispatcher SHALL keep general live dispatch and issue mutations closed, allowing only separately authorized synthetic checks, the original one-shot private pilot and one independently gated interactive private trial.
 
 #### Scenario: an unapproved launch is requested
 - WHEN a CLI, library, tool, environment variable or executable substitution requests an unapproved launch
@@ -228,13 +228,9 @@ The installed dispatcher SHALL keep general live dispatch and issue mutations cl
 - WHEN the one private pilot is attempted without verified synthetic proof or again after consuming its grant, including concurrently or after restart
 - THEN no additional private attempt can start
 
-#### Scenario: a rehearsal runs from selection through shutdown against synthetic sources
-- WHEN a rehearsal runs from selection through shutdown against synthetic sources
-- THEN its only result is one local proposal with no GitHub mutation, persistent issue backlog, automatic retry or scheduled work
-
-#### Scenario: existing commands and sessions are used
-- WHEN existing preview, evidence-only, rehearsal, operator controls or ordinary manual sessions are used
-- THEN their original behavior and authority are preserved without enabling a pilot
+#### Scenario: a scheduled run or a GitHub mutation is asked of the interactive route
+- WHEN a caller asks for a scheduled run or a GitHub mutation through the interactive route
+- THEN no work is scheduled or published
 
 ### Requirement: Verified pilot containment
 The runtime SHALL deny the attended pilot unless it can enforce a fixed, confined Claude route in a dedicated Apple Container Linux VM per attempt independently of worker cooperation, with no fallback.
@@ -297,7 +293,7 @@ The dispatcher SHALL accept at most one checked local proposal from one confined
 - THEN the operator sees a local proposal with labels, next step, citations and coverage gaps without GitHub changes or persistent raw evidence
 
 ### Requirement: Attended evidence consent
-The dispatcher SHALL require a private, interactive, one-use approval of the exact evidence and destination for one eligible issue.
+The one-shot pilot SHALL require a private, interactive, one-use approval of the exact evidence and destination for one eligible issue.
 
 #### Scenario: the operator reviews the proposed transmission locally
 - WHEN the operator reviews the proposed transmission locally
@@ -406,7 +402,7 @@ The runner SHALL restrict each guest to the approved provider connection for its
 - THEN the guest loses connectivity without a fallback
 
 ### Requirement: Attended Claude runner handoff
-The installed dispatcher SHALL use the qualified guest only through the existing operator-authorized readiness and single private pilot gates.
+The installed dispatcher SHALL use the qualified one-shot Claude guest only through its existing operator-authorized readiness and single private pilot gates.
 
 #### Scenario: the authorized readiness command runs
 - WHEN the authorized readiness command runs against the synthetic provider fixture
@@ -416,7 +412,7 @@ The installed dispatcher SHALL use the qualified guest only through the existing
 - WHEN the actual login, effective tool restrictions, budget, current build proof or one-use consent required for a private attempt cannot be established at handoff
 - THEN no private bytes reach the receiver
 
-#### Scenario: an approved private attempt completes or is interrupted
+#### Scenario: an approved synthetic private fixture completes or is interrupted
 - WHEN an approved synthetic private fixture completes or is interrupted
 - THEN the reservation releases once only on proof the original guest and channel have ended
 

@@ -79,12 +79,14 @@ REFUSALS = {
     "OpenAI subscription is. Map it with agent-dispatcher quota configure, set its daily limit, "
     "run agent-dispatcher quota refresh --provider pi-openai and retry.",
     "login-unverified": "the guest holds no readable ChatGPT sign-in. Sign it in again with "
-    "interactive_pi.sign_in().",
+    "agent-dispatcher triage-interactive --sign-in-pi.",
     "login-mismatched": "the guest's ChatGPT sign-in is not shown to be the sampled subscription: "
     "it needs the sampled account on a personal Plus or Pro plan and readings that name no "
-    "organization. Sign the guest in to that account with interactive_pi.sign_in().",
+    "organization. Sign the guest in to that account with "
+    "agent-dispatcher triage-interactive --sign-in-pi.",
     "login-expiring": "the guest's sign-in could expire before the assignment ends, and a "
-    "conversation cannot renew it. Sign it in again with interactive_pi.sign_in().",
+    "conversation cannot renew it. Sign it in again with "
+    "agent-dispatcher triage-interactive --sign-in-pi.",
 }
 
 # Runs as root in an offline guest of its own, with the approved archive on its stdin.
@@ -447,14 +449,27 @@ def _refuse_stopped(control):
         )
 
 
-def _launch(task, *, model, effort=None, control, keyboard=0, screen=1, timeout, **journal):
-    """Hold one conversation between `keyboard`, `screen` and the pinned client in a guest.
+def _launch(
+    task,
+    *,
+    model,
+    effort=None,
+    control,
+    channel,
+    terminal=guest_terminal.Ends(),
+    timeout,
+):
+    """Hold one conversation between `terminal` and the pinned client in a guest.
 
     `task` is the client's first prompt, `control` the supervisor's hold, `timeout` the longest the
-    assignment may live; `journal` is containment.run's `starting` and `ended`. The caller sets up
-    its own terminal. Returns containment.run's Result once the VM is proven gone. Raises
-    ContainmentError before the task is sent when the login, the isolation or the hold on the guest
-    cannot be shown, and when the supervisor stopped it.
+    assignment may live. `channel` is the supervised one (interactive_triage.Supervised) and has no
+    default: every connection goes through its `dial`, the VM is recorded by its `starting` before
+    it is asked for and by its `ended` once it exited, and its `require(email)`, given the account
+    the guest's own sign-in names, withholds the task by raising.
+
+    The caller sets up its own terminal. Returns containment.run's Result once the VM is proven
+    gone. Raises ContainmentError before the task is sent when the login, the isolation or the hold
+    on the guest cannot be shown, and when the supervisor stopped it.
     """
     if "\0" in task:
         raise ValueError("a task cannot hold a NUL byte")
@@ -466,38 +481,47 @@ def _launch(task, *, model, effort=None, control, keyboard=0, screen=1, timeout,
         raise containment.ContainmentError(reason)
     said = []
 
-    def handoff():
+    def proven():
         _refuse_stopped(control)
-        reason = _unproven(pilot_guest._report(said), timeout)
+        login = pilot_guest._report(said)
+        reason = _unproven(login, timeout)
         if reason:
             raise _refusal(reason)
+        channel.require(login.get("email"))
 
     size = (40, 120)
     with suppress(OSError):
-        size = tuple(reversed(os.get_terminal_size(screen)))
+        size = tuple(reversed(os.get_terminal_size(terminal.screen)))
     guest = _guest(_program(attest=True, size=size), CONVERSATION_HOSTS)
     guest = replace(
         guest,
         report=said.append,
         channel=lambda name: control._carrying(
-            pilot_guest._connection(name, destinations=CONVERSATION_HOSTS)
+            pilot_guest._connection(name, channel.dial, destinations=CONVERSATION_HOSTS)
         ),
-        converse=partial(_converse, keyboard=keyboard, screen=screen, control=control),
+        converse=partial(_converse, terminal=terminal, control=control),
     )
     return containment.run(
         command(model, effort),
         task.encode() + b"\0",
         timeout=timeout,
         guest=guest,
-        handoff=handoff,
-        **journal,
+        handoff=proven,
+        starting=channel.starting,
+        ended=channel.ended,
     )
 
 
-def _converse(client, data, timeout, *, keyboard, screen, control):
-    """Join `keyboard` and `screen` to the guest until its client ends or `control` stops it."""
+def _converse(client, data, timeout, *, terminal, control):
+    """Join `terminal` to the guest until its client ends or `control` stops it."""
     guest_terminal.converse(
-        client, data, timeout, keyboard=keyboard, screen=screen, stopped=lambda: control.reason
+        client,
+        data,
+        timeout,
+        keyboard=terminal.keyboard,
+        screen=terminal.screen,
+        stopped=lambda: control.reason,
+        keys=terminal.keys,
     )
     _refuse_stopped(control)
     return b""

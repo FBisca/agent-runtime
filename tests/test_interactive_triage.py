@@ -654,9 +654,7 @@ def assignment():
             "claude-sonnet-5-6",
             "high",
             stop=stop,
-            handoff=held.require,
-            starting=held.starting,
-            ended=held.ended,
+            channel=held,
         )
         try:
             triage_terminal.attend(lambda terminal: run(terminal=terminal))
