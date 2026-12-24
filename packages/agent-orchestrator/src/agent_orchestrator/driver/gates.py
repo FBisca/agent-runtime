@@ -505,14 +505,19 @@ class Gates:
         if fix.get("up"):
             successor.update(self.class_up(packet))
         text = self._fix_text(fix, unit, findings_path, task_md)
-        self.hand_round(
-            task,
-            successor,
-            task_md,
-            text,
-            fresh=fix.get("fresh") or fix.get("up") or fix.get("rebase"),
-            answer=fix.get("answer"),
-        )
+        try:
+            self.hand_round(
+                task,
+                successor,
+                task_md,
+                text,
+                fresh=fix.get("fresh") or fix.get("up") or fix.get("rebase"),
+                answer=fix.get("answer"),
+            )
+        except publishing.Unreachable as error:
+            if (task.get("decision") or {}).get("applying"):
+                raise  # the Lead is asked again about the decision that was being applied
+            return self.request(task_id, "publish", str(error))
         self.mark(task_id, gate="superseded", fix_task=new_id, held=[])
         self.replay_held(task, new_id)
         narrate.say(
@@ -566,8 +571,15 @@ class Gates:
         if fix.get("rebase"):
             text = (
                 "Read %s and follow it. The pull request conflicts with its base: this is a rebase round, not a fix round. Rebase the branch onto the base, resolve the "
-                "conflicts, push the result to the same branch and open no new pull request. The round's brief is "
-                "at %s." % (task_md, task_md)
+                "conflicts, %s and open no new pull request. The round's brief is "
+                "at %s."
+                % (
+                    task_md,
+                    "commit"
+                    if publishing.publishes(self)
+                    else "push the result to the same branch",
+                    task_md,
+                )
             )
         return text
 
