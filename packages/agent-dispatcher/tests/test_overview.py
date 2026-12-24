@@ -618,17 +618,24 @@ def test_a_run_that_is_over_says_when_from_its_own_terminal_alone(machine, shown
     machine.program("hc", f'[ "$1" = get ] && exec cat "{machine.root}/$2"; {listing}')
     monkeypatch.setattr(controls, "request", lambda _action: {**IDLE, "interactive_jobs": jobs})
 
-    found = {
-        each["assignment_id"]: (each["began_at"], each["ended_at"])
-        for each in shown()["dispatcher"]["interactive_jobs"]
-    }
-    unknown = (None, None)
-    assert found == {
-        "over": (1000, 1240),
-        "closing": unknown,
-        "replaced": unknown,
-        "running": unknown,
-    }
+    def times(answer):
+        return {
+            each["assignment_id"]: (each["began_at"], each["ended_at"])
+            for each in answer["dispatcher"]["interactive_jobs"]
+        }
+
+    before, unknown, known = shown(), (None, None), (1000, 1240)
+    found = {"over": known, "closing": unknown, "replaced": unknown, "running": unknown}
+    assert times(before) == found
+
+    # Read alone, every few seconds, the runs keep their times: only one that just ended is asked for.
+    asked, at = [], overview.terminal_at
+    monkeypatch.setattr(overview, "terminal_at", lambda each: asked.append(each) or at(each))
+    jobs[-1]["phase"] = "completed"
+    now = overview.runs_now(before)
+    assert times(now) == {**found, "running": known}
+    overview.runs_now(now)
+    assert asked == ["running"]
 
 
 @pytest.mark.spec("Herdr triage visibility")

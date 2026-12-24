@@ -338,16 +338,33 @@ def its_terminal(job: dict) -> dict:
     return listed
 
 
-def with_times(job: dict) -> dict:
-    """The job with when it began and ended, in seconds; None while it runs, and once nothing says
-    so any more."""
+def run_times(job: dict) -> dict:
+    """When a run began and ended, in seconds; None while it runs, and once nothing says so any more."""
     listed = {}
     if job["ran_at"]:
         with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
             listed = its_terminal(job)
     over = listed.get("finished_ms")
     began, ended = (listed["created_ms"] / 1000, over / 1000) if over else (None, None)
-    return {**job, "began_at": began, "ended_at": ended}
+    return {"began_at": began, "ended_at": ended}
+
+
+def with_times(status: dict, last: dict | None = None) -> dict:
+    """The status with each run's times. A run that `last`, an earlier status, already had as over
+    keeps what was found then, so following a run asks hc for nothing else."""
+    jobs = status.get("interactive_jobs")
+    if not jobs:
+        return status
+    found = {
+        job["assignment_id"]: {key: job[key] for key in ("began_at", "ended_at")}
+        for job in (last or {}).get("interactive_jobs", ())
+        if job.get("ran_at") and "ended_at" in job
+    }
+    new = [job for job in jobs if job["assignment_id"] not in found]
+    with ThreadPoolExecutor(8) as pool:
+        read = dict(zip((job["assignment_id"] for job in new), pool.map(run_times, new)))
+    timed = [{**job, **(found | read)[job["assignment_id"]]} for job in jobs]
+    return {**status, "interactive_jobs": timed}
 
 
 def with_children(status: dict, terminals: list | None) -> dict:
@@ -421,12 +438,12 @@ def listed_terminals(errors: list) -> tuple[list | None, dict | None]:
 def runs_now(last: dict) -> dict:
     """`last`, an earlier overview, with the dispatcher's status and its runs read anew.
 
-    It starts one program where the whole overview starts several for each checkout, so a run can
-    be followed closely without slowing it down."""
+    It starts one program, and one more for a run that just ended, where the whole overview starts
+    several for each checkout, so a run can be followed closely without slowing it down."""
     # Only the listing's own error names no checkout.
     errors = [error for error in last["errors"] if error["checkout"] is not None]
     terminals, live = listed_terminals(errors)
-    status = with_children(dispatcher_status(), terminals)
+    status = with_times(with_children(dispatcher_status(), terminals), last["dispatcher"])
     kinds = ("held_slot", *TRIAGE_NEEDS.values())
     others = [need for need in last["needs_you"] if need["kind"] not in kinds]
     needs = others + run_needs(status, live)
@@ -437,11 +454,9 @@ def overview() -> dict:
     errors: list = []
     terminals, live = listed_terminals(errors)
     folders = [row["cwd"] for row in terminals or () if row.get("cwd")]
-    status = with_children(dispatcher_status(), terminals)
+    status = with_times(with_children(dispatcher_status(), terminals))
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
-        if jobs := status.get("interactive_jobs"):
-            status["interactive_jobs"] = list(pool.map(with_times, jobs))
         repos = repositories(folders + driven(errors), pool, errors)
         named = names(repos)
         for repo, checkouts in repos.items():
