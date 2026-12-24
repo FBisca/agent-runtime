@@ -550,9 +550,14 @@ class Agent:
         self._log = run.folder / f"{name}.jsonl"
 
     def turn(self, message: str) -> str:
-        from agent_runtime import place
+        from agent_runtime import pi_mcp, place
 
         env = {**os.environ, place.VARIABLE: str(self._file)}
+        if self._run.cli == "pi":  # which finds the runtime's tools in its own settings only
+            try:
+                pi_mcp.ensure(env)
+            except pi_mcp.PiMcpError as error:
+                raise Failed(f"Pi cannot be given the runtime's tools: {error}") from error
         program = place.within(self._program(message), self._run.cli, env)
         said, failed = "", ""
         self._tell("working")
