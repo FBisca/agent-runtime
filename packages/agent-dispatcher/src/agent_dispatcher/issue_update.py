@@ -10,7 +10,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import interactive_consent, triage_evidence
+from . import controls, interactive_consent, interactive_result, triage_evidence
 from .discovery import PreviewError
 
 # Where triage may move an issue by itself. Every other status follows a step of a person's.
@@ -24,6 +24,26 @@ INLINE = re.compile(r"^\*\*next step(?::\*\*|\*\*:?)", re.MULTILINE | re.IGNOREC
 
 class Held(PreviewError):
     """The operator has to settle this; nothing was written."""
+
+
+def settle(root: Path, assignment: str, *, leave: bool = False) -> str:
+    """The operator's word on a proposal that was held: apply it to the issue as it is now, or
+    leave the issue alone. Returns what became of it."""
+    controls.runtime_boundary().require_operator()
+    kept = interactive_result.reopen(assignment)
+    outcome = _outcome("left", "") if leave else apply_from(root, kept, None)
+    interactive_result.note_update(assignment, outcome)
+    return interactive_result.became(assignment)
+
+
+def apply_from(root: Path, kept: dict, approved: dict | None) -> dict:
+    """apply() in the checkout that `root` maps to the issue's repository."""
+    try:
+        repositories = triage_evidence.configured_repositories(root)
+        _, checkout = triage_evidence.selected_repository(repositories, kept["issue"]["repository"])
+    except PreviewError as error:
+        return _outcome("held", str(error))
+    return apply(checkout, kept, approved)
 
 
 def apply(checkout: Path, kept: dict, approved: dict | None) -> dict:

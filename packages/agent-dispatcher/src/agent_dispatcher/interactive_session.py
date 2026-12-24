@@ -220,7 +220,7 @@ def _attend(args, launcher) -> None:
 def _investigate(args, launcher, refusals) -> None:
     """Approve the assignment and hold its investigation at this terminal."""
     # They import what imports cli.
-    from . import interactive_evidence, interactive_result, issue_update, triage, triage_evidence
+    from . import interactive_evidence, interactive_result, issue_update, triage
 
     terminal = os.environ.get("HC_TERMINAL_ID")
     if not terminal:
@@ -289,8 +289,7 @@ def _investigate(args, launcher, refusals) -> None:
         )
     print(reopen[0].upper() + reopen[1:], flush=True)
     # The guest is gone, so nothing it does can meet what is written now.
-    repositories = triage_evidence.configured_repositories(root)
-    _, checkout = triage_evidence.selected_repository(repositories, scope["repository"])
-    outcome = issue_update.apply(checkout, interactive_result.reopen(args.attend), scope["issue"])
+    proposal = interactive_result.reopen(args.attend)
+    outcome = issue_update.apply_from(root, proposal, scope["issue"])
     interactive_result.note_update(args.attend, outcome)
     print(interactive_result.became(args.attend), flush=True)

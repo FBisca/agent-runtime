@@ -154,7 +154,10 @@ def update_of(assignment: str) -> dict | None:
 
 def became(assignment: str) -> str:
     """What became of this assignment's proposal on GitHub, in one line."""
-    noted = update_of(assignment)
+    return said_of(update_of(assignment))
+
+
+def said_of(noted: dict | None) -> str:
     if noted is None:
         return triage.UNPUBLISHED
     did = [f"added {', '.join(noted['added'])}"] if noted["added"] else []
@@ -164,6 +167,8 @@ def became(assignment: str) -> str:
         if not changed:
             return "The issue already said this. Nothing was changed on GitHub."
         return f"Updated on GitHub: {changed}."
+    if noted["state"] == "left":
+        return "You left the issue as it is."
     if noted["state"] == "held":
         return f"Not applied: {why}. Nothing was changed on GitHub."
     if changed:

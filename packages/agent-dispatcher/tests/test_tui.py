@@ -1358,6 +1358,57 @@ def test_a_terminal_that_is_not_the_runs_shows_nothing_and_the_proposal_stays(
     assert world.paged == [("# kept", "markdown")]
 
 
+HELD = {"state": "held", "reason": "it needs your decision", "added": [], "next_step": False}
+
+
+@pytest.mark.spec("Issue update after triage")
+@pytest.mark.parametrize(
+    ("verb", "leave"), [("Apply proposal", False), ("Leave issue as it is", True)]
+)
+def test_a_held_proposal_is_settled_from_what_needs_you(world, monkeypatch, verb, leave):
+    kept, terminal = over("kept", "completed", result=1)
+    hc(monkeypatch, terminal, "words")
+    settled = []
+    monkeypatch.setattr(
+        tui, "settle_result", lambda *asked, **how: settled.append((asked, how)) or "done"
+    )
+    held = {**kept, "update": HELD}
+    world.overview = answer(
+        needs=[
+            {**need("triage_held", "acme/app", ticket="#7"), "assignment_id": kept["assignment_id"]}
+        ],
+        dispatcher={**status(), "interactive_jobs": [held]},
+    )
+    offering(world, monkeypatch)
+    screen = world.screen()
+    assert run_rows(screen) == ["✓ app #7 · Claude  not applied 30m"]
+
+    select(screen, "acme/app")
+    screen.press("enter")
+    world.settle()
+    assert "it needs your decision" in " ".join(text(screen))
+    select(screen, f"↳ {verb}")
+    screen.press("enter")
+    world.settle()
+
+    assert settled == [(("/plans", "kept"), {"leave": leave})]
+
+
+@pytest.mark.spec("Issue update after triage")
+def test_an_applied_proposal_says_so_and_offers_nothing_to_settle(world, monkeypatch):
+    kept, terminal = over("kept", "completed", result=1)
+    hc(monkeypatch, terminal, "words")
+    done = {"state": "updated", "reason": "", "added": ["bug"], "next_step": True}
+    world.overview = triage({**kept, "update": done})
+    screen = world.screen()
+    assert run_rows(screen) == ["✓ app #7 · Claude  updated 30m"]
+    select(screen, "app #7 · Claude")
+    screen.press("enter")
+    world.settle()
+    said = " ".join(text(screen))
+    assert "added bug" in said and "Apply proposal" not in said and "Leave issue" not in said
+
+
 @pytest.mark.spec("Text reader")
 @pytest.mark.spec("TUI navigation")
 def test_a_plan_opens_its_two_files_in_the_reader(world, tmp_path):

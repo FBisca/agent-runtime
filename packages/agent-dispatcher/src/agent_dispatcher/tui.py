@@ -59,6 +59,7 @@ NEEDS = {
     "needs_you": ("asks you", "asks you"),
     "triage_approval": ("needs approval", "needs approval"),
     "triage_blocked": ("blocked", "blocked"),
+    "triage_held": ("proposal waits", "proposal waits"),
 }
 # What a lead that will not act left behind; the operator's own step has no such line.
 UNDONE = {
@@ -95,6 +96,8 @@ JOB_LOOKS = {
     "failed": ("✕", "failed", "bad"),
     "cancelled": ("○", "cancelled", "dim"),
 }
+# What a proposal's row says once it was settled.
+UPDATED = {"updated": "updated", "left": "issue left as it was"}
 # The phases of a run that ended by itself or was stopped, with nothing left to settle.
 ENDED = ("completed", "failed", "cancelled")
 # What `folds` keeps once the operator opens the runs that ended without a proposal.
@@ -319,7 +322,10 @@ def quota_rows(room: int, route: str, provider: dict, now: float) -> list[Row]:
 def job_line(room: int, job: dict, over: str = "") -> Line:
     """One triage run by its issue and provider; `over` is how long ago it was over."""
     mark, word, style = JOB_LOOKS.get(job["phase"], ("·", job["phase"], ""))
-    word = "proposal" if job.get("result") else word
+    if job.get("result"):
+        state = (job.get("update") or {}).get("state")
+        word = "not applied" if overview.is_held(job) else UPDATED.get(state, "proposal")
+        style = "need" if overview.is_held(job) else style
     # The times stand in a column of their own where there is room for one.
     right = f"{word} {over:>{8 if room >= 50 else 0}}" if over else word
     name = (job_name(job), "dim" if job["phase"] in ENDED and not job.get("result") else "")
@@ -559,6 +565,18 @@ def read_result(assignment: str) -> str:
 
     kept = interactive_result.reopen(assignment)
     return reading.proposal(kept, interactive_result.became(assignment))
+
+
+def settle_result(workspace: str, assignment: str, *, leave: bool) -> str:
+    from . import issue_update
+
+    return issue_update.settle(Path(workspace), assignment, leave=leave)
+
+
+def became(noted: dict) -> str:
+    from . import interactive_result
+
+    return interactive_result.said_of(noted)
 
 
 def its_terminal(job: dict) -> dict:
@@ -947,7 +965,7 @@ class Screen:
         """OSC 7501: what lists this terminal among Herdr's agents, and in its Inbox when blocked."""
         answer = self.answer or {}
         status, needs = answer["dispatcher"], answer["needs_you"]
-        kinds = overview.TRIAGE_NEEDS.values()
+        kinds = overview.RUN_NEEDS
         # A status that cannot be read says nothing about its jobs: what stood still stands.
         if "error" not in status:
             events = {(n["assignment_id"], n["kind"]) for n in needs if n["kind"] in kinds}
@@ -1225,7 +1243,9 @@ class Screen:
         if view.failure or not job.get("ran_at"):
             gone = view.failure or "no terminal is recorded for this run"
             rows += wrapped(inner, f"conversation not read: {gone}", "need")
-        actions = []
+        actions = self._settle_rows(inner, job)
+        if job.get("update"):
+            rows += wrapped(inner, became(job["update"]), "need" if actions else "")
         if job.get("result"):
             read = partial(read_result, job["assignment_id"])
             actions.append(self._read_row(inner, "proposal", issue_name(job), read, "markdown"))
@@ -1241,6 +1261,25 @@ class Screen:
             section(inner, "Actions", "work", actions, "Enter to run"),
             waiting=False,
         )
+
+    def _settle_rows(self, room: int, job: dict) -> list[Row]:
+        """The operator's word on a proposal that was not applied."""
+        workspace, assignment = self._workspace(), job["assignment_id"]
+        if not workspace or not overview.is_held(job):
+            return []
+        return [
+            Row(
+                action_line(room, verb, issue_name(job)),
+                ("settle", assignment, leave),
+                partial(
+                    self._act, label, partial(settle_result, workspace, assignment, leave=leave)
+                ),
+            )
+            for verb, label, leave in (
+                ("Apply proposal", "apply", False),
+                ("Leave issue as it is", "leave", True),
+            )
+        ]
 
     def _read_row(self, room: int, what: str, named: str, read, language: str) -> Row:
         line = action_line(room, f"Read {what}", named)
@@ -1386,6 +1425,11 @@ class Screen:
             # A triage job belongs to a repository's issue, not to a plan.
             name, word = str(item["project"]), " ".join(filter(None, (item["ticket"], word)))
         line = fit(room, name, word, "head")._replace(tail="need")
+        if kind == overview.HELD and (job := self._job(item["assignment_id"])):
+            view = View("run", (job_name(job), job["assignment_id"]))
+            return [
+                Row(line, ("held", job["assignment_id"]), partial(self._open, view), enters=True)
+            ]
         if repo is None:
             return [Row(line)]
         act = partial(self._open, View("plan", (repo, item["plan"])))

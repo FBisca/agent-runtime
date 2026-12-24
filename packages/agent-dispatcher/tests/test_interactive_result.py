@@ -4,10 +4,20 @@ import json
 import shutil
 import stat
 import subprocess
+from types import SimpleNamespace
 from typing import TypedDict
 
 import pytest
-from agent_dispatcher import cli, interactive_result, triage, triage_evidence, triage_sources, tui
+from agent_dispatcher import (
+    cli,
+    controls,
+    interactive_result,
+    issue_update,
+    triage,
+    triage_evidence,
+    triage_sources,
+    tui,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Interactive triage result")]
 
@@ -213,6 +223,34 @@ def test_a_proposal_says_first_what_became_of_it_on_github(outcome, said):
     drawn = interactive_result.render(interactive_result.reopen(ASSIGNMENT)).splitlines()
     assert drawn[0] == said
     assert tui.read_result(ASSIGNMENT).splitlines()[2] == f"> {said}"
+
+
+@pytest.mark.spec("Issue update after triage")
+def test_only_the_operator_settles_what_was_held(monkeypatch, tmp_path):
+    offer()
+    applied = []
+    monkeypatch.setattr(issue_update, "apply_from", lambda *asked: applied.append(asked) or UPDATED)
+
+    def refuse():
+        raise controls.ControlError("an agent asked")
+
+    boundary = SimpleNamespace(require_operator=refuse, ControlError=controls.ControlError)
+    monkeypatch.setattr(controls, "runtime_boundary", lambda: boundary)
+    for leave in (False, True):
+        with pytest.raises(controls.ControlError):
+            issue_update.settle(tmp_path, ASSIGNMENT, leave=leave)
+    assert interactive_result.update_of(ASSIGNMENT) is None and not applied
+
+    boundary.require_operator = lambda: None
+    said = issue_update.settle(tmp_path, ASSIGNMENT, leave=True)
+    assert said == "You left the issue as it is." and not applied
+    said = issue_update.settle(tmp_path, ASSIGNMENT)
+    assert said == "Updated on GitHub: added bug."
+    [(root, kept_result, approved)] = applied
+    assert (root, kept_result["assignment"], approved) == (tmp_path, ASSIGNMENT, None)
+
+
+UPDATED = {"state": "updated", "reason": "", "added": ["bug"], "next_step": False}
 
 
 @pytest.mark.spec("Issue update after triage")
