@@ -943,7 +943,7 @@ def run_check(operator, provider, route="claude-code", *, spoil=()):
 
 
 def verify(operator, reservation, route="claude-code"):
-    operator.answers("verified " + route)
+    operator.answers(CLICK)
     try:
         interactive.verify_check(reservation)
     finally:
@@ -1116,7 +1116,7 @@ def test_a_check_that_did_not_show_its_conversation_cannot_be_verified(
 @VERIFICATION
 def test_only_the_operators_answer_verifies_a_check(pool, boot, operator, provider):
     reservation = run_check(operator, provider)
-    operator.answers("verified pi-openai")
+    operator.answers("")
 
     with pytest.raises(interactive.Refused, match="consent-unverified"):
         interactive.verify_check(reservation)

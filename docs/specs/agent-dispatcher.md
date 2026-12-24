@@ -499,10 +499,10 @@ Both interactive routes SHALL use the normal unchanged spending policy with no h
 - THEN the supervisor continues checking independently of client activity and blocks that connection when the next observation or freshness deadline invalidates eligibility
 
 ### Requirement: Synthetic test budget
-The runtime SHALL let the operator use at most two sessions, never renewed, of the synthetic interactive readiness check of the Pi route while a missing daily baseline is all that its quota refuses for.
+The runtime SHALL let the operator use at most two sessions, never renewed, of the synthetic interactive readiness check of the Pi route while a missing daily baseline is all that its quota refuses for under a Europe/Madrid daily limit of at most 15 points and a reserve of at least 30 percent.
 
 #### Scenario: the check is asked for while only the baseline is missing
-- WHEN the check is asked for while only the daily baseline is missing, under a configured reserve, with a successful reading of the current day at most 300 seconds old and no reading of the day naming an organization
+- WHEN the check is asked for while only the daily baseline is missing, with a successful reading of the current day at most 300 seconds old and no reading of the day naming an organization
 - THEN the approval dialog names the account, the sessions left, the unknown spend and the personal subscription to confirm, and one click on Approve starts the fixed synthetic check
 
 #### Scenario: the dialog is not approved or an agent asks
@@ -510,7 +510,7 @@ The runtime SHALL let the operator use at most two sessions, never renewed, of t
 - THEN nothing starts and no session is counted
 
 #### Scenario: anything but the missing baseline refuses
-- WHEN another route, a reached reserve, no configured reserve, the reading's age or result, the account, organization evidence, operator intent or capacity refuses
+- WHEN another route or timezone, a looser limit or reserve, a reached reserve, the reading's age or result, the account, organization evidence, operator intent or capacity refuses
 - THEN nothing starts and no session is counted
 
 #### Scenario: the guest is about to be able to send
@@ -530,7 +530,7 @@ The runtime SHALL let the operator use at most two sessions, never renewed, of t
 - THEN it is refused as without it
 
 #### Scenario: the operator verifies its successful check
-- WHEN the operator verifies its successful check
+- WHEN the operator clicks Approve in the trusted dialog to attest that its follow-up was answered correctly
 - THEN it is readiness proof like any other, while the private trial still needs a proven daily allowance and its own approval
 
 ### Requirement: Interactive triage result

@@ -84,7 +84,8 @@ def _dialog(field: str, answer: str) -> str:
     )
 
 
-# What the operator types, and for a readiness check, which sends nothing private, the button alone.
+# What the operator types, and for a readiness check and its verification, which send nothing
+# private, the button alone.
 DIALOG = _dialog('default answer "" ', "text")
 CLICK_DIALOG = _dialog("", "button")
 CLICKED = "Approve"
@@ -171,7 +172,7 @@ def disclosure(scope: Scope) -> str:
     )
 
 
-def _check_disclosure(scope: Scope, offer: dict | None) -> str:
+def _check_disclosure(scope: Scope, left: int | None) -> str:
     """What the operator reads before approving a readiness check."""
     agent, company = AGENTS[scope.provider]
     organization = scope.recipient.get("organization")
@@ -190,19 +191,18 @@ def _check_disclosure(scope: Scope, offer: dict | None) -> str:
             "fixed follow-up, then Ctrl+C twice to end. Nothing else you or another client types "
             "reaches it.",
             "",
-            *(_budget_warning(company, offer) if offer else ()),
+            *(_budget_warning(company, left) if left else ()),
             *(_personal_confirmation() if scope.provider == budget.ROUTE else ()),
             "Click Approve to start this once.",
         ]
     )
 
 
-def _budget_warning(company: str, offer: dict) -> tuple[str, ...]:
+def _budget_warning(company: str, left: int) -> tuple[str, ...]:
     return (
         f"WARNING: no reading shows how today's {company} usage began (daily-baseline-missing). "
-        "What this check spends is unknown and can exceed the "
-        f"{offer['daily_limit_percent']} point daily allowance.",
-        f"It uses the Pi test budget: {offer['left']} of {budget.SESSIONS} sessions are left, never "
+        "What this check spends is unknown and can exceed your daily allowance.",
+        f"It uses the Pi test budget: {left} of {budget.SESSIONS} sessions are left, never "
         "renewed. One is used as soon as the guest could send, even if the check then fails.",
         "",
     )
@@ -443,9 +443,9 @@ def _review(prepare, *, synthetic) -> Grant:
     with controls.control_database() as db:
         named = {route: _named(db, route) for route in AGENTS}
     scope = prepare()
-    offer = budget.offered(scope.provider) if synthetic else None
+    left = budget.offered(scope.provider) if synthetic else None
     if synthetic:
-        approved = _answer(_check_disclosure(scope, offer), CLICK_DIALOG) == CLICKED
+        approved = _answer(_check_disclosure(scope, left), CLICK_DIALOG) == CLICKED
     else:
         approved = _answer(disclosure(scope)) == _phrase(scope)
     if not approved:
@@ -459,7 +459,7 @@ def _review(prepare, *, synthetic) -> Grant:
         prepare,
         synthetic=synthetic,
         named=named[scope.provider],
-        budgeted=offer is not None,
+        budgeted=left is not None,
     )
 
 
@@ -499,16 +499,16 @@ def verify_check(reservation_id: str) -> None:
         ) from error
     with controls.control_database(write=True) as db:
         route = _verifiable(db, reservation_id)
-    phrase = "verified " + route
     text = "\n".join(
         (
             f"Verify the readiness check of the interactive {AGENTS[route][0]} route.",
             "",
-            f"Type `{phrase}` and click Approve only if you saw the real conversation answer your "
-            "follow-up from memory, on the expected account, and nothing prohibited happened.",
+            "By clicking Approve you attest that you saw the real conversation answer the "
+            "follow-up correctly from memory, on the expected account, and that nothing prohibited "
+            "happened. Otherwise click Cancel.",
         )
     )
-    if _answer(text) != phrase:
+    if _answer(text, CLICK_DIALOG) != CLICKED:
         raise Refused(
             "Interactive triage denied: consent-unverified; the check was not verified, so it "
             "proves nothing. Verify it again only if it was right."

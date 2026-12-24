@@ -21,11 +21,12 @@ from .managed_samples import decode_state, organizations_since, provider_status_
 SESSIONS = 2
 ROUTE = "pi-openai"
 READING_SECONDS = 300
+# The loosest configured quota rules it can be used under.
+DAILY_LIMIT, RESERVE, ZONE = 15, 30, "Europe/Madrid"
 
 
-def offered(route: str) -> dict | None:
-    """What a readiness check of `route` could be approved on now: the sessions left and the
-    configured daily limit that its spend may exceed.
+def offered(route: str) -> int | None:
+    """How many sessions are left for a readiness check of `route` that needs one now.
 
     None means the budget has nothing to say and the normal rules decide. Where only a missing
     baseline refuses but the budget cannot be used, it refuses and says why.
@@ -37,7 +38,7 @@ def offered(route: str) -> dict | None:
             return None
         left = _require_left(db)
         _standing(db)
-        return {"left": left, "daily_limit_percent": _policy(db)["daily_limit_percent"]}
+        return left
 
 
 # The three below stand in for the pool's own of the same names (managed_admission), for a check on
@@ -74,7 +75,7 @@ def organization_evidence(reservation_id):
         if db is None or not admission.holds(db, reservation_id):
             return None
         _eligible_provider(db)
-        return organizations_since(db, ROUTE, _midnight(db))
+        return organizations_since(db, ROUTE, _midnight())
 
 
 def _require_left(db) -> int:
@@ -102,15 +103,9 @@ def _eligible_provider(db):
     return _standing(db) or admission.eligible_provider(db, ROUTE)
 
 
-def _policy(db) -> dict:
-    return decode_state(
-        db.execute("SELECT config FROM quota WHERE route=?", (ROUTE,)).fetchone()[0]
-    )
-
-
-def _midnight(db):
-    """When the current day of the configured daily limit began."""
-    local = datetime.fromtimestamp(controls.time.time(), ZoneInfo(_policy(db)["timezone"]))
+def _midnight():
+    """When the current day of ZONE began."""
+    local = datetime.fromtimestamp(controls.time.time(), ZoneInfo(ZONE))
     return local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
 
 
@@ -130,19 +125,27 @@ def _standing(db):
     provider = _unopened(db)
     if provider is None:
         return None
-    if "reserve_percent" not in _policy(db):  # nothing else bounds a spend that is unknown
+    # Its daily limit is known to be configured: only one can lack a baseline.
+    configured = db.execute("SELECT config FROM quota WHERE route=?", (ROUTE,)).fetchone()
+    policy = decode_state(configured[0])
+    if (
+        policy["timezone"] != ZONE
+        or policy["daily_limit_percent"] > DAILY_LIMIT
+        or policy.get("reserve_percent", 0) < RESERVE
+    ):
         _refuse(
-            "no reserve is configured; set reserve_percent with agent-dispatcher quota configure"
+            "it needs a daily limit of at most %d points in %s and a reserve of at least %d percent"
+            % (DAILY_LIMIT, ZONE, RESERVE)
         )
     refresh = "; run agent-dispatcher quota refresh --provider pi-openai"
     if provider["last_read_reason"] != "ok":  # a failed read can hide a changed account
         _refuse("the latest read failed (%s)%s" % (provider["last_read_reason"], refresh))
-    if provider["observation"]["observed_at"] < _midnight(db):
+    if provider["observation"]["observed_at"] < _midnight():
         _refuse("there is no reading of today" + refresh)
     if provider["age_seconds"] > READING_SECONDS:
         _refuse("the reading is older than %d seconds%s" % (READING_SECONDS, refresh))
     # No opening vouches for the day, so all of its readings have to be of a person's own account.
-    named = organizations_since(db, ROUTE, _midnight(db))
+    named = organizations_since(db, ROUTE, _midnight())
     if named is None or any(named.values()):
         raise admission.AdmissionError(
             "Interactive triage denied: organization-unverified; a reading of today names an "

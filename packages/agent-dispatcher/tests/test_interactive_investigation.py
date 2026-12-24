@@ -162,7 +162,7 @@ def proven(operator):  # noqa: F811
         held.dial("chatgpt.com:443").close()
         held.require(ACCOUNT)
         held.ended()
-    operator.answers("verified pi-openai")
+    operator.answers("Approve")
     interactive.verify_check(held.reservation_id)
 
 

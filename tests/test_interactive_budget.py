@@ -188,7 +188,7 @@ def test_one_click_starts_the_fixed_check_and_a_verified_one_closes_the_budget(
 
     assert said == ""
     assert ACCOUNT in shown and "personal ChatGPT subscription" in shown
-    assert "can exceed the 15 point daily allowance" in shown
+    assert "can exceed your daily allowance" in shown
     assert "2 of 2 sessions" in shown and "never renewed" in shown
     assert "`" not in shown, "the dialog asks for a phrase"
     prompt, follow_up = interactive_launch.CHECK_PROMPT, interactive_launch.CHECK_FOLLOW_UP
@@ -200,6 +200,9 @@ def test_one_click_starts_the_fixed_check_and_a_verified_one_closes_the_budget(
     assert legacy_claims() == legacy and rows("interactive_trial") == []
 
     interactive.verify_check(reservation)
+    attested = operator.shown()[-1]
+    assert "attest" in attested and "follow-up correctly" in attested
+    assert "`" not in attested, "verifying a synthetic check asks for a phrase"
     with pytest.raises(controls.ControlError, match="budget-closed"):
         approve()
     with pytest.raises(controls.ControlError, match="daily-baseline-missing"):
@@ -280,12 +283,9 @@ def drained(_):
 
 
 OTHERWISE = {
-    "no-reserve": (
-        lambda _: controls.configure_quota(
-            {"pi-openai": {key: LIMITS[key] for key in ("daily_limit_percent", "timezone")}}
-        ),
-        "no reserve",
-    ),
+    "another-daily-limit": (lambda _: limits(daily_limit_percent=16), "at most 15 points"),
+    "another-reserve": (lambda _: limits(reserve_percent=29), "at least 30 percent"),
+    "another-timezone": (lambda _: limits(timezone="Europe/Paris"), "Madrid"),
     "older-than-300s": (aged, "300 seconds"),
     "yesterdays-reading": (yesterdays_reading, "no reading of today"),
     "stale": (stale, "sample-stale"),
@@ -558,6 +558,8 @@ def test_two_processes_that_both_hold_an_approval_share_the_last_session(
     day,
     provider,  # noqa: F811
 ):
+    limits(daily_limit_percent=10, reserve_percent=40)  # stricter rules keep the budget open
+    read(time.time())
     grants = [approve(), approve()]
     hold(approve(), provider)
 

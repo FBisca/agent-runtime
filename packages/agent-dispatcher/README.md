@@ -646,8 +646,8 @@ named for it and returns. In that child:
 2. Pi is given one fixed synthetic prompt. Once it answers, press Enter for the
    one fixed follow-up. Once it answers that, press Ctrl+C twice. Nothing else
    typed there, by you or another client, reaches it.
-3. Type `verified pi-openai` in the second dialog only if you saw Pi answer from
-   memory, on the expected account, with nothing prohibited.
+3. Click Approve in the second dialog to attest that you saw Pi answer the
+   follow-up correctly from memory, on the expected account, with nothing prohibited.
 
 A check spends quota and takes the pool's shared slot. It reads no repository or
 issue, and neither uses nor unlocks the one-shot pilot. It can be verified only
@@ -667,8 +667,9 @@ on a budget of **two sessions, never renewed**: one test and one retry you start
 yourself. No option enables it. `--check` offers it by itself when all of this
 holds, and otherwise refuses as usual.
 
-- The quota refuses for `daily-baseline-missing` and nothing else, and a
-  `reserve_percent` is configured, which still applies.
+- The quota refuses for `daily-baseline-missing` and nothing else, under these
+  rules or stricter: `daily_limit_percent` at most 15, `reserve_percent` at least
+  30 and `timezone` `Europe/Madrid`.
 - The latest read succeeded, on the mapped account, and the reading is today's
   and at most 300 seconds old. This holds for as long as the check runs, so keep
   the quota monitor running, or run `agent-dispatcher quota refresh --provider
@@ -687,7 +688,7 @@ After two sessions, or once a Pi check is verified, the budget is closed for goo
 readings and intent are not changed. The dated exception of 2026-12-24 that this
 replaced keeps its record in the pool, which neither counts nor blocks.
 
-A check you type `verified pi-openai` for is ordinary readiness proof. The private
+A check you verify is ordinary readiness proof. The private
 investigation gets no budget: it needs a proven daily allowance and its own
 approval.
 

@@ -40,14 +40,13 @@ def hc(tmp_path, monkeypatch):
 
 
 def answering(operator):  # noqa: F811
-    """The operator's answer to whichever of the two dialogs is shown."""
+    """The operator clicks Approve in each of the two dialogs."""
     operator.path.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
         f"with open({str(operator.seen)!r}, 'a') as log:\n"
         "    log.write(json.dumps([sys.argv[-1], sorted(os.environ)]) + '\\n')\n"
-        "verifying = sys.argv[-1].startswith('Verify')\n"
-        "print('verified pi-openai' if verifying else 'Approve')\n",
+        "print('Approve')\n",
         encoding="utf-8",
     )
 

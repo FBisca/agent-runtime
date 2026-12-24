@@ -90,7 +90,7 @@ def test_a_check_gives_pi_only_the_fixed_prompt_and_follow_up_on_its_supervised_
     assert guest.received() == f"{prompt}\0{follow_up}\r\x03".encode()
     # Its own reservation, settled on the record of the VM the channel was given.
     assert states(grant.approved()["assignment_id"]) == ["stopped"]
-    operator.answers("verified pi-openai")
+    operator.answers(CLICK)
     interactive.verify_check(reservation)  # only a supervised hand-over and dial can be verified
 
 
@@ -221,7 +221,7 @@ def test_a_check_that_did_not_finish_properly_proves_nothing(
 
     assert reservation is None and reason in said, said
     (held,) = admission_ids(grant)
-    operator.answers("verified pi-openai")
+    operator.answers(CLICK)
     with pytest.raises(interactive.Refused, match="check-unproven"):
         interactive.verify_check(held)
 
@@ -230,7 +230,7 @@ def test_a_check_that_did_not_finish_properly_proves_nothing(
 @pytest.mark.spec("Connected interactive investigation")
 def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatch):  # noqa: F811
     reservation, _ = run(approve(operator), b"\r\x03")
-    operator.answers("verified pi-openai")
+    operator.answers(CLICK)
     interactive.verify_check(reservation)
     stopped, asked, answered = threading.Event(), [], []
 
