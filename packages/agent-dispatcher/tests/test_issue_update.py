@@ -336,7 +336,7 @@ def test_labels_that_cannot_be_read_hold_the_proposal(github, monkeypatch, answe
             return get(checkout, endpoint)
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        return answer if endpoint.endswith("&page=1") else []
 
     monkeypatch.setattr(triage_evidence, "github", broken)
     done = applied(scope)
