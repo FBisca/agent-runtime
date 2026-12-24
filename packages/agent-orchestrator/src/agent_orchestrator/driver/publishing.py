@@ -11,7 +11,7 @@ import subprocess
 
 from .runtime import TREE_TIMEOUT, run
 
-PREFIX = "feat/"
+PUBLISHED_PREFIX = "feat/"
 PUSH_RULES = (  # what the contract tells a worker, and what it says when the driver publishes
     (
         "- When the host refuses a push, a pull request or an install, commit locally and hand in BLOCKED naming "
@@ -31,7 +31,7 @@ def publishes(driver):
     return bool(getattr(driver.args, "publish", False))
 
 
-def contract(driver, text):
+def published_contract(driver, text):
     """The contract the workers of this run read."""
     if publishes(driver):
         for usual, ours in PUSH_RULES:
@@ -58,8 +58,8 @@ def _git(driver, *args, timeout=60):
 def _names(driver, task):
     """The remote, the unit's branch, and the ref that holds what the driver last published on it."""
     remote, branch = driver.args.base.partition("/")[0], task["checkout_at_claim"]["branch"]
-    if not branch.startswith(PREFIX):
-        raise ValueError("only a %s branch is published, not %r" % (PREFIX, branch))
+    if not branch.startswith(PUBLISHED_PREFIX):
+        raise ValueError("only a %s branch is published, not %r" % (PUBLISHED_PREFIX, branch))
     return remote, branch, "refs/remotes/%s/%s" % (remote, branch)
 
 
@@ -99,7 +99,7 @@ def _opened(driver, task, branch, report):
     return found[-1]
 
 
-def refresh(driver, task):
+def refresh_branch(driver, task):
     """Bring what GitHub has to a worker that cannot fetch: the base, for a rebase, and what GitHub
     added to the branch, such as the update the driver asked it for. A branch that went another way
     is left as it is, so that the next push is refused."""

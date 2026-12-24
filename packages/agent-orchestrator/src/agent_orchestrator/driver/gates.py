@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 from .. import contracts, invariants, narrate, timeutil
-from . import permissions, publish
+from . import permissions, publishing
 from .book import ARCHIVE, release
 from .records import last_verdict, merge_state, unit_task_md
 from .report import cell
@@ -162,9 +162,9 @@ class Gates:
         verdict, lines = self.gate(task_id, task["packet"], report)
         if verdict == "error":
             return self.request(task_id, self.gate_name(), lines[0])
-        if verdict == "PASS" and publish.publishes(self) and task["packet"]["unit"] != ARCHIVE:
+        if verdict == "PASS" and publishing.publishes(self) and task["packet"]["unit"] != ARCHIVE:
             try:
-                report = publish.publish(self.driver, task_id, report)
+                report = publishing.publish(self.driver, task_id, report)
             except (ValueError, OSError, subprocess.TimeoutExpired) as error:
                 reason = "the branch could not be published: %s" % error
                 return self.request(task_id, "publish", reason)

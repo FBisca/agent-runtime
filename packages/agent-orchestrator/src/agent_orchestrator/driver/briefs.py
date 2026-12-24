@@ -11,7 +11,7 @@ and no class twenty-five public methods.
 
 from typing import Any
 
-from . import publish
+from . import publishing
 from .pointers import collection, owned_collections, owned_scope
 from .prompts import block, bullets, render
 from .records import CHECK_INSTRUCTIONS, unit_task_md
@@ -54,7 +54,7 @@ class Briefs:
         items = (task.get("fix") or {}).get("items") or []
         return render(
             "answer",
-            **_worker_values(self.run_dir, task, publish.commit_words(self)),
+            **_worker_values(self.run_dir, task, publishing.commit_words(self)),
             task_id=task_id,
             reason=task["event"]["reason"],
             instruction=decision["reason"],
@@ -67,7 +67,7 @@ class Briefs:
     def redo_text(self, task, new_id, new_dir, redo):
         return render(
             "redo",
-            **_worker_values(self.run_dir, task, publish.commit_words(self)),
+            **_worker_values(self.run_dir, task, publishing.commit_words(self)),
             task_id=new_id,
             reason=task["event"]["reason"],
             instruction=redo["reason"],
@@ -82,7 +82,7 @@ class Briefs:
         answer = task["fix"].get("answer")
         return render(
             "fix",
-            **_worker_values(self.run_dir, task, publish.commit_words(self)),
+            **_worker_values(self.run_dir, task, publishing.commit_words(self)),
             task_id=new_id,
             attempt=findings["attempt"],
             source=findings["source"],
@@ -98,7 +98,7 @@ class Briefs:
         """The brief of a rebase round: the branch conflicts with its base, so the worker rebases it."""
         return render(
             "rebase",
-            **_worker_values(self.run_dir, task, publish.commit_words(self)),
+            **_worker_values(self.run_dir, task, publishing.commit_words(self)),
             task_id=new_id,
             findings_path=new_dir / "findings.json",
             items=bullets(map(describe, findings["items"])),
