@@ -29,12 +29,15 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from agent_runtime import (
+    guest_releases,
     guest_terminal,
     interactive_channel,
     interactive_pi,
     managed_controls,
     pilot_guest,
 )
+from agent_runtime.guest_releases import Release
+from guest_publisher import stand_in_publisher
 from test_managed_triage import ZONE, policy, publish
 from test_pilot_guest import (  # noqa: F401
     on_this_mac,
@@ -384,12 +387,10 @@ def sampled(pool):
 @pytest.fixture
 def prepared(machine, sampled, monkeypatch, stand_in, tmp_path):  # noqa: F811
     """A stand-in installation whose Pi guest was prepared and reports the sampled account."""
-    archive = tmp_path / "pi.tar.gz"
-    archive.write_bytes(ARCHIVE)
-    monkeypatch.setattr(interactive_pi, "ARCHIVE_DIGEST", sha256(ARCHIVE))
+    machine.publisher = stand_in_publisher(monkeypatch, tmp_path)
+    machine.publisher.release(interactive_pi.ROUTE, ARCHIVE, "1.0.0")
     monkeypatch.setattr(pilot_guest, "dial", stand_in.dial)
-    interactive_pi.prepare(str(archive))
-    machine.archive = archive
+    interactive_pi.prepare()
     machine.configure(report=json.dumps(REPORT))
     return machine
 
@@ -669,9 +670,10 @@ def test_an_unprepared_guest_is_unavailable_and_says_why(prepared):
 @PI
 def test_a_client_archive_that_is_not_the_pinned_one_is_never_installed(prepared):
     (prepared.root / "installed").unlink()
-    prepared.archive.write_bytes(archive_of({"pi/pi": b"substituted"}))
+    substituted = archive_of({"pi/pi": b"substituted"})
+    prepared.publisher.release(interactive_pi.ROUTE, substituted, "1.0.0", checksum="0" * 64)
 
-    assert "client-unverified" in outcome(interactive_pi.prepare, str(prepared.archive))
+    assert "client-unverified" in outcome(interactive_pi.prepare)
 
     assert not (prepared.root / "installed").exists()
 
@@ -1063,7 +1065,9 @@ def installed(sampled, monkeypatch, tmp_path):
         return containers() & {name for conversation in started for name in conversation.guests}
 
     try:
-        interactive_pi.prepare(ARCHIVE_FILE)
+        publisher = stand_in_publisher(monkeypatch, tmp_path)
+        publisher.release(interactive_pi.ROUTE, Path(ARCHIVE_FILE).read_bytes(), "1.0.0")
+        interactive_pi.prepare()
         yield SimpleNamespace(provider=provider, volumes=volumes, started=started, left=left)
     finally:
         for conversation in started:  # a failed test must leave no guest behind
@@ -1212,7 +1216,7 @@ def test_a_substituted_client_or_account_receives_nothing_in_a_real_guest(instal
     assert (other.ended or "").startswith(UNAVAILABLE + "account-mismatched"), other.ended
 
     sample()
-    monkeypatch.setattr(interactive_pi, "CLIENT_DIGEST", "sha256:" + "0" * 64)
+    guest_releases.record(interactive_pi.ROUTE, Release("1.0.0", "sha256:" + "0" * 64))
     substituted = Conversation(installed.started, TASK)
     substituted.runner.join(90)
     substituted.leave()

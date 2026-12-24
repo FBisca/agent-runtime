@@ -811,13 +811,28 @@ A source search SHALL reach as many permitted files as its limits allow.
 ### Requirement: Claude guest setup
 The operator SHALL be able to prepare and sign in Claude's guest with the same steps as Pi's.
 
-#### Scenario: the operator prepares the guest from the pinned Claude Code release
-- WHEN the operator prepares the guest from the pinned Claude Code release
+#### Scenario: the operator prepares the guest with a published Claude Code release
+- WHEN the operator prepares the guest with a published Claude Code release
 - THEN only that release is installed in Claude's own volumes
 
 #### Scenario: the operator signs the guest in at their own terminal
 - WHEN the operator signs the guest in at their own terminal
 - THEN the Claude route becomes available without reading a login of the Mac
+
+### Requirement: Guest client versions
+The operator SHALL choose which published release of its client each interactive guest runs, without a new build.
+
+#### Scenario: a publisher offers a newer version than a guest runs
+- WHEN a publisher offers a newer version than a guest runs
+- THEN Dispatcher offers its update and nothing is installed until the operator chooses it
+
+#### Scenario: the operator installs a release, by its version or the newest
+- WHEN the operator installs a release, by its version or the newest
+- THEN it is installed only with the checksum its publisher lists, and that agent needs a new readiness check
+
+#### Scenario: a release cannot be proven or an assignment may be using the client
+- WHEN a release cannot be fetched or proven, or an assignment may be using the client
+- THEN the installed client stays and the refusal says what to do
 
 ### Requirement: Provider parity
 Claude and Pi SHALL offer the same interactive triage workflow.

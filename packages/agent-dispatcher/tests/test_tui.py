@@ -125,6 +125,7 @@ class World:
         self.queue = {"queue": None, "way_out": "no workspace lists its repositories"}
         self.tickets = []
         self.output = ""
+        self.newest = {}
         self.refusal = None
         self.collected = "ok"
         self.report = {"candidate": None}
@@ -195,6 +196,7 @@ def world(monkeypatch):
     monkeypatch.setattr(controls, "reconcile", built.reconcile)
     monkeypatch.setattr(quota, "refresh", built.refresh_quota)
     monkeypatch.setattr(tui, "read_queue", lambda: built.queue)
+    monkeypatch.setattr(controls, "newest_clients", lambda: built.newest)
     monkeypatch.setattr(tui, "read_triage", built.triage)
     monkeypatch.setattr(tui, "page", lambda *text: built.paged.append(text))
     monkeypatch.setattr(
@@ -1660,6 +1662,42 @@ def test_a_start_that_timed_out_may_have_opened_its_job_so_it_is_looked_for_firs
     screen.press("enter")
     world.settle()
     assert world.ran == ["start", "start"]
+
+
+@pytest.mark.spec("Guest client versions")
+def test_an_agent_with_a_newer_version_is_offered_its_update_until_it_is_installed(
+    world, monkeypatch
+):
+    offering(world, monkeypatch)
+    monkeypatch.setattr(tui, "run_command", lambda command, seconds: world.ran.append(command[4:]))
+    world.newest = {"claude-code": "2.1.100", "pi-openai": "1.11.0"}
+    held = {"claude-code": "2.1.99", "pi-openai": "1.11.0"}
+    world.overview = answer(dispatcher=ready() | {"guest_clients": held})
+    screen = world.screen()
+    assert "2.1.99 → 2.1.100" in shown(screen, "Update Claude")
+    assert not any("Update Pi" in line for line in text(screen))
+
+    select(screen, "Update Claude")
+    screen.press("enter")
+    screen.press("enter")
+    world.overview = answer(
+        dispatcher=ready() | {"guest_clients": held | {"claude-code": "2.1.100"}}
+    )
+    world.settle()
+
+    assert world.ran == [["triage-interactive", "--prepare-claude", "2.1.100"]]
+    assert not any("↳ Update" in line for line in text(screen))
+
+
+@pytest.mark.spec("Guest client versions")
+def test_a_newest_version_that_cannot_be_read_leaves_the_agents_usable(world, monkeypatch):
+    offering(world, monkeypatch)
+    world.newest = {}
+    held = {"claude-code": "2.1.99", "pi-openai": None}
+    world.overview = answer(dispatcher=ready() | {"guest_clients": held})
+    said = text(world.screen())
+    assert "↳ Check Claude  readiness" in said and "↳ Check Pi  readiness" in said
+    assert not any("Update" in line for line in said)
 
 
 @pytest.mark.spec("Operator override lifetime")

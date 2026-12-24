@@ -314,11 +314,13 @@ def _interactive_parsers(commands) -> None:
         allow_abbrev=False,
     )
     step = interactive.add_mutually_exclusive_group()
-    for agent, release in (("Claude", "CLIENT"), ("Pi", "ARCHIVE")):
+    for agent in ("Claude", "Pi"):
         step.add_argument(
             f"--prepare-{agent.lower()}",
-            metavar=release,
-            help=f"install the pinned {agent} release in its guest",
+            nargs="?",
+            const="",
+            metavar="VERSION",
+            help=f"install or update {agent} in its guest: this version, or the newest",
         )
         step.add_argument(
             f"--sign-in-{agent.lower()}",

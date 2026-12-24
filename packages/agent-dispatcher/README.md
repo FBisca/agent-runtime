@@ -610,7 +610,8 @@ route. The [synthetic readiness check](#interactive-readiness-check) and the
 [private investigation](#private-investigation) launch conversations in it, as
 they do in [Pi's guest](#interactive-pi-guest).
 
-- **The client** is Claude Code 2.1.357 for `linux-arm64`, on a read-only volume
+- **The client** is one [release of Claude Code](#client-versions) for
+  `linux-arm64`, on a read-only volume
   of its own (`agent-runtime-claude-interactive-client`) and checked inside every
   guest. It runs with no built-in tool, added plugin or skill, and as one process
   that can start no other. A check has no tool at all; an investigation has the
@@ -631,13 +632,10 @@ The client is trusted with that login, not with what it reads. Only you run
 these, from a plain terminal, with the approved Apple Container service running.
 Neither sends a task.
 
-1. Download the pinned release and install it. Preparation refuses any other
-   bytes:
+1. Install the newest release, or [the version you name](#client-versions):
 
    ```sh
-   curl -fLo "$HOME/Downloads/claude-2.1.357" \
-     https://downloads.claude.ai/claude-code-releases/2.1.357/linux-arm64/claude
-   agent-dispatcher triage-interactive --prepare-claude "$HOME/Downloads/claude-2.1.357"
+   agent-dispatcher triage-interactive --prepare-claude
    ```
 
 2. Sign in with your Claude plan. Open the address it prints in your browser and
@@ -657,6 +655,33 @@ container volume delete agent-runtime-claude-interactive-client agent-runtime-cl
 Engineering showed this with the real client in offline guests, a made-up sign-in
 and a local stand-in for the provider. **Not yet shown**, and yours to check: a
 real sign-in and model.
+
+### Client versions
+
+Each agent's guest runs the one release you installed in it. No new build is
+needed to change it:
+
+- **See them:** `agent-dispatcher status` names the version each guest runs.
+- **Update:** in Dispatcher, **Update Claude** or **Update Pi** appears when the
+  publisher has a newer version. It is looked up with the queue, when the screen
+  opens and when you refresh it with `g`. Nothing updates by itself.
+- **Choose one**, also an older one to go back:
+
+  ```sh
+  agent-dispatcher triage-interactive --prepare-claude 2.1.357
+  agent-dispatcher triage-interactive --prepare-pi 1.11.0
+  ```
+
+The release comes from its publisher (`downloads.claude.ai`, or the
+`earendil-works/pi` releases on GitHub) and is installed only with the checksum
+listed there; every guest checks it again. That proves it is what the publisher
+offers, not that it was reviewed. The sign-in stays. The agent then needs its
+[readiness check](#interactive-readiness-check) again, which is where a version
+that does not work here shows. No client is replaced while an assignment holds a
+slot.
+
+Until you install one, a guest holds the release this build was tested with:
+Claude Code 2.1.357 and Pi 1.11.0.
 
 ### The conversation's terminal
 
@@ -691,9 +716,9 @@ or writes to GitHub. The one-shot pilot and the previews are unchanged.
 
 | Command | What it does |
 |---|---|
-| `triage-interactive --prepare-claude CLIENT` | installs the pinned Claude Code release in its guest |
+| `triage-interactive --prepare-claude [VERSION]` | installs or updates Claude Code in its guest: that [version](#client-versions), or the newest |
 | `triage-interactive --sign-in-claude` | signs that guest's Claude in, at your own terminal |
-| `triage-interactive --prepare-pi ARCHIVE` | installs the pinned Pi release in its guest |
+| `triage-interactive --prepare-pi [VERSION]` | installs or updates Pi in its guest: that [version](#client-versions), or the newest |
 | `triage-interactive --sign-in-pi` | signs that guest's Pi in, at your own terminal |
 | `triage-interactive --check` | runs one synthetic readiness conversation |
 | `triage-interactive --investigate` | investigates the queue's triage pick, once approved |
@@ -874,8 +899,7 @@ its own, for the interactive triage route. The
 the pilot's confinement with a separate client, separate volumes and a separate
 sign-in:
 
-- **The client**, Pi 1.11.0 for `linux-arm64`, installed from the publisher's
-  release archive on a read-only volume (`agent-runtime-interactive-pi-client`)
+- **The client**, one [release of Pi](#client-versions) for `linux-arm64`, installed on a read-only volume (`agent-runtime-interactive-pi-client`)
   and checked file by file inside every guest. It runs with no built-in tool,
   inherited extension, MCP server, skill, context file or saved session. A check
   has no tool at all; an investigation has the two of the one extension the guest
@@ -894,12 +918,10 @@ sign-in:
 Only you run these, from a plain terminal, with the approved Apple Container
 service running. Neither sends a task.
 
-1. Download `pi-linux-arm64.tar.gz` from the
-   [v1.11.0 release](https://github.com/earendil-works/pi/releases/tag/v1.11.0),
-   then install it. Preparation refuses any other bytes:
+1. Install the newest release, or [the version you name](#client-versions):
 
    ```sh
-   agent-dispatcher triage-interactive --prepare-pi "$HOME/Downloads/pi-linux-arm64.tar.gz"
+   agent-dispatcher triage-interactive --prepare-pi
    ```
 
 2. Sign in with your ChatGPT plan. Open the address it prints in your browser and

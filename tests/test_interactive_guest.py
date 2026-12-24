@@ -20,6 +20,7 @@ import threading
 import time
 import uuid
 from dataclasses import replace
+from pathlib import Path
 from threading import Timer
 from types import SimpleNamespace
 
@@ -33,6 +34,7 @@ from agent_runtime import (
     pilot_guest,
 )
 from agent_runtime import triage_containment as containment
+from guest_publisher import stand_in_publisher
 from test_pilot_guest import (  # noqa: F401
     StandIn,
     on_this_mac,
@@ -127,12 +129,11 @@ def refusal(action, *args, **kwargs):
 @pytest.fixture
 def prepared(machine, monkeypatch, stand_in, tmp_path):  # noqa: F811
     """A stand-in installation with the interactive guest prepared."""
-    client = tmp_path / "pinned-client"
-    client.write_bytes(CLIENT)
-    monkeypatch.setattr(interactive_guest, "CLIENT_DIGEST", sha256(CLIENT))
+    machine.publisher = stand_in_publisher(monkeypatch, tmp_path)
+    machine.publisher.release(interactive_guest.ROUTE, CLIENT, "1.0.0")
     monkeypatch.setattr(pilot_guest, "dial", stand_in.dial)
     monkeypatch.setattr(managed_controls, "require_operator", lambda: None)
-    interactive_guest.prepare(str(client))
+    interactive_guest.prepare()
     machine.configure(report=reported())
     return machine
 
@@ -165,12 +166,13 @@ def test_an_unprepared_guest_leaves_the_route_unavailable_with_the_reason(
 
 @MAC
 @ISOLATION
-def test_only_the_pinned_release_is_installed_and_not_the_pilots(prepared, tmp_path):
-    other = tmp_path / "another-release"
-    other.write_bytes(b"another release")
+def test_only_the_pinned_release_is_installed_and_not_the_pilots(prepared):
+    prepared.publisher.release(
+        interactive_guest.ROUTE, b"another release", "1.0.1", checksum="0" * 64
+    )
     (prepared.root / "installed").unlink()
 
-    assert "client-unverified" in refusal(interactive_guest.prepare, str(other))
+    assert "client-unverified" in refusal(interactive_guest.prepare)
     assert not (prepared.root / "installed").exists()
     # Not the release the pilot's guest holds, nor one of its volumes.
     assert prepared.volumes() == [
@@ -771,7 +773,10 @@ def real_guest(monkeypatch, tmp_path):
     environment = (*interactive_guest.ENVIRONMENT, "NODE_TLS_REJECT_UNAUTHORIZED=0")
     monkeypatch.setattr(interactive_guest, "ENVIRONMENT", environment)
     try:
-        interactive_guest.prepare(os.environ.get("AGENT_RUNTIME_INTERACTIVE_CLIENT", ""))
+        client = Path(os.environ.get("AGENT_RUNTIME_INTERACTIVE_CLIENT", "")).read_bytes()
+        publisher = stand_in_publisher(monkeypatch, tmp_path)
+        publisher.release(interactive_guest.ROUTE, client, "1.0.0")
+        interactive_guest.prepare()
         seeded = on_this_mac(
             "run", "--rm", "--network", "none", "--volume", names[1] + ":/login",
             containment.IMAGE, "python3", "-c", SEED, json.dumps(SIGNED_IN),

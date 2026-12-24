@@ -79,21 +79,25 @@ def command(args) -> int:
 
 
 def _setup(args) -> tuple[str, str | None] | None:
-    """Which provider's guest this sets up, and the release file; None there signs it in."""
+    """Which provider's guest this sets up, and the version, "" for the newest; None signs it in."""
     for provider, (_, option) in AGENTS.items():
-        if release := getattr(args, f"prepare_{option}"):
-            return provider, release
+        if (version := getattr(args, f"prepare_{option}")) is not None:
+            return provider, version
         if getattr(args, f"sign_in_{option}"):
             return provider, None
     return None
 
 
-def _set_up(launcher, provider: str, release: str | None) -> None:
+def _set_up(launcher, provider: str, version: str | None) -> None:
     name, option = AGENTS[provider]
     guest, command = launcher.CLIENTS[provider], "agent-dispatcher triage-interactive"
-    if release:
-        guest.prepare(release)
-        print(f"Installed the guest's {name} client; sign it in with {command} --sign-in-{option}.")
+    if version is not None:
+        print(f"Downloading {name} {version or '(newest version)'} for its guest…", flush=True)
+        done = guest.prepare(version or None)
+        print(
+            f"Installed {name} {done}. If the guest is not signed in yet, run {command} "
+            f"--sign-in-{option}. Then check {name} again."
+        )
         return
     guest.sign_in()
     route = triage_routes.name_of(triage_routes.built_in(provider))

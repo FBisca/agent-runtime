@@ -297,7 +297,7 @@ def require_operator() -> None:
 
 def operator_request(action: str, *, version: int = API_VERSION) -> dict:
     """Read status or change local operator intent; never start work."""
-    from . import interactive_jobs
+    from . import guest_releases, interactive_jobs
     from .managed_admission import status as admission_status
     from .managed_samples import provider_status
 
@@ -331,4 +331,5 @@ def operator_request(action: str, *, version: int = API_VERSION) -> dict:
         **admission_status(),
         **interactive_jobs.status(),
         "providers": provider_status(),
+        "guest_clients": guest_releases.versions(),
     }

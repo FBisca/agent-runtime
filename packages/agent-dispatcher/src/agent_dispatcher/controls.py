@@ -1,5 +1,7 @@
 """Dispatcher access to the runtime's public, versioned operator boundary."""
 
+from contextlib import suppress
+
 
 class ControlError(Exception):
     """The installed runtime could not service an operator request."""
@@ -114,6 +116,24 @@ def launcher_boundary():
     return interactive_launch, refusals
 
 
+def newest_clients() -> dict[str, str]:
+    """The newest version each guest's client has at its publisher; a route not read is left out."""
+    runtime = runtime_boundary()
+    from agent_runtime import guest_releases
+
+    found = {}
+    for route in guest_releases.CLIENTS:
+        with suppress(runtime.ControlError):
+            found[route] = guest_releases.latest(route)
+    return found
+
+
+def newer(version: str, than: str) -> bool:
+    from agent_runtime import guest_releases
+
+    return guest_releases.newer(version, than)
+
+
 def child_boundary():
     """The runtime's calls into hc for an interactive assignment's child, and their call types."""
     runtime_boundary()
@@ -215,6 +235,10 @@ def render_text(status: dict) -> str:
                     else ""
                 )
                 for route, provider in status["providers"].items()
+            ],
+            *[
+                f"Guest client: {route} {version or 'unknown; prepare its guest again'}"
+                for route, version in status.get("guest_clients", {}).items()
             ],
         ]
     )

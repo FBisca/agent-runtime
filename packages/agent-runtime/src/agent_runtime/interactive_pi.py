@@ -23,21 +23,17 @@ import inspect
 import json
 import os
 import stat
+import tarfile
 import time
 from contextlib import suppress
 from dataclasses import replace
 from functools import partial
 
-from . import guest_terminal, managed_samples, pilot_guest
+from . import guest_releases, guest_terminal, managed_samples, pilot_guest
 from . import managed_controls as controls
 from . import triage_containment as containment
 from .interactive_channel import NOT_SERVED, READS, TOOL_NAMES, TOOLS, Reads
 
-# The publisher's linux-arm64 release archive (github.com/earendil-works/pi, v1.11.0 SHA256SUMS),
-# and the digest of the files it installs, which every guest checks again.
-CLIENT_VERSION = "1.11.0"
-ARCHIVE_DIGEST = "sha256:d13dfb0ea87bbac2b740b7a290e44aeded314aef8376a709cb01254528186ca9"
-CLIENT_DIGEST = "sha256:23841a398a7c7b36cfac9bf4aad0a14e927e130c2a54bd5e6442ac58d2973610"
 # Its own volumes: the installed client, and the one sign-in that outlives a guest.
 CLIENT_VOLUME = "agent-runtime-interactive-pi-client"
 LOGIN_VOLUME = "agent-runtime-interactive-pi-login"
@@ -367,20 +363,33 @@ def unavailable():
     return None
 
 
-def prepare(archive):
-    """Install the approved client from the release file `archive`, and create the login volume.
+def archive_digest(file):
+    """The client_digest of the files INSTALL unpacks from the release archive `file`."""
+    found = {}
+    with tarfile.open(fileobj=file, mode="r|gz") as archive:
+        for member in archive:
+            name = member.name.removeprefix("pi/")
+            if not member.isfile() or name == member.name or ".." in name.split("/"):
+                continue
+            if unpacked := archive.extractfile(member):
+                found[name] = hashlib.sha256(unpacked.read()).hexdigest()
+    listed = sorted(digest + " " + name for name, digest in found.items())
+    return "sha256:" + hashlib.sha256("\n".join(listed).encode()).hexdigest()
 
-    Only the operator may; it signs nothing in and copies nothing else from this host.
+
+def prepare(version=None):
+    """Install this published release, or the newest, and create the login volume.
+
+    Returns its version. Only the operator may; it signs nothing in or out, and copies nothing
+    from this host.
     """
     controls.require_operator()
     containment._require_installation()
-    with open(archive, "rb") as program:
-        if "sha256:" + hashlib.file_digest(program, "sha256").hexdigest() != ARCHIVE_DIGEST:
-            raise containment.ContainmentError(
-                "Preparation denied: client-unverified; %s is not the Pi %s linux-arm64 release "
-                "archive. Give it that published file, unmodified." % (archive, CLIENT_VERSION)
-            )
-        pilot_guest._run_installer(program, _volumes(), INSTALL)
+    with guest_releases.download(ROUTE, version) as (release, archive):
+        files = archive_digest(archive)
+        pilot_guest._run_installer(archive, _volumes(), INSTALL)
+        guest_releases.record(ROUTE, release._replace(digest=files))
+    return release.version
 
 
 def sign_in(*, timeout=pilot_guest.SIGN_IN_SECONDS):
@@ -426,7 +435,8 @@ def _program(*, attest=False, carry=False, size=(40, 120), reads=False):
     if attest:
         size = (size[0], min(size[1], 80))
     program = containment.GUARD_LIBRARY + pilot_guest.KEEPER + GUEST + settings + functions
-    return program + "converse(%r, %r, %r, %d, %d)\n" % (CLIENT_DIGEST, attest, carry, *size)
+    digest = guest_releases.installed(ROUTE).digest
+    return program + "converse(%r, %r, %r, %d, %d)\n" % (digest, attest, carry, *size)
 
 
 def _guest(program, destinations, *, writable_login=False):

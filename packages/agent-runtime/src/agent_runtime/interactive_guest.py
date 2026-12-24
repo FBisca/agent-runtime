@@ -19,15 +19,11 @@ from contextlib import suppress
 from dataclasses import replace
 from functools import partial
 
-from . import guest_terminal, managed_samples, managed_triage, pilot_guest
+from . import guest_releases, guest_terminal, managed_samples, managed_triage, pilot_guest
 from . import managed_controls as controls
 from . import triage_containment as containment
 from .interactive_channel import NOT_SERVED, READS, TOOL_NAMES, TOOLS, Reads
 
-# The unmodified Claude Code release for the guest, by the checksum in the publisher's signed
-# manifest (downloads.claude.ai/claude-code-releases/2.1.357/manifest.json, linux-arm64).
-CLIENT_VERSION = "2.1.357"
-CLIENT_DIGEST = "sha256:24c6673a7169401174a57bda888e38ed27fa0d8823b6214db9c90d907b285754"
 CLIENT_VOLUME = "agent-runtime-claude-interactive-client"
 LOGIN_VOLUME = "agent-runtime-claude-interactive-login"
 ROUTE = "claude-code"
@@ -274,14 +270,19 @@ def unavailable():
     return None
 
 
-def prepare(client):
-    """Install the pinned release, read from the file `client`, into this route's own volumes.
+def prepare(version=None):
+    """Install this published release, or the newest, into this route's own volumes.
 
-    Only the operator may; it signs nothing in and copies nothing else from this host.
+    Returns its version. Only the operator may; it signs nothing in or out, and copies nothing
+    from this host.
     """
     controls.require_operator()
     containment._require_installation()
-    pilot_guest._install(client, CLIENT_VERSION, CLIENT_DIGEST, CLIENT_VOLUME, LOGIN_VOLUME)
+    with guest_releases.download(ROUTE, version) as (release, client):
+        volumes = CLIENT_VOLUME, LOGIN_VOLUME
+        pilot_guest._run_installer(client, volumes, pilot_guest.INSTALL)
+        guest_releases.record(ROUTE, release)
+    return release.version
 
 
 def sign_in(*, timeout=pilot_guest.SIGN_IN_SECONDS):
@@ -294,7 +295,7 @@ def sign_in(*, timeout=pilot_guest.SIGN_IN_SECONDS):
         )
     _require_prepared()
     guest = replace(
-        _guest(_program() + "keep(%r)\n" % CLIENT_DIGEST),
+        _guest(_program() + "keep(%r)\n" % guest_releases.installed(ROUTE).digest),
         channel=lambda name: pilot_guest._connection(name, pilot_guest.dial),
         converse=pilot_guest._attend,
     )
@@ -383,7 +384,7 @@ def _launch(
 
 
 def _require_prepared():
-    how = "with agent-dispatcher triage-interactive --prepare-claude <release>"
+    how = "with agent-dispatcher triage-interactive --prepare-claude"
     pilot_guest._require_prepared(CLIENT_VOLUME, LOGIN_VOLUME, how=how)
 
 
@@ -454,7 +455,8 @@ def _program(reads=False):
 def _keeper(size=(ROWS, COLUMNS), *, attest=True, reads=False):
     """The first process of a conversation's guest. Without `attest` it reports no session."""
     unasked = "" if attest else "report = lambda: None\n"
-    call = "keep_terminal(%r, %r, %r)\n" % (CLIENT_DIGEST, FIRST_RUN, size)
+    digest = guest_releases.installed(ROUTE).digest
+    call = "keep_terminal(%r, %r, %r)\n" % (digest, FIRST_RUN, size)
     return _program(reads) + unasked + call
 
 
