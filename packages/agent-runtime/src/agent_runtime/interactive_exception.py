@@ -38,11 +38,24 @@ def offered(route: str) -> bool:
     return True
 
 
-def eligible_provider(db, route):
-    """The route's evidence while a missing baseline of DAY is all that refuses it, or a refusal.
+# The three below stand in for the pool's own of the same names (managed_admission), for the check on
+# the exception alone. Only the quota decision differs.
+def admit_assignment(**assignment):
+    return admission._admit(require_launch, **assignment)
 
-    It stands in for admission.eligible_provider, whose caller makes every other check.
-    """
+
+def require_launch(db, route, recipient):
+    admission.require_running(db)
+    require_unused(db)
+    return require_evidence(db, route, recipient)
+
+
+def require_evidence(db, route, recipient, *, since=None):
+    return admission._matching(db, route, recipient, _eligible_provider(db, route), since=since)
+
+
+def _eligible_provider(db, route):
+    """The route's evidence while a missing baseline of DAY is all that refuses it, or a refusal."""
     provider = _standing(db) if route == ROUTE else None
     if provider is None:
         admission.eligible_provider(db, route)  # names whatever refuses now
@@ -81,7 +94,7 @@ def organization_evidence(reservation_id):
             or not db.execute(query, (reservation_id,)).fetchone()
         ):
             return None
-        eligible_provider(db, ROUTE)
+        _eligible_provider(db, ROUTE)
         return organizations_since(db, ROUTE, _midnight())
 
 

@@ -442,9 +442,20 @@ def _review(prepare, *, synthetic) -> Grant:
     )
 
 
-def _eligible(grant: Grant):
-    """Who makes the quota decision for this approval: the pool, or its one attended exception."""
-    return exception.eligible_provider if grant.excepted else admission.eligible_provider
+def _on_exception(grant: Grant) -> bool:
+    """Whether this is the approved check of Pi's route on the attended exception.
+
+    Its whole scope is compared, so that no tag alone gives a private assignment the exception.
+    """
+    scope = grant.approved()
+    fixed = [scope[key] for key in ("provider", "repository", "number", "issue", "revisions")]
+    check = [CHECK_REPOSITORY, 1, {"synthetic": True}, [[CHECK_REPOSITORY, CHECK_REVISION]]]
+    return bool(grant.excepted and grant.synthetic) and fixed == [exception.ROUTE, *check]
+
+
+def _rules(grant: Grant):
+    """Whose rules admit and hold this assignment: the pool's, or its one attended exception's."""
+    return exception if _on_exception(grant) else admission
 
 
 def verify_check(reservation_id: str) -> None:
@@ -607,7 +618,7 @@ class Supervised:
 
         Only the check that claimed the attended exception has any.
         """
-        if not self._grant.excepted:
+        if not _on_exception(self._grant):
             return None
         return exception.organization_evidence(self._reservation)
 
@@ -651,12 +662,8 @@ class Supervised:
             intent = admission.operator_intent(db)
             if intent not in ("running", "draining"):
                 raise Refused("operator-%s" % intent)
-            provider = admission.require_evidence(
-                db,
-                self._route,
-                self._recipient,
-                since=self._since,
-                eligible=_eligible(self._grant),
+            provider = _rules(self._grant).require_evidence(
+                db, self._route, self._recipient, since=self._since
             )
             _require_same_name(db, self._route, self._named)
             return admission.evidence_until(db, self._route, provider)
@@ -754,7 +761,7 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
             held.cancel(cause)
 
     with _ending(cancel):
-        permit = admission.admit_assignment(
+        permit = _rules(grant).admit_assignment(
             issue={
                 "host": "github.com",
                 "repository": scope["repository"],
@@ -764,14 +771,11 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
             route=route,
             recipient=recipient,
             fingerprint="sha256:" + hashlib.sha256(json.dumps(scope).encode()).hexdigest(),
-            eligible=_eligible(grant),
         )
         readings = []
 
         def check(db, *_):  # the last one before the launch, inside the transaction that records it
-            if grant.excepted:
-                exception.require_unused(db)
-            provider = admission.require_launch(db, route, recipient, eligible=_eligible(grant))
+            provider = _rules(grant).require_launch(db, route, recipient)
             _require_same_name(db, route, grant._named)
             readings.append(provider["observation"]["observed_at"])
             if grant.synthetic:
@@ -787,7 +791,7 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
                 "INSERT INTO containment (reservation_id,state) VALUES (?,'unstarted')",
                 (permit["reservation_id"],),
             )
-            if grant.excepted:
+            if _on_exception(grant):
                 exception.claim(db, permit["reservation_id"])
 
         claimed = False

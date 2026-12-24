@@ -319,6 +319,24 @@ def test_the_claude_route_and_a_proven_day_take_nothing_from_it(
     assert reservations() == ["stopped"] and not used()
 
 
+@pytest.mark.parametrize("tags", [["excepted"], ["excepted", "synthetic"]], ids="+".join)
+def test_a_private_grant_mistakenly_tagged_for_it_is_refused_as_without_it(
+    day,
+    operator,  # noqa: F811
+    provider,  # noqa: F811
+    tags,
+):
+    grant = private_grant(operator)
+    for tag in tags:
+        setattr(grant, tag, True)
+
+    with pytest.raises(controls.ControlError, match="daily-baseline-missing"):
+        hold(grant, provider)
+
+    assert provider.asked == [] and reservations() == []
+    assert not used() and rows("interactive_trial") == []
+
+
 CHANGES = {
     "paused": (paused, "operator-paused"),
     "reserve": (later(weekly=70), "weekly-reserve-reached"),
