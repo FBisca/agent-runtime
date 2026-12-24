@@ -12,6 +12,9 @@ asking `driver.<name>`.
 __all__ = [
     "PUBLISHED_PREFIX",
     "PUSH_RULES",
+    "ci_words",
+    "Unreachable",
+    "PUBLISHED_REFS",
     "commit_words",
     "open_words",
     "publish",
@@ -515,7 +518,10 @@ from .prompts import bullets as bullets
 from .prompts import render as render
 from .prune import sweep as sweep
 from .publishing import PUBLISHED_PREFIX as PUBLISHED_PREFIX
+from .publishing import PUBLISHED_REFS as PUBLISHED_REFS
 from .publishing import PUSH_RULES as PUSH_RULES
+from .publishing import Unreachable as Unreachable
+from .publishing import ci_words as ci_words
 from .publishing import commit_words as commit_words
 from .publishing import open_words as open_words
 from .publishing import publish as publish

@@ -88,7 +88,7 @@ class Briefs:
             source=findings["source"],
             findings_path=new_dir / "findings.json",
             items=bullets(map(describe, findings["items"])),
-            ci_instructions=block("fix-ci")
+            ci_instructions=block("fix-ci", flaky=publishing.ci_words(self))
             if any(item.get("source") == "ci" for item in findings["items"])
             else "",
             lead_answer=block("fix-lead-answer", answer=answer) if answer else "",

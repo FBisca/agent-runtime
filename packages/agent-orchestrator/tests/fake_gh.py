@@ -108,6 +108,11 @@ def process(argv, timeout=None, cwd=None):  # noqa: PLR0912, PLR0915
             pop(home, "create.json", [0, "https://github.com/o/r/pull/9\n", ""]) + ["", ""]
         )[:3]
         return Completed(argv, code, out, err)
+    if argv[:2] == [
+        "pr",
+        "list",
+    ]:  # the open pull requests of a branch: `open-prs.json` scripts the answers
+        return Completed(argv, 0, json.dumps(pop(home, "open-prs.json", [])))
     if argv[:2] == ["pr", "update-branch"]:
         code, err = (pop(home, "update.json", [0, ""]) + [""])[:2]
         return Completed(argv, code, "", err)
