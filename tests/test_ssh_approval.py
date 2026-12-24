@@ -5,6 +5,7 @@ import os
 import signal
 import socket
 import threading
+import time
 
 import pytest
 from agent_runtime import agent_runtime as runtime
@@ -303,6 +304,57 @@ def test_input_that_is_not_the_terminals_approves_nothing(session, monkeypatch):
 
     assert "Not approved" in answered(b"n\n", before=piped)
     assert question.result() is False
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        b'{"text": "Issue: acme/app#7',
+        b'{"text": "Issue: \\u001b]52;c;aGk=\\u0007"}\n',
+        b'{"text": ""}\n',
+        b'{"refused": "\\u001b[2Jno"}\n',
+        b'["text"]\n',
+    ],
+    ids=["partial", "escape", "empty", "escape-in-refusal", "not-a-question"],
+)
+def test_a_malformed_question_never_reaches_the_answering_terminal(line):
+    with ssh_approval._listening() as (listener, _):
+        phone = approver()
+        try:
+            connection, _ = listener.accept()
+            with connection:
+                connection.sendall(line)
+            outcome = phone.report()
+        finally:
+            phone.discard()
+    assert outcome.startswith("refused: ") and outcome.isprintable(), outcome
+    assert phone.shown == b""
+
+
+def test_a_connected_peer_that_keeps_sending_cannot_outlast_the_question(session):
+    def trickles():
+        with ssh_approval._pending(None) as connection:
+            for _ in range(60):
+                connection.sendall(b" ")
+                time.sleep(0.1)
+
+    question = asking(seconds=1)
+    peer = Terminal(trickles)
+    try:
+        assert "nobody answered" in str(question.result(seconds=3))
+    finally:
+        peer.discard()
+
+
+def test_the_instruction_names_this_installations_own_command_too(session, monkeypatch, tmp_path):
+    folder = tmp_path / "one install"
+    folder.mkdir()
+    (folder / "agent-dispatcher").touch()
+    monkeypatch.setattr("sys.executable", str(folder / "python"))
+    question = asking(seconds=1)
+    assert "\n  agent-dispatcher approve\n" in question.said[0]
+    assert f"\n  '{folder}/agent-dispatcher' approve\n" in question.said[0]
+    question.result()
 
 
 def test_of_several_questions_only_the_named_one_is_answered(session):

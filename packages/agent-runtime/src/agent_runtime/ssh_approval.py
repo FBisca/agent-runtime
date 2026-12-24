@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import socket
 import struct
 import subprocess
@@ -174,11 +175,17 @@ def _send(connection: socket.socket, message: dict) -> bytes:
     return line
 
 
-def _receive(connection: socket.socket) -> bytes:
+def _receive(connection: socket.socket, deadline: float | None = None) -> bytes:
     """One whole line, or b"" when the other end is gone or late."""
+    if deadline is None:
+        deadline = time.monotonic() + PROOF_SECONDS
     line = b""
     with suppress(OSError):
         while not line.endswith(b"\n") and len(line) < MAX_MESSAGE:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return b""
+            connection.settimeout(left)
             if not (found := connection.recv(65536)):
                 break
             line += found
@@ -188,9 +195,13 @@ def _receive(connection: socket.socket) -> bytes:
 def _message(line: bytes) -> dict:
     try:
         said = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return {}
-    return said if isinstance(said, dict) else {}
+    if not isinstance(said, dict):
+        return {}
+    if "refused" in said and not str(said["refused"]).isprintable():
+        return {}
+    return said
 
 
 def _socket(code: str) -> Path:
@@ -238,7 +249,7 @@ def _answered(connection: socket.socket, text: str, deadline: float) -> bool | N
         connection.settimeout(max(0.001, deadline - time.monotonic()))
         # The nonce makes an answer to any other question, the same text included, no answer here.
         asked = _send(connection, {"text": text, "nonce": secrets.token_hex(16)})
-        said = _message(_receive(connection))
+        said = _message(_receive(connection, deadline))
         if said.get("asked") != hashlib.sha256(asked).hexdigest():
             return None
         if said.get("approve") is not True:
@@ -269,9 +280,16 @@ def ask(subject: str, text: str, announce: Callable[[str], None], *, seconds: fl
     deadline = time.monotonic() + seconds
     try:
         with _listening() as (listener, code):
+            installed = Path(sys.executable).with_name("agent-dispatcher")
+            alternative = ""
+            if installed.is_file() and str(installed).isprintable():
+                alternative = (
+                    f"\nOr for this installation:\n  {shlex.quote(str(installed))} approve\n"
+                )
             announce(
                 f"To answer for {subject}, run this in a plain SSH session to this Mac within "
-                f"{seconds:.0f} seconds:\n\n  {COMMAND}\n\n(request {code}; Ctrl+C here cancels it)"
+                f"{seconds:.0f} seconds:\n\n  {COMMAND}\n{alternative}\n"
+                f"(request {code}; Ctrl+C here cancels it)"
             )
             while (left := deadline - time.monotonic()) > 0:
                 listener.settimeout(min(left, POLL_SECONDS))
@@ -361,7 +379,7 @@ def approve(code: str | None = None) -> str:
         if "refused" in said:
             raise controls.ControlError(f"{DENIED}{said['refused']}.{way_out}")
         text = said.get("text")
-        if not isinstance(text, str):
+        if not isinstance(text, str) or not text.strip():
             raise controls.ControlError(
                 "The question did not come: another session is being asked it, or it ended. Nothing "
                 "was approved."
