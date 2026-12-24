@@ -931,3 +931,18 @@ Dispatcher SHALL open one assignment for one request to start.
 #### Scenario: the operator presses Enter again before the first assignment is listed
 - WHEN the operator presses Enter again before the first assignment is listed
 - THEN nothing else starts and pausing stays possible
+
+### Requirement: Agent's plan checked on the host
+A plan that an agent hands in SHALL be accepted only when the orchestrator's plan checker takes it against the published spec and its brief gives the reasoning for every decision.
+
+#### Scenario: S1
+- WHEN a decision of the brief's log lacks what it rejected, why, or its source
+- THEN the plan is refused with the id of that decision and the form to write it in
+
+#### Scenario: S2
+- WHEN no ticket satisfies a scenario, or the brief leaves out a scenario or a ticket
+- THEN the plan is refused with their ids
+
+#### Scenario: S3
+- WHEN a plan carries an approval of its own
+- THEN it is refused, because only the owner approves a plan
