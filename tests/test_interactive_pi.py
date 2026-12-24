@@ -349,7 +349,17 @@ class Watching(interactive_pi.Control):
             yield relay
 
 
-def launch(typed=b"", *, task=TASK, model=MODEL, control=None, timeout=10, **journal):
+def unsupervised(**given):
+    """What a case that stages no supervisor gives the launcher in its channel's place."""
+    nothing = {
+        "starting": lambda name: None,
+        "ended": lambda: None,
+        "require": lambda account: None,
+    }
+    return SimpleNamespace(**{"dial": pilot_guest.dial, **nothing, **given})
+
+
+def launch(typed=b"", *, task=TASK, model=MODEL, control=None, timeout=10, **channel):
     """One launch with `typed` as everything the operator types; what it said and showed."""
     keys, keyboard = os.pipe()
     os.write(keyboard, typed)
@@ -362,10 +372,9 @@ def launch(typed=b"", *, task=TASK, model=MODEL, control=None, timeout=10, **jou
             model=model,
             effort="high",
             control=control or interactive_pi.Control(),
-            keyboard=keys,
-            screen=shown,
+            terminal=guest_terminal.Ends(keys, shown),
             timeout=timeout,
-            **journal,
+            channel=unsupervised(**channel),
         )
     finally:
         os.close(keys)
@@ -599,10 +608,9 @@ def test_a_stop_cuts_the_live_connection_and_ends_the_guest(prepared, stand_in):
                 TASK,
                 model=MODEL,
                 control=control,
-                keyboard=keys,
-                screen=shown,
+                terminal=guest_terminal.Ends(keys, shown),
                 timeout=30,
-                ended=lambda: journal.append("ended"),
+                channel=unsupervised(ended=lambda: journal.append("ended")),
             )
         )
     )
@@ -881,11 +889,11 @@ class Conversation:
                 model=MODEL,
                 effort="high",
                 control=self.control,
-                keyboard=keys,
-                screen=shown,
+                terminal=guest_terminal.Ends(keys, shown),
                 timeout=200,
-                starting=self.guests.append,
-                ended=lambda: self.journal.append("ended"),
+                channel=unsupervised(
+                    starting=self.guests.append, ended=lambda: self.journal.append("ended")
+                ),
             )
         finally:
             os.close(keys)

@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from agent_dispatcher import cli, controls
+from agent_dispatcher import cli, controls, triage_routes
 from agent_runtime import agent_runtime as runtime
 from agent_runtime import managed_controls
 
@@ -295,6 +295,20 @@ def test_an_ineligible_route_is_never_replaced_and_its_limit_is_named(
     assert (code, out) == (2, ""), out
     assert "pi-openai" in err and named in err and "claude-code" not in err
     assert chosen(previewed(capsys)) == f"{SONNET}@high", "ranking leaves the ineligible one out"
+
+
+def test_a_route_closed_to_this_run_is_named_and_never_ranked(pool):
+    policies()
+    pool("claude-code", weekly=10)  # more headroom than Pi, so ranking alone would take it
+    pool("pi-openai", weekly=50)
+    closed = {"claude-code": "clearance-pending"}
+
+    route = triage_routes.resolve("regular", None, closed)
+
+    assert chosen(route) == f"{SOL}@high"
+    assert {"route": f"{SONNET}@high", "reason": "route-closed"} in route["candidates"]
+    with pytest.raises(triage_routes.Refused, match="override is not eligible.*clearance-pending"):
+        triage_routes.resolve("regular", f"{SONNET}@high", closed)
 
 
 def test_a_spent_window_is_ineligible_even_where_no_reserve_holds_it(pool, capsys):

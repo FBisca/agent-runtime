@@ -1795,7 +1795,7 @@ def compete_for_the_pilot(state, barrier, results):
 
 
 @PILOT
-def test_concurrent_private_attempts_start_only_once(authority, pool, boot, proven):
+def test_concurrent_private_attempts_start_only_once(authority, pool, boot, proven, monkeypatch):
     ctx = multiprocessing.get_context("spawn")
     barrier, results = ctx.Barrier(2), ctx.Queue()
     rivals = [
@@ -1816,6 +1816,8 @@ def test_concurrent_private_attempts_start_only_once(authority, pool, boot, prov
 
     assert [sent for sent, _ in outcomes] == [0, 1], outcomes
     assert "pilot-spent" in outcomes[0][1], outcomes
+    rebooted(monkeypatch)  # the grant is spent for good, not for this boot
+    assert_no_private_attempt_starts(monkeypatch, "pilot-spent")
 
 
 @PILOT

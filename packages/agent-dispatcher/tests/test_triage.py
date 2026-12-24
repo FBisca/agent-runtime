@@ -35,6 +35,7 @@ from test_managed_triage import (
     SESSION,
     prove,
     publish,
+    rebooted,
     reopen_day,
     states,
     upgrade,
@@ -383,7 +384,7 @@ def test_a_rehearsal_from_selection_to_shutdown_leaves_only_one_local_proposal(
     assert {**after, "reservations": []} == before, "no backlog, schedule or changed permission"
 
 
-@pytest.mark.spec("Inactive live triage boundary")
+@pytest.mark.spec("Legacy triage separation")
 def test_a_failed_rehearsal_is_not_retried(rehearsal, sources, worker):
     with pytest.raises(triage.Refused, match="worker-failed"):
         rehearse(sources, worker.argv(status=1))
@@ -392,7 +393,7 @@ def test_a_failed_rehearsal_is_not_retried(rehearsal, sources, worker):
     assert list(states().values()) == ["stopped"]
 
 
-@pytest.mark.spec("Inactive live triage boundary")
+@pytest.mark.spec("Legacy triage separation")
 def test_a_rehearsal_with_nothing_eligible_starts_no_worker(rehearsal, sources, worker):
     sources.answers[OPEN_ISSUES] = [[[]]]
     sources.publish()
@@ -582,6 +583,12 @@ def test_a_transport_that_fails_is_not_retried(pilot_proven, approve, sources, m
 
     assert asked == [reviewed]
     assert list(states().values()) == ["reserved"], "uncertain capacity stays held"
+    (hold,) = controls.request("status")["unresolved_operations"]
+    with pytest.raises(controls.ControlError, match="stays held"):
+        controls.reconcile(hold["reservation_id"])
+    rebooted(monkeypatch)  # proof that the guest is gone
+    assert controls.reconcile(hold["reservation_id"])["released"] is True
+    assert controls.reconcile(hold["reservation_id"])["released"] is False, "released once"
 
 
 def no_live_route(monkeypatch):
@@ -752,6 +759,11 @@ def test_a_readiness_check_sends_only_the_fixed_example_and_unlocks_nothing(
     assert {**rows(), **kept} == {**before, **kept}, "no grant or permission is stored"
     assert "Nothing was recorded" in out
     assert list(states().values()) == ["stopped"]
+    # The interactive command is no second way to the same receiver.
+    assert cli.main(["triage-interactive"]) == 2
+    capsys.readouterr()
+    assert machine.calls().count("create") == 1
+    assert machine.received() == reviewed.encode()
     keyboard.asked.clear()
     assert cli.main(["triage-one", "--pilot"]) == 2
     assert "readiness-unverified" in capsys.readouterr().err
@@ -814,6 +826,11 @@ def test_the_private_command_makes_one_attempt_only_after_a_verified_check(
     monkeypatch.chdir(sources.repo)
     machine.configure(reply=json.dumps({**GOOD, "citations": ["thread"]}))
 
+    assert cli.main(["triage-one", "--pilot"]) == 2
+    assert "readiness-unverified" in capsys.readouterr().err
+    assert machine.calls().count("create") == 0, "nothing private starts before the verified check"
+    keyboard.asked.clear()
+
     assert cli.main(["triage-one", "--check-pilot"]) == 0
     checked = capsys.readouterr().out
     assert "Readiness recorded" in checked
@@ -835,6 +852,8 @@ def test_the_private_command_makes_one_attempt_only_after_a_verified_check(
     assert cli.main(["triage-one", "--pilot"]) == 2
     assert "pilot-spent" in capsys.readouterr().err
     assert keyboard.asked == [], "no approval is asked for a second attempt"
+    assert cli.main(["triage-interactive"]) == 2, "nor is there one by the interactive command"
+    assert "private interactive triage is not available" in capsys.readouterr().err
     assert machine.calls().count("create") == 2, "the check and the one private attempt"
     assert list(states().values()) == ["stopped", "stopped"]
 
@@ -918,6 +937,10 @@ def organization_conflicting(machine, monkeypatch):
     publish("claude-code", time.time(), organization="Another Organization")
 
 
+def budget_spent(machine, monkeypatch):
+    publish("claude-code", time.time(), weekly=100)
+
+
 @pytest.mark.usefixtures("pilot_proven")
 @READINESS
 @HANDOFF
@@ -934,6 +957,7 @@ def organization_conflicting(machine, monkeypatch):
         (another_organization, "login-unverified"),
         (organization_left_out, "login-unverified"),
         (organization_conflicting, "organization-unverified"),
+        (budget_spent, "reserve-reached"),
         (nothing_reported, "login-unverified"),
         (a_tool_available, "tools-unverified"),
         (an_mcp_server_configured, "tools-unverified"),
@@ -948,6 +972,7 @@ def organization_conflicting(machine, monkeypatch):
         "organization",
         "organization-left-out",
         "organization-conflicting",
+        "budget",
         "no-report",
         "a-tool",
         "an-mcp-server",

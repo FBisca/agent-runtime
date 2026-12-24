@@ -1,0 +1,211 @@
+"""The launcher of an interactive readiness check, against the offline Pi guest and provider peers."""
+
+import json
+import os
+from types import SimpleNamespace
+
+import pytest
+from agent_runtime import interactive_launch, interactive_pi
+from agent_runtime import interactive_triage as interactive
+from agent_runtime import managed_admission as admission
+from agent_runtime import managed_controls as controls
+from test_interactive_pi import MODEL, REPORT, Watching, prepared, sampled  # noqa: F401
+from test_interactive_triage import operator, states  # noqa: F401
+from test_pilot_guest import stand_in  # noqa: F401
+from test_triage_containment import MAC, machine  # noqa: F401
+
+pytest_plugins = ["test_managed_admission"]
+pytestmark = pytest.mark.integration
+
+VERIFICATION = pytest.mark.spec("Separate interactive verification")
+BOUNDARY = pytest.mark.spec("Inactive live triage boundary")
+SPENDING = pytest.mark.spec("Supervised interactive assignment spending")
+PRIVATE = b"triage acme/app#7 with PRIVATE-EVIDENCE"
+
+
+def approve(operator, route="pi-openai", model=MODEL):  # noqa: F811
+    operator.answers("check " + route)
+    return interactive.review_check(route, model, "high")
+
+
+def private_grant(operator):  # noqa: F811
+    """An approval of a private scope, which this launcher has no use for."""
+    scope = interactive.Scope(
+        assignment_id="triage-private",
+        repository="acme/app",
+        number=7,
+        issue={"state": "open"},
+        provider="pi-openai",
+        model=MODEL,
+        effort="high",
+        recipient={**controls.sampling_routes()["pi-openai"], "organization": None},
+        revisions=(("acme/app", "1" * 40),),
+    )
+    operator.answers("approve acme/app#7")
+    return interactive.review(lambda: scope)
+
+
+def run(grant, typed):
+    """The check at a terminal of its own where `typed` is all that is ever typed."""
+    keys, keyboard = os.pipe()
+    os.write(keyboard, typed)
+    os.close(keyboard)
+    screen, shown = os.pipe()
+    try:
+        return interactive_launch.check(grant, terminal=(keys, shown), timeout=10), ""
+    except controls.ControlError as error:
+        return None, str(error)
+    finally:
+        for descriptor in (keys, shown, screen):
+            os.close(descriptor)
+
+
+@pytest.fixture
+def guest(prepared, operator, monkeypatch):  # noqa: F811
+    """The prepared Pi guest, whose client connects to the provider as soon as it can."""
+    monkeypatch.setattr(interactive_pi, "Control", Watching)
+    return prepared
+
+
+@MAC
+@VERIFICATION
+@SPENDING
+def test_a_check_gives_pi_only_the_fixed_prompt_and_follow_up_on_its_supervised_channel(
+    guest,
+    operator,  # noqa: F811
+):
+    grant = approve(operator)
+
+    reservation, said = run(grant, PRIVATE + b"\r" + PRIVATE + b"\r\x03")
+
+    assert said == ""
+    prompt, follow_up = interactive_launch.CHECK_PROMPT, interactive_launch.CHECK_FOLLOW_UP
+    assert prompt and follow_up
+    # Each Enter after the first, and every other key but Ctrl+C, is dropped.
+    assert guest.received() == f"{prompt}\0{follow_up}\r\x03".encode()
+    # Its own reservation, settled on the record of the VM the channel was given.
+    assert states(grant.approved()["assignment_id"]) == ["stopped"]
+    operator.answers("verified pi-openai")
+    interactive.verify_check(reservation)  # only a supervised hand-over and dial can be verified
+
+
+@MAC
+@BOUNDARY
+@VERIFICATION
+@pytest.mark.parametrize("offered", ["private-grant", "closed-claude-route"])
+def test_nothing_but_a_readiness_grant_of_pi_is_launched(guest, operator, offered):  # noqa: F811
+    if offered == "private-grant":
+        grant, reason = private_grant(operator), "not-a-readiness-check"
+    else:
+        controls.configure_sampling(
+            {"claude-code": {"provider": "claude", "account": "local", "max_age_seconds": 60}}
+        )
+        grant = approve(operator, "claude-code", "claude-sonnet-5-6")
+        reason = "clearance-pending"
+
+    reservation, said = run(grant, b"\r\x03")
+
+    assert reservation is None and reason in said, said
+    assert states(grant.approved()["assignment_id"]) == []
+    assert "create" not in guest.calls()
+
+
+def another_account(guest, monkeypatch):
+    """A guest signed in elsewhere, past the launcher's own look at its sign-in."""
+    monkeypatch.setattr(interactive_pi, "_unproven", lambda *_: None)
+    guest.configure(report=json.dumps({**REPORT, "email": "another@example.invalid"}))
+
+
+def paused_while_booting(guest, monkeypatch):
+    launch = interactive_pi._launch
+
+    def paused(*args, channel, **kwargs):
+        def start(name):
+            channel.starting(name)
+            controls.operator_request("pause")
+
+        held = {name: getattr(channel, name) for name in ("dial", "ended", "require")}
+        return launch(*args, channel=SimpleNamespace(starting=start, **held), **kwargs)
+
+    monkeypatch.setattr(interactive_pi, "_launch", paused)
+
+
+@MAC
+@SPENDING
+@pytest.mark.parametrize(
+    ("spoil", "reason"),
+    [(another_account, "account-mismatched"), (paused_while_booting, "operator-paused")],
+    ids=["guest-account", "paused"],
+)
+def test_nothing_is_sent_unless_the_channel_accepts_the_guest_at_the_handoff(
+    guest,
+    operator,  # noqa: F811
+    monkeypatch,
+    spoil,
+    reason,
+):
+    grant = approve(operator)
+    spoil(guest, monkeypatch)
+
+    reservation, said = run(grant, b"\r\x03")
+
+    assert reservation is None and reason in said, said
+    assert guest.received() == b""
+    assert admission.status()["slots_held"] == 0
+
+
+@MAC
+@SPENDING
+def test_a_guest_the_pool_has_no_start_record_of_reaches_no_provider(
+    guest,
+    operator,  # noqa: F811
+    stand_in,  # noqa: F811
+    monkeypatch,  # noqa: F811
+):
+    launch = interactive_pi._launch
+
+    def unrecorded(*args, channel, **kwargs):
+        held = {name: getattr(channel, name) for name in ("dial", "ended", "require")}
+        channel = SimpleNamespace(starting=lambda name: None, **held)
+        return launch(*args, channel=channel, **kwargs)
+
+    monkeypatch.setattr(interactive_pi, "_launch", unrecorded)
+    grant = approve(operator)
+
+    reservation, said = run(grant, b"\r\x03")
+
+    assert stand_in.asked == [] and stand_in.received == [], said
+
+
+@MAC
+@SPENDING
+def test_a_launched_check_whose_guest_is_not_proven_gone_stays_held(guest, operator):  # noqa: F811
+    guest.configure(report=json.dumps(REPORT), vm="survives")
+    grant = approve(operator)
+
+    reservation, said = run(grant, b"\r\x03")
+
+    assert reservation is None and "termination-unproven" in said, said
+    # Never released as never started: the guest was asked for and nothing shows it exited.
+    assert states(grant.approved()["assignment_id"]) == ["reserved"]
+    assert admission.status()["slots_held"] == 1
+
+
+@MAC
+@VERIFICATION
+def test_a_check_that_never_sent_its_follow_up_proves_nothing(guest, operator):  # noqa: F811
+    grant = approve(operator)
+
+    reservation, said = run(grant, b"\x03")
+
+    assert reservation is None and "follow-up-unsent" in said, said
+    (held,) = admission_ids(grant)
+    operator.answers("verified pi-openai")
+    with pytest.raises(interactive.Refused, match="check-unproven"):
+        interactive.verify_check(held)
+
+
+def admission_ids(grant):
+    with controls.control_database() as db:
+        query = "SELECT id FROM reservations WHERE assignment_id=?"
+        return [row[0] for row in db.execute(query, (grant.approved()["assignment_id"],))]

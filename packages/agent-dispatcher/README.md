@@ -574,7 +574,7 @@ it, `agent-dispatcher pause` and follow the [rollback](#rollback).
 ### The interactive Claude guest (closed)
 
 `agent_runtime.interactive_guest` runs one Claude Code conversation at a
-terminal inside the same contained guest, but no installed command calls it and
+terminal inside the same contained guest, but no installed command launches it and
 **the route is closed**: no independent review has cleared it for a real sign-in
 or use. `sign_in` and `run` refuse with `clearance-pending`, and no argument,
 environment variable or configuration opens them.
@@ -608,7 +608,61 @@ wrote, so both guests are joined to it through one filter
 
 The dispatcher's job row opens a conversation only while `hc` lists that job's
 own child, `<provider>-<repository>-<issue>-<suffix>`, at the address its launch
-verified. No command launches one yet.
+verified. The [synthetic readiness check](#interactive-readiness-check) is the
+only conversation a command launches.
+
+## Interactive triage commands
+
+**The private interactive workflow is not operational.** No command starts a
+conversation about an issue: `agent-dispatcher triage-interactive`, with or
+without `--route` or `--difficulty`, refuses before it reads GitHub or quota,
+claims anything or sends anything. Nothing here schedules work or writes to
+GitHub. The one-shot pilot and the previews are unchanged.
+
+| Command | What it does |
+|---|---|
+| `triage-interactive --prepare-pi ARCHIVE` | installs the pinned Pi release in its guest |
+| `triage-interactive --sign-in-pi` | signs that guest's Pi in, at your own terminal |
+| `triage-interactive --check` | runs one synthetic readiness conversation |
+| `triage-result ASSIGNMENT [--json]` | reopens a kept proposal as inert text |
+
+### Interactive readiness check
+
+Run it from a terminal that `hc run` opened, on your logged-in Mac desktop:
+
+```sh
+agent-dispatcher triage-interactive --check [--difficulty simple] [--route <provider/model@effort>]
+```
+
+It picks the eligible route with most headroom, leaving out what cannot be
+launched now (Claude always, for `clearance-pending`), opens a child terminal
+named for it and returns. In that child:
+
+1. Approve the check in the dialog. It names the model, account and organization.
+2. Pi is given one fixed synthetic prompt. Once it answers, press Enter for the
+   one fixed follow-up. Once it answers that, press Ctrl+C twice. Nothing else
+   typed there, by you or another client, reaches it.
+3. Type `verified pi-openai` in the second dialog only if you saw Pi answer from
+   memory, on the expected account, with nothing prohibited.
+
+A check spends quota and takes the pool's shared slot. It reads no repository or
+issue, and neither uses nor unlocks the one-shot pilot. It can be verified only
+if the guest showed the approved account at the handoff, the follow-up was sent,
+the client ended by itself and the guest is proven gone.
+
+### What private interactive triage still needs
+
+`triage-result` reads `$XDG_STATE_HOME/agent-dispatcher/triage-results/<id>.json`
+and refuses a missing or malformed record. **Nothing installed writes one.**
+Before a private trial can be offered:
+
+- **Evidence in:** the guest has no channel to read the approved issue and source
+  through; `interactive_evidence.Reader` is host-side only.
+- **Proposal out:** nothing hands the conversation's final reply to
+  `interactive_result.retain`. The terminal's screen is not read for it.
+- **Views:** no command publishes a running assignment as an interactive job, so
+  the panel and TUI show one only as its held slot.
+- **Claude:** its route stays closed until an independent review clears it.
 
 ### Releasing a held attempt
 
@@ -654,8 +708,9 @@ AGENT_RUNTIME_LIVE_VM=1 AGENT_RUNTIME_INTERACTIVE_CLIENT=/path/to/claude \
 ## Interactive Pi guest
 
 `agent_runtime.interactive_pi` holds Pi's own terminal interface in a guest of
-its own, for the interactive triage route. No command launches a conversation
-yet. It is the pilot's confinement with a separate client, separate volumes and
+its own, for the interactive triage route. Only the
+[synthetic readiness check](#interactive-readiness-check) launches a
+conversation in it. It is the pilot's confinement with a separate client, separate volumes and
 a separate sign-in:
 
 - **The client**, Pi 1.11.0 for `linux-arm64`, installed from the publisher's
@@ -673,23 +728,22 @@ a separate sign-in:
   Otherwise the route stays unavailable and names why. It never falls back to
   Claude.
 
-Only you run these, from a plain terminal in the checkout, with the approved
-Apple Container service running. Neither sends a task.
+Only you run these, from a plain terminal, with the approved Apple Container
+service running. Neither sends a task.
 
 1. Download `pi-linux-arm64.tar.gz` from the
    [v1.11.0 release](https://github.com/earendil-works/pi/releases/tag/v1.11.0),
    then install it. Preparation refuses any other bytes:
 
    ```sh
-   uv run python -c 'import sys; from agent_runtime import interactive_pi; interactive_pi.prepare(sys.argv[1])' \
-     "$HOME/Downloads/pi-linux-arm64.tar.gz"
+   agent-dispatcher triage-interactive --prepare-pi "$HOME/Downloads/pi-linux-arm64.tar.gz"
    ```
 
 2. Sign in with your ChatGPT plan. Open the address it prints in your browser and
    enter the code it shows:
 
    ```sh
-   uv run python -c 'from agent_runtime import interactive_pi; interactive_pi.sign_in()'
+   agent-dispatcher triage-interactive --sign-in-pi
    ```
 
 To remove the client and the sign-in from this Mac (this does not revoke the

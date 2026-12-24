@@ -7,7 +7,7 @@ import subprocess
 from typing import TypedDict
 
 import pytest
-from agent_dispatcher import interactive_result, triage, triage_evidence, triage_sources
+from agent_dispatcher import cli, interactive_result, triage, triage_evidence, triage_sources
 
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Interactive triage result")]
 
@@ -195,13 +195,34 @@ def of_another_shape(path):
     path.write_text(json.dumps({"outcome": "proposal"}))
 
 
-@pytest.mark.parametrize("harm", [damaged, of_another_shape])
+def of_other_types(path):
+    record = json.loads(path.read_text())
+    path.write_text(json.dumps({**record, "open_questions": "Delete it?", "gaps": [1]}))
+
+
+@pytest.mark.parametrize("harm", [damaged, of_another_shape, of_other_types])
 def test_a_damaged_record_is_not_shown_as_a_result(state, harm):
     offer()
     [record] = kept(state)
     harm(record)
     with pytest.raises(interactive_result.Unavailable, match="damaged"):
         interactive_result.reopen(ASSIGNMENT)
+
+
+def test_the_installed_command_reopens_a_retained_result_and_refuses_the_rest(state, capsys):
+    retained = offer(reply(open_questions=["Is \u05d0 a row?"]))
+    [record] = kept(state)
+
+    assert cli.main(["triage-result", ASSIGNMENT]) == 0
+    assert capsys.readouterr().out == interactive_result.render(retained) + "\n"
+    assert cli.main(["triage-result", ASSIGNMENT, "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == retained
+
+    of_other_types(record)
+    for assignment, reason in ((ASSIGNMENT, "damaged"), ("triage-none", "no result is retained")):
+        assert cli.main(["triage-result", assignment]) == 2
+        out, err = capsys.readouterr()
+        assert out == "" and reason in err, err
 
 
 @pytest.mark.parametrize("assignment", ["triage-none", "Triage-0F3A"])

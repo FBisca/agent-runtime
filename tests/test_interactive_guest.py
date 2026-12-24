@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from agent_runtime import interactive_guest, managed_controls, pilot_guest
@@ -69,14 +70,24 @@ def typing(client, data, timeout):
     return shown
 
 
-def launch(stop=None, converse=typing, **kwargs):
+def unsupervised(**given):
+    """What a case that stages no supervisor gives the launcher in its channel's place."""
+    nothing = {
+        "starting": lambda name: None,
+        "ended": lambda: None,
+        "require": lambda account: None,
+    }
+    return SimpleNamespace(**{"dial": pilot_guest.dial, **nothing, **given})
+
+
+def launch(stop=None, converse=typing, **channel):
     return interactive_guest.run(
         "claude-sonnet-5-6",
         "high",
         stop=stop or threading.Event(),
         converse=converse,
         timeout=10,
-        **kwargs,
+        channel=unsupervised(**channel),
     )
 
 
@@ -169,7 +180,7 @@ def test_only_the_pinned_release_is_installed_and_not_the_pilots(prepared, tmp_p
 def test_a_qualified_guest_runs_the_client_with_no_tool_and_only_its_own_login(cleared):
     accounts = []
 
-    result = launch(handoff=accounts.append)
+    result = launch(require=accounts.append)
 
     assert result, "no guest was run"
     assert (result.reply, cleared.received(), accounts) == (b"reply", TYPED, [EMAIL])
@@ -357,6 +368,7 @@ def joined(typed, stop=None):
             stop=stop or threading.Event(),
             terminal=(keys, shown),
             timeout=10,
+            channel=unsupervised(),
         )
     finally:
         os.close(keys)
@@ -673,7 +685,12 @@ def session(*turns):
         return b""
 
     return interactive_guest.run(
-        "claude-sonnet-5-6", "high", stop=threading.Event(), converse=converse, timeout=150
+        "claude-sonnet-5-6",
+        "high",
+        stop=threading.Event(),
+        converse=converse,
+        timeout=150,
+        channel=unsupervised(),
     )
 
 
@@ -730,7 +747,12 @@ def test_stopping_the_supervisor_ends_a_real_interactive_session(real_guest):
         raise AssertionError("the guest was left running")
 
     result = interactive_guest.run(
-        "claude-sonnet-5-6", "high", stop=stop, converse=converse, timeout=60
+        "claude-sonnet-5-6",
+        "high",
+        stop=stop,
+        converse=converse,
+        timeout=60,
+        channel=unsupervised(),
     )
 
     assert not alive(result.vm)

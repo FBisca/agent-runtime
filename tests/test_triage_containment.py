@@ -144,6 +144,16 @@ elif args[0] == "start":
             mode["reply"] = "until-killed" if mode["vm"] == "survives" else ""
         if mode["reply"] == "finishes":  # a client that ends by itself, its input still open
             mode["reply"] = ""
+        elif mode["reply"] == "converses":  # answers what reaches it, keeps it and ends at Ctrl+C
+            os.write(1, b"ready\r\n")
+            with open(path("received"), "wb") as kept:
+                while data := os.read(0, 4096):
+                    kept.write(data)
+                    kept.flush()
+                    if b"\x03" in data:
+                        break
+                    os.write(1, b"heard " + data + b"\n")
+            mode["reply"] = ""
         else:
             open(path("received"), "wb").write(sys.stdin.buffer.read())
         if mode["reply"] == "flood":  # far past the bound, and the stream never ends

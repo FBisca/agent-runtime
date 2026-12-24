@@ -1,7 +1,7 @@
-"""Read-only issue previews, evidence reviews and local operator controls, and the attended pilot.
+"""Read-only issue previews, evidence reviews and local operator controls, and attended attempts.
 
-Only the two pilot commands can start anything, and only where the operator has prepared the
-pilot's guest.
+Only the two pilot commands and triage-interactive can start anything, and only where the operator
+has prepared their guest. Of an interactive conversation only a synthetic readiness check starts.
 """
 
 import argparse
@@ -259,7 +259,27 @@ def tui_command(_args: argparse.Namespace) -> int:
     return tui.run()
 
 
+def interactive_command(args: argparse.Namespace) -> int:
+    from . import interactive_session  # reaches the runtime's guests, which no other command needs
+
+    return interactive_session.command(args)
+
+
+def result_command(args: argparse.Namespace) -> int:
+    from . import interactive_result  # which imports modules that import this one
+
+    try:
+        result = interactive_result.reopen(args.assignment)
+    except PreviewError as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(result) if args.json else interactive_result.render(result))
+    return 0
+
+
 PARSED_COMMANDS = {
+    "triage-interactive": interactive_command,
+    "triage-result": result_command,
     "overview": overview_command,
     "queue": queue_command,
     "quota": quota_command,
@@ -324,6 +344,35 @@ def command_parser() -> argparse.ArgumentParser:
         help="use this approved route for this run instead of ranking the defaults",
     )
     route.add_argument("--json", action="store_true", help="print the route as JSON")
+    interactive = commands.add_parser(
+        "triage-interactive",
+        help="prepare Pi's guest or run its synthetic readiness check; no private issue",
+        allow_abbrev=False,
+    )
+    step = interactive.add_mutually_exclusive_group()
+    step.add_argument(
+        "--prepare-pi", metavar="ARCHIVE", help="install the pinned Pi release in the guest"
+    )
+    step.add_argument(
+        "--sign-in-pi", action="store_true", help="sign the guest's Pi in at your own terminal"
+    )
+    step.add_argument(
+        "--check",
+        action="store_true",
+        help="open a child terminal that tries one synthetic conversation",
+    )
+    step.add_argument("--attend", metavar="ASSIGNMENT", help=argparse.SUPPRESS)
+    interactive.add_argument(
+        "--difficulty", choices=tuple(triage_routes.APPROVED), default=triage_routes.DEFAULT_TIER
+    )
+    interactive.add_argument("--route", metavar="PROVIDER/MODEL@EFFORT")
+    result = commands.add_parser(
+        "triage-result",
+        help="reopen the proposal an interactive assignment kept",
+        allow_abbrev=False,
+    )
+    result.add_argument("assignment", help="the assignment id the proposal was kept under")
+    result.add_argument("--json", action="store_true", help="print the record as JSON")
     for action in ("status", "pause", "drain", "resume"):
         control = commands.add_parser(action, help=f"{action} local automation", allow_abbrev=False)
         control.add_argument("--json", action="store_true", help="print status as JSON")

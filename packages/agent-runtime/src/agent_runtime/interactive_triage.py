@@ -26,6 +26,7 @@ supervisor leaves the hold for the operator's reconcile, and nothing resumes the
 
 import hashlib
 import json
+import re
 import signal
 import socket
 import subprocess
@@ -161,8 +162,9 @@ def _check_disclosure(scope: Scope) -> str:
             f"Only synthetic inputs reach {company}: no repository, issue or source of yours is "
             "read. It spends quota like any assignment, is not capped, and what its terminal shows "
             "stays in Herdr history.",
-            "Ask it something, then a follow-up it can answer only by remembering it, and end the "
-            "session yourself.",
+            "It is given one fixed synthetic prompt. Once it answers, press Enter to send the one "
+            "fixed follow-up, then Ctrl+C twice to end. Nothing else you or another client types "
+            "reaches it.",
             "",
             f"Type `check {_inert(scope.provider)}` and click Approve to start this once.",
         ]
@@ -298,18 +300,29 @@ def review(prepare: Callable[[], Scope]) -> Grant:
     return _review(prepare, synthetic=False)
 
 
-def review_check(provider: str, model: str, effort: str) -> Grant:
+def check_id() -> str:
+    """A new readiness check's assignment id, minted before anything of it is named or shown."""
+    return "check-" + uuid.uuid4().hex
+
+
+def review_check(provider: str, model: str, effort: str, assignment_id: str | None = None) -> Grant:
     """Take one approval for a readiness check of this route, on synthetic inputs alone.
 
     Its whole scope is built here: the caller names the route, never an issue, a repository or a
-    recipient. Supervised to its end and then confirmed with verify_check(), it is what lets the
+    recipient. `assignment_id` is a check_id() the caller already named a terminal after.
+    Supervised to its end and then confirmed with verify_check(), it is what lets the
     one private trial use this route.
     """
     if provider not in AGENTS:
         raise Refused(
             "Interactive triage denied: route-unknown; check one of %s." % ", ".join(AGENTS)
         )
-    assignment = "check-" + uuid.uuid4().hex
+    assignment = assignment_id or check_id()
+    if not re.fullmatch("check-[0-9a-f]{32}", assignment):
+        raise Refused(
+            "Interactive triage denied: assignment-mismatched; a readiness check takes only an id "
+            "check_id() made. Start the check again."
+        )
     return _review(partial(_check_scope, assignment, provider, model, effort), synthetic=True)
 
 

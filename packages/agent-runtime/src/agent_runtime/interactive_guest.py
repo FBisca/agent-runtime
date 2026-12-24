@@ -10,7 +10,7 @@ server, added plugin or skill, and the guest holds it to one process, no host fi
 
 The route is closed: CLEARED stays False until an independent review has cleared it for a real
 sign-in and use. No argument, environment variable or configuration stands for that review.
-Nothing installed calls this module.
+Nothing installed launches it: interactive_launch asks only why it is closed.
 """
 
 import inspect
@@ -215,11 +215,10 @@ def run(
     effort,
     *,
     stop,
+    channel,
     converse=None,
     terminal=(0, 1),
     timeout=SESSION_SECONDS,
-    handoff=lambda account: None,
-    **journal,
 ):
     """One conversation in a disposable guest, returned only once its VM is proven gone.
 
@@ -229,9 +228,11 @@ def run(
     client's own streams, which are not safe to display. Setting `stop`, from any thread, cuts the
     provider connection and ends the guest.
 
-    `handoff(account)` is called with the email of the guest's own subscription login before
-    anything is typed, and withholds it all by raising. `journal` is containment.run's `starting`
-    and `ended`. Refuses with the reason while the route is closed, or once the guest does
+    `channel` is the supervised one (interactive_triage.Supervised) and has no default: every
+    connection goes through its `dial`, the VM is recorded by its `starting` before it is asked for
+    and by its `ended` once it exited, and its `require(account)`, given the email of the guest's
+    own subscription login before anything is typed, withholds it all by raising. Refuses with the
+    reason while the route is closed, or once the guest does
     not show its login, its restrictions or a supervised connection.
     """
     _require_cleared()
@@ -242,7 +243,7 @@ def run(
         with suppress(OSError):  # the client draws for the terminal it is joined to
             size = tuple(reversed(os.get_terminal_size(screen)))
         converse = partial(_converse, keyboard=keyboard, screen=screen, stop=stop)
-    guest = _guest(dial=pilot_guest.dial, stop=stop, converse=converse, size=size)
+    guest = _guest(dial=channel.dial, stop=stop, converse=converse, size=size)
 
     def withheld():
         if stop.is_set():
@@ -250,7 +251,7 @@ def run(
                 "Interactive Claude denied: stopped; its supervisor stopped it before anything was "
                 "typed. Review the assignment again to start another."
             )
-        handoff(_require_report(pilot_guest._report(said)))
+        channel.require(_require_report(pilot_guest._report(said)))
 
     return containment.run(
         command(model, effort),
@@ -258,7 +259,8 @@ def run(
         timeout=timeout,
         handoff=withheld,
         guest=replace(guest, report=said.append),
-        **journal,
+        starting=channel.starting,
+        ended=channel.ended,
     )
 
 

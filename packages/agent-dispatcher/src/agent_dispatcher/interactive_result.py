@@ -20,20 +20,23 @@ HANDOFF_CHARS = 500
 ADDED = {"open_questions", "handoff"}
 # Lower case, because this Mac's filesystem would give two cases of an id the same record.
 ASSIGNMENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}")
+# A kept record's fields and their types, which is what render() relies on.
 RECORD = {
-    "assignment",
-    "route",
-    "revisions",
-    "terminal",
-    "outcome",
-    "issue",
-    "labels",
-    "next_step",
-    "evidence",
-    "missing_checks",
-    "gaps",
-    "complete",
-} | ADDED
+    "assignment": str,
+    "route": str,
+    "revisions": {str: str},
+    "terminal": str,
+    "outcome": str,
+    "issue": {"repository": str, "number": int},
+    "labels": [str],
+    "next_step": str,
+    "evidence": [str],
+    "missing_checks": [str],
+    "gaps": [{"source": str, "repository": str, "reason": str}],
+    "complete": bool,
+    "open_questions": [str],
+    "handoff": (str, type(None)),
+}
 
 # What the conversation is asked to end with: the check below accepts no other shape.
 TASK = """\
@@ -94,7 +97,7 @@ def reopen(assignment: str) -> dict:
     except OSError as error:
         raise Unavailable(f"cannot read {path} — check its permissions and retry") from error
     result = triage.parsed(kept)
-    if not isinstance(result, dict) or set(result) != RECORD:
+    if not (_shaped(result, RECORD) and result["assignment"] == assignment):
         raise Unavailable(
             f"the retained result {path} is damaged — read the conversation in Herdr instead"
         )
@@ -111,6 +114,19 @@ def render(result: dict) -> str:
         f"Conversation: Herdr terminal {result['terminal']}",
     ]
     return "\n".join([triage.render(result), *map(triage_consent.inert, lines)])
+
+
+def _shaped(value, shape) -> bool:
+    """Whether `value` has `shape`'s fields and types, all the way down."""
+    if isinstance(shape, list):
+        return isinstance(value, list) and all(_shaped(item, shape[0]) for item in value)
+    if not isinstance(shape, dict):
+        return isinstance(value, shape)
+    if not isinstance(value, dict):
+        return False
+    if str in shape:  # any names, each with a value of one type
+        return all(isinstance(item, shape[str]) for item in value.values())
+    return set(value) == set(shape) and all(_shaped(value[name], shape[name]) for name in shape)
 
 
 def _path(assignment: str) -> Path:

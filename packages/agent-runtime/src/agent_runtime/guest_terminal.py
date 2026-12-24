@@ -22,6 +22,7 @@ import subprocess
 import time
 import unicodedata
 from contextlib import suppress
+from typing import NamedTuple, Protocol
 
 from . import pilot_guest
 from . import triage_containment as containment
@@ -237,18 +238,33 @@ class Shown:
         return "\x1b[" + body + final
 
 
-def converse(client, data, timeout, *, keyboard, screen, stopped):
+class Keys(Protocol):
+    """What decides which typed bytes reach the client."""
+
+    def feed(self, data: bytes) -> bytes: ...
+
+
+class Ends(NamedTuple):
+    """The host's ends of a conversation's terminal."""
+
+    keyboard: int = 0
+    screen: int = 1
+    keys: Keys | None = None  # when the host takes less than Typed() does
+
+
+def converse(client, data, timeout, *, keyboard, screen, stopped, keys=None):
     """Join `keyboard` and `screen` to the guest until its client ends or `stopped()` is true.
 
     Once stopped, a client that has not ended is left to the caller, which ends the guest and has
     to prove that it did: an attach that hangs is not waited for.
 
     `data` is the host's own and goes to the guest as it is; only what is typed and what the client
-    prints is filtered. No read or write here waits on the other side, so a terminal that is
+    prints is filtered. `keys` is Ends.keys. No read or write here waits on the other side, so a
+    terminal that is
     silent, detached or full cannot delay a stop.
     """
     deadline, ending = time.monotonic() + timeout, None
-    joined = _Joined(client, data, keyboard, screen)
+    joined = _Joined(client, data, keyboard, screen, keys or Typed())
     blocking = os.get_blocking(screen)
     os.set_blocking(screen, False)
     try:
@@ -277,11 +293,11 @@ def converse(client, data, timeout, *, keyboard, screen, stopped):
 class _Joined:
     """What is on its way between the operator's descriptors and the guest, in both directions."""
 
-    def __init__(self, client, data, keyboard, screen):
+    def __init__(self, client, data, keyboard, screen, keys):
         self.client, self.keyboard, self.screen = client, keyboard, screen
         self.typed, self.shown = bytearray(data), bytearray()
         self.typing, self.showing, self.ended = True, True, False
-        self.keys, self.display = Typed(), Shown()
+        self.keys, self.display = keys, Shown()
 
     def end(self):
         """Take no more from the operator and show them no more, while the guest finishes."""

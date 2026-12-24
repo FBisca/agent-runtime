@@ -78,6 +78,20 @@ def interactive_boundary():
     return interactive_triage
 
 
+def launcher_boundary():
+    """The runtime's interactive launcher, Pi's preparation and the errors both refuse with."""
+    runtime = runtime_boundary()
+    try:
+        from agent_runtime import interactive_launch, interactive_pi, triage_containment
+    except ImportError as error:
+        raise ControlError(
+            "The installed runtime has no interactive launcher; upgrade agent-runtime and "
+            "agent-dispatcher together and retry."
+        ) from error
+    refusals = (runtime.ControlError, triage_containment.ContainmentError)
+    return interactive_launch, interactive_pi, refusals
+
+
 def child_boundary():
     """The runtime's calls into hc for an interactive assignment's child, and their call types."""
     runtime_boundary()
