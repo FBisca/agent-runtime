@@ -34,8 +34,9 @@ RULE = "-" * 40
 # The first combining mark: the review draws nothing from here up.
 DRAWN_BELOW = "\u0300"
 # One key as a terminal sends it, an arrow or a paste's ends included, and one that is cut off.
-KEY = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|O.|[^\[O])|.", re.DOTALL)
-CUT = re.compile(r"\x1b(?:\[[0-?]*[ -/]*|O)?\Z")
+KEY = re.compile(r"\x1b+(?:\[[0-?]*[ -/]*[@-~]|O.|[^\[O\x1b])|\r\n|.", re.DOTALL)
+CUT = re.compile(r"\x1b+(?:\[[0-?]*[ -/]*|O)?\Z")
+LINE_ENDS = ("\r", "\n", "\r\n")
 PASTE = {"\x1b[200~": True, "\x1b[201~": False}
 REVIEW_AGAIN = "run that agent-dispatcher triage-one command again to review anew"
 
@@ -238,6 +239,7 @@ def written() -> str:
     before = termios.tcgetattr(0)
     tty.setcbreak(0)  # keys pressed before are dropped
     mode = termios.tcgetattr(0)
+    mode[0] &= ~termios.ICRNL  # so that a Windows line end is still one
     mode[3] &= ~termios.ISIG  # as a signal, Ctrl+C would reach what Dispatcher still runs too
     termios.tcsetattr(0, termios.TCSANOW, mode)
     print("\x1b[?2004h> ", end="", flush=True)
@@ -246,26 +248,26 @@ def written() -> str:
             text = cut + decoder.decode(keys)
             cut = found[0] if (found := CUT.search(text)) else ""
             text = text.removesuffix(cut)
-            if cut and not _more():  # the Escape key by itself
-                cut = ""
             for key in KEY.findall(text):
                 if key in PASTE:
                     pasting = PASTE[key]
-                elif key == "\x03" and not pasting:
+                elif key == "\x03":  # also in a paste, whose end may never arrive
                     return ""
                 elif key in "\x7f\b":
                     if said and said[-1] != "\n":
                         said = said[:-1]
                         print("\b \b", end="")
-                elif key in "\r\n":
+                elif key in LINE_ENDS:
                     said += "\n"
                     print()
                 elif key.isprintable() or key == "\t" or unicodedata.category(key[0]) == "Zs":
                     said += key if key.isprintable() else " "
                     print(said[-1], end="")
                 empty = said.endswith("\n\n") or not said.strip()
-                ended = key in "\r\n" and not pasting and empty
+                ended = key in LINE_ENDS and not pasting and empty
             sys.stdout.flush()
+            if cut and not pasting and not _more():  # the Escape key by itself
+                cut = ""
             ended = ended and not _more()
     finally:
         print("\x1b[?2004l")

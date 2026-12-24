@@ -380,6 +380,10 @@ WRITTEN = {
         b"\x1b[200~But:\r\r|only here.\r\r|\x1b[201~\r",
         "But:\n\nonly here.",
     ),
+    "a-paste-whose-end-is-cut": (b"\x1b[200~One.\r\rTwo\x1b|[201~\r\r", "One.\n\nTwo"),
+    "a-paste-that-never-ends": (b"\x1b[200~Half\r\r|\x03", ""),
+    "windows-lines": (b"One.\r\nTwo.\r\n|\r\n", "One.\nTwo."),
+    "alt-and-an-arrow": (b"Up\x1b\x1b[A.\r\r", "Up."),
     "a-cut-escape": (b"Up\x1b|[|A\x1b[20|0~.\x1b[201~\n\n", "Up."),
     "escape-alone": (b"Yes\x1b|, keep it.\n\n", "Yes, keep it."),
     "spaces": ("Keep 1\t2, 10\u00a0% of it.\n\n".encode(), "Keep 1 2, 10 % of it."),
@@ -434,5 +438,6 @@ def test_what_the_operator_writes_is_read_whole(keys, said):
         child.kill()
         child.wait()
         os.close(keyboard)
+    assert b"\x1b[?2004h> " in shown and b"\x1b[?2004l" in shown, "pastes are marked meanwhile"
     assert all(flags & each for each in (termios.ICANON, termios.ECHO, termios.ISIG))
     assert shown.decode().partition("SAID")[2].partition("END")[0] == ascii(said), shown
