@@ -24,6 +24,8 @@ VERIFICATION = pytest.mark.spec("Separate interactive verification")
 BOUNDARY = pytest.mark.spec("Inactive live triage boundary")
 SPENDING = pytest.mark.spec("Supervised interactive assignment spending")
 PRIVATE = b"triage acme/app#7 with PRIVATE-EVIDENCE"
+# What a launch takes from its supervised channel besides `starting`.
+SUPERVISED = ("dial", "ended", "require", "excepted_organization")
 
 
 def approve(operator, route="pi-openai", model=MODEL):  # noqa: F811
@@ -131,7 +133,7 @@ def paused_while_booting(guest, monkeypatch):
             channel.starting(name)
             controls.operator_request("pause")
 
-        held = {name: getattr(channel, name) for name in ("dial", "ended", "require")}
+        held = {name: getattr(channel, name) for name in SUPERVISED}
         return launch(*args, channel=SimpleNamespace(starting=start, **held), **kwargs)
 
     monkeypatch.setattr(interactive_pi, "_launch", paused)
@@ -172,7 +174,7 @@ def test_a_guest_the_pool_has_no_start_record_of_reaches_no_provider(
     launch = interactive_pi._launch
 
     def unrecorded(*args, channel, **kwargs):
-        held = {name: getattr(channel, name) for name in ("dial", "ended", "require")}
+        held = {name: getattr(channel, name) for name in SUPERVISED}
         channel = SimpleNamespace(starting=lambda name: None, **held)
         return launch(*args, channel=channel, **kwargs)
 

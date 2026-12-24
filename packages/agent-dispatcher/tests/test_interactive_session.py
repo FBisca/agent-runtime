@@ -102,7 +102,7 @@ def test_the_check_opens_its_verified_child_which_holds_the_synthetic_session(
     guest.configure(reply="converses", report=json.dumps(REPORT))
     child = Terminal(installed(program[4:]))
     try:
-        child.until(b"ready")
+        child.until(interactive_launch.CHECK_PROMPT.encode())  # answered, as the operator waits for
         child.type(b"triage acme/app#7\r")
         child.until(b"heard Which word")
         child.type(b"\x03")

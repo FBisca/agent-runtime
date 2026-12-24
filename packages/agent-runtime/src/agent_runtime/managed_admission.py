@@ -69,7 +69,14 @@ def require_evidence(db, route, recipient, *, since=None):
     no exception to any rule. `since` is when the reading it launched on was taken: every identity
     read from then on has to agree.
     """
-    provider = eligible_provider(db, route)
+    return _matching(db, route, recipient, eligible_provider(db, route), since=since)
+
+
+def _matching(db, route, recipient, provider, *, since=None):
+    """`provider`, already decided to have quota, while the rest of require_evidence holds for it.
+
+    Apart from the quota decision for the one attended exception (interactive_exception) alone.
+    """
     observation = provider["observation"]
     # A failed latest read can hide a changed account, however fresh the earlier reading is.
     if provider["last_read_reason"] != "ok":
@@ -102,13 +109,18 @@ def require_evidence(db, route, recipient, *, since=None):
 
 def require_launch(db, route, recipient):
     """What a new interactive assignment needs now; returns the evidence it would launch on."""
+    require_running(db)
+    return require_evidence(db, route, recipient)
+
+
+def require_running(db):
+    """Refuse a new interactive assignment unless the operator has the pool running."""
     mode = operator_intent(db)
     if mode != "running":  # a new attempt is never a continuation, so draining refuses it too
         raise AdmissionError(
             "Managed launch denied: operator-%s; inspect local operator status before retrying."
             % mode
         )
-    return require_evidence(db, route, recipient)
 
 
 def evidence_until(db, route, provider):
@@ -137,11 +149,23 @@ def admit_assignment(*, issue, assignment_id, route, recipient, fingerprint):
     It takes the triage step's slot, so that no two triage attempts of an issue run at once,
     whichever provider or interface asked. The caller's last check before the launch is its own.
     """
+    return _admit(
+        require_launch,
+        issue=issue,
+        assignment_id=assignment_id,
+        route=route,
+        recipient=recipient,
+        fingerprint=fingerprint,
+    )
+
+
+def _admit(require, *, issue, assignment_id, route, recipient, fingerprint):
+    """admit_assignment on what `require(db, route, recipient)` allows, for the reason _matching has."""
     issue = issue_identity(issue)
     require_identity(assignment_id, fingerprint)
     permit = {"assignment_id": assignment_id, "worker_id": uuid.uuid4().hex}
     with controls.control_database(write=True) as db:
-        require_launch(db, route, recipient)
+        require(db, route, recipient)
         # One launch per assignment, across processes and restarts: only proof that nothing
         # started lets the same one be asked for again.
         query = "SELECT 1 FROM reservations WHERE assignment_id=? AND state<>'never-started'"

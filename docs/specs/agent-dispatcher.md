@@ -488,15 +488,50 @@ The runtime SHALL check the approved account, quota and shared controls before l
 - THEN neither dispatcher nor supervisor resends or relaunches the assignment; infrastructure retry requires proven non-start and internal native retries are not independently controlled
 
 ### Requirement: Interactive assignment eligibility
-Both interactive routes SHALL use the normal unchanged spending policy with no pilot exception and no hard-cap claim.
+Both interactive routes SHALL use the normal unchanged spending policy with no hard-cap claim and no exception but **Attended missing-baseline exception**.
 
 #### Scenario: a route lacks eligible evidence at the last pre-launch check
 - WHEN either route lacks fresh matching eligible evidence at the last pre-launch check, including a daily limit or reserve refusal
-- THEN no native assignment starts or receives evidence even with an explicit override
+- THEN no native assignment starts or receives evidence even with an explicit override, except that **Attended missing-baseline exception** excuses a missing daily baseline once, for a synthetic check
 
 #### Scenario: a connection is reused or retried between samples
 - WHEN the active client reuses an encrypted connection or retries between samples without another terminal event
 - THEN the supervisor continues checking independently of client activity and blocks that connection when the next observation or freshness deadline invalidates eligibility
+
+### Requirement: Attended missing-baseline exception
+The runtime SHALL let the operator spend one synthetic interactive readiness check of the Pi route, on the Europe/Madrid date 2026-12-24 alone, when a missing daily baseline is all that refuses its configured 15 point daily limit and 30 percent reserve.
+
+#### Scenario: the check is asked for on a day that lacks only its baseline
+- WHEN the check is asked for on a day that lacks only its baseline, with a successful reading of that day at most 300 seconds old and no reading of the day naming an organization
+- THEN the approval dialog warns that unknown spend can exceed the daily allowance and that the exception is consumed even on failure, and only its own phrase starts the fixed synthetic check
+
+#### Scenario: the answer is anything else or comes another way
+- WHEN the answer is anything else, the normal check phrase included, or is offered by a flag, terminal text or an agent
+- THEN nothing starts and the exception stays unused
+
+#### Scenario: anything but the missing baseline refuses
+- WHEN another date, route, limit, reserve, reading age, read result, account, organization evidence, operator intent or capacity refuses
+- THEN nothing starts and the exception stays unused
+
+#### Scenario: a condition changes after the approval
+- WHEN a condition changes after the approval
+- THEN before the launch claim nothing starts and the exception stays unused, and after it the channel is cut, the guest is handed nothing more and the exception is consumed
+
+#### Scenario: the guest's sign-in is not the sampled account on a personal plan
+- WHEN the guest's sign-in is not the sampled account on a personal plan
+- THEN it is handed nothing and the exception is consumed
+
+#### Scenario: a private assignment would use the exception
+- WHEN a private assignment would use the exception
+- THEN it is refused as without it
+
+#### Scenario: the check was claimed, however it ended
+- WHEN the exception's check was claimed, however it ended
+- THEN no second one starts in any process, build or after a restart
+
+#### Scenario: the operator verifies its successful check
+- WHEN the operator verifies its successful check
+- THEN it is readiness proof like any other, while the private trial still needs a proven daily allowance and its own approval
 
 ### Requirement: Interactive triage result
 The dispatcher SHALL finish without routine questions by making a validated, local, read-only recommendation available through Dispatcher.

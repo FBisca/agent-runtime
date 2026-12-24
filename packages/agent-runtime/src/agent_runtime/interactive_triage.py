@@ -14,6 +14,9 @@ other assignment is private: the pool allows one, claimed as it launches, and on
 newest readiness check the operator verified on this installation, model, effort and account. The
 one-shot pilot's proof and claim are its own, and neither counts for the other.
 
+One check of Pi's route may be approved past a missing daily baseline, on one date and in a dialog
+that says so: interactive_exception holds its rules. No private assignment is ever offered it.
+
 supervise() takes the approved assignment through the shared managed pool and holds the only
 connections its guest can use. It supervises the assignment, not each encrypted request: the native
 client may resend one itself, and it can spend between two readings.
@@ -37,9 +40,11 @@ from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass
 from functools import partial
 
+from . import interactive_exception as exception
 from . import managed_admission as admission
 from . import managed_build, managed_triage, pilot_guest
 from . import managed_controls as controls
+from .interactive_exception import offered as exception_offered  # noqa: F401 - the dispatcher's
 from .managed_samples import billed_organization_at, organizations_since, provider_status_at
 
 # By its own path, so that no PATH decides who answers for the operator.
@@ -151,7 +156,7 @@ def disclosure(scope: Scope) -> str:
     )
 
 
-def _check_disclosure(scope: Scope) -> str:
+def _check_disclosure(scope: Scope, excepted: bool) -> str:
     """What the operator reads before approving a readiness check."""
     agent, company = AGENTS[scope.provider]
     organization = scope.recipient.get("organization")
@@ -170,8 +175,24 @@ def _check_disclosure(scope: Scope) -> str:
             "fixed follow-up, then Ctrl+C twice to end. Nothing else you or another client types "
             "reaches it.",
             "",
-            f"Type `check {_inert(scope.provider)}` and click Approve to start this once.",
+            *(_exception_warning(company) if excepted else ()),
+            f"Type `{_inert(_check_phrase(scope, excepted))}` and click Approve to start this once.",
         ]
+    )
+
+
+def _check_phrase(scope: Scope, excepted: bool) -> str:
+    return exception.PHRASE if excepted else "check " + scope.provider
+
+
+def _exception_warning(company: str) -> tuple[str, ...]:
+    return (
+        f"WARNING: no reading shows how today's {company} usage began (daily-baseline-missing). "
+        "What this check spends is unknown and can exceed the "
+        f"{exception.LIMITS['daily_limit_percent']} point daily allowance.",
+        f"This exception exists on {exception.DAY} ({exception.ZONE}) only, for one check. It is "
+        "consumed even if the check fails.",
+        "",
     )
 
 
@@ -204,10 +225,19 @@ class Grant:
     """One approval of one assignment. Only review() and review_check() make one."""
 
     def __init__(
-        self, approved: Scope, build: str, current: Callable[[], Scope], *, synthetic, named
+        self,
+        approved: Scope,
+        build: str,
+        current: Callable[[], Scope],
+        *,
+        synthetic,
+        named,
+        excepted,
     ):
         # A readiness check, which only review_check() takes: no caller's scope claims to be one.
         self.synthetic = synthetic
+        # Approved past a missing daily baseline, in the dialog that says so.
+        self.excepted = excepted
         # What the reading on the review named, see _named.
         self._named = named
         self._approved = _sealed(approved)
@@ -394,14 +424,38 @@ def _review(prepare, *, synthetic) -> Grant:
         named = {route: _named(db, route) for route in AGENTS}
     scope = prepare()
     text, phrase = disclosure(scope), _phrase(scope)
+    excepted = synthetic and exception.offered(scope.provider)
     if synthetic:
-        text, phrase = _check_disclosure(scope), "check " + scope.provider
+        text, phrase = _check_disclosure(scope, excepted), _check_phrase(scope, excepted)
     if _answer(text) != phrase:
         raise Refused(
             "Interactive triage denied: consent-unverified; the assignment was not approved, so "
             "nothing was sent and no approval is kept. To approve it, " + REVIEW_AGAIN
         )
-    return Grant(scope, build, prepare, synthetic=synthetic, named=named[scope.provider])
+    return Grant(
+        scope,
+        build,
+        prepare,
+        synthetic=synthetic,
+        named=named[scope.provider],
+        excepted=excepted,
+    )
+
+
+def _on_exception(grant: Grant) -> bool:
+    """Whether this is the approved check of Pi's route on the attended exception.
+
+    Its whole scope is compared, so that no tag alone gives a private assignment the exception.
+    """
+    scope = grant.approved()
+    fixed = [scope[key] for key in ("provider", "repository", "number", "issue", "revisions")]
+    check = [CHECK_REPOSITORY, 1, {"synthetic": True}, [[CHECK_REPOSITORY, CHECK_REVISION]]]
+    return bool(grant.excepted and grant.synthetic) and fixed == [exception.ROUTE, *check]
+
+
+def _rules(grant: Grant):
+    """Whose rules admit and hold this assignment: the pool's, or its one attended exception's."""
+    return exception if _on_exception(grant) else admission
 
 
 def verify_check(reservation_id: str) -> None:
@@ -559,6 +613,15 @@ class Supervised:
             )
         self.handed = True
 
+    def excepted_organization(self):
+        """The organization evidence that stands in for a missing opening, or None.
+
+        Only the check that claimed the attended exception has any.
+        """
+        if not _on_exception(self._grant):
+            return None
+        return exception.organization_evidence(self._reservation)
+
     def cancel(self, cause):
         """End the assignment now: cut the channel and stop the guest."""
         self._cut("cancelled; %s closed the terminal or cancelled the assignment" % cause)
@@ -599,7 +662,7 @@ class Supervised:
             intent = admission.operator_intent(db)
             if intent not in ("running", "draining"):
                 raise Refused("operator-%s" % intent)
-            provider = admission.require_evidence(
+            provider = _rules(self._grant).require_evidence(
                 db, self._route, self._recipient, since=self._since
             )
             _require_same_name(db, self._route, self._named)
@@ -698,7 +761,7 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
             held.cancel(cause)
 
     with _ending(cancel):
-        permit = admission.admit_assignment(
+        permit = _rules(grant).admit_assignment(
             issue={
                 "host": "github.com",
                 "repository": scope["repository"],
@@ -712,7 +775,7 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
         readings = []
 
         def check(db, *_):  # the last one before the launch, inside the transaction that records it
-            provider = admission.require_launch(db, route, recipient)
+            provider = _rules(grant).require_launch(db, route, recipient)
             _require_same_name(db, route, grant._named)
             readings.append(provider["observation"]["observed_at"])
             if grant.synthetic:
@@ -728,6 +791,8 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
                 "INSERT INTO containment (reservation_id,state) VALUES (?,'unstarted')",
                 (permit["reservation_id"],),
             )
+            if _on_exception(grant):
+                exception.claim(db, permit["reservation_id"])
 
         claimed = False
         try:

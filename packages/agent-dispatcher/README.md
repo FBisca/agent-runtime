@@ -652,6 +652,35 @@ issue, and neither uses nor unlocks the one-shot pilot. It can be verified only
 if the guest showed the approved account at the handoff, the follow-up was sent,
 the client ended by itself and the guest is proven gone.
 
+### Attended exception of 2026-12-24
+
+One interactive readiness check may run on the Europe/Madrid date 2026-12-24
+although the `pi-openai` day has no opening reading. No option enables it:
+`--check` offers it by itself when all of this holds, and otherwise refuses as
+usual.
+
+- The quota refuses for `daily-baseline-missing` and nothing else, with exactly
+  `daily_limit_percent` 15, `reserve_percent` 30 and `timezone`
+  `Europe/Madrid`.
+- The latest read succeeded, on the mapped account, and the reading is today's
+  and at most 300 seconds old. This holds for as long as the check runs, so keep
+  the quota monitor running, or run `agent-dispatcher quota refresh --provider
+  pi-openai` just before and again during a longer check.
+- No reading of the Madrid day names an organization or conflicts with another.
+- Operator intent, capacity, containment and the guest's sign-in are checked as
+  always: the sampled account, on a personal Plus or Pro plan.
+
+The approval dialog then warns that the check's spend is unknown and can exceed
+the daily allowance, and asks for `exceed the daily allowance on 2026-12-24` in
+place of `check pi-openai`. The pool records the claim with the launch, before the
+guest is asked for. From then on it is used, whatever happens (`exception-spent`),
+and nothing resets it; a refusal before that uses nothing. Stored limits,
+readings, history and intent are not changed.
+
+A check you type `verified pi-openai` for is ordinary readiness proof. The private
+investigation gets no exception: it needs a proven daily allowance and its own
+approval.
+
 ### Private investigation
 
 Run it in the checkout whose queue you triage, from a terminal that `hc run`

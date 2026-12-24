@@ -529,11 +529,17 @@ def _refusal(reason):
     return containment.ContainmentError(UNAVAILABLE + reason + "; " + REFUSALS[reason])
 
 
-def _unproven(login, timeout):
-    """Why the guest's `login` is not shown to be the sampled subscription, or None."""
+def _unproven(login, timeout, excepted):
+    """Why the guest's `login` is not shown to be the sampled subscription, or None.
+
+    `excepted` gives the organization evidence of a day with no opening reading, which only the
+    check on the attended exception has; it is held to the same proof as an opened day's.
+    """
     sampled = controls.sampling_routes().get(ROUTE)
     status = managed_samples.provider_status().get(ROUTE)
     billed = controls.organization_evidence(ROUTE)
+    if billed is None:
+        billed = excepted()
     if not (sampled and status and status["available"] and billed is not None):
         return "subscription-unsampled"
     if status["last_read_reason"] != "ok":  # a failed read can hide a changed account
@@ -609,8 +615,9 @@ def _launch(
     `task` is the client's first prompt, `control` the supervisor's hold, `timeout` the longest the
     assignment may live. `channel` is the supervised one (interactive_triage.Supervised) and has no
     default: every connection goes through its `dial`, the VM is recorded by its `starting` before
-    it is asked for and by its `ended` once it exited, and its `require(email)`, given the account
-    the guest's own sign-in names, withholds the task by raising.
+    it is asked for and by its `ended` once it exited, its `excepted_organization` answers for a day
+    with no opening reading, and its `require(email)`, given the account the guest's own sign-in
+    names, withholds the task by raising.
 
     The caller sets up its own terminal. Returns containment.run's Result once the VM is proven
     gone. Raises ContainmentError before the task is sent when the login, the isolation or the hold
@@ -629,7 +636,7 @@ def _launch(
     def proven():
         _refuse_stopped(control)
         login = pilot_guest._report(said)
-        reason = _unproven(login, timeout)
+        reason = _unproven(login, timeout, channel.excepted_organization)
         if reason:
             raise _refusal(reason)
         channel.require(login.get("email"))

@@ -399,6 +399,7 @@ def unsupervised(**given):
         "starting": lambda name: None,
         "ended": lambda: None,
         "require": lambda account: None,
+        "excepted_organization": lambda: None,
     }
     return SimpleNamespace(**{"dial": pilot_guest.dial, **nothing, **given})
 
