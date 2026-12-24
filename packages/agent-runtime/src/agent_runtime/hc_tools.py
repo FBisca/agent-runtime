@@ -26,6 +26,7 @@ from . import (
     managed_admission,
     managed_identity,
     pi_mcp,
+    place,
     profiles,
     usage,
 )
@@ -409,6 +410,11 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
             else (codex_instructions(agent) if agent else "")
         )
         program += model + ["%s\n\n%s" % (preamble, message) if preamble else message]
+    # Innermost, so that it decides last: no profile, startup file or option can open the place again.
+    try:
+        program = place.within(program, cli, env)
+    except place.PlaceError as error:
+        raise ToolError(str(error)) from error
     expected_profile = None
     if profile:
         guard = []

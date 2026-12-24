@@ -20,7 +20,7 @@ from tools_harness import (
 
 sys.path.insert(0, str(RUNTIME_SRC))
 import pytest
-from agent_runtime import hc_tools
+from agent_runtime import hc_tools, place
 
 pytestmark = pytest.mark.integration
 
@@ -95,6 +95,22 @@ class SpawnTests(InProcessToolCase):  # noqa: PLR0904
         result, text = self.call(session, "spawn", dict(self.ARGS, **extra))
         self.assertFalse(result["isError"], text)
         return unwrap(self.runs("run")[-1][10:])
+
+    @pytest.mark.spec("Agents stay in their place")
+    def test_a_worker_of_an_agent_in_a_place_starts_in_it(self):
+        file = place.create(self.dir / "place", sandbox=["srt"], work=[self.dir / "work"])
+        for cli in ("claude", "pi"):
+            with self.subTest(cli=cli):
+                argv = self.spawn_argv(env={place.VARIABLE: str(file)}, cli=cli)
+                self.assertEqual(
+                    argv[:6], [sys.executable, "-I", place.__file__, str(file), cli, "--"]
+                )
+                self.assertEqual(argv[6], cli)
+                self.assertTrue(argv[-1].startswith("do x"))
+        session = self.start({}, env={place.VARIABLE: str(file)})
+        result, text = self.call(session, "spawn", dict(self.ARGS, cli="codex"))
+        self.assertTrue(result["isError"])
+        self.assertIn("codex was not started", text)
 
     @pytest.mark.spec("Spawn model")
     def test_claude_model_flag(self):

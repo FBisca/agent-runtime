@@ -555,6 +555,25 @@ A `pi` worker SHALL run trust-prompt free with the role and the runtime's MCP se
 - WHEN a `pi` worker is spawned
 - THEN Pi's user-level `mcp.json` (`$PI_CODING_AGENT_DIR/mcp.json`, else `~/.pi/agent/mcp.json`) carries the `agent-runtime` server with this runtime's absolute server path, `AGENT_RUNTIME_DISPATCH=1`, `exposure: deferred`, `toolExposure: {report: direct}` and a `description` naming `spawn`, `receive_events` and `stop` (the block the installer prints carries the same), every other server in the file survives, and an unreadable or unwritable configuration is an error naming it before `hc run`
 
+### Requirement: Agents stay in their place
+An agent started in a place SHALL reach only what the place opens, whichever CLI runs it, and so SHALL every agent it starts.
+
+#### Scenario: a worker of an agent in a place
+- WHEN `spawn` runs with `AGENT_RUNTIME_PLACE` naming a place file
+- THEN the CLI starts through the place launcher, inside any profile and login shell, by a Python that imports nothing from the work folder
+
+#### Scenario: the launcher decides last
+- WHEN the launcher starts `claude` or `pi`
+- THEN permission mode, settings and trust options given earlier are replaced by the place's, commands run in the sandbox with an environment free of logins, and the agent's own environment keeps only the names it needs
+
+#### Scenario: what this Mac would run or obey later
+- WHEN an agent writes agent settings, hooks, Git's configuration or a worktree's `.git` link in a work folder
+- THEN it is refused, while commits in the folder and in its worktrees work
+
+#### Scenario: a place that cannot hold
+- WHEN the place file is unreadable or of another version, its folder is writable to the agents, or the CLI has no launcher (`codex`)
+- THEN nothing starts and the error says why
+
 ### Requirement: Call command
 `agent-runtime call <tool> --lead L --json '<args>'` SHALL run a dispatch tool from an hc terminal and print its JSON result.
 
