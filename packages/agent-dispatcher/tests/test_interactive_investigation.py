@@ -41,6 +41,7 @@ from test_interactive_pi import (  # noqa: F401
 )
 from test_interactive_triage import Terminal, operator, states  # noqa: F401
 from test_pilot_guest import stand_in  # noqa: F401
+from test_ssh_approval import session  # noqa: F401
 from test_triage_containment import MAC, machine  # noqa: F401
 from test_triage_terminal import Hc
 
@@ -194,9 +195,11 @@ def world(investigation, operator, tmp_path, monkeypatch, capsys):  # noqa: F811
     hc = Hc(root)
     opened = []
 
-    def investigate():
+    def investigate(*options):
         """Run the installed command; the assignment and the child terminal it opened."""
-        assert cli.main(["triage-interactive", "--investigate"]) == 0, capsys.readouterr().err
+        assert cli.main(["triage-interactive", "--investigate", *options]) == 0, (
+            capsys.readouterr().err
+        )
         out = capsys.readouterr().out
         (run,) = [call for call in hc.calls() if call[0] == "run"]
         program = run[run.index("--parent") + 2 :]
@@ -328,6 +331,36 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest)
     command = json.loads((guest.root / "command.json").read_text())[5:]
     assert command[command.index("--tools") + 1] == "triage_read,triage_propose"
     assert {"--no-extensions", "--no-mcp", "--no-skills", "--no-approve"} <= set(command)
+
+
+@MAC
+@NEEDS_NODE
+@pytest.mark.spec("SSH approval")
+def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
+    world,
+    guest,
+    session,  # noqa: F811
+):
+    guest([read("issue", repository=APP, number=7), propose()])
+    dialogs = world.operator.shown()
+
+    run = world.investigate("--ssh")
+    run.child.until(b"cancels it)")
+    assert rows("interactive_trial") == []
+    phone = Terminal(attached(["approve"]))
+    try:
+        phone.until(b"[y/N]")
+        assert f"Issue: {APP}#7\r\n".encode() in phone.shown
+        assert run.assignment.encode() in phone.shown
+        phone.type(b"y\n")
+        assert phone.report() == 0, phone.shown
+    finally:
+        phone.discard()
+
+    assert run.child.report(seconds=15) == 0, run.child.shown
+    assert world.kept(run.assignment)["issue"] == {"repository": APP, "number": 7}
+    assert len(rows("interactive_trial")) == 1
+    assert world.operator.shown() == dialogs, "no dialog was opened"
 
 
 IMITATIONS = (

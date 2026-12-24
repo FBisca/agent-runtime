@@ -2,8 +2,9 @@
 
 The operator answers in a macOS dialog this module opens itself. HC clients drive terminals, not
 the window server, so nothing typed at a terminal stands for the answer, and no argument,
-environment variable, configuration or issue text is read for one. The approval lives only in the
-process that asked for it.
+environment variable, configuration or issue text is read for one. A caller that passes `ssh` has the
+same question asked in the operator's own SSH session instead (ssh_approval). The approval lives only
+in the process that asked for it.
 
 The scope is read again from its sources before the assignment starts and before each later
 transmission. The first reading that is not exactly the approved one, on the approved build, voids
@@ -42,7 +43,7 @@ from functools import partial
 
 from . import interactive_budget as budget
 from . import managed_admission as admission
-from . import managed_build, managed_triage, pilot_guest
+from . import managed_build, managed_triage, pilot_guest, ssh_approval
 from . import managed_controls as controls
 from .interactive_budget import offered as budget_offered  # noqa: F401 - the dispatcher's
 from .managed_samples import (
@@ -89,6 +90,10 @@ def _dialog(field: str, answer: str) -> str:
 DIALOG = _dialog('default answer "" ', "text")
 CLICK_DIALOG = _dialog("", "button")
 CLICKED = "Approve"
+# The last line of either review when it is read over SSH, where y is the whole answer.
+SSH_ANSWER = "Answer y to approve this once; any other answer refuses it."
+# Told what the operator has to run to answer over SSH, before that is waited for.
+Announce = Callable[[str], None]
 # The native client of each managed route and who it sends to.
 AGENTS = {"claude-code": ("Claude Code", "Anthropic"), "pi-openai": ("Pi", "OpenAI")}
 REVIEW_AGAIN = "review the assignment again to approve it anew"
@@ -135,8 +140,11 @@ def _phrase(scope: Scope) -> str:
     return "approve %s#%d" % (scope.repository, scope.number)
 
 
-def disclosure(scope: Scope) -> str:
-    """What the operator reads before approving: the whole scope and what exposes it."""
+def disclosure(scope: Scope, answer: str = "") -> str:
+    """What the operator reads before approving: the whole scope and what exposes it.
+
+    `answer` says how to approve it, when that is not the dialog's phrase.
+    """
     agent, company = AGENTS[scope.provider]
     organization = scope.recipient.get("organization")
     return "\n".join(
@@ -167,12 +175,14 @@ def disclosure(scope: Scope) -> str:
             "- Spending: quota is checked between observations, not capped. The client can spend "
             "past your limits before the supervisor cuts it off, and that undoes no charge.",
             "",
-            f"Type `{_inert(_phrase(scope))}` and click Approve to approve this once.",
+            answer or f"Type `{_inert(_phrase(scope))}` and click Approve to approve this once.",
         ]
     )
 
 
-def _check_disclosure(scope: Scope, left: int | None) -> str:
+def _check_disclosure(
+    scope: Scope, left: int | None, answer: str = "Click Approve to start this once."
+) -> str:
     """What the operator reads before approving a readiness check."""
     agent, company = AGENTS[scope.provider]
     organization = scope.recipient.get("organization")
@@ -193,7 +203,7 @@ def _check_disclosure(scope: Scope, left: int | None) -> str:
             "",
             *(_budget_warning(company, left) if left else ()),
             *(_personal_confirmation() if scope.provider == budget.ROUTE else ()),
-            "Click Approve to start this once.",
+            answer,
         ]
     )
 
@@ -345,13 +355,14 @@ class Grant:
         )
 
 
-def review(prepare: Callable[[], Scope]) -> Grant:
+def review(prepare: Callable[[], Scope], *, ssh: Announce | None = None) -> Grant:
     """Show the operator the scope `prepare` reads and take one approval for it, or refuse.
 
     `prepare` is called again before every later use of the approval, so it must read each part
-    of the scope from its source and select nothing anew.
+    of the scope from its source and select nothing anew. With `ssh` the question is answered over
+    SSH and not in the dialog; `ssh` is told how before anything waits.
     """
-    return _review(prepare, synthetic=False)
+    return _review(prepare, synthetic=False, ssh=ssh)
 
 
 def check_id() -> str:
@@ -359,13 +370,20 @@ def check_id() -> str:
     return "check-" + uuid.uuid4().hex
 
 
-def review_check(provider: str, model: str, effort: str, assignment_id: str | None = None) -> Grant:
+def review_check(
+    provider: str,
+    model: str,
+    effort: str,
+    assignment_id: str | None = None,
+    *,
+    ssh: Announce | None = None,
+) -> Grant:
     """Take one approval for a readiness check of this route, on synthetic inputs alone.
 
     Its whole scope is built here: the caller names the route, never an issue, a repository or a
     recipient. `assignment_id` is a check_id() the caller already named a terminal after.
     Supervised to its end and then confirmed with verify_check(), it is what lets the
-    one private trial use this route.
+    one private trial use this route. `ssh` is as in review().
     """
     if provider not in AGENTS:
         raise Refused(
@@ -377,7 +395,8 @@ def review_check(provider: str, model: str, effort: str, assignment_id: str | No
             "Interactive triage denied: assignment-mismatched; a readiness check takes only an id "
             "check_id() made. Start the check again."
         )
-    return _review(partial(_check_scope, assignment, provider, model, effort), synthetic=True)
+    scope = partial(_check_scope, assignment, provider, model, effort)
+    return _review(scope, synthetic=True, ssh=ssh)
 
 
 def _check_scope(assignment_id, provider, model, effort) -> Scope:
@@ -424,8 +443,23 @@ def _require_same_name(db, route, named):
         )
 
 
-def _review(prepare, *, synthetic) -> Grant:
-    """Show the operator one scope in the trusted dialog and take one approval, or refuse."""
+def _approves(scope: Scope, left: int | None, *, synthetic, ssh: Announce | None) -> bool:
+    """Whether the operator approves this scope, in the dialog or over SSH."""
+    if ssh:
+        text = (
+            _check_disclosure(scope, left, SSH_ANSWER)
+            if synthetic
+            else disclosure(scope, SSH_ANSWER)
+        )
+        subject = "the approval of this assignment"
+        return ssh_approval.ask(subject, text, ssh, seconds=APPROVAL_SECONDS)
+    if synthetic:
+        return _answer(_check_disclosure(scope, left), CLICK_DIALOG) == CLICKED
+    return _answer(disclosure(scope)) == _phrase(scope)
+
+
+def _review(prepare, *, synthetic, ssh) -> Grant:
+    """Show the operator one scope through a trusted channel and take one approval, or refuse."""
     try:
         controls.require_operator()
     except controls.ControlError as error:
@@ -444,11 +478,7 @@ def _review(prepare, *, synthetic) -> Grant:
         named = {route: _named(db, route) for route in AGENTS}
     scope = prepare()
     left = budget.offered(scope.provider) if synthetic else None
-    if synthetic:
-        approved = _answer(_check_disclosure(scope, left), CLICK_DIALOG) == CLICKED
-    else:
-        approved = _answer(disclosure(scope)) == _phrase(scope)
-    if not approved:
+    if not _approves(scope, left, synthetic=synthetic, ssh=ssh):
         raise Refused(
             "Interactive triage denied: consent-unverified; the assignment was not approved, so "
             "nothing was sent and no approval is kept. To approve it, " + REVIEW_AGAIN
@@ -483,12 +513,12 @@ def _rules(grant: Grant):
     return budget if _on_budget(grant) else admission
 
 
-def verify_check(reservation_id: str) -> None:
+def verify_check(reservation_id: str, *, ssh: Announce | None = None) -> None:
     """Record that the operator saw this readiness check's conversation and found it right.
 
     Only the newest check of a route can be vouched for, and only once its guest was shown the
-    approved account, reached the provider and is proven ended. The answer is taken in the same
-    dialog as an approval, which nothing typed at a terminal reaches.
+    approved account, reached the provider and is proven ended. The answer is taken as an approval
+    is: in the dialog, or with `ssh` in the operator's own SSH session.
     """
     try:
         controls.require_operator()
@@ -499,16 +529,22 @@ def verify_check(reservation_id: str) -> None:
         ) from error
     with controls.control_database(write=True) as db:
         route = _verifiable(db, reservation_id)
+    by, otherwise = ("answering y", "answer n") if ssh else ("clicking Approve", "click Cancel")
     text = "\n".join(
         (
             f"Verify the readiness check of the interactive {AGENTS[route][0]} route.",
             "",
-            "By clicking Approve you attest that you saw the real conversation answer the "
+            f"By {by} you attest that you saw the real conversation answer the "
             "follow-up correctly from memory, on the expected account, and that nothing prohibited "
-            "happened. Otherwise click Cancel.",
+            f"happened. Otherwise {otherwise}.",
         )
     )
-    if _answer(text, CLICK_DIALOG) != CLICKED:
+    if ssh:
+        subject = "the verification of this readiness check"
+        attested = ssh_approval.ask(subject, text, ssh, seconds=APPROVAL_SECONDS)
+    else:
+        attested = _answer(text, CLICK_DIALOG) == CLICKED
+    if not attested:
         raise Refused(
             "Interactive triage denied: consent-unverified; the check was not verified, so it "
             "proves nothing. Verify it again only if it was right."
