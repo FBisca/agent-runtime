@@ -45,6 +45,7 @@ def test_the_dialog_discloses_the_scope_and_exposure_before_anything_is_approved
     for disclosed in (
         "related open and closed issues",
         "Without asking again until this assignment ends",
+        "Dispatcher then adds the labels it proposes to this issue and writes its Next step",
         "every client authorized on your HC server can read",
         "can resend a request itself",
         "can spend past your limits",

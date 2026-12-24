@@ -189,6 +189,9 @@ def disclosure(scope: Scope, answer: str = "", passed: dict[str, str] | None = N
             "related open and closed issues of those repositories and their committed source at "
             f"those revisions. What it reads is sent to {company}.",
             "",
+            "Dispatcher then adds the labels it proposes to this issue and writes its Next step "
+            "there, unless that needs your decision or the issue changed.",
+            "",
             "- Shared history: what the terminal shows, private source included, stays in Herdr "
             "history, which every client authorized on your HC server can read, also after the "
             "session ends.",

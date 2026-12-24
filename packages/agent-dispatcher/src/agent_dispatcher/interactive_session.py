@@ -4,7 +4,7 @@ and investigate the one issue the queue picks.
 `--check` and `--investigate` open a verified child of the operator's terminal and return. The
 child, its own command, asks for the approval and holds the session. Use a regular terminal for approval unless
 --desktop was requested. An investigation's reads and its proposal pass between the guest's two tools and this host; nothing is
-read from the terminal.
+read from the terminal. Once the guest is gone, this host applies the proposal to the issue.
 """
 
 import json
@@ -219,7 +219,8 @@ def _attend(args, launcher) -> None:
 
 def _investigate(args, launcher, refusals) -> None:
     """Approve the assignment and hold its investigation at this terminal."""
-    from . import interactive_evidence, interactive_result, triage  # they import what imports cli
+    # They import what imports cli.
+    from . import interactive_evidence, interactive_result, issue_update, triage, triage_evidence
 
     terminal = os.environ.get("HC_TERMINAL_ID")
     if not terminal:
@@ -287,3 +288,9 @@ def _investigate(args, launcher, refusals) -> None:
             "Investigate the issue again with a new approval, or triage it by hand on GitHub."
         )
     print(reopen[0].upper() + reopen[1:], flush=True)
+    # The guest is gone, so nothing it does can meet what is written now.
+    repositories = triage_evidence.configured_repositories(root)
+    _, checkout = triage_evidence.selected_repository(repositories, scope["repository"])
+    outcome = issue_update.apply(checkout, interactive_result.reopen(args.attend), scope["issue"])
+    interactive_result.note_update(args.attend, outcome)
+    print(interactive_result.became(args.attend), flush=True)

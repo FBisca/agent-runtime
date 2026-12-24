@@ -79,13 +79,13 @@ def pinned(repository: str, revision: str) -> str:
     return f"**{inert(repository)}** at `{inert(revision[:8])}`"
 
 
-def proposal(kept: dict) -> str:
-    """A kept result as Markdown: what to do first, what it rests on last."""
+def proposal(kept: dict, said: str = "Proposal only. Nothing was published.") -> str:
+    """A kept result as Markdown: what became of it and what to do first, what it rests on last."""
     issue = kept["issue"]
     lines = [
         f"# {inert(issue['repository'])} #{issue['number']}",
         "",
-        "> Proposal only. Nothing was published.",
+        f"> {inert(said)}",
         "",
         f"**Labels** {inert(', '.join(kept['labels'])) or 'none'}",
         f"**Coverage** {'complete' if kept['complete'] else 'incomplete'}",

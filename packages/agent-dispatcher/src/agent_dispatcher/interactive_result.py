@@ -38,6 +38,9 @@ RECORD = {
     "handoff": (str, type(None)),
 }
 
+# What is noted, beside the record, of its proposal on GitHub. It is written anew by a later try.
+UPDATE = {"state": str, "reason": str, "added": [str], "next_step": bool}
+
 # What the conversation is asked to end with: the check below accepts no other shape.
 TASK = """\
 Triage the GitHub issue named below. Read it, related issues and the approved source with
@@ -51,6 +54,12 @@ list of strings: every label the issue should have), "next_step" (one line), "ci
 "open_questions" (a list of one-line questions, empty when there are none) and "handoff" (one line
 saying who should reproduce, investigate or decide what, or null). A reply in the conversation is
 not a proposal.
+
+Once you are done, the host adds your labels to the issue and writes your next_step into it, where
+everyone who can see the issue reads it: write it for them, and quote nothing private from another
+repository. Propose "needs-decision" only for a choice that no rule, decision or source settles and
+that belongs to the project's owner; next_step then says the choice and what you recommend. The
+host writes nothing in that case and asks them.
 """
 
 
@@ -116,7 +125,50 @@ def render(result: dict) -> str:
         *(f"Revision: {name}@{revision}" for name, revision in result["revisions"].items()),
         f"Conversation: Herdr terminal {result['terminal']}",
     ]
-    return "\n".join([triage.render(result), *map(triage_consent.inert, lines)])
+    said = triage.render(result, became(result["assignment"]))
+    return "\n".join([said, *map(triage_consent.inert, lines)])
+
+
+def note_update(assignment: str, outcome: dict) -> None:
+    """Keep what became of this assignment's proposal on GitHub."""
+    path = _path(assignment).with_suffix(".update.json")
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            stream.write(json.dumps(outcome).encode())
+        os.replace(stream.name, path)
+    except OSError as error:
+        raise Unavailable(
+            f"cannot note in {path.parent} what was changed on GitHub ({error.strerror}); check "
+            "the issue there"
+        ) from error
+
+
+def update_of(assignment: str) -> dict | None:
+    """What was noted of this assignment's proposal on GitHub; None when nothing readable was."""
+    try:
+        noted = triage.parsed(_path(assignment).with_suffix(".update.json").read_bytes())
+    except OSError:
+        return None
+    return noted if _shaped(noted, UPDATE) else None
+
+
+def became(assignment: str) -> str:
+    """What became of this assignment's proposal on GitHub, in one line."""
+    noted = update_of(assignment)
+    if noted is None:
+        return triage.UNPUBLISHED
+    did = [f"added {', '.join(noted['added'])}"] if noted["added"] else []
+    did += ["wrote the Next step"] if noted["next_step"] else []
+    changed, why = "; ".join(did), noted["reason"]
+    if noted["state"] == "updated":
+        if not changed:
+            return "The issue already said this. Nothing was changed on GitHub."
+        return f"Updated on GitHub: {changed}."
+    if noted["state"] == "held":
+        return f"Not applied: {why}. Nothing was changed on GitHub."
+    if changed:
+        return f"Not fully applied: {why}. Changed on GitHub: {changed}."
+    return f"Not applied: {why}. Check the issue on GitHub."
 
 
 def _shaped(value, shape) -> bool:

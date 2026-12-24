@@ -719,8 +719,8 @@ verified. Commands launch two conversations: the
 A private investigation starts only with `--investigate`, on Claude's or Pi's
 route, after your approval of that one assignment. Both routes work the same way,
 and neither is ever a fallback for the other. `triage-interactive` without a step refuses before it reads
-GitHub or quota, claims anything or sends anything. Nothing here schedules work
-or writes to GitHub. The one-shot pilot and the previews are unchanged.
+GitHub or quota, claims anything or sends anything. Nothing here schedules work.
+The one-shot pilot and the previews are unchanged.
 
 | Command | What it does |
 |---|---|
@@ -733,6 +733,21 @@ or writes to GitHub. The one-shot pilot and the previews are unchanged.
 | `approve [REQUEST]` | reviews one decision in a foreground operator terminal |
 | `triage-stop ASSIGNMENT` | asks that assignment's supervisor to stop the guest |
 | `triage-result ASSIGNMENT [--json]` | reopens a kept proposal as inert text |
+
+### What it changes on GitHub
+
+Once the guest is gone, Dispatcher applies the kept proposal to the issue you started:
+it **adds the labels** and **writes “Next step”**, then reads the issue again to check
+both. It never removes a label, closes the issue or edits anything else, and the agent
+itself cannot write to GitHub.
+
+It writes nothing, and says why with the proposal, when:
+
+- the issue changed after the run started
+- the proposal needs your decision (`needs-decision`)
+- it proposes a status that isn’t triage’s to give, such as `status:ready-to-build`
+- it would give the issue a second type, or a label the repository doesn’t have
+- the text may hold a secret, or the issue’s own “Next step” can’t be told apart
 
 ### Interactive readiness check
 

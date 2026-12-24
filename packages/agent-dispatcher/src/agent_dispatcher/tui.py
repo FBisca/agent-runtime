@@ -557,7 +557,8 @@ def stop_job(assignment: str) -> str:
 def read_result(assignment: str) -> str:
     from . import interactive_result
 
-    return reading.proposal(interactive_result.reopen(assignment))
+    kept = interactive_result.reopen(assignment)
+    return reading.proposal(kept, interactive_result.became(assignment))
 
 
 def its_terminal(job: dict) -> dict:

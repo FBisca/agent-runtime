@@ -7,7 +7,7 @@ import subprocess
 from typing import TypedDict
 
 import pytest
-from agent_dispatcher import cli, interactive_result, triage, triage_evidence, triage_sources
+from agent_dispatcher import cli, interactive_result, triage, triage_evidence, triage_sources, tui
 
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Interactive triage result")]
 
@@ -178,6 +178,65 @@ def test_the_reopened_result_reads_as_inert_text_that_names_its_history():
         "Conversation: Herdr terminal t-synthetic-child",
     ):
         assert line in drawn
+
+
+@pytest.mark.spec("Issue update after triage")
+@pytest.mark.parametrize(
+    ("outcome", "said"),
+    [
+        (
+            {"state": "updated", "reason": "", "added": ["bug"], "next_step": True},
+            "Updated on GitHub: added bug; wrote the Next step.",
+        ),
+        (
+            {"state": "updated", "reason": "", "added": [], "next_step": False},
+            "The issue already said this. Nothing was changed on GitHub.",
+        ),
+        (
+            {"state": "held", "reason": "it needs your decision", "added": [], "next_step": False},
+            "Not applied: it needs your decision. Nothing was changed on GitHub.",
+        ),
+        (
+            {"state": "failed", "reason": "offline", "added": [], "next_step": True},
+            "Not fully applied: offline. Changed on GitHub: wrote the Next step.",
+        ),
+        (
+            {"state": "failed", "reason": "offline", "added": [], "next_step": False},
+            "Not applied: offline. Check the issue on GitHub.",
+        ),
+    ],
+    ids=["updated", "nothing-to-do", "held", "in-part", "unknown"],
+)
+def test_a_proposal_says_first_what_became_of_it_on_github(outcome, said):
+    offer()
+    interactive_result.note_update(ASSIGNMENT, outcome)
+    drawn = interactive_result.render(interactive_result.reopen(ASSIGNMENT)).splitlines()
+    assert drawn[0] == said
+    assert tui.read_result(ASSIGNMENT).splitlines()[2] == f"> {said}"
+
+
+@pytest.mark.spec("Issue update after triage")
+def test_a_later_try_replaces_what_the_first_one_noted(state):
+    offer()
+    held = {"state": "held", "reason": "it changed", "added": [], "next_step": False}
+    interactive_result.note_update(ASSIGNMENT, held)
+    done = {**held, "state": "updated", "reason": ""}
+    interactive_result.note_update(ASSIGNMENT, done)
+    assert interactive_result.update_of(ASSIGNMENT) == done
+    assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in kept(state))
+    assert len(kept(state)) == 2
+
+
+@pytest.mark.spec("Issue update after triage")
+def test_a_damaged_note_of_an_update_claims_nothing(state):
+    offer()
+    assert interactive_result.update_of(ASSIGNMENT) is None
+    interactive_result.note_update(
+        ASSIGNMENT, {"state": "held", "reason": "", "added": [], "next_step": False}
+    )
+    [note] = [path for path in kept(state) if path.name.endswith(".update.json")]
+    note.write_text('{"state": "updated"')
+    assert interactive_result.update_of(ASSIGNMENT) is None
 
 
 def test_a_later_offer_cannot_replace_the_completed_proposal():
