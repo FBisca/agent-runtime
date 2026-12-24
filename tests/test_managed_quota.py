@@ -33,10 +33,15 @@ def instant(value, zone="UTC"):
     return datetime.fromisoformat(value).replace(tzinfo=ZoneInfo(zone)).timestamp()
 
 
+PROVIDERS = {"claude-code": "claude", "pi-openai": "codex"}
+
+
 def publish(clock, at, used, *, reset=None, short_used=20, received_at=None, identity=None):
+    """Publish on pi-openai, unless `identity` names the other route's provider."""
     clock[0] = at if received_at is None else received_at
+    provider = (identity or {}).get("provider", "codex")
     return controls.publish_observation(
-        "pi-openai",
+        next(route for route, name in PROVIDERS.items() if name == provider),
         {
             "provider": "codex",
             "account": "operator@example.invalid",
@@ -53,8 +58,8 @@ def publish(clock, at, used, *, reset=None, short_used=20, received_at=None, ide
     )
 
 
-def decision():
-    return controls.operator_request("status")["providers"]["pi-openai"]["quota"]
+def decision(route="pi-openai"):
+    return controls.operator_request("status")["providers"][route]["quota"]
 
 
 @pytest.mark.spec("Explicit quota sources and windows")
@@ -427,21 +432,6 @@ def test_routes_without_valid_opted_in_rules_are_disabled(quota_pool, route, pol
 
 
 @pytest.mark.spec("Uncertain consumption")
-@pytest.mark.parametrize("problem", ["expired-bound", "reset-crossing", "decreasing-crossing"])
-def test_an_untrustworthy_midnight_crossing_cannot_create_daily_permission(quota_pool, problem):
-    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
-    midnight = instant("2026-03-08T00:00:00")
-    publish(quota_pool, midnight - (120 if problem == "expired-bound" else 60), 20)
-    publish(
-        quota_pool,
-        midnight + 60,
-        19 if problem == "decreasing-crossing" else 25,
-        reset=instant("2026-03-11T00:00:00") if problem == "reset-crossing" else None,
-    )
-    assert decision()["state"] == "unknown", "only fresh, continuous bounds can open a local day"
-
-
-@pytest.mark.spec("Uncertain consumption")
 def test_a_daily_limit_without_an_opening_observation_is_unknown(quota_pool):
     controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
     publish(quota_pool, instant("2026-03-08T12:00:00"), 20)
@@ -619,3 +609,122 @@ def test_late_evidence_after_a_rollover_is_checked_against_the_new_window(
     assert decision()["state"] == state
     publish(quota_pool, reset + 120, 1, reset=reset + WEEK)
     assert decision()["state"] == "unknown", "a decrease inside the new window is unexplained"
+
+
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("route", PROVIDERS)
+@pytest.mark.parametrize(
+    "prior", ["2026-03-07T18:00:00", "2026-03-05T09:00:00"], ids=["last-evening", "days-ago"]
+)
+def test_an_earlier_days_newest_reading_charges_the_whole_gap(quota_pool, route, prior):
+    controls.configure_sampling(
+        {
+            name: {
+                "provider": provider,
+                "account": "operator@example.invalid",
+                "max_age_seconds": 120,
+            }
+            for name, provider in PROVIDERS.items()
+        }
+    )
+    controls.configure_quota({route: {"daily_limit_percent": 15, "timezone": "UTC"}})
+    identity = {"provider": PROVIDERS[route]}
+    publish(quota_pool, instant(prior) - 3600, 12, identity=identity)
+    publish(quota_pool, instant(prior), 20, identity=identity)
+    publish(quota_pool, today("08:00:00"), 30, identity=identity)
+    quota = decision(route)
+    assert quota["daily_used_percent"] == 10, "all use since the newest earlier reading is today's"
+    assert quota["state"] == "eligible"
+    quota_pool[0] += 120
+    stale = decision(route)
+    assert stale["reason"] == "sample-stale", "only the earlier reading may be old"
+    assert stale["available"] is False
+    publish(quota_pool, today("09:00:00"), 35, identity=identity)
+    assert decision(route)["state"] == "held"
+    assert decision(route)["daily_used_percent"] == 15
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("gap", [60, 6 * 3600], ids=["fresh", "slept"])
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "another-window",
+        "decreased",
+        "organization-changed",
+        "organizations-disagree",
+        "disputed-reading",
+    ],
+)
+def test_an_untrustworthy_earlier_reading_cannot_open_the_day(quota_pool, gap, problem):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    midnight = today("00:00:00")
+    publish(quota_pool, midnight - gap, 20, identity=ORGANIZATION)
+    if problem == "disputed-reading":
+        publish(quota_pool, midnight - gap, 21, identity=ORGANIZATION)
+    identity = {
+        "organization-changed": {"organization": "Beta", "organization_id": "beta"},
+        "organizations-disagree": {"organizations_disagree": True},
+    }.get(problem)
+    publish(
+        quota_pool,
+        midnight + 60,
+        19 if problem == "decreased" else 25,
+        reset=instant("2026-03-11T00:00:00") if problem == "another-window" else None,
+        identity=identity,
+    )
+    assert decision()["state"] == "unknown", "no trustworthy bound covers this day"
+    assert decision()["daily_used_percent"] is None
+    publish(quota_pool, midnight + 120, 26, reset=instant("2026-03-11T00:00:00"))
+    assert decision()["state"] == "unknown", "a later reading cannot reconstruct the opening"
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize(
+    "observed",
+    ["2026-03-07T22:00:00", "2026-03-08T08:00:30"],
+    ids=["late-inside-the-gap", "after-the-opening"],
+)
+def test_a_later_organization_conflict_withdraws_a_carried_opening(quota_pool, observed):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    publish(quota_pool, instant("2026-03-07T18:00:00"), 20, identity=ORGANIZATION)
+    publish(quota_pool, today("08:00:00"), 30)
+    assert decision()["available"]
+    publish(
+        quota_pool,
+        instant(observed),
+        30,
+        received_at=today("08:01:00"),
+        identity={"organization_id": "beta"},
+    )
+    assert decision()["state"] == "unknown", "the two readings may belong to different allowances"
+    publish(quota_pool, today("08:02:00"), 31, identity=ORGANIZATION)
+    assert not decision()["available"], "another good reading cannot repair a disputed day"
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize(
+    "late_used,other_window,state",
+    [
+        (25, False, "eligible"),
+        (15, False, "unknown"),
+        (35, False, "unknown"),
+        (25, True, "unknown"),
+    ],
+    ids=["within-bounds", "below-opening", "above-latest", "another-window"],
+)
+def test_late_evidence_inside_the_gap_is_checked_against_its_bounds(
+    quota_pool, late_used, other_window, state
+):
+    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
+    publish(quota_pool, instant("2026-03-07T18:00:00"), 20)
+    publish(quota_pool, today("08:00:00"), 30)
+    publish(
+        quota_pool,
+        instant("2026-03-07T22:00:00"),
+        late_used,
+        reset=instant("2026-03-09T00:00:00") if other_window else None,
+        received_at=today("08:01:00"),
+    )
+    assert decision()["state"] == state

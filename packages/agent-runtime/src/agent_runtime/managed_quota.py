@@ -102,13 +102,18 @@ def record_observation(db, route: str, sample: dict, sampling: dict) -> None:
         history = {"date": date, "baseline": None, "baseline_at": None}
         if sample["observed_at"] == midnight:
             history.update(baseline=sample["weekly"]["used_percent"], baseline_at=midnight)
+        # No age limit: in one window use only grows, so charging the whole gap to today is an
+        # upper bound however long nothing was read.
         elif previous and (
-            0 < midnight - previous["observed_at"] < sampling["max_age_seconds"]
+            previous["observed_at"] < midnight
             and previous["weekly"]["resets_at"] == sample["weekly"]["resets_at"]
             and previous["weekly"]["used_percent"] <= sample["weekly"]["used_percent"]
+            and organizations_since(db, route, previous["observed_at"]) is not None
         ):
             history.update(
-                baseline=previous["weekly"]["used_percent"], baseline_at=previous["observed_at"]
+                baseline=previous["weekly"]["used_percent"],
+                baseline_at=previous["observed_at"],
+                carried=True,
             )
     previous = history.get("latest")
     opened = history.get("baseline_at")
