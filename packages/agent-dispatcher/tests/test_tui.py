@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import subprocess
 from datetime import datetime, timezone
 
 import pytest
@@ -37,9 +38,12 @@ def status(*holds, intent="running"):
             "claude-code": {
                 "available": True,
                 "observation": {"weekly": {"used_percent": 17}},
-                "quota": {"state": "eligible"},
+                "quota": {"state": "eligible", "available": True, "reason": "eligible"},
             },
-            "pi-openai": {"available": False, "quota": {"state": "held"}},
+            "pi-openai": {
+                "available": False,
+                "quota": {"state": "held", "available": False, "reason": "sample-missing"},
+            },
         },
     }
 
@@ -274,7 +278,7 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
     assert shown(screen, "#986") == "app #986  verify"
     assert lines.index("→ Next issue") < lines.index("8 verify · 32 triage")
     assert lines.index("8 verify · 32 triage") < lines.index("Actions  Enter to run")
-    assert lines.index("Actions  Enter to run") < lines.index("↳ Check Pi  readiness")
+    assert lines.index("Actions  Enter to run") < lines.index("↳ Check Claude  readiness")
     assert shown(screen, "plan-b · T2") == "plan-b · T2  asks you 6m"
 
 
@@ -1472,62 +1476,229 @@ def test_a_failed_overview_keeps_the_reported_state_and_a_change_is_reported(wor
     assert world.written == [BLOCKED, IDLE]
 
 
+PICKED = {"repository": "acme/app", "number": 7}
+
+
+def offering(world, monkeypatch, *, triage=PICKED):
+    """The triage queue shows an issue, and what Enter would start is written down instead."""
+    world.queue = {"queue": {"workspace": "/plans", "next": None, "triage": triage, "by_step": {}}}
+    monkeypatch.setattr(tui, "start_agent", lambda *args: world.ran.append(args))
+
+
+def ready(**providers):
+    """Both providers eligible, apart from the quotas given."""
+    shown_status = status()
+    for name, provider in shown_status["providers"].items():
+        provider["quota"] = providers.get(
+            name.replace("-", "_"), {"state": "eligible", "available": True, "reason": "eligible"}
+        )
+    return shown_status
+
+
+STALE = {"state": "unknown", "available": False, "reason": "sample-stale"}
+
+
 @pytest.mark.spec("Start and review in Dispatcher")
-def test_expired_pi_reading_offers_recovery_without_retargeting_enter(world, monkeypatch):
-    picked = {"repository": "acme/app", "number": 7}
-    world.queue = {"queue": {"workspace": "/plans", "next": None, "triage": picked, "by_step": {}}}
-    monkeypatch.setattr(tui, "start_pi", lambda *args: world.ran.append(args))
-    world.overview["dispatcher"]["providers"]["pi-openai"]["quota"]["reason"] = "sample-stale"
+@pytest.mark.spec("Operator override")
+@pytest.mark.parametrize("provider, agent", [("claude-code", "Claude"), ("pi-openai", "Pi")])
+def test_an_agent_a_limit_holds_is_still_offered_anyway_and_enter_is_never_retargeted(
+    world, monkeypatch, provider, agent
+):
+    offering(world, monkeypatch)
+    held = ready(**{provider.replace("-", "_"): STALE})
+    world.overview = answer(dispatcher=held)
     screen = world.screen()
-    lines = text(screen)
-    assert "OpenAI  reading expired" in lines and "↳ Refresh quota  [u]" in lines
-    assert not any("Check Pi" in line or "Investigate" in line for line in lines)
+    said = " ".join(text(screen))
+    assert f"{agent} is held: sample-stale" in said and "that one run" in said
+    assert "↳ Refresh quota  [u]" in text(screen)
+    other = {"Claude": "Pi", "Pi": "Claude"}[agent]
+    assert f"↳ Check {other}  readiness" in text(screen), "the other agent is not held"
+
+    select(screen, f"Investigate with {agent} anyway")
+    # The limit is gone by the time Enter is pressed, so the row it was meant for is too.
+    refreshed(screen, world, answer(dispatcher=ready()))
     screen.press("enter")
-    world.overview = answer()
     world.settle()
-    shown(screen, "↳ Check Pi")
+    assert world.ran == []
+
+    # Nor does a limit that comes up turn the plain row into the one that passes it.
+    screen = world.screen()
+    select(screen, f"Check {agent}")
+    refreshed(screen, world, answer(dispatcher=held))
     screen.press("enter")
     world.settle()
-    assert world.ran == [("quota", "all")]
+    assert world.ran == []
+
+    screen = world.screen()
+    select(screen, f"Investigate with {agent} anyway")
+    screen.press("enter")
+    world.settle()
+    assert world.ran == [(provider, "/plans", "acme/app#7")]
+
+
+@pytest.mark.spec("Operator override")
+@pytest.mark.parametrize(
+    "held, reason",
+    [
+        ({"intent": "paused"}, "paused"),
+        ({"intent": "draining"}, "draining"),
+        ({"busy": True}, "another job runs"),
+    ],
+)
+def test_a_pause_or_a_running_job_leaves_both_agents_offered_anyway(
+    world, monkeypatch, held, reason
+):
+    offering(world, monkeypatch)
+    now = ready()
+    now["operator_intent"] = held.get("intent", "running")
+    now["unresolved_operations"] = [hold("other", number=8)] if held.get("busy") else []
+    world.overview = answer(dispatcher=now)
+
+    lines = text(world.screen(), width=72)
+
+    for agent in ("Claude", "Pi"):
+        assert f"{agent} is held: {reason}." in " ".join(lines)
+        assert f"↳ Check {agent} anyway  readiness" in lines
+        assert f"↳ Investigate with {agent} anyway  app #7" in lines
+
+
+@pytest.mark.spec("Provider parity")
+@pytest.mark.parametrize(
+    "provider, route",
+    [
+        ("claude-code", "claude-code/claude-sonnet-5-6@high"),
+        ("pi-openai", "pi-openai/openai-codex/gpt-6.1-sol@high"),
+    ],
+)
+@pytest.mark.parametrize(
+    "issue, step", [(None, ["--check"]), ("acme/app#7", ["--investigate", "--issue", "acme/app#7"])]
+)
+def test_each_agent_starts_on_its_own_named_route(monkeypatch, provider, route, issue, step):
+    ran = []
+    monkeypatch.setattr(tui, "run_command", lambda argv, _, cwd: ran.append((argv, cwd)))
+
+    tui.start_agent(provider, "/plans", issue)
+
+    ((argv, cwd),) = ran
+    assert argv[argv.index("triage-interactive") + 1 :] == [*step, "--route", route]
+    assert cwd == "/plans"
 
 
 @pytest.mark.spec("TUI actions")
-def test_double_enter_starts_once_and_a_stale_refusal_gives_one_remedy(world, monkeypatch):
-    world.queue = {"queue": {"workspace": "/plans", "next": None, "by_step": {}}}
-
-    def refused(*args, **kwargs):
-        world.ran.append("start")
-        raise ValueError(
-            "agent-dispatcher: the pi-openai/openai-codex/gpt-6.1-sol@high "
-            "override is not eligible: pi-openai: sample-stale (Run a long command)"
-        )
-
-    monkeypatch.setattr(tui, "run_command", refused)
+@pytest.mark.spec("One start at a time")
+def test_one_press_starts_one_assignment_until_its_job_is_listed(world, monkeypatch):
+    offering(world, monkeypatch)
+    world.overview = answer(dispatcher=ready())
     screen = world.screen()
     select(screen, "Check Pi")
     screen.press("enter")
     screen.press("enter")
+    ((work, done), *others) = world.jobs
+    assert not others, "a second press started another"
+
+    # An overview already on its way when the command ends does not list its job either.
+    world.jobs.clear()
+    screen.refresh()
+    early = world.jobs.pop()
+    done(work(), None)
+    early[1](early[0](), None)
+    screen.press("enter")
     screen.press("p")
+    assert world.ran == [("pi-openai", "/plans", None)]
     world.settle()
-    assert world.ran == ["start", ("pause",)]
-    lines = " ".join(text(screen, width=72))
-    assert lines.count("Pi reading expired") == 1 and "[u] refresh quota" in lines
-    assert "override" not in lines and "long command" not in lines
+    assert world.ran[1:] == [("pause",)], "pausing is never held back"
+
+    # The overview read since then lists what there is, so the next one may start.
+    screen = world.screen()
+    select(screen, "Check Claude")
+    screen.press("enter")
+    world.settle()
+    assert world.ran[2:] == [("claude-code", "/plans", None)]
+
+
+@pytest.mark.spec("One start at a time")
+def test_a_refused_start_says_why_and_may_be_tried_again(world, monkeypatch):
+    offering(world, monkeypatch, triage=None)
+
+    def refused(*args, **kwargs):
+        world.ran.append("start")
+        raise ValueError("agent-dispatcher: guest-unprepared")
+
+    monkeypatch.setattr(tui, "start_agent", refused)
+    world.overview = answer(dispatcher=ready())
+    screen = world.screen()
+    for _ in range(2):
+        select(screen, "Check Claude")
+        screen.press("enter")
+        world.settle()
+    assert world.ran == ["start", "start"]
+    assert "guest-unprepared" in " ".join(text(screen, width=72))
+
+
+@pytest.mark.spec("One start at a time")
+def test_a_start_that_timed_out_may_have_opened_its_job_so_it_is_looked_for_first(
+    world, monkeypatch
+):
+    offering(world, monkeypatch)
+
+    def slow(*args):
+        world.ran.append("start")
+        raise subprocess.TimeoutExpired("agent-dispatcher", 120)
+
+    monkeypatch.setattr(tui, "start_agent", slow)
+    world.overview = answer(dispatcher=ready())
+    screen = world.screen()
+    select(screen, "Check Claude")
+    screen.press("enter")
+    work, done = world.jobs.pop()
+    with pytest.raises(subprocess.TimeoutExpired) as late:
+        work()
+    done(None, late.value)
+    screen.press("enter")
+    assert world.ran == ["start"], "its job may be open and is not listed yet"
+    world.settle()
+    screen.press("enter")
+    world.settle()
+    assert world.ran == ["start", "start"]
+
+
+@pytest.mark.spec("Operator override lifetime")
+@pytest.mark.parametrize("phase", ["investigating", "completed"])
+def test_a_job_that_ran_past_a_limit_names_it(world, phase):
+    limits = "operator-paused, sample-stale"
+    world.overview = triage(dict(open_job(phase=phase), result=True, passed_limits=limits))
+    screen = world.screen()
+    if phase == "completed":  # a run that is over says so on its own card
+        select(screen, "app #7")
+        screen.press("enter")
+        world.settle()
+    assert f"run past {limits}" in " ".join(text(screen, width=72))
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
 def test_start_review_and_attach_are_bound_to_the_displayed_choice(world, monkeypatch):
-    picked = {"repository": "acme/app", "number": 7}
-    world.queue = {"queue": {"workspace": "/plans", "next": None, "triage": picked, "by_step": {}}}
-    monkeypatch.setattr(tui, "start_pi", lambda *args: world.ran.append(args))
+    offering(world, monkeypatch)
     monkeypatch.setattr(tui, "foreground", lambda *args: world.ran.append(args))
+    world.overview = answer(dispatcher=ready())
     screen = world.screen()
-    assert "↳ Investigate  app #7" in text(screen)
-    for name in ("↳ Check Pi", "↳ Investigate app #7"):
-        select(screen, name)
-        screen.press("enter")
-        world.settle()
-    assert world.ran == [("/plans", None), ("/plans", "acme/app#7")]
+    assert "↳ Investigate with Claude  app #7" in text(screen)
+    for provider, agent in (("claude-code", "Claude"), ("pi-openai", "Pi")):
+        for name, issue in ((f"Check {agent}", None), (f"Investigate with {agent}", "acme/app#7")):
+            world.ran.clear()
+            select(screen, name)
+            screen.press("enter")
+            world.settle()
+            assert world.ran == [(provider, "/plans", issue)]
+    # The queue moved on to another issue under the cursor: Enter does not follow it.
+    screen = world.screen()
+    select(screen, "Investigate with Claude")
+    world.ran.clear()
+    world.queue["queue"]["triage"] = {"repository": "acme/app", "number": 9}
+    screen.refresh(queue=True)
+    world.settle()
+    screen.press("enter")
+    world.settle()
+    assert world.ran == []
     job_now = open_job()
     pending = dict(job_now, phase="approval", request="aaa123")
     refreshed(screen, world, triage(pending))
@@ -1535,7 +1706,7 @@ def test_start_review_and_attach_are_bound_to_the_displayed_choice(world, monkey
     select(screen, "Review")
     refreshed(screen, world, triage(dict(pending, request="bbb234")))
     screen.press("enter")
-    assert len(world.ran) == 2
+    assert world.ran == []
     screen = world.screen()
     select(screen, "↳ Review")
     screen.press("enter")

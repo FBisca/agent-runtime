@@ -194,13 +194,13 @@ def test_an_ineligible_request_is_refused_without_reserving(
     assert path.read_bytes() == before, "a refused request must leave the pool as it found it"
 
 
-def interactive_route_proven_and_tried():
-    """A verified interactive check and a claimed interactive trial stand in this pool."""
+def interactive_route_proven_and_overridden():
+    """A verified interactive check and an overridden limit stand in this pool."""
     with controls.control_database(write=True) as db:
         db.execute(
             "INSERT INTO interactive_check VALUES (1,'check','claude-code','proof','verified')"
         )
-        db.execute("INSERT INTO interactive_trial VALUES (1,'trial')")
+        db.execute("INSERT INTO interactive_override VALUES ('trial','operator-paused')")
 
 
 @SEPARATION
@@ -210,7 +210,7 @@ def test_triage_authority_and_general_dispatch_never_enable_each_other(
     daily, monkeypatch, interactive_use
 ):
     if interactive_use:
-        interactive_route_proven_and_tried()
+        interactive_route_proven_and_overridden()
     with monkeypatch.context() as patch:
         patch.setattr(controls, "dispatch_available", lambda: True)
         with pytest.raises(controls.ControlError, match="pool-disabled"):

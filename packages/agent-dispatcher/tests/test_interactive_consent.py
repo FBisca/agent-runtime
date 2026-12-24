@@ -1,7 +1,12 @@
 """What an interactive approval covers, read from a synthetic checkout, GitHub and subscription."""
 
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
-from agent_dispatcher import controls, interactive_consent
+from agent_dispatcher import controls, interactive_consent, triage_sources
 from agent_dispatcher.discovery import PreviewError
 from agent_runtime import interactive_triage
 from test_cli import HEAD, ISSUE
@@ -95,3 +100,153 @@ def test_a_change_at_its_source_stops_a_running_assignment(
     with pytest.raises(interactive_triage.Refused, match="void"):
         grant.authorize(ID)
     assert ISSUE in investigation.requests()
+
+
+@pytest.fixture
+def pushed(investigation):
+    """A commit GitHub publishes that this checkout has not fetched; `origin` reaches it."""
+    env, binaries = investigation.env, Path(investigation.env["PATH"])
+    git, upstream = (binaries / "git").resolve(), investigation.home / "upstream"
+
+    def run(*args, cwd=upstream):
+        named = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        command = [git, *named, *args]
+        done = subprocess.run(command, cwd=cwd, env=env, check=True, capture_output=True, text=True)
+        return done.stdout.strip()
+
+    run("clone", "-q", str(investigation.repo), str(upstream), cwd=investigation.home)
+    (upstream / "AGENTS.md").write_text("Read rules/triage.md before you triage.\n")
+    run("add", "-A")
+    run("commit", "-qm", "pushed later")
+    revision = run("rev-parse", "HEAD")
+    url = f"https://api.github.com/repos/acme/app/commits/{revision}"
+    investigation.answers[HEAD] = [{"sha": revision, "url": url}]
+    # origin's address names the repository on GitHub; only a fetch of it is answered from here.
+    wrapper = binaries / "git"
+    wrapper.unlink()
+    wrapper.write_text(
+        f"#!{sys.executable}\nimport os, sys\nargs = sys.argv[1:]\n"
+        f"if 'fetch' in args:\n    args[args.index('origin')] = {str(upstream)!r}\n"
+        f"os.execv({str(git)!r}, ['git', *args])\n"
+    )
+    wrapper.chmod(0o755)
+    state = lambda: (  # noqa: E731
+        run("status", "--porcelain=v2", "--branch", cwd=investigation.repo),
+        run("for-each-ref", cwd=investigation.repo),
+    )
+    yield revision, state, upstream
+
+
+@pytest.mark.spec("Approved source is readable")
+def test_an_unfetched_revision_is_fetched_before_the_review(
+    investigation, subscription, operator, pushed
+):
+    revision, state, _ = pushed
+    before = state()
+    grant = review(investigation)
+    assert grant.approved()["revisions"] == [["acme/app", revision]]
+    found = subprocess.run(
+        ["git", "show", f"{revision}:AGENTS.md"], cwd=investigation.repo, capture_output=True
+    )
+    assert b"rules/triage.md" in found.stdout
+    assert state() == before  # no branch, tracking ref or file of the checkout moved
+    assert not (investigation.repo / ".git/FETCH_HEAD").exists()
+
+
+@pytest.mark.spec("Approved source is readable")
+def test_a_revision_that_cannot_be_fetched_is_never_offered_for_approval(
+    investigation, subscription, operator, pushed
+):
+    shutil.rmtree(pushed[2])
+    with pytest.raises(PreviewError, match="acme/app"):
+        review(investigation)
+    assert operator.shown() == []
+
+
+@pytest.mark.spec("Approved source is readable")
+def test_a_partial_checkout_whose_files_are_missing_is_never_offered_for_approval(
+    investigation, subscription, operator, pushed
+):
+    """A clone made with a filter has every commit but fetches a file only once it is read."""
+    revision, _, upstream = pushed
+    git = shutil.which("git") or "git"
+    blobs = [
+        line.split()[2]
+        for line in subprocess.run(
+            [git, "ls-tree", "-r", revision], cwd=upstream, capture_output=True, text=True
+        ).stdout.splitlines()
+    ]
+    review(investigation)  # everything is here once
+    objects = investigation.repo / ".git/objects"
+    for blob in blobs:
+        (objects / blob[:2] / blob[2:]).unlink()
+    shown = len(operator.shown())
+
+    with pytest.raises(PreviewError, match="acme/app.*partial clone.*--refetch"):
+        review(investigation)
+
+    assert len(operator.shown()) == shown, "nothing was asked"
+
+
+@pytest.mark.spec("Approved source is readable")
+def test_a_partial_clones_own_filter_leaves_no_file_of_a_fetched_revision_out(
+    investigation, subscription, operator, pushed
+):
+    revision, _, upstream = pushed
+    for where, name, value in (
+        (upstream, "uploadpack.allowFilter", "true"),
+        (investigation.repo, "remote.origin.promisor", "true"),
+        (investigation.repo, "remote.origin.partialclonefilter", "blob:none"),
+    ):
+        subprocess.run(["git", "config", name, value], cwd=where, check=True)
+    grant = review(investigation)
+    assert grant.approved()["revisions"] == [["acme/app", revision]]
+    assert "rules are AGENTS.md" in interactive_consent.task(investigation.repo, grant.approved())
+
+
+@pytest.mark.spec("Approved source is readable")
+def test_only_the_review_fetches_and_never_at_the_operators_terminal(
+    investigation, subscription, operator, pushed, monkeypatch
+):
+    ran, real = [], subprocess.run
+
+    def recorded(command, **kwargs):
+        if "fetch" in command:
+            ran.append((kwargs.get("start_new_session"), kwargs["env"].get("SSH_ASKPASS_REQUIRE")))
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(triage_sources.subprocess, "run", recorded)
+    grant = review(investigation)
+    assert ran == [(True, "never")], "ssh could ask at the terminal of the assignment"
+    grant.claim(ID)
+
+    # A newer revision ends the approval; nothing of it is fetched for that.
+    moved = "f" * 40
+    url = f"https://api.github.com/repos/acme/app/commits/{moved}"
+    investigation.answers[HEAD] = [{"sha": moved, "url": url}]
+    investigation.publish()
+    with pytest.raises(interactive_triage.Refused, match="revisions changed"):
+        grant.authorize(ID)
+    assert len(ran) == 1
+
+
+@pytest.mark.spec("Project rules in triage")
+def test_the_task_names_the_projects_published_rules_and_the_issues_labels(
+    investigation, subscription, operator, pushed
+):
+    investigation.selected["labels"] = [{"name": "debt"}, {"name": "training"}]
+    grant = review(investigation)
+    task = interactive_consent.task(investigation.repo, grant.approved())
+    assert "The project's rules are AGENTS.md in acme/app" in task
+    assert "Its current labels: debt, training." in task
+
+
+@pytest.mark.spec("Project rules in triage")
+def test_a_project_without_published_rules_is_still_investigated(
+    investigation, subscription, operator
+):
+    (investigation.repo / "AGENTS.md").write_text("only here, never published\n")
+    grant = review(investigation)
+    task = interactive_consent.task(investigation.repo, grant.approved())
+    assert "The project publishes no rules" in task and "AGENTS.md" not in task
+    assert "Its current labels: none." in task

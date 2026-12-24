@@ -28,7 +28,13 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
-from agent_runtime import guest_terminal, interactive_pi, managed_controls, pilot_guest
+from agent_runtime import (
+    guest_terminal,
+    interactive_channel,
+    interactive_pi,
+    managed_controls,
+    pilot_guest,
+)
 from test_managed_triage import ZONE, policy, publish
 from test_pilot_guest import (  # noqa: F401
     on_this_mac,
@@ -218,10 +224,10 @@ def test_an_investigations_host_answers_only_a_whole_bounded_request_while_it_ho
                 return answered.read()
         return b""
 
-    with interactive_pi._Reads(answer) as reads:
+    with interactive_channel.Reads(answer) as reads:
         assert said(reads, b"{}\n") == b"{}\n"
         assert said(reads, b"[]") == b""  # cut off before its end
-        assert said(reads, b'"%s"\n' % (b"x" * interactive_pi.REQUEST_BYTES)) == b""
+        assert said(reads, b'"%s"\n' % (b"x" * interactive_channel.REQUEST_BYTES)) == b""
 
     assert said(reads, b"{}\n") == b""
     assert asked == [{}]
@@ -352,16 +358,17 @@ def midnight():
     )
 
 
-def sample(organization=None, account=ACCOUNT, limited=True):
-    """Today's opening and current readings of the mapped OpenAI subscription."""
+def sample(organization=None, account=ACCOUNT, limited=True, route="pi-openai"):
+    """Today's opening and current readings of the route's mapped subscription."""
+    provider = {"claude-code": "claude", "pi-openai": "codex"}[route]
     managed_controls.configure_sampling(
-        {"pi-openai": {"provider": "codex", "account": account, "max_age_seconds": 121}}
+        {route: {"provider": provider, "account": account, "max_age_seconds": 121}}
     )
     rules = policy() if limited else policy(daily_limit_percent=None, timezone=None)
-    managed_controls.configure_quota({"pi-openai": rules})
+    managed_controls.configure_quota({route: rules})
     for at in (midnight(), time.time()):
         publish(
-            "pi-openai",
+            route,
             at,
             account=account,
             organization=organization,
@@ -401,7 +408,7 @@ DESTINATIONS = (
 )
 
 
-class Watching(interactive_pi.Control):
+class Watching(interactive_channel.Control):
     """A supervisor's hold that also tries the guest's connection as soon as it is open."""
 
     relay, answers = None, None
@@ -420,7 +427,7 @@ def unsupervised(**given):
         "starting": lambda name: None,
         "ended": lambda: None,
         "require": lambda account: None,
-        "budgeted_organization": lambda: None,
+        "passed_organization": lambda: None,
         "personal": False,
     }
     return SimpleNamespace(**{"dial": pilot_guest.dial, **nothing, **given})
@@ -438,7 +445,7 @@ def launch(typed=b"", *, task=TASK, model=MODEL, control=None, timeout=10, **cha
             task,
             model=model,
             effort="high",
-            control=control or interactive_pi.Control(),
+            control=control or interactive_channel.Control(),
             terminal=guest_terminal.Ends(keys, shown),
             timeout=timeout,
             channel=unsupervised(**channel),
@@ -672,7 +679,7 @@ def test_a_client_archive_that_is_not_the_pinned_one_is_never_installed(prepared
 @MAC
 @PI
 def test_a_stop_before_the_launch_sends_nothing(prepared):
-    control = interactive_pi.Control()
+    control = interactive_channel.Control()
     control.stop("quota-exhausted")
 
     said, _ = launch(control=control)
@@ -687,7 +694,7 @@ def test_a_stop_cuts_the_live_connection_and_ends_the_guest(prepared, stand_in):
     prepared.configure(report=json.dumps(REPORT), reply="hang", vm="survives-until-killed")
     journal, said, held = [], [], {}
 
-    class Holding(interactive_pi.Control):
+    class Holding(interactive_channel.Control):
         @contextmanager
         def _carrying(self, connection):
             with super()._carrying(connection) as relay:
@@ -976,7 +983,7 @@ class Conversation:
     def __init__(self, started, task):
         keys, self.keyboard = os.pipe()
         self.screen, shown = os.pipe()
-        self.control = interactive_pi.Control()
+        self.control = interactive_channel.Control()
         self.shown, self.guests, self.journal, self.ended = bytearray(), [], [], None
         self.reader = threading.Thread(target=self.read, daemon=True)
         self.runner = threading.Thread(target=self.run, args=(task, keys, shown), daemon=True)

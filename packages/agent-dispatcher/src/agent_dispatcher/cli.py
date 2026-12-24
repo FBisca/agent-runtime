@@ -2,7 +2,7 @@
 
 Only the two pilot commands and triage-interactive can start anything, and only where the operator
 has prepared their guest. An interactive investigation also needs a verified readiness check of its
-route and the operator's approval, and there is one private trial.
+route, unless the operator runs past it, and always their approval.
 """
 
 import argparse
@@ -310,16 +310,21 @@ PARSED_COMMANDS = {
 def _interactive_parsers(commands) -> None:
     interactive = commands.add_parser(
         "triage-interactive",
-        help="prepare Pi's guest, run its synthetic readiness check or investigate one issue",
+        help="prepare Claude's or Pi's guest, run its readiness check or investigate one issue",
         allow_abbrev=False,
     )
     step = interactive.add_mutually_exclusive_group()
-    step.add_argument(
-        "--prepare-pi", metavar="ARCHIVE", help="install the pinned Pi release in the guest"
-    )
-    step.add_argument(
-        "--sign-in-pi", action="store_true", help="sign the guest's Pi in at your own terminal"
-    )
+    for agent, release in (("Claude", "CLIENT"), ("Pi", "ARCHIVE")):
+        step.add_argument(
+            f"--prepare-{agent.lower()}",
+            metavar=release,
+            help=f"install the pinned {agent} release in its guest",
+        )
+        step.add_argument(
+            f"--sign-in-{agent.lower()}",
+            action="store_true",
+            help=f"sign the guest's {agent} in at your own terminal",
+        )
     step.add_argument(
         "--check",
         action="store_true",

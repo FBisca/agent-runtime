@@ -4,6 +4,7 @@ Source is read only from that commit's blobs, never from the working tree, so un
 uncommitted edits and the targets of links are out of reach.
 """
 
+import contextlib
 import os
 import re
 import subprocess
@@ -31,6 +32,7 @@ NAMED_LIMIT = 20
 EXCERPT_LIMIT = 10
 EXCERPT_CHARS = 4_000
 CONTEXT_LINES = 5
+FETCH_SECONDS = 120
 
 URL = re.compile(r"\b\w+://\S+")
 PATH_TOKEN = re.compile(r"[\w.~+@/-]+")
@@ -75,7 +77,7 @@ class Entry:
     size: int
 
 
-def git(checkout: Path, *args: str, stdin: bytes | None = None) -> bytes:
+def git(checkout: Path, *args: str, stdin: bytes | None = None, seconds: int = 30) -> bytes:
     """Read the object store as committed: no replacement objects and no fetch of missing ones."""
     try:
         result = subprocess.run(
@@ -83,8 +85,15 @@ def git(checkout: Path, *args: str, stdin: bytes | None = None) -> bytes:
             cwd=checkout,
             input=stdin,
             capture_output=True,
-            timeout=30,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            timeout=seconds,
+            # Git and its ssh fail where they would ask: the terminal is the assignment's.
+            start_new_session=True,
+            env={
+                **os.environ,
+                "GIT_NO_LAZY_FETCH": "1",
+                "GIT_TERMINAL_PROMPT": "0",
+                "SSH_ASKPASS_REQUIRE": "never",
+            },
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise PreviewError("git read unavailable — check git and retry") from error
@@ -109,6 +118,34 @@ def published_revision(checkout: Path, repository: str) -> str | None:
     if not isinstance(url, str) or url.casefold() != origin.casefold():
         return None
     return revision
+
+
+def obtain(checkout: Path, repository: str, revision: str) -> None:
+    """Have the published revision and its every file here, fetching them if needed, or refuse.
+
+    Only objects are added: no branch, tracking ref, FETCH_HEAD or file of the checkout changes.
+    """
+    # A partial clone's own filter would leave the files out.
+    quiet = ("--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
+    whole = ("--no-filter", "--no-auto-maintenance", "--refmap=")
+    with contextlib.suppress(PreviewError):
+        tree(checkout, revision)
+        return
+    with contextlib.suppress(PreviewError):  # the second look says whether it arrived
+        git(checkout, "fetch", *quiet, *whole, "origin", revision, seconds=FETCH_SECONDS)
+    try:
+        tree(checkout, revision)
+    except PreviewError as error:
+        why = "which could not be fetched"
+        way_out = "run git fetch in that checkout"
+        with contextlib.suppress(PreviewError):
+            git(checkout, "cat-file", "-e", f"{revision}^{{commit}}")
+            why = "but this checkout is a partial clone without some of its files"
+            way_out = "run git fetch --refetch --no-filter origin in it"
+        raise PreviewError(
+            f"{repository} is published at {revision[:12]}, {why}, so it cannot be approved — "
+            f"{way_out} and review again"
+        ) from error
 
 
 def tree(checkout: Path, revision: str) -> list[Entry]:
@@ -298,8 +335,9 @@ def search(
     terms = terms[:TERM_LIMIT]
     if missing or not all(permitted(entry, scope) for entry in named):
         reasons.append("source-omitted")
-    # Named files are read first, so that the total bound never crowds them out.
-    wanted = dict.fromkeys([*named, *(entries if terms else ())])
+    # Named files are read first, then the smallest, so that the total bound leaves out the fewest.
+    smallest_first = sorted(entries, key=lambda entry: entry.size) if terms else ()
+    wanted = dict.fromkeys([*named, *smallest_first])
     selected, over = within_bounds([entry for entry in wanted if permitted(entry, scope)])
     if over:
         reasons.append("bound-reached")

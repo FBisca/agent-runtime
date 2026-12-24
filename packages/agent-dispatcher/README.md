@@ -69,9 +69,14 @@ on the screen, where it goes on being read.
 
 **Next issue** and the counts describe the queue. **Actions** lists commands:
 `↳` points to the verb and the right column names its target or shortcut.
-For example, the next issue can need verification while **Investigate** targets
-a different issue. **Stop** is red. If the Pi reading expires, **Refresh quota**
-replaces the start commands until there is a new reading. It never starts work.
+For example, the next issue can need verification while **Investigate with
+Claude** and **Investigate with Pi** target a different issue. **Stop** is red.
+
+When a limit holds an agent, its rows say why and end in **anyway**: that starts
+the one assignment, and its review [names each limit and asks](#running-past-a-limit).
+A row never changes into its **anyway** form under the cursor. If a reading
+expired, **Refresh quota** is offered first. One start runs at a time: until its
+job is listed, Enter on a start does nothing, and pausing always works.
 
 Each provider has two bars: the weekly quota left, and under it in grey how much of
 that week is left, with the time it resets. A quota bar shorter than the grey one
@@ -597,23 +602,61 @@ To prepare and prove it on your Mac, in this order: install this checkout
 `agent-dispatcher resume`, then the [readiness check](#readiness-check). To undo
 it, `agent-dispatcher pause` and follow the [rollback](#rollback).
 
-### The interactive Claude guest (closed)
+### The interactive Claude guest
 
 `agent_runtime.interactive_guest` runs one Claude Code conversation at a
-terminal inside the same contained guest, but no installed command launches it and
-**the route is closed**: no independent review has cleared it for a real sign-in
-or use. `sign_in` and `run` refuse with `clearance-pending`, and no argument,
-environment variable or configuration opens them.
+terminal inside the same kind of contained guest, for the interactive triage
+route. The [synthetic readiness check](#interactive-readiness-check) and the
+[private investigation](#private-investigation) launch conversations in it, as
+they do in [Pi's guest](#interactive-pi-guest).
 
-It pins Claude Code 2.1.357 for `linux-arm64`, for checks against local
-stand-ins only. Being newer than the pilot's release clears nothing. It has its
-own client and login volumes and reads nothing of the pilot's guest.
+- **The client** is Claude Code 2.1.357 for `linux-arm64`, on a read-only volume
+  of its own (`agent-runtime-claude-interactive-client`) and checked inside every
+  guest. It runs with no built-in tool, added plugin or skill, and as one process
+  that can start no other. A check has no tool at all; an investigation has the
+  two of the one MCP server that the guest's first program serves on the guest's
+  own loopback. Any other tool or server in the session it reports refuses the
+  launch.
+- **The sign-in** (`agent-runtime-claude-interactive-login`) is the guest's own.
+  Nothing is read of a login of your Mac or of the pilot's guest, and it is the
+  one thing a guest leaves for the next.
+- **Before the task is sent**, the guest must show a Claude subscription login on
+  the account your `claude-code` sampling mapping names, and on the organization
+  its readings name where both give an id.
+- **A conversation** reaches the provider through the supervised relay and
+  nothing else on the network. Its supervisor can cut the connection and end the
+  guest at any moment.
 
-The pinned client is trusted with its own guest login, not with what it reads.
-It runs with no tool, MCP server, added plugin or skill, and nothing is typed to
-it until the guest shows a subscription login and such a session. Its one way
-out is the same relay to the provider. The only state a guest leaves is that
-login. Its supervisor can cut the connection and end the guest at any moment.
+The client is trusted with that login, not with what it reads. Only you run
+these, from a plain terminal, with the approved Apple Container service running.
+Neither sends a task.
+
+1. Download the pinned release and install it. Preparation refuses any other
+   bytes:
+
+   ```sh
+   curl -fLo "$HOME/Downloads/claude-2.1.357" \
+     https://downloads.claude.ai/claude-code-releases/2.1.357/linux-arm64/claude
+   agent-dispatcher triage-interactive --prepare-claude "$HOME/Downloads/claude-2.1.357"
+   ```
+
+2. Sign in with your Claude plan. Open the address it prints in your browser and
+   type the code it asks for:
+
+   ```sh
+   agent-dispatcher triage-interactive --sign-in-claude
+   ```
+
+To remove the client and the sign-in from this Mac (this does not revoke the
+sign-in with Anthropic):
+
+```sh
+container volume delete agent-runtime-claude-interactive-client agent-runtime-claude-interactive-login
+```
+
+Engineering showed this with the real client in offline guests, a made-up sign-in
+and a local stand-in for the provider. **Not yet shown**, and yours to check: a
+real sign-in and model.
 
 ### The conversation's terminal
 
@@ -640,14 +683,16 @@ verified. Commands launch two conversations: the
 
 ## Interactive triage commands
 
-A private investigation starts only with `--investigate`, on Pi's route, after a
-verified readiness check and your approval of that one assignment, and **there is
-one private trial**. `triage-interactive` without a step refuses before it reads
+A private investigation starts only with `--investigate`, on Claude's or Pi's
+route, after your approval of that one assignment. Both routes work the same way,
+and neither is ever a fallback for the other. `triage-interactive` without a step refuses before it reads
 GitHub or quota, claims anything or sends anything. Nothing here schedules work
 or writes to GitHub. The one-shot pilot and the previews are unchanged.
 
 | Command | What it does |
 |---|---|
+| `triage-interactive --prepare-claude CLIENT` | installs the pinned Claude Code release in its guest |
+| `triage-interactive --sign-in-claude` | signs that guest's Claude in, at your own terminal |
 | `triage-interactive --prepare-pi ARCHIVE` | installs the pinned Pi release in its guest |
 | `triage-interactive --sign-in-pi` | signs that guest's Pi in, at your own terminal |
 | `triage-interactive --check` | runs one synthetic readiness conversation |
@@ -659,11 +704,12 @@ or writes to GitHub. The one-shot pilot and the previews are unchanged.
 ### Interactive readiness check
 
 In Herdr open **Start or review in Dispatcher**, or run `agent-dispatcher tui`
-in an HC terminal. Use ↑/↓ and Enter. Both start actions use Pi/Sol high.
+in an HC terminal. Use ↑/↓ and Enter. Claude runs Sonnet high and Pi runs Sol
+high.
 
-1. Choose **Check Pi**, then **Review**. Check the account and confirm that the
-   guest uses your personal ChatGPT subscription. Type **y** and Enter only if
-   you agree. Enter alone declines.
+1. Choose **Check Claude** or **Check Pi**, then **Review**. Check the account;
+   for Pi, also confirm that the guest uses your personal ChatGPT subscription.
+   Type **y** and Enter only if you agree. Enter alone declines.
 2. Choose **Open conversation**. When the first answer arrives, press Enter to
    send the fixed follow-up. Check the answer, then press Ctrl+C twice. No
    other input reaches the synthetic check. `Ctrl+\` returns to Dispatcher
@@ -698,42 +744,40 @@ Both Pi steps accept case-only differences in the account email and an absent
 plan on explicit personal confirmation. They reject a missing or different
 account, conflicting organization or plan, and a login too close to expiry.
 
-### Synthetic test budget
+### Running past a limit
 
-On a day whose `pi-openai` quota has no opening reading, `--check` can still run
-on a budget of **two sessions, never renewed**: one test and one retry you start
-yourself. No option enables it. `--check` offers it by itself when all of this
-holds, and otherwise refuses as usual.
+Limits bind automated work. You have the last word on them, one assignment at a
+time. When a limit holds a check or an investigation that you start on a route
+you named, its review in your own terminal lists each limit that holds it and
+asks whether to run it anyway:
 
-- The quota refuses for `daily-baseline-missing` and nothing else, under these
-  rules or stricter: `daily_limit_percent` at most 15, `reserve_percent` at least
-  30 and `timezone` `Europe/Madrid`.
-- The latest read succeeded at handoff, on the mapped account, and the reading is today's
-  and at most 300 seconds old. This holds for as long as the check runs, so keep
-  the quota monitor running, or run `agent-dispatcher quota refresh --provider
-  pi-openai` just before and again during a longer check.
-- No reading of the day names an organization or conflicts with another.
-- Operator intent, capacity, containment and the guest's sign-in are checked as
-  always.
+| Limit | For example |
+|---|---|
+| quota | reserve or daily limit reached, no daily baseline, a stale or failed reading |
+| intent | the dispatcher is paused or draining |
+| capacity | the issue or both worker slots are taken |
+| readiness | the route has no verified check on this build |
 
-The review then also warns that the spend is unknown and can exceed the daily
-limit, and says how many sessions are left. A session is counted at the last
-moment before the guest could send anything, once its sign-in and all of the
-above were checked again. A refusal before that costs nothing: fix what it names
-and run `--check` again. From then on the session is used, however the check ends.
-After two sessions, or once a Pi check is verified, the budget is closed for good
-(`budget-closed`) and a check needs a proven daily allowance. Stored limits,
-readings and intent are not changed. The dated exception of 2026-12-24 that this
-replaced keeps its record in the pool, which neither counts nor blocks.
+- Answering **y** sets aside those kinds of limit for that assignment only.
+  Every limit applies again to the next one, and no stored limit, reading or
+  intent changes.
+- You stay in control of the run: a pause you ask for after it, or **Stop**,
+  still ends it with a verified shutdown.
+- `agent-dispatcher status` and the terminal screen name what it ran past.
+- In Dispatcher choose the action that ends in **anyway**. On the command line,
+  name the route with `--route`.
+- The Mac dialogs of `--desktop` offer no such choice. Agent sessions, guests,
+  scripts and redirected input cannot make it.
 
-A check you verify is ordinary readiness proof. The private
-investigation gets no budget: it needs a proven daily allowance and its own
-approval.
+What is not a limit cannot be passed: another account or organization than the
+approved one, an approved source that cannot be read, and a guest that does not
+show its isolation.
 
 ### Private investigation
 
 Run it in the checkout whose queue you triage, from a terminal that `hc run`
-opened, or choose **Investigate** beside the triage candidate in Dispatcher:
+opened, or choose **Investigate with Claude** or **Investigate with Pi** in
+Dispatcher:
 
 ```sh
 agent-dispatcher triage-interactive --investigate [--desktop] [--difficulty simple] [--route <provider/model@effort>]
@@ -744,12 +788,16 @@ and returns, printing the assignment id. In that child:
 
 1. Choose **Review** or run `agent-dispatcher approve`. It names the model, account,
    organization, issue and repository revisions, and any part of the issue's
-   discussion that could not be read.
-2. Pi investigates without asking you anything. It has two tools and no other:
+   discussion that could not be read. A published revision that your checkout
+   lacks is fetched first, without changing its branches or files. A partial clone
+   that lacks files of it is refused, with the command that completes it.
+2. The agent investigates without asking you anything. It has two tools and no other:
    - `triage_read` reads the approved issue, related issues and committed source
      at the approved revisions, each answer cited and with its omissions named.
    - `triage_propose` hands in the proposal, which is checked against what was
      read before it is kept.
+   It starts from the rules the workspace repository publishes in `AGENTS.md` and
+   the issue's current labels.
 3. You may type context or redirect it. Once a proposal is kept the session ends
    by itself; Ctrl+C twice ends it without one.
 4. Choose **Stop** to cancel rather than detach. A stop request never frees a
@@ -763,17 +811,17 @@ read as a request or a proposal. A change to anything approved, a lost
 eligibility or an ended session serves nothing more; a proposal already kept
 stays.
 
-The one private trial is spent at the final eligible handoff, after the guest's
-sign-in check and before possible transmission. There is no replay, even on an
-uncertain send. A fresh successful reading is required at launch and handoff.
+Each approval is spent by one launch. There is no replay, even on an uncertain
+send: another attempt needs a new approval. Unless you set the quota aside, a
+fresh successful reading is required at launch and handoff.
 After handoff, a collector failure or timeout does not shorten or extend the
 last valid reading's lifetime. Lost eligibility still shuts the guest down.
 
 ### What is not there yet
 
-- **Claude:** its route stays closed until an independent review clears it.
-- **Live proof:** the investigation was shown with the real Pi client in an
-  offline guest against a local stand-in. No real model has used its two tools.
+- **Live proof for Claude:** its check and investigation were shown with the real
+  client in an offline guest against a local stand-in. No real Claude model has
+  used the two tools yet.
 
 ### Releasing a held attempt
 
@@ -813,7 +861,8 @@ with a made-up sign-in against a local stand-in:
 
 ```sh
 AGENT_RUNTIME_LIVE_VM=1 AGENT_RUNTIME_INTERACTIVE_CLIENT=/path/to/claude \
-  uv run pytest tests/test_interactive_guest.py -m live
+  uv run pytest tests/test_interactive_guest.py \
+  packages/agent-dispatcher/tests/test_interactive_investigation.py -m live
 ```
 
 ## Interactive Pi guest

@@ -1,10 +1,12 @@
 """One private assignment through the installed commands: its guest reads inside the approved scope
 and hands back one proposal. The checkout, GitHub, subscription and provider are synthetic.
 
-The stand-in cases run the guest program's own extension under node, against the real relay and
-this host's real channel. The last one runs the pinned Pi release in a disposable VM with no
-network against a TLS stand-in; it is opt-in (AGENT_RUNTIME_LIVE_VM=1 and
-AGENT_RUNTIME_PI_CLIENT=<the pinned linux-arm64 archive>).
+The stand-in cases run on each route in turn, and run what its guest program itself carries for the
+two tools, Claude's server or Pi's extension under node, against the real relay and this host's
+real channel. The last ones run the pinned releases in a disposable VM with no network against a
+TLS stand-in; they are opt-in (AGENT_RUNTIME_LIVE_VM=1 with
+AGENT_RUNTIME_PI_CLIENT=<the pinned linux-arm64 archive> or
+AGENT_RUNTIME_INTERACTIVE_CLIENT=<the pinned linux-arm64 release>).
 """
 
 import fcntl
@@ -20,13 +22,16 @@ import time
 from contextlib import contextmanager
 from types import SimpleNamespace
 
+import interactive_agents
 import pytest
 from agent_dispatcher import cli, interactive_evidence, interactive_result, triage
-from agent_runtime import interactive_pi
+from agent_runtime import interactive_channel
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
+from interactive_agents import agent  # noqa: F401
 from test_cli import TOKEN
+from test_interactive_guest import BOOTS, RELEASE, UNHURRIED, VM, real_guest  # noqa: F401
 from test_interactive_pi import (  # noqa: F401
     ACCOUNT,
     MODEL,
@@ -36,6 +41,7 @@ from test_interactive_pi import (  # noqa: F401
     live,
     prepared,
     reply,
+    sample,
     sampled,
     sign_in_at_a_terminal,
 )
@@ -61,10 +67,8 @@ def node_binary():
 
 
 NODE = node_binary()  # asked before any test narrows HOME and PATH
-NEEDS_NODE = pytest.mark.skipif(not NODE, reason="the guest's extension runs under node")
 APP = "acme/app"
 BODY = "Synthetic body: `drop_last_row` loses a row."
-ROUTE = f"pi-openai/{MODEL}@high"
 PHRASE = "approve acme/app#7"
 PROPOSAL = {
     "outcome": "proposal",
@@ -92,7 +96,7 @@ for node in ast.walk(ast.parse(program)):
 os.execv(%r, ["node", os.path.join(root, "client.mjs"), root])
 """
 
-# What the model would do, call by call, and what its terminal would show.
+# What Pi's model would do, call by call, and what its terminal would show.
 MOVES = r"""
 import fs from "node:fs";
 const at = (name) => process.argv[2] + "/" + name;
@@ -137,6 +141,70 @@ if (!leaving)
 process.exit(0);
 """
 
+# The same for Claude: its guest program's own server for the two tools, on a port of the case's
+# own, and a client that asks it over HTTP as the pinned one does.
+CLAUDE_CLIENT = r"""
+import json, os, select, socket, sys, threading, time, urllib.request
+root = os.path.dirname(os.path.abspath(__file__))
+at = lambda name: os.path.join(root, name)
+def there(name):
+    for _ in range(1500):
+        if os.path.exists(at(name)):
+            break
+        time.sleep(0.01)
+    return open(at(name)).read()
+task = bytearray()
+while (byte := os.read(0, 1)) not in (b"\0", b""):
+    task += byte
+open(at("received"), "wb").write(task)
+command = json.load(open(at("command.json")))
+with socket.create_server(("127.0.0.1", 0)) as free:
+    port = free.getsockname()[1]
+guest = {}
+exec(command[4].rpartition("\nkeep_terminal(")[0], guest)
+guest.update(PROXY_PORT=int(there("port")), SERVER_PORT=port, CLOSING_SECONDS=0)
+told, events = os.pipe()
+listening, ready = os.pipe()
+threading.Thread(target=guest["serve_tools"], args=(ready, events), daemon=True).start()
+os.read(listening, 1)
+(server,) = json.loads(command[command.index("--mcp-config") + 1])["mcpServers"].values()
+address = server["url"].replace(":%d/" % 3129, ":%d/" % port)
+def ask(method, **params):
+    asked = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with direct.open(urllib.request.Request(address, asked.encode()), timeout=60) as reply:
+        return json.load(reply)["result"]
+ask("initialize", protocolVersion="2025-06-18")
+offered = [{"name": tool["name"], "parameters": tool["inputSchema"]}
+           for tool in ask("tools/list")["tools"]]
+json.dump(offered, open(at("tools.json"), "w"))
+seen = []
+for move in json.load(open(at("moves.json"))):
+    if "print" in move:
+        os.write(1, move["print"].encode() + b"\r\n")
+    if "wait" in move:
+        open(at("waiting"), "w").close()
+        there(move["wait"])
+    if "tool" not in move:
+        continue
+    given = dict(move["args"])
+    if given.get("citations") == "$seen":
+        given["citations"] = seen
+    result = ask("tools/call", name=move["tool"], arguments=given)
+    text = result["content"][0]["text"]
+    answer = {"failed": text} if result["isError"] else json.loads(text)
+    seen += [item["id"] for item in answer.get("evidence") or []]
+    with open(at("answers.jsonl"), "a") as kept:
+        kept.write(json.dumps(answer) + "\n")
+os.write(1, b"moves-done\r\n")
+while True:
+    found = select.select([0, told], [], [])[0]
+    if told in found and guest["ACCEPTED"] in os.read(told, 64):
+        break
+    if 0 in found and ((typed := os.read(0, 4096)) == b"" or b"\x03" in typed):
+        break
+"""
+
 
 def read(kind, **fields):
     return {"tool": "triage_read", "args": {"read": kind, **fields}}
@@ -152,16 +220,16 @@ def rows(table):
         return db.execute("SELECT * FROM %s" % table).fetchall()
 
 
-def proven(operator):  # noqa: F811
-    """A verified readiness check of Pi's route on this installation, model and account."""
+def proven(operator, agent):  # noqa: F811
+    """A verified readiness check of the agent's route on this installation, model and account."""
     operator.answers("Approve")
-    grant = interactive.review_check("pi-openai", MODEL, "high")
+    grant = interactive.review_check(agent.provider, agent.model, "high")
     with interactive.supervise(
         grant, stop=lambda: None, dial=lambda _: socket.socketpair()[0]
     ) as held:
         held.starting("triage-guest")
-        held.dial("chatgpt.com:443").close()
-        held.require(ACCOUNT)
+        held.dial(agent.host).close()
+        held.require(agent.account)
         held.ended()
     operator.answers("Approve")
     interactive.verify_check(held.reservation_id)
@@ -224,40 +292,48 @@ def world(investigation, operator, tmp_path, monkeypatch, capsys):  # noqa: F811
 
 
 @pytest.fixture
-def guest(world, prepared, monkeypatch, tmp_path):  # noqa: F811
-    """A prepared stand-in Pi guest and a proven route."""
-    proven(world.operator)
+def guest(world, agent, monkeypatch):  # noqa: F811
+    """A prepared stand-in guest and a proven route, on each route in turn."""
+    proven(world.operator, agent)
     world.operator.answers(PHRASE)
 
-    class Published(interactive_pi.Control):
+    class Published(interactive_channel.Control):
         """Tells the stand-in's client, outside this process, where the guest's relay is."""
 
         def stop(self, reason):
-            (prepared.root / "stopped").write_text(reason)
+            (agent.machine.root / "stopped").write_text(reason)
             super().stop(reason)
 
         @contextmanager
         def _carrying(self, connection):
             with super()._carrying(connection) as relay:
-                (prepared.root / "port").write_text(str(relay.port))
+                (agent.machine.root / "port").write_text(str(relay.port))
                 yield relay
 
-    monkeypatch.setattr(interactive_pi, "Control", Published)
+    monkeypatch.setattr(interactive_channel, "Control", Published)
 
-    return StandInGuest(prepared)
+    return StandInGuest(agent)
 
 
 class StandInGuest:
     """The stand-in's guest: `guest(moves)` says what its model does."""
 
-    def __init__(self, installation):
-        self.installation, self.root = installation, installation.root
+    def __init__(self, agent):  # noqa: F811
+        self.agent, self.installation = agent, agent.machine
+        self.root = agent.machine.root
 
     def __call__(self, moves, **mode):
-        (self.root / "client.py").write_text(CLIENT % NODE)
-        (self.root / "client.mjs").write_text(MOVES)
+        if self.agent.provider == "claude-code":
+            client = CLAUDE_CLIENT
+        elif NODE:
+            client = CLIENT % NODE
+            (self.root / "client.mjs").write_text(MOVES)
+        else:
+            pytest.skip("Pi's extension runs under node")
+        (self.root / "client.py").write_text(client)
         (self.root / "moves.json").write_text(json.dumps(moves))
-        self.installation.configure(reply="script", report=json.dumps(REPORT), **mode)
+        report = self.agent.report(investigating=True)
+        self.installation.configure(reply="script", report=report, **mode)
 
 
 def answers(root):
@@ -274,21 +350,26 @@ def settled(condition, seconds=15):
 
 @MAC
 @pytest.mark.spec("Pi handoff parity")
-def test_private_conflict_refuses_before_using_the_trial(world, guest):
-    guest.installation.configure(report=json.dumps({**REPORT, "plan": "team"}))
+@pytest.mark.spec("Provider parity")
+def test_a_private_conflict_refuses_before_anything_is_handed_over(world, guest):
+    conflict, reason = {
+        "pi-openai": ({"plan": "team"}, b"plan-mismatched"),
+        "claude-code": ({"subscriptionType": None}, b"login-unverified"),
+    }[guest.agent.provider]
+    guest.installation.configure(report=guest.agent.report(investigating=True, **conflict))
     run = world.investigate()
     assert run.child.report(seconds=30) == 2
-    assert b"plan-mismatched" in run.child.shown
-    assert rows("interactive_trial") == []
+    assert reason in run.child.shown
     assert guest.installation.received() == b""
 
 
 @MAC
-@NEEDS_NODE
 @pytest.mark.spec("Pi handoff parity")
+@pytest.mark.spec("Provider parity")
 def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest, monkeypatch):
-    monkeypatch.setitem(REPORT, "email", ACCOUNT.upper())
-    monkeypatch.setitem(REPORT, "plan", None)
+    if guest.agent.provider == "pi-openai":  # whose review confirms the personal account
+        monkeypatch.setitem(guest.agent.signed_in, "email", guest.agent.account.upper())
+        monkeypatch.setitem(guest.agent.signed_in, "plan", None)
     guest(
         [
             read("issue", repository=APP, number=7),
@@ -322,7 +403,7 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
     record = world.kept(run.assignment)
     assert record == {
         "assignment": run.assignment,
-        "route": ROUTE,
+        "route": guest.agent.route,
         "revisions": {APP: world.investigation.revision},
         "terminal": "t9",
         "outcome": "proposal",
@@ -336,19 +417,23 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
         "gaps": [{"source": "code", "repository": APP, "reason": "source-omitted"}],
         "complete": False,
     }
-    # Verified shutdown: the reservation is released, the trial spent and the guest gone.
+    # Verified shutdown: the reservation is released and the guest gone.
     assert states(run.assignment) == ["stopped"]
-    assert len(rows("interactive_trial")) == 1
     assert not (guest.root / "container.json").exists()
     task = (guest.root / "received").read_text()
     assert task.startswith(interactive_result.TASK) and f"{APP}#7" in task
     command = json.loads((guest.root / "command.json").read_text())[5:]
-    assert command[command.index("--tools") + 1] == "triage_read,triage_propose"
-    assert {"--no-extensions", "--no-mcp", "--no-skills", "--no-approve"} <= set(command)
+    if guest.agent.provider == "pi-openai":
+        assert command[command.index("--tools") + 1] == "triage_read,triage_propose"
+        assert {"--no-extensions", "--no-mcp", "--no-skills", "--no-approve"} <= set(command)
+    else:
+        assert command[command.index("--tools") + 1] == ""
+        allowed = "mcp__triage__triage_read,mcp__triage__triage_propose"
+        assert command[command.index("--allowedTools") + 1] == allowed
+        assert {"--strict-mcp-config", "--disable-slash-commands"} <= set(command)
 
 
 @MAC
-@NEEDS_NODE
 @pytest.mark.spec("Live Dispatcher assignment feed")
 @pytest.mark.spec("Operator terminal approval")
 def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
@@ -361,7 +446,6 @@ def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
 
     run = world.investigate("--ssh")
     run.child.until(b"cancels it)")
-    assert rows("interactive_trial") == []
     from agent_dispatcher import overview
 
     status = overview.dispatcher_status()
@@ -386,7 +470,6 @@ def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
 
     assert run.child.report(seconds=15) == 0, run.child.shown
     assert world.kept(run.assignment)["issue"] == {"repository": APP, "number": 7}
-    assert len(rows("interactive_trial")) == 1
     (final,) = overview.dispatcher_status()["interactive_jobs"]
     assert final["phase"] == "completed" and final["result"] and not final.get("request")
     assert world.operator.shown() == dialogs, "no dialog was opened"
@@ -399,7 +482,7 @@ IMITATIONS = (
 
 
 @MAC
-@NEEDS_NODE
+@pytest.mark.spec("Provider parity")
 def test_nothing_out_of_scope_is_served_and_no_imitation_completes_it(world, guest):
     investigation = world.investigation
     investigation.selected["body"] = f"{BODY} {TOKEN}"  # the thread itself is withheld
@@ -432,7 +515,6 @@ def test_nothing_out_of_scope_is_served_and_no_imitation_completes_it(world, gue
 
 
 @MAC
-@NEEDS_NODE
 def test_a_client_that_fails_after_its_proposal_is_reported_beside_it(world, guest):
     guest([read("issue", repository=APP, number=7), propose()], status=1)
 
@@ -446,7 +528,6 @@ def test_a_client_that_fails_after_its_proposal_is_reported_beside_it(world, gue
 
 
 @MAC
-@NEEDS_NODE
 def test_a_result_that_cannot_be_kept_names_no_host_path_to_the_guest(world, guest):
     results = interactive_result._path("unkept").parent
     results.parent.mkdir(parents=True, exist_ok=True)
@@ -488,7 +569,6 @@ def edit_the_issue(world):
 
 
 @MAC
-@NEEDS_NODE
 @pytest.mark.spec("Operate one investigation in Herdr")
 @pytest.mark.parametrize(
     "end", [pause, edit_the_issue, stop_job], ids=["paused", "issue-changed", "stopped"]
@@ -529,14 +609,13 @@ def test_a_session_that_ended_is_served_nothing_and_keeps_no_proposal(world, gue
 def test_a_changed_queue_selection_opens_nothing(world, guest, capsys):
     assert cli.main(["triage-interactive", "--investigate", "--issue", "acme/app#8"]) == 2
     assert "candidate changed" in capsys.readouterr().err
-    assert rows("interactive_trial") == []
 
 
 @MAC
 @pytest.mark.spec("Separate interactive verification")
 def test_an_unverified_route_gives_an_approved_assignment_no_guest(
     world,
-    prepared,  # noqa: F811
+    agent,  # noqa: F811
 ):
     world.operator.answers(PHRASE)
 
@@ -545,8 +624,8 @@ def test_an_unverified_route_gives_an_approved_assignment_no_guest(
 
     assert status == 2, run.child.shown
     assert b"readiness-unverified" in run.child.shown
-    assert prepared.received() == b"" and "create" not in prepared.calls()
-    assert admission.status()["slots_held"] == 0 and rows("interactive_trial") == []
+    assert agent.machine.received() == b"" and "create" not in agent.machine.calls()
+    assert admission.status()["slots_held"] == 0
 
 
 # The pinned release in a real disposable VM from here on: no network interface, test-only volumes,
@@ -626,7 +705,7 @@ def test_the_pinned_client_investigates_and_leaves_one_proposal(
     world,
 ):
     sign_in_at_a_terminal()
-    proven(world.operator)
+    proven(world.operator, SimpleNamespace(**interactive_agents.PI))
     world.operator.answers(PHRASE)
 
     run = world.investigate()
@@ -645,4 +724,44 @@ def test_the_pinned_client_investigates_and_leaves_one_proposal(
     record = world.kept(run.assignment)
     assert record["evidence"] == ["thread", source["evidence"][0]["id"]], record
     assert record["next_step"] == PROPOSAL["next_step"] and record["terminal"] == "t9"
+    assert states(run.assignment) == ["stopped"]
+
+
+@VM
+@BOOTS
+@RELEASE
+@UNHURRIED
+@pytest.mark.spec("Confined native Claude conversation")
+@pytest.mark.spec("Provider parity")
+def test_the_pinned_claude_investigates_and_leaves_one_proposal(
+    real_guest,  # noqa: F811
+    pool,
+    world,
+):
+    model, _ = real_guest
+    claude = SimpleNamespace(**interactive_agents.CLAUDE)
+    sample(route=claude.provider, account=claude.account)
+    proven(world.operator, claude)
+    world.operator.answers(PHRASE)
+    code = f"code:{APP}@{world.investigation.revision}:src/export.py:1-3"
+    tools = dict(zip(("triage_read", "triage_propose"), claude.module.GUEST_TOOLS))
+    model.moves = [
+        (tools[move["tool"]], move["args"])
+        for move in (
+            read("issue", repository="evil/private", number=1),
+            read("issue", repository=APP, number=7),
+            read("search_source", repository=APP, terms=["drop_last_row"]),
+            propose(citations=["thread", code]),
+        )
+    ]
+
+    run = world.investigate()
+    status = run.child.report(seconds=100)
+
+    assert status == 0, run.child.shown[-4000:]
+    last = model.conversations(claude.model)[-1]
+    assert "outside-scope" in last and BODY in last and code in last
+    record = world.kept(run.assignment)
+    assert (record["evidence"], record["terminal"]) == (["thread", code], "t9"), record
+    assert record["next_step"] == PROPOSAL["next_step"]
     assert states(run.assignment) == ["stopped"]

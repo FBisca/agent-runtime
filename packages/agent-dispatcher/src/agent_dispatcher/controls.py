@@ -101,17 +101,17 @@ def ssh_boundary():
 
 
 def launcher_boundary():
-    """The runtime's interactive launcher, Pi's preparation and the errors both refuse with."""
+    """The runtime's interactive launcher, with each route's guest, and the errors it refuses with."""
     runtime = runtime_boundary()
     try:
-        from agent_runtime import interactive_launch, interactive_pi, triage_containment
+        from agent_runtime import interactive_launch, triage_containment
     except ImportError as error:
         raise ControlError(
             "The installed runtime has no interactive launcher; upgrade agent-runtime and "
             "agent-dispatcher together and retry."
         ) from error
     refusals = (runtime.ControlError, triage_containment.ContainmentError)
-    return interactive_launch, interactive_pi, refusals
+    return interactive_launch, refusals
 
 
 def child_boundary():
@@ -197,6 +197,12 @@ def render_text(status: dict) -> str:
             *[
                 f"Hold: {hold['reservation_id']} {hold['assignment_id']} {hold['route']}"
                 for hold in status["unresolved_operations"]
+            ],
+            *[
+                f"Past a limit: {job['assignment_id']} {job['repository']}#{job['number']} ran past "
+                f"{job['passed_limits']}, which the operator set aside for that run"
+                for job in status.get("interactive_jobs", ())
+                if job.get("passed_limits")
             ],
             status["remedy"],
             *[

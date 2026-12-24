@@ -6,7 +6,7 @@ Resolving a route only reads quota evidence: it reserves nothing and starts no c
 
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 
 from . import controls
@@ -50,6 +50,11 @@ def approved_route(tier: str, text) -> dict:
     return {"provider": provider, "model": model, "effort": effort}
 
 
+def built_in(provider: str, tier: str = DEFAULT_TIER) -> dict:
+    """The route this provider has on a tier unless the operator names another."""
+    return {"provider": provider, "model": APPROVED[tier][provider], "effort": TIER_EFFORT[tier]}
+
+
 def defaults_path() -> Path:
     root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     if not root.is_absolute():
@@ -75,8 +80,7 @@ def default_routes(tier: str) -> list[dict]:
         # Both tiers are checked, so that a mistake does not wait for the run that needs it.
         routes = {}
         for name, models in APPROVED.items():
-            built_in = [f"{route}/{model}@{TIER_EFFORT[name]}" for route, model in models.items()]
-            listed = configured.get(name, built_in)
+            listed = configured.get(name, [name_of(built_in(route, name)) for route in models])
             if not isinstance(listed, list) or not listed:
                 raise Refused(f"{name} must be a list of routes")
             routes[name] = [approved_route(name, text) for text in listed]
@@ -125,14 +129,15 @@ def resolve(
     tier: str,
     override: str | None,
     closed: Mapping[str, str | None] | None = None,
-    excepted: Callable[[str], object] = lambda _: None,
+    *,
+    anyway: bool = False,
 ) -> dict:
     """The one route a new assignment of this tier would use now, with what it was chosen from.
 
     An override is for this call alone and is never replaced: the route it names is used or
-    refused. `closed` gives, by provider, why this caller cannot launch a route now, and `excepted`
-    says whether the runtime would still launch one its quota refuses, which ranks last. Raises
-    PreviewError when there is no route, and ControlError when the runtime
+    refused. `closed` gives, by provider, why this caller cannot launch a route now. With `anyway` an
+    override is used though a limit holds it, for a caller whose review asks the operator to run
+    past that limit. Raises PreviewError when there is no route, and ControlError when the runtime
     cannot say.
     """
     routes = [approved_route(tier, override)] if override is not None else default_routes(tier)
@@ -142,7 +147,7 @@ def resolve(
         provider = providers.get(route["provider"])
         reason = (closed or {}).get(route["provider"])
         limit = ("route-closed", reason) if reason else limit_on(provider)
-        if limit and not reason and excepted(route["provider"]):
+        if limit and not reason and anyway and override is not None and provider:
             eligible.append({**route, "headroom": 0.0})  # nothing shows that any is left
         elif limit is None:
             eligible.append({**route, "headroom": provider["quota"]["headroom"]})
@@ -158,7 +163,15 @@ def resolve(
             if override is not None
             else f"no eligible {tier} triage route"
         )
-        raise Refused(f"{refused}: {limits} — nothing was started and no other route is tried")
+        named = (
+            " To run past a limit this once, name the route with --route and approve it in your "
+            "own terminal."
+            if anyway and override is None
+            else ""
+        )
+        raise Refused(
+            f"{refused}: {limits} — nothing was started and no other route is tried.{named}"
+        )
     # Most headroom first; the provider's name breaks a tie, the same way every time.
     eligible.sort(key=lambda route: (-route["headroom"], route["provider"]))
     chosen = eligible[0]

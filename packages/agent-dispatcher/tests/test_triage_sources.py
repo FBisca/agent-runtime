@@ -315,3 +315,28 @@ def test_a_revision_with_an_unreadable_file_is_recorded_as_unavailable(github, t
     code = collect(SimpleNamespace(path=tmp_path), "`drop_last_row` fails.")
     assert code.excerpts == ()
     assert code.gaps == (Gap("code", REPOSITORY, "revision-unavailable"),)
+
+
+@pytest.mark.spec("Search coverage")
+def test_large_files_do_not_crowd_relevant_source_out_of_the_search(github, tmp_path, monkeypatch):
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "remote", "add", "origin", "https://github.com/acme/app.git")
+    write(tmp_path, {"assets/cover.png": b"\0" * (len(SOURCE) + 1), "src/export.py": SOURCE})
+    git(tmp_path, "add", "-A")
+    git(tmp_path, "commit", "-qm", "published")
+    revision = git(tmp_path, "rev-parse", "HEAD")
+    github.head.update(
+        sha=revision, url=f"https://api.github.com/repos/acme/app/commits/{revision}"
+    )
+    monkeypatch.setattr(triage_sources, "TOTAL_BYTES", len(SOURCE) + 1)
+    code = collect(SimpleNamespace(path=tmp_path), "`drop_last_row` fails.", scope=(".",))
+    assert [found.path for found in code.excerpts] == ["src/export.py"]
+    assert code.gaps == (Gap("code", REPOSITORY, "bound-reached"),)
+
+
+@pytest.mark.spec("Search coverage")
+def test_a_file_the_thread_names_is_read_before_smaller_ones(checkout, github, monkeypatch):
+    monkeypatch.setattr(triage_sources, "TOTAL_BYTES", len(SOURCE))
+    code = collect(checkout, "`drop_last_row` fails in src/export.py.")
+    assert code.excerpts == (published_match(checkout),)
+    assert code.gaps == (Gap("code", REPOSITORY, "bound-reached"),)

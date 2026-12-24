@@ -1,4 +1,4 @@
-"""The attended commands of interactive triage, against a fake hc, the offline Pi guest and its
+"""The attended commands of interactive triage, against a fake hc, each route's offline guest and its
 provider peer. The child the check opens is run here at a pseudo-terminal of the test's own."""
 
 import json
@@ -8,10 +8,11 @@ import sys
 import pytest
 from agent_dispatcher import cli, triage_terminal
 from agent_runtime import agent_runtime as runtime
-from agent_runtime import interactive_launch, interactive_pi, pilot_guest
+from agent_runtime import interactive_channel, interactive_launch, pilot_guest
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_controls as controls
-from test_interactive_pi import ARCHIVE, REPORT, Watching, prepared, sampled  # noqa: F401
+from interactive_agents import CLAUDE, PI, agent  # noqa: F401
+from test_interactive_pi import REPORT, Watching, prepared, sampled  # noqa: F401
 from test_interactive_triage import Terminal, operator, states  # noqa: F401
 from test_pilot_guest import sha256, stand_in  # noqa: F401
 from test_ssh_approval import session  # noqa: F401
@@ -71,7 +72,7 @@ def rows(table):
 @pytest.fixture
 def guest(prepared, operator, monkeypatch):  # noqa: F811
     """The prepared Pi guest, whose client connects to the provider as soon as it can."""
-    monkeypatch.setattr(interactive_pi, "Control", Watching)
+    monkeypatch.setattr(interactive_channel, "Control", Watching)
     answering(operator)
     return prepared
 
@@ -79,12 +80,17 @@ def guest(prepared, operator, monkeypatch):  # noqa: F811
 @MAC
 @VERIFICATION
 @VISIBILITY
+@pytest.mark.spec("Provider parity")
 def test_the_check_opens_its_verified_child_which_holds_the_synthetic_session(
-    guest,
+    agent,  # noqa: F811
     hc,
     operator,  # noqa: F811
+    monkeypatch,
     capsys,
 ):
+    monkeypatch.setattr(interactive_channel, "Control", Watching)
+    answering(operator)
+    guest = agent.machine
     assert cli.main(CHECK) == 0, capsys.readouterr().err
 
     out = capsys.readouterr().out
@@ -95,11 +101,11 @@ def test_the_check_opens_its_verified_child_which_holds_the_synthetic_session(
     assert program[:5] == [sys.executable, "-P", "-m", "agent_dispatcher.cli", "triage-interactive"]
     assignment = program[program.index("--attend") + 1]
     job = {"assignment_id": assignment, "repository": interactive.CHECK_REPOSITORY, "number": 1}
-    assert name == triage_terminal.child_name({**job, "route": "pi-openai"})
+    assert name == triage_terminal.child_name({**job, "route": agent.provider})
     assert f"{name} at t9" in out, out
     assert operator.shown() == [], "the parent asks for no approval and holds nothing"
 
-    guest.configure(reply="converses", report=json.dumps(REPORT))
+    guest.configure(reply="converses", report=agent.report())
     child = Terminal(installed(program[4:]))
     try:
         child.until(interactive_launch.CHECK_PROMPT.encode())  # answered, as the operator waits for
@@ -112,11 +118,12 @@ def test_the_check_opens_its_verified_child_which_holds_the_synthetic_session(
 
     assert status == 0, child.shown
     assert b"Readiness recorded" in child.shown
+    assert f"Once {agent.name} has answered".encode() in child.shown
     prompt, follow_up = interactive_launch.CHECK_PROMPT, interactive_launch.CHECK_FOLLOW_UP
     assert guest.received() == f"{prompt}\0{follow_up}\r\x03".encode()
     assert states(assignment) == ["stopped"]
     assert [row[-1] for row in rows("interactive_check")] == ["verified"]
-    assert rows("interactive_trial") == [] and rows("pilot") == []
+    assert rows("pilot") == []
 
 
 @MAC
@@ -169,6 +176,7 @@ def test_a_check_started_for_ssh_is_approved_and_verified_from_the_phone(
     [
         (["triage-interactive", "--ssh"], "--investigate"),
         (["triage-interactive", "--sign-in-pi", "--ssh"], "--ssh goes with"),
+        (["triage-interactive", "--sign-in-claude", "--ssh"], "--ssh goes with"),
         pytest.param(["approve"], "nothing-pending", marks=MAC),
         pytest.param(["approve", "0123ab"], "as request 0123ab", marks=MAC),
     ],
@@ -182,13 +190,14 @@ def test_ssh_approval_refuses_what_has_nothing_to_approve(
     assert reason in err and out == "", err
 
 
-def closed_claude_route(monkeypatch):
-    return [*CHECK, "--route", "claude-code/claude-sonnet-5-6@high"], "clearance-pending"
-
-
 def unprepared_pi_guest(monkeypatch):
     monkeypatch.setattr(pilot_guest, "_volume", lambda name: None)
-    return CHECK, "guest-unprepared"
+    return CHECK, "--prepare-pi"
+
+
+def unprepared_claude_guest(monkeypatch):
+    # Pi's guest stands ready, and is no substitute for the route that was named.
+    return [*CHECK, "--route", "claude-code/claude-sonnet-5-6@high"], "--prepare-claude"
 
 
 def agent_session(monkeypatch):
@@ -284,7 +293,13 @@ def agent_attends(monkeypatch):
 @BOUNDARY
 @pytest.mark.parametrize(
     "arrange",
-    [closed_claude_route, unprepared_pi_guest, agent_session, agent_investigates, agent_attends],
+    [
+        unprepared_claude_guest,
+        unprepared_pi_guest,
+        agent_session,
+        agent_investigates,
+        agent_attends,
+    ],
 )
 def test_a_check_that_cannot_run_opens_no_child_and_asks_for_no_approval(
     guest,
@@ -333,29 +348,43 @@ def test_an_investigation_is_attended_only_at_a_named_terminal_for_one_issue(
 
 
 @MAC
-@BOUNDARY
-def test_only_the_operator_prepares_pi_and_signs_its_guest_in(
+@pytest.mark.spec("Claude guest setup")
+@pytest.mark.spec("Provider parity")
+@pytest.mark.parametrize("facts", [CLAUDE, PI], ids=["claude", "pi"])
+def test_only_the_operator_prepares_a_guest_and_signs_it_in(
     machine,  # noqa: F811
     pool,
     operator,  # noqa: F811
     tmp_path,
     monkeypatch,
     capsys,
+    facts,
 ):
-    archive = tmp_path / "pi.tar.gz"
-    archive.write_bytes(ARCHIVE)
-    monkeypatch.setattr(interactive_pi, "ARCHIVE_DIGEST", sha256(ARCHIVE))
+    release = tmp_path / "release"
+    release.write_bytes(facts["file"])
+    module, option = facts["module"], facts["option"]
+    monkeypatch.setattr(module, facts["digest"], sha256(facts["file"]))
+    prepare = ["triage-interactive", f"--prepare-{option}"]
 
-    assert cli.main(["triage-interactive", "--prepare-pi", str(archive)]) == 0
+    assert cli.main([*prepare, str(release)]) == 0
 
-    assert "--sign-in-pi" in capsys.readouterr().out
-    assert machine.volumes() == [interactive_pi.CLIENT_VOLUME, interactive_pi.LOGIN_VOLUME]
+    assert f"--sign-in-{option}" in capsys.readouterr().out
+    assert machine.volumes() == [module.CLIENT_VOLUME, module.LOGIN_VOLUME]
     before = machine.calls()
     # pytest's own input is no terminal, so no guest is started to sign in.
-    assert cli.main(["triage-interactive", "--sign-in-pi"]) == 2
+    assert cli.main(["triage-interactive", f"--sign-in-{option}"]) == 2
     assert "terminal-required" in capsys.readouterr().err
     agent_session(monkeypatch)
-    assert cli.main(["triage-interactive", "--prepare-pi", str(archive)]) == 2
+    assert cli.main([*prepare, str(release)]) == 2
     assert "Agent sessions" in capsys.readouterr().err
-    assert cli.main(["triage-interactive", "--prepare-pi", str(tmp_path / "missing")]) == 2
+    assert cli.main([*prepare, str(tmp_path / "missing")]) == 2
     assert machine.calls() == before
+
+
+@pytest.mark.spec("Claude guest setup")
+@pytest.mark.parametrize("facts", [CLAUDE, PI], ids=["claude", "pi"])
+def test_a_signed_in_guest_is_told_how_to_check_its_own_route(facts, monkeypatch, capsys):
+    monkeypatch.setattr(facts["module"], "sign_in", lambda: None)
+    assert cli.main(["triage-interactive", f"--sign-in-{facts['option']}"]) == 0
+    route = f"{facts['provider']}/{facts['model']}@high"
+    assert f"triage-interactive --check --route {route}." in capsys.readouterr().out

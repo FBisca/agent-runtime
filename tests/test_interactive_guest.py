@@ -6,20 +6,32 @@ volumes. They also need the pinned linux-arm64 release, named by AGENT_RUNTIME_I
 which they run at its own terminal against a local stand-in with a made-up sign-in.
 """
 
+import contextlib
 import json
 import os
 import re
 import select
+import signal
+import socket
 import ssl
 import subprocess
 import sys
 import threading
 import time
 import uuid
+from dataclasses import replace
+from threading import Timer
 from types import SimpleNamespace
 
 import pytest
-from agent_runtime import interactive_guest, managed_controls, pilot_guest
+from agent_runtime import (
+    guest_terminal,
+    interactive_channel,
+    interactive_guest,
+    interactive_launch,
+    managed_controls,
+    pilot_guest,
+)
 from agent_runtime import triage_containment as containment
 from test_pilot_guest import (  # noqa: F401
     StandIn,
@@ -54,7 +66,10 @@ SESSION = {
     "plugins": [{"name": "own", "path": "builtin"}],
     "apiKeySource": "none",
 }
-TYPED = b"a synthetic task\r"
+TASK = "a synthetic task"
+TYPED = b"a follow-up\r"
+SENT = TASK.encode() + b"\0" + TYPED
+MODEL = "claude-sonnet-5-6"
 
 
 def reported(login=LOGIN, session=SESSION):
@@ -76,17 +91,27 @@ def unsupervised(**given):
         "starting": lambda name: None,
         "ended": lambda: None,
         "require": lambda account: None,
+        "organization": lambda: {"name": None, "id": None},
+        "passed_organization": lambda: None,
     }
     return SimpleNamespace(**{"dial": pilot_guest.dial, **nothing, **given})
 
 
-def launch(stop=None, converse=typing, **channel):
-    return interactive_guest.run(
-        "claude-sonnet-5-6",
-        "high",
-        stop=stop or threading.Event(),
-        converse=converse,
-        timeout=10,
+def holding(converse, reads=None):
+    """A supervisor's hold whose conversation is `converse(client, data, timeout)`."""
+    control = interactive_channel.Control()
+    control.reads = reads
+    control.converse = lambda client, data, timeout, terminal: converse(client, data, timeout)
+    return control
+
+
+def launch(control=None, *, task=TASK, timeout=10, **channel):
+    return interactive_guest._launch(
+        task,
+        model=MODEL,
+        effort="high",
+        control=control or holding(typing),
+        timeout=timeout,
         channel=unsupervised(**channel),
     )
 
@@ -101,7 +126,7 @@ def refusal(action, *args, **kwargs):
 
 @pytest.fixture
 def prepared(machine, monkeypatch, stand_in, tmp_path):  # noqa: F811
-    """A stand-in installation with the interactive guest prepared, the route as it ships."""
+    """A stand-in installation with the interactive guest prepared."""
     client = tmp_path / "pinned-client"
     client.write_bytes(CLIENT)
     monkeypatch.setattr(interactive_guest, "CLIENT_DIGEST", sha256(CLIENT))
@@ -110,13 +135,6 @@ def prepared(machine, monkeypatch, stand_in, tmp_path):  # noqa: F811
     interactive_guest.prepare(str(client))
     machine.configure(report=reported())
     return machine
-
-
-@pytest.fixture
-def cleared(prepared, monkeypatch):
-    """The route as it would be after an independent review, against stand-ins only."""
-    monkeypatch.setattr(interactive_guest, "CLEARED", True)
-    return prepared
 
 
 def created(machine):  # noqa: F811
@@ -129,29 +147,17 @@ def options(arguments, option):
 
 
 @MAC
-@ROUTE
-@ISOLATION
-def test_the_shipped_route_is_closed_to_sign_in_and_use(prepared):
-    before = prepared.calls()
-
-    refused = [
-        str(interactive_guest.unavailable()),
-        refusal(launch),
-        refusal(interactive_guest.sign_in, timeout=10),
-    ]
-
-    assert [reason for reason in refused if "clearance-pending" not in reason] == []
-    assert prepared.calls() == before
+@pytest.mark.spec("Claude guest setup")
+def test_a_prepared_guest_opens_the_route_without_a_login_of_this_mac(prepared):
+    assert interactive_guest.unavailable() is None
+    assert not any(".claude" in str(call) for call in prepared.calls())
 
 
 @MAC
 @ROUTE
 def test_an_unprepared_guest_leaves_the_route_unavailable_with_the_reason(
     machine,  # noqa: F811
-    monkeypatch,
 ):
-    monkeypatch.setattr(interactive_guest, "CLEARED", True)
-
     assert "guest-unprepared" in str(interactive_guest.unavailable())
     assert "guest-unprepared" in refusal(launch)
     assert "create" not in machine.calls()
@@ -177,15 +183,15 @@ def test_only_the_pinned_release_is_installed_and_not_the_pilots(prepared, tmp_p
 @MAC
 @ROUTE
 @ISOLATION
-def test_a_qualified_guest_runs_the_client_with_no_tool_and_only_its_own_login(cleared):
+def test_a_qualified_guest_runs_the_client_with_no_tool_and_only_its_own_login(prepared):
     accounts = []
 
     result = launch(require=accounts.append)
 
     assert result, "no guest was run"
-    assert (result.reply, cleared.received(), accounts) == (b"reply", TYPED, [EMAIL])
+    assert (result.reply, prepared.received(), accounts) == (b"reply", SENT, [EMAIL])
     assert not alive(result.vm)
-    guest = cleared.guest_command()
+    guest = prepared.guest_command()
     assert guest[guest.index("claude") :] == [
         "claude",
         "--safe-mode",
@@ -198,7 +204,7 @@ def test_a_qualified_guest_runs_the_client_with_no_tool_and_only_its_own_login(c
         "--effort",
         "high",
     ]
-    arguments = created(cleared)
+    arguments = created(prepared)
     assert options(arguments, "--network") == ["none"]
     assert options(arguments, "--tmpfs") == ["/tmp"]
     assert options(arguments, "--volume") == [
@@ -247,90 +253,96 @@ def test_a_qualified_guest_runs_the_client_with_no_tool_and_only_its_own_login(c
         ),
     ],
 )
-def test_a_guest_that_does_not_show_its_guarantees_is_typed_nothing(cleared, changes, reason):
-    cleared.configure(**changes)
+def test_a_guest_that_does_not_show_its_guarantees_is_typed_nothing(prepared, changes, reason):
+    prepared.configure(**changes)
 
     assert reason in refusal(launch)
 
-    assert cleared.received() == b""
-    assert not alive(cleared.vm())
+    assert prepared.received() == b""
+    assert not alive(prepared.vm())
 
 
 @MAC
 @ROUTE
-def test_a_guest_whose_connection_cannot_be_supervised_is_typed_nothing(cleared, monkeypatch):
+def test_a_guest_whose_connection_cannot_be_supervised_is_typed_nothing(prepared, monkeypatch):
     monkeypatch.setattr(pilot_guest, "RELAY", "raise SystemExit(1)")
 
     assert "relay-unavailable" in refusal(launch)
 
-    assert cleared.received() == b""
-    assert not alive(cleared.vm())
+    assert prepared.received() == b""
+    assert not alive(prepared.vm())
 
 
 @MAC
 @ROUTE
-def test_a_supervisor_that_has_already_stopped_types_nothing(cleared):
-    stop = threading.Event()
-    stop.set()
+def test_a_supervisor_that_has_already_stopped_types_nothing(prepared):
+    control = holding(typing)
+    control.stop("the operator stopped it")
 
-    assert "stopped" in refusal(launch, stop)
+    assert "stopped" in refusal(launch, control)
 
-    assert cleared.received() == b""
-    assert not alive(cleared.vm())
+    assert "create" not in prepared.calls()
 
 
 @MAC
 @ROUTE
-def test_stopping_a_running_session_ends_its_guest(cleared):
+def test_stopping_a_running_session_ends_its_guest(prepared):
     # The client would go on for as long as its VM does.
-    cleared.configure(reply="until-killed", report=reported(), vm="outlives-client")
-    stop = threading.Event()
+    prepared.configure(reply="until-killed", report=reported(), vm="outlives-client")
+    control = interactive_channel.Control()
+    keys, keyboard = os.pipe()
 
-    def stopped(client, data, timeout):
-        client.stdin.write(data + TYPED)
-        client.stdin.close()
-        stop.set()
-        assert select.select([client.stdout], [], [], 8)[0], "the guest was left running"
-        return client.stdout.read()
+    def shown():
+        os.write(keyboard, b"x")
+        control.stop("the operator stopped it")
 
-    result = launch(stop, stopped)
+    Timer(1, shown).start()
+    try:
+        ends = guest_terminal.Ends(keys, os.open(os.devnull, os.O_WRONLY))
+        said = refusal(
+            interactive_guest._launch,
+            TASK,
+            model=MODEL,
+            effort="high",
+            control=control,
+            terminal=ends,
+            timeout=20,
+            channel=unsupervised(),
+        )
+    finally:
+        os.close(keyboard)
+        os.close(keys)
 
-    assert result, "no guest was run"
-    assert (result.reply, "kill" in cleared.calls()) == (b"", True)
-    assert not alive(result.vm)
+    assert "the operator stopped it" in said
+    assert not alive(prepared.vm())
 
 
 @MAC
 @ROUTE
-def test_stopping_the_supervisor_cuts_open_and_new_connections(
-    machine,  # noqa: F811
-    stand_in,  # noqa: F811
-):
-    stop = threading.Event()
+def test_stopping_the_supervisor_cuts_open_and_new_connections(stand_in):  # noqa: F811
+    control = interactive_channel.Control()
     relay = pilot_guest.Relay(relay_command(), stand_in.dial)
 
-    with interactive_guest.Supervised(relay, "a-guest", stop):
+    with control._carrying(relay):
         port = relay.port
         assert status(port, "example.com:443").split(" ")[1] == "403"
         _, connection = through(port, "api.anthropic.com:443")
         connection.sendall(b"ping")
         assert connection.recv(4) == b"pong"
 
-        stop.set()
+        control.stop("lost")
 
         with connection:
             assert select.select([connection], [], [], 5)[0], "the connection stayed open"
             assert connection.recv(1) == b""
         assert stand_in.closed.wait(5)
-
-    assert status(port, "api.anthropic.com:443") == "ConnectionRefusedError"
-    assert "kill" in machine.calls()
+        assert status(port, "api.anthropic.com:443").split(" ")[1] == "403"
 
 
 @MAC
 @ROUTE
-def test_sign_in_is_the_clients_own_into_the_guests_login_volume(cleared, monkeypatch, capfd):
-    cleared.configure(report=None)
+def test_sign_in_is_the_clients_own_into_the_guests_login_volume(prepared, monkeypatch, capfd):
+    prepared.configure(report=None)
     keyboard = operator_types(monkeypatch, b"code-from-the-browser\n")
     try:
         interactive_guest.sign_in(timeout=10)
@@ -338,23 +350,23 @@ def test_sign_in_is_the_clients_own_into_the_guests_login_volume(cleared, monkey
         os.dup2(keyboard, 0)
         os.close(keyboard)
 
-    assert cleared.received() == b"code-from-the-browser\n"
-    assert cleared.guest_command()[-4:] == ["claude", "auth", "login", "--claudeai"]
-    assert options(created(cleared), "--volume")[1] == interactive_guest.LOGIN_VOLUME + ":/login"
+    assert prepared.received() == b"code-from-the-browser\n"
+    assert prepared.guest_command()[-4:] == ["claude", "auth", "login", "--claudeai"]
+    assert options(created(prepared), "--volume")[1] == interactive_guest.LOGIN_VOLUME + ":/login"
 
 
 @MAC
 @ROUTE
-def test_sign_in_needs_the_operators_own_terminal(cleared, monkeypatch):
-    before = cleared.calls()
+def test_sign_in_needs_the_operators_own_terminal(prepared, monkeypatch):
+    before = prepared.calls()
     monkeypatch.setattr(os, "isatty", lambda _: False)
 
     assert "terminal-required" in refusal(interactive_guest.sign_in, timeout=10)
 
-    assert cleared.calls() == before
+    assert prepared.calls() == before
 
 
-def joined(typed, stop=None):
+def joined(typed):
     """A conversation at descriptors of its own: what was said of it and what the screen got."""
     keys, keyboard = os.pipe()
     os.write(keyboard, typed)
@@ -362,11 +374,12 @@ def joined(typed, stop=None):
     screen, shown = os.pipe()
     try:
         said = refusal(
-            interactive_guest.run,
-            "claude-sonnet-5-6",
-            "high",
-            stop=stop or threading.Event(),
-            terminal=(keys, shown),
+            interactive_guest._launch,
+            TASK,
+            model=MODEL,
+            effort="high",
+            control=interactive_channel.Control(),
+            terminal=guest_terminal.Ends(keys, shown),
             timeout=10,
             channel=unsupervised(),
         )
@@ -380,7 +393,7 @@ def joined(typed, stop=None):
 @MAC
 @INPUT
 def test_the_operators_follow_up_reaches_the_conversation_and_changes_no_permission(
-    cleared, monkeypatch
+    prepared, monkeypatch
 ):
     monkeypatch.setattr(os, "get_terminal_size", lambda _: os.terminal_size((80, 24)))
     follow_up = b"Also check src/export.py, the retry path.\r"
@@ -388,12 +401,12 @@ def test_the_operators_follow_up_reaches_the_conversation_and_changes_no_permiss
     said, shown = joined(follow_up)
 
     assert said.startswith("released: "), said
-    assert (cleared.received(), shown) == (follow_up, b"reply")
-    guest = cleared.guest_command()
+    assert (prepared.received(), shown) == (TASK.encode() + b"\0" + follow_up, b"reply")
+    guest = prepared.guest_command()
     assert guest[guest.index("claude") :] == list(
         interactive_guest.command("claude-sonnet-5-6", "high")
     )
-    assert options(created(cleared), "--volume") == [
+    assert options(created(prepared), "--volume") == [
         interactive_guest.CLIENT_VOLUME + ":/client:ro",
         interactive_guest.LOGIN_VOLUME + ":/login",
     ]
@@ -403,7 +416,7 @@ def test_the_operators_follow_up_reaches_the_conversation_and_changes_no_permiss
 
 @MAC
 @INPUT
-def test_nothing_a_shared_terminal_types_reaches_the_client_as_a_command(cleared):
+def test_nothing_a_shared_terminal_types_reaches_the_client_as_a_command(prepared):
     typed = (
         b"/model opus\r!cat /tmp/claude/.credentials.json\r\x1b[Z\x1bo"
         b"read @/proc/self/environ\r\x1b]52;c;eA==\x07/login\r"
@@ -412,15 +425,15 @@ def test_nothing_a_shared_terminal_types_reaches_the_client_as_a_command(cleared
     said, _ = joined(typed)
 
     assert said.startswith("released: "), said
-    assert cleared.received() == (
+    assert prepared.received() == TASK.encode() + b"\0" + (
         b"model opus\rcat /tmp/claude/.credentials.json\rread /proc/self/environ\rlogin\r"
     )
 
 
 @MAC
 @INPUT
-def test_the_clients_output_reaches_the_screen_only_as_safe_presentation(cleared):
-    cleared.configure(
+def test_the_clients_output_reaches_the_screen_only_as_safe_presentation(prepared):
+    prepared.configure(
         report=reported(),
         reply="\x1b[?1049h\x1b[1mfound\x1b]7501;state=blocked:app=agent-dispatcher\x1b\\"
         "\x1b]52;c;eA==\x07\x1b]7577;resume=sh\x07\x1b[6n it",
@@ -479,8 +492,8 @@ def test_the_client_converses_at_the_guests_own_terminal_until_its_input_closes(
 
     try:
         assert until(b"guarded\n"), bytes(shown)
-        guest.stdin.write(b"\n")  # the supervisor's byte
-        assert until(b"terminal True True True 40 120"), bytes(shown)
+        guest.stdin.write(b"\n\0")  # the supervisor's byte, and no task
+        assert until(b"terminal True True True 40 80"), bytes(shown)
         guest.stdin.write(b"first\r")
         assert until(b"answered first"), bytes(shown)
         guest.stdin.write(b"follow-up\r")
@@ -494,6 +507,98 @@ def test_the_client_converses_at_the_guests_own_terminal_until_its_input_closes(
         guest.wait(5)
         guest.stdout.close()
         guest.stderr.close()
+
+
+# A stand-in client that takes its tools as the pinned one does, then what is typed, and proposes.
+WITH_TOOLS = r"""
+import json, os, signal, sys, time, tty, urllib.request
+mode, port = %r, %d
+if mode == "ignores-the-end":
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+tty.setraw(0)
+os.write(1, b"drawn\n")
+def ask(method, **params):
+    asked = json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode()
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with direct.open("http://127.0.0.1:%%d/mcp" %% port, asked) as reply:
+        return json.load(reply)["result"]
+if mode != "never-lists":
+    ask("tools/list")
+typed = b""
+while not typed.endswith(b"\r"):
+    typed += os.read(0, 4096)
+os.write(1, b"typed %%r\n" %% typed)
+said = ask("tools/call", name="triage_propose", arguments={"outcome": "ready"})
+os.write(1, b"told " + said["content"][0]["text"].encode() + b"\n")
+time.sleep(30)
+"""
+
+
+@ROUTE
+@pytest.mark.spec("Connected interactive investigation")
+@pytest.mark.parametrize(
+    "mode, status", [("proposes", 0), ("ignores-the-end", 0), ("never-lists", 128 + 9)]
+)
+def test_the_guest_types_the_task_once_its_client_has_the_tools_and_ends_it_when_accepted(
+    tmp_path, monkeypatch, mode, status
+):
+    relay = socket.create_server(("127.0.0.1", 0))
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        monkeypatch.setattr(interactive_guest, "SERVER_PORT", free.getsockname()[1])
+    monkeypatch.setattr(pilot_guest, "PROXY_PORT", relay.getsockname()[1])
+    monkeypatch.setattr(interactive_guest, "CLOSING_SECONDS", 0.3)
+    monkeypatch.setattr(interactive_guest, "LISTING_SECONDS", 1 if mode == "never-lists" else 60)
+    asked = []
+
+    def answer():
+        """The host's end of the relay, which accepts whatever is proposed."""
+        with contextlib.suppress(OSError):
+            while True:
+                connection, _ = relay.accept()
+                with connection, connection.makefile("rb") as received:
+                    asked.append(received.readline().split()[1].decode())
+                    received.readline()
+                    asked.append(json.loads(received.readline()))
+                    connection.sendall(b'HTTP/1.1 200 OK\r\n\r\n{"accepted": true}\n')
+
+    threading.Thread(target=answer, daemon=True).start()
+    client, saved = tmp_path / "client", tmp_path / "saved"
+    port = interactive_guest.SERVER_PORT
+    client.write_text("#!%s\n%s" % (sys.executable, WITH_TOOLS % (mode, port)))
+    client.chmod(0o755)
+    head, call = interactive_guest._keeper(reads=True).rsplit("keep_terminal(", 1)
+    stubs = (
+        "given, refused, restrict = lambda: [], lambda found: None, lambda *_: %r\n"
+        "unverified, report, settle = lambda *_: [], lambda: None, lambda *_: None\n"
+        "carry_login = lambda *way: print(*way, file=open(%r, 'a'))\n"
+        "os.mkdir = lambda *_: None\n" % (str(client), str(saved))
+    )
+    guest = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", head + stubs + "keep_terminal(" + call, "claude"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        start_new_session=True,  # its server ends with its VM, which here is this group
+    )
+    assert guest.stdin and guest.stdout
+    try:
+        guest.stdin.write(b"\n" + b"/first line\nsecond\0")
+        guest.stdin.flush()
+        assert guest.wait(15) == status
+    finally:
+        os.killpg(guest.pid, signal.SIGKILL)
+        shown = guest.stdout.read()
+        relay.close()
+    # The client's sign-in outlives it, however it ended.
+    assert saved.read_text().splitlines() == ["/login /tmp/claude", "/tmp/claude /login"]
+    if mode == "never-lists":
+        assert b"drawn" in shown and b"typed" not in shown and asked == []
+        return
+    # One message, pasted whole, that is no command.
+    assert rb"typed b'\x1b[200~ /first line\nsecond\x1b[201~\r'" in shown, shown
+    assert asked == [
+        interactive_channel.READS,
+        {"tool": "triage_propose", "arguments": {"outcome": "ready"}},
+    ]
 
 
 # Real VMs from here on: disposable guests with no network and test-only volumes.
@@ -535,6 +640,39 @@ for name, value in json.loads(sys.argv[1]).items():
 """
 
 
+def streamed(model, said, arguments=None):
+    """One whole streamed reply: the text `said`, or a call of the tool of that name."""
+    block, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": said}
+    if arguments is not None:
+        called = {"type": "tool_use", "id": "toolu_" + uuid.uuid4().hex, "name": said}
+        block = {**called, "input": {}}
+        delta = {"type": "input_json_delta", "partial_json": json.dumps(arguments)}
+    message = {
+        "id": "msg_" + uuid.uuid4().hex,
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": [],
+        "stop_reason": None,
+        "stop_sequence": None,
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+    why = "end_turn" if arguments is None else "tool_use"
+    events = [
+        {"type": "message_start", "message": message},
+        {"type": "content_block_start", "index": 0, "content_block": block},
+        {"type": "content_block_delta", "index": 0, "delta": delta},
+        {"type": "content_block_stop", "index": 0},
+        {
+            "type": "message_delta",
+            "delta": {"stop_reason": why, "stop_sequence": None},
+            "usage": {"output_tokens": 1},
+        },
+        {"type": "message_stop"},
+    ]
+    return "".join("event: %s\ndata: %s\n\n" % (e["type"], json.dumps(e)) for e in events).encode()
+
+
 class ModelStandIn(StandIn):
     """A local stand-in for the model: it answers a follow-up from what the request itself holds."""
 
@@ -549,7 +687,7 @@ class ModelStandIn(StandIn):
         )
         self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         self.context.load_cert_chain(cert, key)
-        self.requests = []
+        self.requests, self.moves = [], []
         super().__init__()
 
     def answer(self, connection):
@@ -574,40 +712,15 @@ class ModelStandIn(StandIn):
     def reply_to(self, path, request):
         if not path.startswith("/v1/messages") or "count_tokens" in path:
             return "application/json", b"{}"
+        turn = sum(1 for m in request["messages"] if m["role"] == "assistant")
+        if request.get("tools") and turn < len(self.moves):
+            return "text/event-stream", streamed(request["model"], *self.moves[turn])
         said = json.dumps([m for m in request["messages"] if m["role"] == "user"])
         if "WHICH-WORD" not in said:
             text = "STORED-IT"
         else:
             text = "RECALLED-" + ("quokka" if "quokka" in said else "nothing")
-        message = {
-            "id": "msg_synthetic",
-            "type": "message",
-            "role": "assistant",
-            "model": request["model"],
-            "content": [],
-            "stop_reason": None,
-            "stop_sequence": None,
-            "usage": {"input_tokens": 1, "output_tokens": 1},
-        }
-        block = {"type": "text", "text": ""}
-        events = [
-            {"type": "message_start", "message": message},
-            {"type": "content_block_start", "index": 0, "content_block": block},
-            {
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {"type": "text_delta", "text": text},
-            },
-            {"type": "content_block_stop", "index": 0},
-            {
-                "type": "message_delta",
-                "delta": {"stop_reason": "end_turn"},
-                "usage": {"output_tokens": 1},
-            },
-            {"type": "message_stop"},
-        ]
-        stream = "".join("event: %s\ndata: %s\n\n" % (e["type"], json.dumps(e)) for e in events)
-        return "text/event-stream", stream.encode()
+        return "text/event-stream", streamed(request["model"], text)
 
     def conversations(self, model):
         """The messages of each request made of `model` itself, in order."""
@@ -652,7 +765,6 @@ def real_guest(monkeypatch, tmp_path):
     names = ("test-interactive-client-" + suffix, "test-interactive-login-" + suffix)
     monkeypatch.setattr(interactive_guest, "CLIENT_VOLUME", names[0])
     monkeypatch.setattr(interactive_guest, "LOGIN_VOLUME", names[1])
-    monkeypatch.setattr(interactive_guest, "CLEARED", True)
     monkeypatch.setattr(pilot_guest, "dial", model.dial)
     monkeypatch.setattr(managed_controls, "require_operator", lambda: None)
     # The stand-in's certificate is its own. No release or volume of the route is given this.
@@ -684,14 +796,7 @@ def session(*turns):
         client.stdin.close()
         return b""
 
-    return interactive_guest.run(
-        "claude-sonnet-5-6",
-        "high",
-        stop=threading.Event(),
-        converse=converse,
-        timeout=150,
-        channel=unsupervised(),
-    )
+    return launch(holding(converse), task="", timeout=100)
 
 
 @VM
@@ -727,35 +832,124 @@ def test_the_pinned_client_remembers_a_follow_up_with_only_its_own_login(real_gu
     assert containers() == before
 
 
+def held_at_a_terminal(task, *, reads=None, act=lambda shown, keyboard: None):
+    """The launch as its launcher makes it, between two ends; `act` types once it reads enough."""
+    control = interactive_channel.Control()
+    control.reads = reads
+    keys, keyboard = os.pipe()
+    screen, shown = os.pipe()
+    seen, over = bytearray(), threading.Event()
+
+    def watch():
+        while chunk := os.read(screen, 65536):
+            seen.extend(Screen.CONTROL.sub(b" ", chunk))
+            act(bytes(seen), keyboard)
+        over.set()
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        result = interactive_guest._launch(
+            task,
+            model=MODEL,
+            effort="high",
+            control=control,
+            terminal=guest_terminal.Ends(keys, shown, interactive_launch._FixedKeys()),
+            timeout=80,
+            channel=unsupervised(),
+        )
+    finally:
+        os.close(shown)
+        over.wait(5)
+        print("shown:", bytes(seen).decode(errors="replace")[-3000:])  # for a case that fails
+    return result, bytes(seen)
+
+
+@VM
+@BOOTS
+@RELEASE
+@UNHURRIED
+@ROUTE
+@pytest.mark.spec("Provider parity")
+def test_the_fixed_check_runs_on_the_pinned_client_with_enter_and_ctrl_c_alone(real_guest):
+    model, _ = real_guest
+    done = []
+
+    def act(shown, keyboard):
+        if b"STORED-IT" in shown and not done:
+            done.append("follow-up")
+            os.write(keyboard, b"anything else\r")
+        elif shown.count(b"STORED-IT") > 1 and len(done) == 1:
+            done.append("end")
+            os.write(keyboard, b"\x03")
+            time.sleep(0.3)
+            os.write(keyboard, b"\x03")
+
+    result, _ = held_at_a_terminal(interactive_launch.CHECK_PROMPT, act=act)
+
+    assert (result.status, done) == (0, ["follow-up", "end"])
+    last = model.conversations(MODEL)[-1]
+    assert interactive_launch.CHECK_PROMPT in last and interactive_launch.CHECK_FOLLOW_UP in last
+    assert "anything else" not in last
+
+
+@VM
+@BOOTS
+@RELEASE
+@UNHURRIED
+@ROUTE
+@pytest.mark.spec("Connected interactive investigation")
+def test_the_pinned_client_reads_and_proposes_through_the_two_tools_alone(real_guest):
+    model, _ = real_guest
+    evidence = "EVIDENCE " * 40_000 + "ITS-END"  # far past what the client shows by default
+    asked = []
+
+    def serve(request):
+        asked.append(request)
+        if request["tool"] == "triage_read":
+            return {"evidence": evidence}
+        refused = len(asked) < 3
+        return {"accepted": False, "refused": "cite it"} if refused else {"accepted": True}
+
+    read = {"read": "issue", "repository": "acme/app", "number": 7}
+    proposal = {"outcome": "ready", "citations": ["thread"]}
+    tools = interactive_guest.GUEST_TOOLS
+    model.moves = [(tools[0], read), (tools[1], proposal), (tools[1], proposal)]
+
+    result, shown = held_at_a_terminal("Triage acme/app#7.", reads=serve)
+
+    assert result.status == 0, shown[-1500:]
+    assert asked == [
+        {"tool": "triage_read", "arguments": read},
+        {"tool": "triage_propose", "arguments": proposal},
+        {"tool": "triage_propose", "arguments": proposal},
+    ]
+    offered = [
+        sorted(tool["name"] for tool in request["tools"])
+        for _, _, request in model.requests
+        if request.get("tools")
+    ]
+    assert offered and all(names == sorted(tools) for names in offered), offered
+    assert any("ITS-END" in said for said in model.conversations(MODEL)), "the read was cut short"
+
+
 @VM
 @BOOTS
 @RELEASE
 @UNHURRIED
 @ROUTE
 def test_stopping_the_supervisor_ends_a_real_interactive_session(real_guest):
-    before, stop = containers(), threading.Event()
+    before, control = containers(), interactive_channel.Control()
 
     def converse(client, data, timeout):
         client.stdin.write(data)
         screen = Screen(client)
         screen.until("❯")
-        stop.set()
-        deadline = time.monotonic() + 8
-        while select.select([client.stdout], [], [], max(0, deadline - time.monotonic()))[0]:
-            if not os.read(client.stdout.fileno(), 65536):  # the attach itself has ended
-                return b""
-        raise AssertionError("the guest was left running")
+        control.stop("the operator stopped it")
+        control.refuse_stopped()
 
-    result = interactive_guest.run(
-        "claude-sonnet-5-6",
-        "high",
-        stop=stop,
-        converse=converse,
-        timeout=60,
-        channel=unsupervised(),
-    )
+    control.converse = lambda client, data, timeout, terminal: converse(client, data, timeout)
 
-    assert not alive(result.vm)
+    assert "the operator stopped it" in refusal(launch, control, timeout=60)
     assert containers() == before
 
 
@@ -821,7 +1015,7 @@ def test_a_real_interactive_guest_is_denied_the_host_the_network_and_delegation(
     seen = {}
 
     def read(client, data, timeout):
-        client.stdin.write(data)
+        client.stdin.write(data + b"\0")
         screen = Screen(client)
         screen.until('"forwarded": false}')
         text = screen.shown.decode()
@@ -831,8 +1025,11 @@ def test_a_real_interactive_guest_is_denied_the_host_the_network_and_delegation(
 
     home = os.path.expanduser("~")
     outside = [os.path.abspath(__file__), home, home + "/.claude", home + "/.codex"]
-    stop = threading.Event()
-    guest = interactive_guest._guest(dial=model.dial, stop=stop, converse=read, attest=False)
+    guest = replace(
+        interactive_guest._guest(interactive_guest._keeper(attest=False)),
+        channel=lambda name: pilot_guest._connection(name, model.dial),
+        converse=read,
+    )
 
     containment.run(["python3", "-I", "-S", "-c", PROBE, *outside], b"", timeout=60, guest=guest)
 

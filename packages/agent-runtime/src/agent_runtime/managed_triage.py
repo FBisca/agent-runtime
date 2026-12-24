@@ -548,19 +548,23 @@ def effective_login(report):
     return report.get("login") if isinstance(report, dict) else None
 
 
-def _restricted(report):
+def _restricted(report, tools=(), servers=()):
     """Whether the client's own account of the session it would run leaves it nothing to act with.
 
-    Its flags are not taken for it, and neither is anything a model says: no tool, no MCP server,
-    no plugin but the client's own and no API key.
+    Its flags are not taken for it, and neither is anything a model says: no tool but `tools`, no
+    MCP server but `servers`, each connected, no plugin but the client's own and no API key.
     """
     session = report.get("session") if isinstance(report, dict) else None
     if not isinstance(session, dict):
         return False
-    plugins = session.get("plugins")
+    plugins, named = session.get("plugins"), session.get("tools")
+    joined = session.get("mcp_servers")
     return (
-        session.get("tools") == []
-        and session.get("mcp_servers") == []
+        isinstance(named, list)
+        and sorted(map(str, named)) == sorted(tools)
+        and isinstance(joined, list)
+        and [server.get("name") for server in joined if isinstance(server, dict)] == list(servers)
+        and all(server.get("status") == "connected" for server in joined)
         and session.get("apiKeySource") == "none"
         and isinstance(plugins, list)
         and all(isinstance(plugin, dict) and plugin.get("path") == "builtin" for plugin in plugins)

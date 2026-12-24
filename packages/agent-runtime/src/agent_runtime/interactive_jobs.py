@@ -52,6 +52,15 @@ def retained(assignment):
         db.execute("UPDATE interactive_jobs SET result=1 WHERE assignment_id=?", (assignment,))
 
 
+def passed(db, assignment, limits):
+    """Keep which limits the operator set aside for this assignment, inside the caller's write."""
+    if limits:
+        db.execute(
+            "INSERT OR REPLACE INTO interactive_override VALUES (?,?)",
+            (assignment, ", ".join(limits.values())),
+        )
+
+
 def stop(assignment):
     """Ask the live supervisor to shut down. Never signal a terminal or free its slot."""
     controls.require_operator()
@@ -74,13 +83,15 @@ def require_active(db, assignment):
 
 def status():
     with controls.control_database() as db:
-        if (
-            db is None
-            or not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='interactive_jobs'"
-            ).fetchone()
-        ):
+        if db is None:
             return {}
+        tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master")}
+        if "interactive_jobs" not in tables:
+            return {}
+        # A pool nothing has written to since the upgrade has no table of overrides yet.
+        overrides = {}
+        if "interactive_override" in tables:
+            overrides = dict(db.execute("SELECT assignment_id,limits FROM interactive_override"))
         rows = db.execute(
             "SELECT j.assignment_id,j.repository,j.number,j.route,j.child,j.address,j.phase,"
             "j.request,j.result,j.cancelled,EXISTS (SELECT 1 FROM reservations r WHERE "
@@ -90,6 +101,7 @@ def status():
         keys = [field[0] for field in rows.description]
         jobs = [dict(zip(keys, row)) for row in rows]
     for job in jobs:
+        job["passed_limits"] = overrides.get(job["assignment_id"])
         if job["held"] and job["phase"] in ("failed", "cancelled", "completed"):
             job["phase"] = "blocked"
     return {"interactive_jobs": jobs} if jobs else {}

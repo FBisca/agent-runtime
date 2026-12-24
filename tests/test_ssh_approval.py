@@ -436,6 +436,42 @@ def test_a_private_scope_is_shown_whole_and_approved_with_y_alone(
     assert operator.shown() == []
 
 
+@pytest.mark.spec("Operator override")
+@pytest.mark.usefixtures("pool", "boot")
+@pytest.mark.parametrize(
+    "stranger", [above(args="claude"), answering(tty="??"), answering(foreground=0)]
+)
+def test_only_the_operators_own_terminal_runs_past_a_limit(session, provider, stranger):  # noqa: F811
+    controls.operator_request("pause")
+    asked = Asking(
+        lambda say: interactive.review_check("claude-code", SCOPE.model, SCOPE.effort, ssh=say)
+    ).waiting()
+    table = dict(session.table)
+    stranger(session)  # an agent, a script without a terminal, redirected or background input
+    refused = approver()
+    try:
+        assert "refused" in refused.report()
+        assert b"LIMITS" not in refused.shown
+    finally:
+        refused.discard()
+    assert not asked.outcome, "someone else's answer was taken"
+
+    session.table, session.peer = table, {}
+    phone = approver()
+    try:
+        phone.until(b"[y/N]")
+        assert b"operator-paused" in phone.shown and b"run it anyway" in phone.shown
+        phone.type(b"y\n")
+        phone.report()
+    finally:
+        phone.discard()
+    with interactive.supervise(asked.result(), stop=lambda: None, dial=provider.dial) as held:
+        held.starting("triage-guest")
+        held.require("local")
+        held.dial("api.anthropic.com:443").close()
+        held.ended()
+
+
 def test_an_agent_cannot_ask(session, operator, monkeypatch):  # noqa: F811
     monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "claude"))
     said = []
