@@ -2,12 +2,12 @@
 // A plan opens over home: the model's navigation. Every word is the model's (`homeView`).
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { colorOf, control, runningRow } from "../ui.js";
+import { colorOf, refreshButton, runningRow } from "../ui.js";
 
 /** The mounted Dispatcher section with the panel's refresh control at the end of its heading. */
 export const dispatcherArea = (section, { t, onRefresh }) => v_flex().flex_none().relative().border_b(1).border_color(t.border)
   .child(section)
-  .child(control("refresh", "↻", (_e, cx) => onRefresh(cx), t).absolute().top(6).right(8));
+  .child(refreshButton(onRefresh, t).absolute().top(5).right(6));
 
 const heading = (text, count, t, colour = t.dim) => h_flex().px(12).pt(8).pb(2).items_center()
   .child(div().flex_1().text_color(t.muted).child(text))

@@ -49,6 +49,11 @@ def test_a_route_with_no_weekly_reading_reads_no_reading_never_0():
 
 
 @pytest.mark.spec("Dispatcher section")
+def test_a_weekly_quota_stands_above_how_much_of_its_week_is_left_and_when_that_resets():
+    node_passes("a weekly quota stands above how much of its week is left and when that resets")
+
+
+@pytest.mark.spec("Dispatcher section")
 def test_the_next_issue_shows_its_step_with_the_count_of_each_step():
     node_passes("the next issue shows its step, with the count of each step")
 

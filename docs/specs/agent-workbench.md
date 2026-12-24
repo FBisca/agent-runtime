@@ -133,6 +133,14 @@ A driven plan SHALL show on the terminal screen and in the panel what its lead d
 - WHEN the overview is still loading or fails
 - THEN the screen says so and keeps the last answer it had
 
+#### Scenario: a weekly quota
+- WHEN a route has a weekly reading
+- THEN its row shows the quota left as a bar and a percentage, with its quota state unless that is eligible
+
+#### Scenario: the week of a quota
+- WHEN a weekly reading says when its week resets
+- THEN a line under the route shows how much of that week is left, as a bar and a time, and when it resets in the operator's time zone, with the date where the terminal is wide enough
+
 ### Requirement: Triage screen
 The TUI SHALL show the local evidence report of one triage candidate as a card: its result, what to watch out for and what to do next.
 
@@ -442,7 +450,11 @@ The panel's Dispatcher section SHALL show the dispatcher's state, slots, weekly 
 
 #### Scenario: a route with no weekly reading
 - WHEN a route has a weekly reading and another has none
-- THEN the first shows its percentage left and quota state and the second reads `no reading`, never 0
+- THEN the first shows its percentage left, with its quota state unless that is eligible, and the second reads `no reading`, never 0
+
+#### Scenario: the week of a quota
+- WHEN a weekly reading says when its week resets
+- THEN a line under the route shows how much of that week is left, as a bar and a time, and the weekday and time it resets in the operator's time zone, followed by a reset icon
 
 #### Scenario: the queue
 - WHEN the queue has been read
@@ -495,6 +507,13 @@ The workbench layout's tab bar SHALL end with one icon that opens and closes the
 #### Scenario: the icon
 - WHEN the tab bar is drawn with the panel open or closed
 - THEN the button is the mirror image of Herdr's sidebar icon with no text
+
+### Requirement: Refresh button
+The panel's refresh button SHALL be a line icon like those of the tab bar, with no text.
+
+#### Scenario: home and an open plan
+- WHEN home or an open plan is drawn
+- THEN its refresh button holds the icon alone
 
 ### Requirement: Panel size
 The shipped workbench layout SHALL dock the panel as its own column at the window's right edge.

@@ -267,7 +267,7 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
     ]
     assert order == sorted(order), lines
     assert shown(screen, "Dispatcher") == "Dispatcher  disabled"
-    assert "83% ok" in shown(screen, "Claude")
+    assert shown(screen, "Claude").endswith("▰▰▰▰▰▰▰▰▱▱  83%")
     assert shown(screen, "OpenAI").endswith("  no reading")
     assert shown(screen, "#986") == "app #986  verify"
     assert lines.index("→ Next issue") < lines.index("8 verify · 32 triage")
@@ -450,6 +450,31 @@ def test_triage_is_not_offered_without_a_workspace(world):
 
     assert not [line for line in text(screen) if "triage" in line.lower()]
     assert not world.jobs
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_a_weekly_quota_stands_above_the_week_it_must_last_and_when_that_resets(world):
+    world.now = datetime(2026, 12, 3, 10, 0).timestamp()  # in the zone the tests run in
+    week = {"window_minutes": 10080, "resets_at": datetime(2026, 12, 9, 8, 5).timestamp()}
+    for route, used, state in (("claude-code", 11, "eligible"), ("pi-openai", 92, "held")):
+        world.overview["dispatcher"]["providers"][route] = {
+            "available": True,
+            "observation": {"weekly": {"used_percent": used, **week}},
+            "quota": {"state": state},
+        }
+    screen = world.screen()
+
+    lines = text(screen)
+    at = lines.index("Claude  ▰▰▰▰▰▰▰▰▰▱  89%")
+    assert lines[at + 1 : at + 4] == [
+        "  week  ▰▰▰▰▰▰▰▰▱▱  5d 22h  Wed 08:05 ↻",
+        "OpenAI  ▰▱▱▱▱▱▱▱▱▱  8% held",
+        "  week  ▰▰▰▰▰▰▰▰▱▱  5d 22h  Wed 08:05 ↻",
+    ]
+    wide = "  week  ▰▰▰▰▰▰▰▰▰▰▱▱  5d 22h  resets Wed 9 Dec, 08:05"
+    assert text(screen, width=72).count(wide) == 2
+    narrow = text(screen, width=40)
+    assert narrow.count("  week  ▰▰▰▰▰▰▰▰▱▱  5d 22h") == 2, "the time left outlasts the day"
 
 
 @pytest.mark.spec("TUI navigation")

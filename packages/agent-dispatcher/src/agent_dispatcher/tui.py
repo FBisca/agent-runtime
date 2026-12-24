@@ -20,6 +20,7 @@ import time
 import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -280,29 +281,37 @@ def step_word(step) -> str:
     return STEPS.get(step, step or "")
 
 
-def quota_line(room: int, route: str, provider: dict) -> Line:
-    """The share of the week left, only from a reading the dispatcher itself trusts, never as 0."""
+def blocks(count: int, share: float) -> str:
+    """`count` blocks, `share` of them filled."""
+    filled = min(max(round(count * share), 0), count)
+    return "▰" * filled + "▱" * (count - filled)
+
+
+def quota_rows(room: int, route: str, provider: dict, now: float) -> list[Row]:
+    """The share of the week's quota left, above the share of the week it must last. Only from a
+    reading the dispatcher itself trusts, never as 0."""
     name = ROUTES.get(route, route)
     if (provider.get("quota") or {}).get("reason") == "sample-stale":
-        return fit(room, name, "reading expired", "need")
+        return [Row(fit(room, name, "reading expired", "need"))]
     weekly = (provider.get("observation") or {}).get("weekly") or {}
     used = weekly.get("used_percent") if provider.get("available") else None
     if used is None:
-        return fit(room, name, "no reading", "dim")
+        return [Row(fit(room, name, "no reading", "dim"))]
     state = (provider.get("quota") or {}).get("state")
-    eligible = state == "eligible"
-    left = 100 - used
-    bar = max(room - 24, 6)
-    filled = min(max(round(bar * left / 100), 0), bar)
-    style = "ok" if eligible else "need"
-    return phrase(
-        room,
-        (f"{name:<7}", ""),
-        ("━" * filled, style),
-        ("─" * (bar - filled), "dim"),
-        right=f"{left:.0f}% {'ok' if eligible else state or 'unknown'}",
-        tail=style,
-    )
+    style, word = ("ok", "") if state == "eligible" else ("need", f" {state or 'unknown'}")
+    wide = room >= 50
+    count, left = 12 if wide else 10, 100 - used
+    bar = f"{blocks(count, left / 100)}  {left:.0f}%{word}"
+    rows = [Row(phrase(room, (f"{name:<8}", ""), (bar, style)))]
+    resets, minutes = weekly.get("resets_at"), weekly.get("window_minutes")
+    if resets and minutes:
+        rest, at = resets - now, datetime.fromtimestamp(resets)
+        week = f"  week  {blocks(count, rest / (minutes * 60))}  {spelled(rest)}"
+        when = f"resets {at:%a} {at.day} {at:%b, %H:%M}" if wide else f"{at:%a %H:%M} ↻"
+        # On a terminal too narrow for both, the time left stays.
+        fits = cells(week) + 1 + cells(when) <= room
+        rows.append(Row(fit(room, week, when if fits else "", "dim")))
+    return rows
 
 
 def job_line(room: int, job: dict) -> Line:
@@ -339,7 +348,12 @@ def lasted(since: str | None, until: float) -> str:
     moment = workbench_needs.parsed(since)
     if moment is None:
         return ""
-    minutes = max(int(until - moment.timestamp()) // 60, 0)
+    return spelled(until - moment.timestamp())
+
+
+def spelled(seconds: float) -> str:
+    """A length of time in at most two units."""
+    minutes = max(int(seconds) // 60, 0)
     if minutes < 60:
         return f"{minutes}m" if minutes else "<1m"
     hours, minutes = divmod(minutes, 60)
@@ -861,7 +875,9 @@ class Screen:
         if "error" in status:
             return wrapped(room, status["error"], "need") + wrapped(room, status["way_out"], "dim")
         providers = status.get("providers", {}).items()
-        rows = [Row(quota_line(room, route, provider)) for route, provider in providers]
+        now, rows = self.clock(), []
+        for route, provider in providers:
+            rows += quota_rows(room, route, provider, now)
         # Every hold carries the same reason when the terminal records cannot be read.
         unread = {hold["address_error"] for hold in self._holds() if "address_error" in hold}
         rows += [row for reason in sorted(unread) for row in wrapped(room, reason, "need")]
