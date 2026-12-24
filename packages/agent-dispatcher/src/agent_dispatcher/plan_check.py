@@ -9,6 +9,7 @@ and every decision says what it rejected, why, and from which source.
 import posixpath
 import re
 import tempfile
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,6 +28,8 @@ DEPTH = 16
 ENTRY = re.compile(r"(?:[-*] )?\*\*(D\d+)\b[ .:]*(.*)")
 CALL = re.compile(r"[-*] \[[ xX]\] (.*)")
 GROUP = re.compile(r"#{3,6} (?!.*\bD\d)")
+# A decision wherever it stands, so that none is left outside the log.
+DECIDED = re.compile(r"^[ \t]*(?:[-*+] |\d+[.)] )?\*\*(D\d+)\b", re.MULTILINE)
 # A line that starts something of its own, so it is no continuation of the entry above it.
 STARTS = re.compile(r"\s*(?:[-*+] |\d+[.)] |#|>|\||<|\**D\d+\b)")
 OPENS = (yaml.BlockMappingStartToken, yaml.BlockSequenceStartToken)
@@ -77,7 +80,9 @@ def checked(checkout: Path, revision: str, plan: str, brief: str) -> Checked:
 
 def decisions(brief: str) -> tuple[Decision, ...]:
     """Every decision of the brief's log, each with its reasoning."""
-    entries, calls = _entries(brief, LOG, ENTRY), _entries(brief, CALLS, CALL)
+    entries, calls = _entries(brief, LOG, ENTRY, GROUP), _entries(brief, CALLS, CALL)
+    stray = Counter(DECIDED.findall(brief)) - Counter(name for (name, _), _ in entries)
+    _require_all(f"brief.md: {LOG} is one section, and these stand outside it:", sorted(stray))
     yours = set()
     for (said,), rest in calls:
         named = re.findall(r"\bD\d+\b", f"{said} {rest}")
@@ -105,9 +110,11 @@ def decisions(brief: str) -> tuple[Decision, ...]:
     return tuple(found)
 
 
-def _entries(brief: str, title: str, form: re.Pattern) -> list[tuple[tuple[str, ...], str]]:
+def _entries(
+    brief: str, title: str, form: re.Pattern, group: re.Pattern | None = None
+) -> list[tuple[tuple[str, ...], str]]:
     """The section's entries, each with the lines that continue it. Anything else in it is refused,
-    so that nothing said there can go unread."""
+    so that nothing said there can go unread; `group` is a heading it may stand under."""
     section, found, going = _section(brief, title), [], False
     if section.strip() == "None.":
         return []
@@ -115,13 +122,14 @@ def _entries(brief: str, title: str, form: re.Pattern) -> list[tuple[tuple[str, 
         if entry := form.fullmatch(line.rstrip()):
             found.append((entry.groups(), []))
             going = True
-        elif not line.strip() or GROUP.match(line):
+        elif not line.strip() or (group and group.match(line)):
             going = False
         elif going and not STARTS.match(line):
             found[-1][1].append(line.strip())
         else:
             raise Refused(
-                f"brief.md: {title}: this line is no entry of its own: {line.strip()[:200]}"
+                f"brief.md: {title}: this line is no entry of its own — write it as one, or join it "
+                f"to the line above: {line.strip()[:200]}"
             )
     if not found:
         raise Refused(f"brief.md: {title} is empty — list each entry, or write None.")
@@ -205,7 +213,12 @@ def _values(text: str):
         depth += isinstance(token, OPENS) - isinstance(token, CLOSES)
         if depth > DEPTH:
             raise Refused("plan.yaml: it is nested too deeply to be read")
-    given = yaml.safe_load(text)
+    try:
+        given = yaml.safe_load(text)
+    except yaml.YAMLError:
+        raise
+    except Exception as error:  # what its tags raise on a value they cannot turn has no one class
+        raise Refused("plan.yaml: it holds a value that cannot be read") from error
     if isinstance(given, dict) and "approval" in given:
         raise Refused("plan.yaml: only the owner approves a plan — remove approval")
     left = [given]

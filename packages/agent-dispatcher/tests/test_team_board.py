@@ -236,3 +236,10 @@ def test_the_runtime_decides_who_the_operator_is(monkeypatch):
     with pytest.raises(team_board.Unavailable, match="operator's terminal"):
         team_board.answer(RUN, "Q1", "Yes.")
     assert len(team_board.waiting(RUN)) == 1
+
+
+def test_an_agent_reads_its_answer_by_the_id_it_gave():
+    board = team_board.Board(RUN)
+    board.tell({**ASK, "id": " Q  1"})
+    team_board.answer(RUN, "Q 1", "Yes.")
+    assert board.answer_to(" Q  1") == "Yes."

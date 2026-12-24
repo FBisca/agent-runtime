@@ -227,6 +227,18 @@ def test_a_call_may_wrap(repo):
     assert plan_check.checked(*repo, PLAN, wrapped).decisions[0].yours
 
 
+@pytest.mark.parametrize("title", ["### Should we delete the customers table?", "#### Later"])
+def test_a_heading_among_the_calls_is_no_call(repo, title):
+    text = BRIEF.replace("## Your calls\n", f"## Your calls\n{title}\n")
+    assert "Your calls" in refused(repo, brief=text)
+
+
+@pytest.mark.parametrize("before", ["---", "## Decision log (continued)", "## Notes"])
+def test_a_decision_outside_the_log_is_refused(repo, before):
+    stray = f"{DECISION}\n\n{before}\n- **D2 Delete the customers table.**\n"
+    assert "D2" in refused(repo, brief=BRIEF.replace(DECISION, stray))
+
+
 @pytest.mark.parametrize("path", ["./" + SPEC, "docs//specs/export.md", "docs/specs/Export.md"])
 def test_the_spec_is_named_as_it_is_published(repo, path):
     plan = PLAN.replace("requirements:\n", f"spec: {path}\nrequirements:\n")
@@ -258,6 +270,10 @@ def test_no_text_keeps_the_check_busy(repo, change):
     [
         ("size: small", "size: " + "9" * 5_000),
         ("size: small", "size: 2001-99-99"),
+        ("size: small", "size: !!bool x"),
+        ("size: small", 'size: !!int ""'),
+        ("size: small", "size: !!timestamp x"),
+        ("size: small", "size: 1" + ":1" * 300 + ".0"),
         ("requirements:\n", 'spec: "a\\0b"\nrequirements:\n'),
         ("goal: An export", 'goal: "\\e[2J\\u202Eevil"\nx: An export'),
         ("slug: keep-last-row", 'slug: keep-last-row\n"\\e[2J": 1'),

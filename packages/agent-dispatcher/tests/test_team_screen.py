@@ -190,6 +190,21 @@ def test_an_answer_to_a_run_that_ended_meanwhile_is_not_said_to_help(world, monk
     assert given == []
 
 
+def test_an_answer_is_kept_when_nobody_can_say_whether_the_run_goes_on(world, monkeypatch):  # noqa: F811
+    given = []
+
+    def unread(assignment):
+        raise tui.controls.ControlError("the status cannot be read")
+
+    monkeypatch.setattr(tui, "goes_on", unread)
+    monkeypatch.setattr(tui, "ask_for", lambda job, question: "Keep it.")
+    monkeypatch.setattr(team_board, "answer", lambda *said: given.append(said))
+    screen = team(world)
+    opened(world, screen, "acme/app")
+    assert "Your answer is kept" in opened(world, screen, "Answer and continue")
+    assert len(given) == 1
+
+
 @pytest.mark.parametrize(
     ("listed", "goes"), [("investigating", True), ("completed", False), (None, False)]
 )

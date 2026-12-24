@@ -29,6 +29,12 @@ def _said(value) -> bool:
     return triage.is_line(value, LINE_CHARS)
 
 
+def _plain(value: str) -> str:
+    """The line as it is kept: a run of spaces could push words to a line that looks like the
+    screen's own."""
+    return re.sub(" {2,}", " ", value.strip())
+
+
 def _number(value) -> bool:
     return type(value) is int and value > 0
 
@@ -112,8 +118,7 @@ class Board:
             if isinstance(value, str):
                 if triage_evidence.SENSITIVE_TEXT.search(value):
                     return _refused(f"{kind}: {name} may hold a secret; leave the value out")
-                # A run of spaces could push words to a line that looks like the screen's own.
-                row[name] = re.sub(" {2,}", " ", value.strip())
+                row[name] = _plain(value)
         board = _read(path)
         if board is None:
             if path.exists():
@@ -140,7 +145,7 @@ class Board:
 
     def answer_to(self, question: str) -> str | None:
         """What the operator answered, or None while the question waits."""
-        return _answer(self._assignment, question)
+        return _answer(self._assignment, _plain(question))
 
 
 def read(assignment: str) -> dict | None:

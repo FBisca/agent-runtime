@@ -1440,8 +1440,12 @@ class Screen:
     def _reply_to(self, job: dict, question: dict) -> None:
         """Take the operator's answer to a question of a run that waits for it."""
         try:
-            said = ask_for(job, question)
-            if said and not goes_on(job["assignment_id"]):
+            said, kept = ask_for(job, question), "Your answer is with the agent."
+            try:
+                over = said and not goes_on(job["assignment_id"])
+            except controls.ControlError:  # what the operator typed is not lost to a failed read
+                over, kept = False, "Your answer is kept, but the run's status could not be read."
+            if over:
                 self.notice = "This run is over, so your answer was not sent."
                 return
             if said:
@@ -1449,7 +1453,7 @@ class Screen:
         except Exception as error:
             self.notice = str(error)
             return
-        self.notice = "Your answer is with the agent." if said else "Nothing was answered."
+        self.notice = kept if said else "Nothing was answered."
         self.refresh()
 
     def _job_row(self, room: int, job: dict) -> Row:
