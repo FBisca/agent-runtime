@@ -931,3 +931,52 @@ Dispatcher SHALL open one assignment for one request to start.
 #### Scenario: the operator presses Enter again before the first assignment is listed
 - WHEN the operator presses Enter again before the first assignment is listed
 - THEN nothing else starts and pausing stays possible
+
+### Requirement: Agent's plan checked on the host
+A plan that an agent hands in SHALL be accepted only when the orchestrator's plan checker takes it against the published spec and its brief gives the reasoning for every decision.
+
+#### Scenario: S1
+- WHEN a decision of the brief's log lacks what it rejected, why, or its source
+- THEN the plan is refused with the id of that decision and the form to write it in
+
+#### Scenario: S2
+- WHEN no ticket satisfies a scenario, or the brief leaves out a scenario or a ticket
+- THEN the plan is refused with their ids
+
+#### Scenario: S3
+- WHEN a plan carries an approval of its own
+- THEN it is refused, because only the owner approves a plan
+
+### Requirement: Team in sight of the operator
+Every agent of a run SHALL be able to tell the operator what it does, what it decided and why, what concerns it and what only the operator can settle.
+
+#### Scenario: S1
+- WHEN an agent of the run tells its state, a decision, a concern or a pull request in plain, whole and bounded text
+- THEN the run's board holds the latest of each, and refuses anything else with what to correct
+
+#### Scenario: S2
+- WHEN an agent asks the operator a question
+- THEN it waits under that run until the operator answers, and the agent then reads that answer
+
+#### Scenario: S3
+- WHEN an agent changes the words of a question it already asked
+- THEN the change is refused, so an answer always belongs to the question that was read
+
+#### Scenario: S4
+- WHEN a question gets a second answer, at once or later
+- THEN the first one stays and the second is refused
+
+### Requirement: Team drawn in Dispatcher
+Dispatcher SHALL show the team of a run under that run, and take the operator's answer to what one of its agents asks without ending the run.
+
+#### Scenario: S1
+- WHEN a run goes on and its agents told what they do
+- THEN each agent stands under the run with its state, and one line leads to the decisions with their reasoning, the concerns and the pull requests
+
+#### Scenario: S2
+- WHEN an agent of a running team waits for an answer
+- THEN the question stands under Needs you, with what the agent recommends and why
+
+#### Scenario: S3
+- WHEN the operator answers it
+- THEN the answer is kept for that agent, and nothing is started

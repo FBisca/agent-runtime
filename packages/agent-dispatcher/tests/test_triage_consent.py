@@ -427,6 +427,8 @@ def test_what_the_operator_writes_is_read_whole(keys, said):
                 shown += os.read(keyboard, 4096)
                 if b"> " not in shown or len(shown) > 5_000 and not parts:
                     continue
+            elif b"> " not in shown:
+                continue  # still starting: this silence is no pause between two parts
             elif len(parts) > 1 or keys.endswith(b"unfinished"):
                 assert b"SAID" not in shown, "a pause in a paste is no end"
                 parts = parts[1:] or [b"\n\n"]

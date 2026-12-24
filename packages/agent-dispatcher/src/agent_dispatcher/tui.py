@@ -37,6 +37,7 @@ from . import (
     overview,
     quota,
     reading,
+    team_board,
     triage_consent,
     triage_routes,
     triage_terminal,
@@ -72,6 +73,7 @@ NEEDS = {
     "triage_approval": ("needs approval", "needs approval"),
     "triage_blocked": ("blocked", "blocked"),
     "triage_held": ("proposal waits", "proposal waits"),
+    "run_question": ("asks you", "asks you"),
 }
 # What a lead that will not act left behind; the operator's own step has no such line.
 UNDONE = {
@@ -107,6 +109,13 @@ JOB_LOOKS = {
     "blocked": ("!", "blocked", "need"),
     "failed": ("✕", "failed", "bad"),
     "cancelled": ("○", "cancelled", "dim"),
+}
+# The same for one agent of a run's team.
+AGENT_LOOKS = {
+    "working": ("●", "work"),
+    "waiting": ("◇", "dim"),
+    "done": ("✓", "ok"),
+    "failed": ("✕", "bad"),
 }
 # What a proposal's row says once it was settled.
 UPDATED = {"updated": "updated", "left": "issue left as it was"}
@@ -640,6 +649,54 @@ def ask(assignment: str, agent: str, company: str) -> str:
         return triage_consent.written()
 
 
+def quoted(room: int, text: str, style: str = "") -> list[Row]:
+    """What an agent wrote, inert and always indented: only Dispatcher writes at the margin."""
+    return wrapped(room, triage_consent.inert(text), style, "  ")
+
+
+def ask_for(job: dict, question: dict) -> str:
+    """Show what an agent of a running team asks and read the operator's answer; "" for none."""
+    room = min(curses.COLS - 1, reading.WIDTH)
+    with lent():
+        print(f"\nAn agent asks you about {issue_name(job)}\n")
+        for label, name in (
+            ("Agent", "agent"),
+            ("It asks", "question"),
+            ("It recommends", "recommendation"),
+            ("Why", "why"),
+        ):
+            print(label)
+            for row in quoted(room, question[name]):
+                print(row.line.left)
+            print()
+        said = (
+            f"Your answer goes to {COMPANIES[job['route']]} and the same run goes on with it. An "
+            "empty line ends it; Ctrl+C leaves without an answer."
+        )
+        print(textwrap.fill(said, room) + "\n", flush=True)
+        return triage_consent.written()
+
+
+def goes_on(assignment: str) -> bool:
+    """Whether the run still goes on, asked anew: it may have ended while the operator typed."""
+    jobs = overview.triage_jobs(controls.request("status"), overview.RUNNING_PHASES)
+    return any(job["assignment_id"] == assignment for job in jobs)
+
+
+def counted(number: int, word: str) -> str:
+    return f"{number} {word}{'' if number == 1 else 's'}"
+
+
+def team_counts(board: dict) -> str:
+    """How much the team decided, what of it is left for the operator, and what to look at."""
+    decided, yours = board["decisions"], [row for row in board["decisions"] if row["yours"]]
+    parts = [counted(len(decided), "decision")] if decided else []
+    parts += [f"{len(yours)} yours"] if yours else []
+    parts += [counted(len(board["concerns"]), "concern")] if board["concerns"] else []
+    parts += [counted(len(board["pull_requests"]), "PR")] if board["pull_requests"] else []
+    return " · ".join(parts)
+
+
 def left_to_read(assignment: str) -> tuple[str, str]:
     """What a run that is over left, and its language: its proposal, or why it ended and its
     conversation."""
@@ -1030,7 +1087,11 @@ class Screen:
         kinds = overview.RUN_NEEDS
         # A status that cannot be read says nothing about its jobs: what stood still stands.
         if "error" not in status:
-            events = {(n["assignment_id"], n["kind"]) for n in needs if n["kind"] in kinds}
+            events = {
+                (n["assignment_id"], n["kind"], n.get("question"))
+                for n in needs
+                if n["kind"] in kinds
+            }
             self.lapsed |= self.standing - events
             self.standing = events
         # A triage event alerts once: one that comes back is shown, never raised again.
@@ -1203,6 +1264,8 @@ class Screen:
             return self._run_card(view, room)
         if view.kind == "job":
             return self._job_rows(view, room)
+        if view.kind == "team":
+            return self._team_card(view, room)
         if view.kind == "triage":
             return self._triage_rows(view, room)
         inner, needs = room - 4, self._needs()
@@ -1291,7 +1354,8 @@ class Screen:
         for job in jobs:
             if job not in earlier:
                 rows.append(self._job_row(room, job))
-                rows += past_limits(room, job) if job["phase"] not in overview.ENDED else []
+                if job["phase"] not in overview.ENDED:
+                    rows += past_limits(room, job) + self._team_rows(room, job)
         if earlier:
             opened = EARLIER in self.folded
             said = f"{'▾' if opened else '▸'} {len(earlier)} without a proposal"
@@ -1299,6 +1363,98 @@ class Screen:
             rows.append(Row(Line(said, style="dim"), ("earlier",), fold, enters=not opened))
             rows += [self._job_row(room, job) for job in earlier] if opened else []
         return rows
+
+    def _team_rows(self, room: int, job: dict) -> list[Row]:
+        """Under a run that goes on: each agent of its team, then what the team has to show."""
+        board, rows = job.get("board"), []
+        if not board:
+            return rows
+        for agent in board["agents"]:
+            mark, style = AGENT_LOOKS[agent["state"]]
+            line = phrase(
+                room,
+                (f"  {mark} ", style),
+                (f"{triage_consent.inert(agent['name'])}  ", ""),
+                (triage_consent.inert(agent["doing"]), "dim"),
+                right=spelled(self.clock() - agent["since"]) if agent["state"] == "working" else "",
+                tail="dim",
+            )
+            rows.append(Row(line))
+        if said := team_counts(board):
+            rows.append(self._team_row(room, job, f"  {said}"))
+        return rows
+
+    def _team_row(self, room: int, job: dict, said: str) -> Row:
+        view = View("team", (job_name(job), job["assignment_id"]))
+        line = fit(room, said, "→", "head")._replace(tail="dim")
+        return Row(line, ("team", job["assignment_id"]), partial(self._open, view), enters=True)
+
+    def _team_card(self, view: View, room: int) -> list[Row]:
+        """All a run's team has to say: its questions first, then what it did and why."""
+        inner, job = room - 4, self._job(view.target[1])
+        board = job.get("board") if job else None
+        if job is None or not board:
+            return wrapped(room, "This run has nothing to show any more.", "dim")
+        asked = overview.open_questions(job)
+        questions, decisions, concerns, pulls = [], [], [], []
+
+        def told(rows, label, text, style=""):
+            rows.append(Row(Line(label, style="dim")))
+            rows += quoted(inner, text, style)
+
+        for row in asked:
+            told(questions, "Asks", row["question"], "head")
+            told(questions, "Recommends", row["recommendation"])
+            told(questions, "Why", row["why"])
+            told(questions, "Agent", row["agent"])
+            line = action_line(
+                inner, "Answer and continue", triage_consent.inert(row["id"]), "need"
+            )
+            reply = partial(self._reply_to, job, row)
+            key = ("reply", job["assignment_id"], row["id"])
+            questions.append(Row(line, key, reply, enters=True))
+        for row in board["concerns"]:
+            told(concerns, "Concern", f"{row['about']}: {row['concern']}", "head")
+            told(concerns, "Suggests", row["suggestion"])
+            told(concerns, "Agent", row["agent"])
+        for row in sorted(board["decisions"], key=lambda row: not row["yours"]):
+            label = "Decided, yours to confirm" if row["yours"] else "Decided"
+            told(decisions, label, f"{row['id']} {row['choice']}", "head")
+            told(decisions, "Instead of", row["rejected"])
+            told(decisions, "Why", row["why"])
+            told(decisions, "Source", row["source"])
+        for row in board["pull_requests"]:
+            pulls.append(Row(Line(f"#{row['number']} {row['state']}")))
+            pulls += quoted(inner, f"{row['repository']} #{row['number']} into {row['into']}")
+            pulls += quoted(inner, row["title"])
+        return card(
+            room,
+            fit(inner, "Team", team_counts(board), "head")._replace(tail="dim"),
+            section(inner, "? Asks you", "need", questions),
+            section(inner, "Concerns", "need", concerns),
+            section(inner, "Decisions", "work", decisions),
+            section(inner, "Pull requests", "work", pulls),
+            waiting=bool(asked),
+        )
+
+    def _reply_to(self, job: dict, question: dict) -> None:
+        """Take the operator's answer to a question of a run that waits for it."""
+        try:
+            said, kept = ask_for(job, question), "Your answer is with the agent."
+            try:
+                over = said and not goes_on(job["assignment_id"])
+            except controls.ControlError:  # what the operator typed is not lost to a failed read
+                over, kept = False, "Your answer is kept, but the run's status could not be read."
+            if over:
+                self.notice = "This run is over, so your answer was not sent."
+                return
+            if said:
+                team_board.answer(job["assignment_id"], question["id"], said)
+        except Exception as error:
+            self.notice = str(error)
+            return
+        self.notice = kept if said else "Nothing was answered."
+        self.refresh()
 
     def _job_row(self, room: int, job: dict) -> Row:
         """A job opens only the address the overview verified as its own child."""
@@ -1347,6 +1503,10 @@ class Screen:
         if job.get("result"):
             read = partial(read_result, job["assignment_id"])
             actions.append(self._read_row(inner, "proposal", issue_name(job), read, "markdown"))
+        if job.get("board"):
+            row = self._team_row(inner, job, "")
+            line = action_line(inner, "Read decisions", team_counts(job["board"]))
+            actions.append(row._replace(line=line))
         if view.data:
             actions.append(
                 self._read_row(inner, "conversation", job["ran_at"], lambda: view.data, "txt")
@@ -1536,6 +1696,9 @@ class Screen:
             word = f"your decision {waited}".strip() if job and job.get("asks") else word
             name, word = str(item["project"]), " ".join(filter(None, (item["ticket"], word)))
         line = fit(room, name, word, "head")._replace(tail="need")
+        if kind == overview.QUESTION and (job := self._job(item["assignment_id"])):
+            row = self._team_row(room, job, "")
+            return [row._replace(line=line, key=("asked", job["assignment_id"], item["question"]))]
         if kind == overview.HELD and (job := self._job(item["assignment_id"])):
             view = View("run", (job_name(job), job["assignment_id"]))
             return [
@@ -1801,6 +1964,7 @@ class Screen:
             "worker": ("↑↓ scroll", "← back", "q quit"),
             "run": ("↑↓ move", "→ open", "← back", "q quit"),
             "job": ("↑↓ scroll", "← back", "q quit"),
+            "team": ("↑↓ move", "← back", "q quit"),
             "triage": ("↑↓ scroll", "g again", "← back", "q quit"),
         }[kind]
         return [

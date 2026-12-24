@@ -170,6 +170,13 @@ def note_answer(assignment: str, said: str) -> None:
 
     It is typed into the next run's terminal, so it may hold only text and line breaks.
     """
+    require_answer(said)
+    path = _path(assignment).with_suffix(".answer.json")
+    _note(path, {"answer": said}, "your answer ({}); nothing was started")
+
+
+def require_answer(said: str) -> None:
+    """Refuse an answer of the operator's that is not plain text an agent may be given."""
     if not said.strip():
         raise Unavailable("the answer is empty, so nothing was kept")
     if len(said) > ANSWER_CHARS:
@@ -178,8 +185,6 @@ def note_answer(assignment: str, said: str) -> None:
         raise Unavailable("the answer holds control characters, so nothing was kept")
     if triage_evidence.SENSITIVE_TEXT.search(said):
         raise Unavailable("the answer may hold a secret, so nothing was kept")
-    path = _path(assignment).with_suffix(".answer.json")
-    _note(path, {"answer": said}, "your answer ({}); nothing was started")
 
 
 def asks(assignment: str) -> bool:
@@ -314,8 +319,10 @@ def _path(assignment: str) -> Path:
     return root / "agent-dispatcher" / "triage-results" / f"{assignment}.json"
 
 
-def _publish(path: Path, record: bytes) -> None:
-    """Make the whole record appear at once, private to the operator, and never over another."""
+def _publish(path: Path, record: bytes, taken: str = "") -> None:
+    """Make the whole record appear at once, private to the operator, and never over another.
+
+    `taken` says that there is one already, where the record is not a run's result."""
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent) as stream:
@@ -326,7 +333,8 @@ def _publish(path: Path, record: bytes) -> None:
                 os.link(stream.name, path)
             except FileExistsError as error:
                 raise Unavailable(
-                    f"assignment {path.stem} already has one retained result, which is kept "
+                    taken
+                    or f"assignment {path.stem} already has one retained result, which is kept "
                     "unchanged — reopen it instead"
                 ) from error
     except OSError as error:
