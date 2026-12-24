@@ -26,7 +26,7 @@ from ..invariants import checked_write as ledger
 from ..plan import PlanError
 from ..report_rules import require
 from ..timeutil import iso as now
-from . import local_ci, publish
+from . import local_ci, publishing
 from .answers import IntentUnsettled, Unreadable
 from .book import release, worker_name
 from .prompts import render
@@ -338,7 +338,7 @@ class Lifecycle:
         )
         contract = self.run_dir / "contract.md"
         if not contract.exists():
-            contract.write_text(publish.contract(self, CONTRACT), encoding="utf-8")
+            contract.write_text(publishing.published_contract(self, CONTRACT), encoding="utf-8")
         for row in legacy:  # a run dir written before events.jsonl: its history enters the log once
             self.log("import", **row)
         self.log(
