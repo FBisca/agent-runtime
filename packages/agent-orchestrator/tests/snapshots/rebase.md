@@ -2,7 +2,7 @@ Contract: <ROOT>/run/contract.md
 
 # Rebase T1 (task t1r1): the branch conflicts with its base
 
-This is a rebase round: the pull request of T1 conflicts with its base. Rebase the branch onto the base, resolve the conflicts, and push the result to the same branch. What `gh` said (also in <ROOT>/run/t1r1/findings.json):
+This is a rebase round: the pull request of T1 conflicts with its base. Rebase the branch onto the base, `origin/main`, and resolve the conflicts. What `gh` said (also in <ROOT>/run/t1r1/findings.json):
 
 - conflict merge: CONFLICT in src/a/one.py (exit 1 of `ruff check`; full log /logs/ci.log)
 

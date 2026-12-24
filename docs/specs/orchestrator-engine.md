@@ -465,6 +465,37 @@ A CI failure that does not also fail on the base branch SHALL go back to the uni
 - WHEN the same gate has failed three times
 - THEN the Lead is asked
 
+### Requirement: The driver publishes for its workers
+With `run --publish` the driver SHALL push the workers' branches and open their pull requests, for workers that hold no GitHub login. It SHALL publish only to the ticket's own `feat/` branch, only after verify passed the hand-in, and SHALL never replace a commit that it did not publish itself and the hand-in does not contain, whatever this clone has fetched since. Without the option the workers publish as before.
+
+#### Scenario: a first hand-in
+- WHEN a worker without a login hands in and verify passes
+- THEN the driver pushes the reported commit to the ticket's branch and opens one draft pull request against the run's base, titled by the branch's first commit
+
+#### Scenario: a later round
+- WHEN a fix or rebase round is handed in
+- THEN its commit is on the same pull request, also when it replaces commits the driver published
+
+#### Scenario: a branch somebody else moved
+- WHEN GitHub holds a commit on the branch that the driver did not publish and the worker has not built on
+- THEN nothing is pushed or opened, and the Lead is asked with the commit's name, which the worker can then merge
+
+#### Scenario: what an earlier attempt left at GitHub
+- WHEN the branch was deleted there, or a pull request was opened whose answer never arrived
+- THEN the next hand-in publishes the branch again, and uses the open pull request instead of opening another
+
+#### Scenario: GitHub cannot be reached before a round
+- WHEN the fetch before a fix or rebase round fails
+- THEN the Lead is asked, and a `retry` starts that same round
+
+#### Scenario: a round after GitHub updated the branch
+- WHEN GitHub added commits on top of the published branch before the next round
+- THEN the round starts from them, with the base fetched
+
+#### Scenario: what a worker is told
+- WHEN the driver publishes
+- THEN the contract and every brief ask for a commit only, and say never to push, fetch or call `gh`
+
 ### Requirement: Local CI judges a head on this machine
 A run started with `--local-ci` SHALL judge a ticket's CI by running the repository's full check once per pull request head on this machine, and never ask GitHub for the ticket's checks.
 

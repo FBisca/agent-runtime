@@ -5,6 +5,7 @@ from pathlib import Path
 
 from .. import config
 from ..plan_layout import PlanLayout
+from . import publishing
 from .prompts import block, render
 
 
@@ -166,5 +167,5 @@ def task_text(self, _plan, ticket, packet, scenarios, task_dir):
         if (book := rulebook(self.repo, checkout))
         else "",
         full_suite=block("task-full-suite", full=packet["full"]) if packet.get("full") else "",
-        pr_base=self.args.base.partition("/")[2],
+        open_words=publishing.open_words(self),
     )

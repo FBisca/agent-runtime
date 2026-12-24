@@ -233,6 +233,12 @@ def _add_run_gates(sub):
         "--gate", action="append", default=[], help="CI command a worker must pass (repeatable)"
     )
     sub.add_argument(
+        "--publish",
+        action="store_true",
+        help="Push the workers' branches and open their pull requests from the driver: for workers without a "
+        "GitHub login, which only commit",
+    )
+    sub.add_argument(
         "--local-ci",
         action="store_true",
         help="Judge CI by running the repository's full check on this machine for each pull request head "
