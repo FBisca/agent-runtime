@@ -840,7 +840,8 @@ The tools' requests leave the guest over its one relay, for a name this Mac
 answers itself and never dials. Nothing the terminal shows or you type there is
 read as a request or a proposal. A change to anything approved, a lost
 eligibility or an ended session serves nothing more; a proposal already kept
-stays.
+stays. A commit merged meanwhile changes nothing: the agent goes on reading the
+approved revision.
 
 Each approval is spent by one launch. There is no replay, even on an uncertain
 send: another attempt needs a new approval. Unless you set the quota aside, a

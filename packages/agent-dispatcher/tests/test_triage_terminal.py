@@ -160,6 +160,18 @@ def test_return_key_reaches_only_the_inner_hc_attachment(hc, terminal):
     assert after == before
 
 
+@pytest.mark.spec("Operate one investigation in Herdr")
+def test_a_conversation_that_cannot_be_opened_says_why(hc, terminal):
+    (hc.root / "hc").write_text(
+        "#!/bin/sh\necho 'warned first' >&2\necho 't9 is gone' >&2\necho 'hint: see hc ls' >&2\nexit 1\n"
+    )
+
+    with pytest.raises(ValueError, match="t9 is gone") as refused:
+        triage_terminal.attach("t9", keyboard=terminal[1])
+
+    assert "warned first" not in str(refused.value)
+
+
 def read_all(descriptor):
     shown = b""
     while select.select([descriptor], [], [], 0.2)[0]:
@@ -206,6 +218,21 @@ def test_the_host_reports_the_status_around_a_conversation_at_a_raw_terminal(ter
     after[3] &= ~getattr(termios, "PENDIN", 0)
     assert after == before
     assert read_all(screen) == WORKING + b"guest" + IDLE
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_what_is_written_beside_a_conversation_does_not_reach_its_terminal(terminal):
+    """As macOS does in the copy of this process that starts a helper, before its output is caught."""
+    screen, own = terminal
+    kept = os.dup(2)
+    os.dup2(own, 2)
+    try:
+        triage_terminal.attend(lambda _: os.write(2, b"MallocStackLogging"), terminal=(own, own))
+        os.write(2, b"the reason it ended")
+    finally:
+        os.dup2(kept, 2)
+        os.close(kept)
+    assert read_all(screen) == WORKING + IDLE + b"the reason it ended"
 
 
 @pytest.mark.spec("Interactive assignment settlement")

@@ -121,7 +121,8 @@ class Scope:
     assignment_id: str
     repository: str
     number: int
-    # What the issue read as: its state, labels, last update and a digest of its thread.
+    # What the issue read as: its state, labels, a digest of its thread and what of it
+    # could not be read, with its last update only then.
     issue: dict
     provider: str
     model: str
@@ -391,7 +392,8 @@ def review(prepare: Callable[[], Scope], *, ssh: Announce | None = None) -> Gran
     """Show the operator the scope `prepare` reads and take one approval for it, or refuse.
 
     `prepare` is called again before every later use of the approval, so it must read each part
-    of the scope from its source and select nothing anew. With `ssh` the question is answered over
+    of the scope that can change from its source and select nothing anew: a revision stays the one
+    that was shown. With `ssh` the question is answered over
     SSH and not in the dialog; `ssh` is told how before anything waits.
     """
     return _review(prepare, synthetic=False, ssh=ssh)

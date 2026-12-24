@@ -22,34 +22,50 @@ class Refused(PreviewError):
 
 def _issue(checkout: Path, repository: str, number: int) -> dict:
     """What the selected issue reads as now, refused unless it is still eligible for triage."""
-    thread, stamp, gaps = triage_evidence.read_thread(checkout, repository, number)
+    read = triage_evidence.read_thread(checkout, repository, number)
+    stamp = read[1]
     if stamp.state != "open" or step_of(set(stamp.labels))[0] != "triage":
         raise Refused(
             f"{repository}#{number} is closed or no longer eligible for triage — run "
             "agent-dispatcher run-once --dry-run to see what is"
         )
+    return reads_as(read)
+
+
+def reads_as(read: tuple) -> dict:
+    """What the scope holds of an issue: another text, label or state is another scope."""
+    thread, stamp, gaps = read
     # A digest, so that any edit is another scope and the scope holds no content.
     said = [thread.title, thread.body, thread.comments]
     return {
         "state": stamp.state,
         "labels": list(stamp.labels),
-        "updated_at": stamp.updated_at,
         "thread": hashlib.sha256(json.dumps(said).encode()).hexdigest(),
         # Outside the digest, so that a review can say the discussion was not read to its end.
         "gaps": [gap.reason for gap in gaps],
+        # A mention elsewhere moves the date too, so it counts only for what could not be read.
+        "updated_at": stamp.updated_at if gaps else None,
     }
 
 
-def _revisions(repositories: dict, *, obtain: bool) -> tuple[tuple[str, str], ...]:
+def _revisions(repositories: dict, reviewed: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """What the agent may read of each repository: the revision that was put to the operator.
+
+    A merge meanwhile publishes another one, which is neither read nor a change of what was
+    approved. A repository that was not reviewed is.
+    """
     found = []
     for name, checkout in sorted(repositories.values(), key=lambda row: row[0].casefold()):
+        if name in reviewed:
+            found.append((name, reviewed[name]))
+            continue
         revision = triage_sources.published_revision(checkout, name)
         if revision is None:
             raise Refused(
                 f"the published revision of {name} could not be confirmed, so it cannot be "
                 "approved — check that gh can read that repository and review again"
             )
-        if obtain:
+        if not reviewed:
             triage_sources.obtain(checkout, name, revision)
         found.append((name, revision))
     return tuple(found)
@@ -96,15 +112,14 @@ def review(root: Path, assignment_id: str, repository: str, number: int, route: 
     review(): `ssh`, or nothing for its dialog.
     """
     runtime = controls.interactive_boundary()
-    reviewed = False
+    reviewed: dict[str, str] = {}
 
     def scope():
-        nonlocal reviewed
         repositories = triage_evidence.configured_repositories(root)
         name, checkout = triage_evidence.selected_repository(repositories, repository)
-        # Only what is put to the operator is fetched; a later revision ends the approval instead.
-        revisions = _revisions(repositories, obtain=not reviewed)
-        reviewed = True
+        revisions = _revisions(repositories, reviewed)
+        if not reviewed:
+            reviewed.update(revisions)
         return runtime.Scope(
             assignment_id=assignment_id,
             repository=name,

@@ -75,11 +75,12 @@ class Terminal:
         os.close(child)
         self.seen = b""
 
-    def expect(self, part: str, *, raw: bool = False):
+    def expect(self, part: str, *, raw: bool = False, never: str = "\0"):
         """Waits until what was written since the last match holds `part`, escapes stripped."""
         deadline = time.monotonic() + 10
         while True:
             written = self.seen if raw else ESCAPES.sub(b"", self.seen)
+            assert never.encode() not in written, written[-2000:]
             if part.encode() in written:
                 self.seen = b""
                 return
@@ -129,6 +130,58 @@ def test_the_tui_command_draws_reports_and_follows_the_keys_in_a_terminal(tmp_pa
         terminal.expect("ZZQQXX")
         terminal.press("\x1bOD")
         terminal.expect("Next")
+        terminal.press("q")
+        assert terminal.finish() == 0
+    finally:
+        terminal.close()
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_what_is_written_beside_the_screen_is_not_drawn_over_it(tmp_path):
+    env, beside = environment(tmp_path.resolve()), tmp_path / "beside"
+    beside.mkdir()
+    (beside / "sitecustomize.py").write_text(
+        "import os, sys, threading, time\n"
+        "def write():\n"
+        "    while True:\n"
+        "        time.sleep(0.05)\n"
+        "        if 'curses' in sys.modules and os.path.exists(os.environ['DRAWN']):\n"
+        "            os.write(2, b'MallocStackLogging')\n"
+        "            open(os.environ['WRITTEN'], 'w').close()\n"
+        "if os.isatty(2):\n"
+        "    threading.Thread(target=write, daemon=True).start()\n"
+    )
+    drawn, written = tmp_path / "drawn", tmp_path / "written"
+    terminal = Terminal({**env, "PYTHONPATH": str(beside), "DRAWN": drawn, "WRITTEN": written})
+    try:
+        terminal.expect("plan-a")
+        drawn.touch()
+        deadline = time.monotonic() + 10
+        while not written.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert written.exists(), "nothing was written beside the screen"
+        terminal.press("\x1bOB\r")
+        terminal.expect("ZZQQXX", never="Malloc")
+        drawn.unlink()
+        terminal.press("q")
+        assert terminal.finish() == 0
+    finally:
+        terminal.close()
+
+
+@pytest.mark.spec("Text reader")
+def test_a_reader_that_fails_says_why(tmp_path):
+    env = environment(tmp_path.resolve())
+    bat = tmp_path / "bin" / "bat"
+    bat.write_text("#!/bin/sh\ncat > /dev/null\necho 'no such theme' >&2\nexit 3\n")
+    bat.chmod(0o755)
+    terminal = Terminal(env)
+    try:
+        terminal.expect("plan-a")
+        terminal.press("\x1bOB\r")
+        terminal.expect("Read plan")
+        terminal.press("\x1bOB\r")
+        terminal.expect("no such theme")
         terminal.press("q")
         assert terminal.finish() == 0
     finally:

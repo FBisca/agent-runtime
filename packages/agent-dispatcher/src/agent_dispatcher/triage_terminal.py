@@ -14,6 +14,7 @@ import os
 import re
 import select
 import subprocess
+import tempfile
 import termios
 import tty
 from contextlib import contextmanager, suppress
@@ -66,6 +67,13 @@ def _as_typed(keyboard: int):
             termios.tcsetattr(keyboard, termios.TCSANOW, before)
 
 
+def last_line(said: bytes) -> str:
+    """The reason a program gave: a warning or the system's comes before it, hc's hint after."""
+    said_lines = said.decode(errors="replace").strip().splitlines()
+    lines = [line for line in said_lines if not line.startswith("hint:")]
+    return lines[-1].strip() if lines else ""
+
+
 def attach(address: str, *, keyboard=0):
     """Ctrl+] detaches this viewer even when an outer hc attach owns Ctrl+\\."""
     writer, reader = os.openpty()
@@ -74,7 +82,8 @@ def attach(address: str, *, keyboard=0):
         termios.tcsetwinsize(reader, termios.tcgetwinsize(keyboard))
         with (
             _as_typed(keyboard),
-            subprocess.Popen(["hc", "attach", address], stdin=reader) as viewer,
+            tempfile.TemporaryFile() as said,
+            subprocess.Popen(["hc", "attach", address], stdin=reader, stderr=said) as viewer,
         ):
             try:
                 while viewer.poll() is None:
@@ -84,13 +93,35 @@ def attach(address: str, *, keyboard=0):
                             return
                         os.write(writer, keys.replace(b"\x1d", b"\x1c"))
                 if viewer.returncode:
-                    raise ValueError("Could not attach; refresh Dispatcher.")
+                    said.seek(0)
+                    why = last_line(said.read()) or f"exit {viewer.returncode}"
+                    raise ValueError(f"Could not attach: {why}; refresh Dispatcher.")
             finally:
                 if viewer.poll() is None:
                     viewer.terminate()
     finally:
         os.close(reader)
         os.close(writer)
+
+
+@contextmanager
+def undisturbed():
+    """Nothing is written over what this terminal shows by way of stderr until this ends.
+
+    macOS writes there itself in the copy of this process that starts a helper, before the
+    helper's own output is caught. A stderr that goes elsewhere is left as it is.
+    """
+    if not os.isatty(2):
+        yield
+        return
+    kept, nowhere = os.dup(2), os.open(os.devnull, os.O_WRONLY)
+    os.dup2(nowhere, 2)
+    os.close(nowhere)
+    try:
+        yield
+    finally:
+        os.dup2(kept, 2)
+        os.close(kept)
 
 
 def attend(converse, *, terminal=(0, 1)):
@@ -101,7 +132,7 @@ def attend(converse, *, terminal=(0, 1)):
     keyboard, screen = terminal
     os.write(screen, status_report("working"))
     try:
-        with _as_typed(keyboard):
+        with _as_typed(keyboard), undisturbed():
             return converse(terminal)
     finally:
         with suppress(OSError):  # nothing reads a closed terminal, and the outcome is what counts

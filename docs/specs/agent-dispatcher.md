@@ -461,9 +461,13 @@ Dispatcher SHALL require a one-use operator decision for the displayed issue, ag
 - WHEN the operator accepts the displayed assignment
 - THEN only that assignment can investigate the approved scope without further per-read prompts
 
-#### Scenario: the grant is reused or its issue, eligibility, scope, revision, build or recipient changes
-- WHEN the grant is reused or its issue, eligibility, scope, revision, build or recipient changes
+#### Scenario: the grant is reused or its issue, eligibility, repositories, build or recipient changes
+- WHEN the grant is reused or its issue, eligibility, repositories, build or recipient changes
 - THEN the grant authorizes no further transmission
+
+#### Scenario: a commit is merged into an approved repository during the assignment
+- WHEN a commit is merged into an approved repository during the assignment
+- THEN the assignment goes on and still reads only the approved revision
 
 ### Requirement: Read-only interactive investigation
 The dispatcher SHALL expose only bounded attributable reads of the approved issue, related issues and permitted committed source through host-controlled operations.

@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from agent_dispatcher import controls, interactive_consent, triage_sources
+from agent_dispatcher import controls, interactive_consent, triage_evidence, triage_sources
 from agent_dispatcher.discovery import PreviewError
 from agent_runtime import interactive_triage
 from test_cli import HEAD, ISSUE
@@ -79,27 +79,48 @@ def test_an_incomplete_discussion_is_named_in_the_approved_scope(
     assert "\nNot read in full: the issue's discussion (read-failed)\n" in operator.shown()[-1]
 
 
-@pytest.mark.parametrize("change", ["comment-edited", "paused", "revision-moved", "account"])
+@pytest.mark.parametrize(
+    "change",
+    ["comment-edited", "relabelled", "unreadable", "paused", "repository-added", "account"],
+)
 def test_a_change_at_its_source_stops_a_running_assignment(
-    investigation, subscription, operator, change
+    investigation, subscription, operator, monkeypatch, change
 ):
     grant = review(investigation)
     grant.claim(ID)
     grant.authorize(ID)
     if change == "comment-edited":
         investigation.answers[COMMENTS] = [[{"body": "PRIVATE-COMMENT, edited"}]]
+    elif change == "relabelled":  # and still eligible
+        investigation.selected["labels"] = [{"name": "training"}]
+    elif change == "unreadable":
+        investigation.answers[COMMENTS] = [None]
     elif change == "paused":
         investigation.selected["labels"] = [{"name": "needs-decision"}]
-    elif change == "revision-moved":
-        moved = "2" * 40
-        url = f"https://api.github.com/repos/acme/app/commits/{moved}"
-        investigation.answers[HEAD] = [{"sha": moved, "url": url}]
+    elif change == "repository-added":
+        found = triage_evidence.configured_repositories(investigation.repo)
+        added = {**found, "acme/lib": ("acme/lib", investigation.repo)}
+        monkeypatch.setattr(triage_evidence, "configured_repositories", lambda root: added)
     else:
         subscription("other@example.invalid")
     investigation.publish()
     with pytest.raises(interactive_triage.Refused, match="void"):
         grant.authorize(ID)
     assert ISSUE in investigation.requests()
+
+
+def test_a_discussion_not_read_to_its_end_is_watched_by_its_date(
+    investigation, subscription, operator
+):
+    """What is added past the part that was read shows nowhere else."""
+    investigation.answers[COMMENTS] = [None]
+    grant = review(investigation)
+    grant.claim(ID)
+    grant.authorize(ID)
+    investigation.selected["updated_at"] = "2026-12-25T00:00:00Z"
+    investigation.publish()
+    with pytest.raises(interactive_triage.Refused, match="issue changed"):
+        grant.authorize(ID)
 
 
 @pytest.fixture
@@ -220,13 +241,16 @@ def test_only_the_review_fetches_and_never_at_the_operators_terminal(
     assert ran == [(True, "never")], "ssh could ask at the terminal of the assignment"
     grant.claim(ID)
 
-    # A newer revision ends the approval; nothing of it is fetched for that.
+    # A merge meanwhile neither ends the approval nor changes what it covers, and is not fetched.
     moved = "f" * 40
     url = f"https://api.github.com/repos/acme/app/commits/{moved}"
     investigation.answers[HEAD] = [{"sha": moved, "url": url}]
     investigation.publish()
-    with pytest.raises(interactive_triage.Refused, match="revisions changed"):
-        grant.authorize(ID)
+    investigation.selected["updated_at"] = "2026-12-25T00:00:00Z"  # as a mention of it does
+    investigation.publish()
+    grant.authorize(ID, "acme/app", pushed[0])
+    with pytest.raises(interactive_triage.Refused):
+        grant.authorize(ID, "acme/app", moved)
     assert len(ran) == 1
 
 

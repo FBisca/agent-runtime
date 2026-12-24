@@ -574,9 +574,12 @@ def page(text: str, language: str) -> None:
     shown = reading.folded(text, room, language).encode()
     with lent():
         environment = {**os.environ, **reading.LESS_KEYS}
-        done = subprocess.run(reading.viewer(language), input=shown, env=environment)
+        done = subprocess.run(
+            reading.viewer(language), input=shown, env=environment, stderr=subprocess.PIPE
+        )
     if done.returncode:
-        raise ValueError(f"the reader stopped with exit {done.returncode}")
+        why = triage_terminal.last_line(done.stderr) or f"exit {done.returncode}"
+        raise ValueError(f"the reader stopped: {why}")
 
 
 def foreground(action: str, target: str, child: str = "") -> str:
@@ -1769,7 +1772,8 @@ def run(debug: bool = False) -> int:
     terminal = partial(os.write, sys.stdout.fileno())
     screen = Screen(background(results), terminal, folds=folds_path(), debug=debug)
     try:
-        curses.wrapper(loop, screen, results)
+        with triage_terminal.undisturbed():
+            curses.wrapper(loop, screen, results)
     except KeyboardInterrupt:
         pass
     except curses.error as error:
