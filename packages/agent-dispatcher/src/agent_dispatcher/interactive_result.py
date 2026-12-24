@@ -198,9 +198,8 @@ def investigated() -> dict[tuple[str, int], str]:
                 seen = written.strftime("%Y-%m-%dT%H:%M:%SZ")
         except (Unavailable, OSError):
             continue
-        if seen:
-            key = (issue["repository"].casefold(), issue["number"])
-            found[key] = max(seen, found.get(key, ""))
+        key = (issue["repository"].casefold(), issue["number"])
+        found[key] = max(seen, found.get(key, ""))
     return found
 
 
