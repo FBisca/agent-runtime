@@ -105,7 +105,9 @@ for line in sys.stdin:
 """
 
 
-def guest_program(tmp_path, source, *command, carry=False, attest=True, reads=False):
+def guest_program(
+    tmp_path, source, *command, carry=False, attest=True, reads=False, size=(40, 120)
+):
     """The guest's own first program on this host, running `source` as its client.
 
     Only the confinement, which needs the guest's Linux, and the guest's directories are stood in.
@@ -113,7 +115,7 @@ def guest_program(tmp_path, source, *command, carry=False, attest=True, reads=Fa
     client = tmp_path / "pi"
     client.write_text("#!%s\n%s" % (sys.executable, source))
     client.chmod(0o755)
-    program = interactive_pi._program(attest=attest, carry=carry, reads=reads)
+    program = interactive_pi._program(attest=attest, carry=carry, reads=reads, size=size)
     head, call = program.rsplit("converse(", 1)
     stubs = (
         "restrict = lambda *_: %r\n"
@@ -222,6 +224,24 @@ def test_an_investigations_host_answers_only_a_whole_bounded_request_while_it_ho
 
     assert said(reads, b"{}\n") == b""
     assert asked == [{}]
+
+
+@PI
+@pytest.mark.parametrize(("opened", "expected"), [(200, 80), (42, 42)])
+def test_pi_does_not_draw_a_background_terminals_wide_footer_on_a_phone(tmp_path, opened, expected):
+    signed_in(tmp_path)
+    client = "import os; print(os.get_terminal_size().columns, flush=True)"
+    with ended(guest_program(tmp_path, client, "pi", size=(120, opened))) as guest:
+        read_until(guest.stdout, b"guarded\n")
+        guest.stdin.write(b"\nhello\0")
+        assert int(read_until(guest.stdout, b"\n").strip()) == expected
+
+
+@PI
+@pytest.mark.parametrize("reads", [True, False], ids=["investigation", "check"])
+def test_pi_uses_a_scrolling_transcript_for_viewers_smaller_than_the_guest(reads):
+    command = interactive_pi.command(MODEL, reads=reads)
+    assert command[command.index("--tui-mode") + 1] == "regular"
 
 
 @pytest.mark.spec("Connected interactive investigation")
