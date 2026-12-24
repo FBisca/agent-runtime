@@ -1281,6 +1281,13 @@ class Screen:
             actions.append(
                 self._read_row(inner, "conversation", job["ran_at"], lambda: view.data, "txt")
             )
+        if job.get("result") and (workspace := self._workspace()):
+            # The queue passes over it until something on it changes; the operator need not wait.
+            issue, installed = f"{job['repository']}#{job['number']}", self._installed()
+            target = issue_name(job)
+            actions += self._menu_rows(
+                inner, "Investigate again", target, workspace, installed, issue
+            )
         return card(
             room,
             title,

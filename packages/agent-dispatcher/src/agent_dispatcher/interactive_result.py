@@ -173,6 +173,23 @@ def update_of(assignment: str) -> dict | None:
     return noted if _shaped(noted, UPDATE) else None
 
 
+def investigated() -> dict[tuple[str, int], float]:
+    """When each issue was last settled or handed to the operator after an investigation, by its
+    repository in lower case and its number."""
+    found: dict[tuple[str, int], float] = {}
+    for note in _path("any").parent.glob("*.update.json"):
+        assignment = note.name.removesuffix(".update.json")
+        try:
+            if update_of(assignment) is None:
+                continue
+            issue, at = reopen(assignment)["issue"], note.stat().st_mtime
+        except (Unavailable, OSError):
+            continue
+        key = (issue["repository"].casefold(), issue["number"])
+        found[key] = max(at, found.get(key, 0))
+    return found
+
+
 def became(assignment: str) -> str:
     """What became of this assignment's proposal on GitHub, in one line."""
     return said_of(update_of(assignment))

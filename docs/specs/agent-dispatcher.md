@@ -123,6 +123,10 @@ The dispatcher SHALL select at most one eligible triage issue from a complete wo
 - WHEN only paused, labelled-status, conflicting or backlog issues remain
 - THEN the triage preview returns no candidate without collecting issue content
 
+#### Scenario: an issue was investigated and nothing on it changed since
+- WHEN an issue's investigation kept a proposal and nothing on the issue changed since it was noted
+- THEN the issue waits and the next one is selected, until it changes or the operator investigates it again
+
 #### Scenario: any configured repository cannot be read completely
 - WHEN any configured repository cannot be read completely
 - THEN the command refuses a selection rather than reporting an empty queue

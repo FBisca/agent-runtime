@@ -43,7 +43,10 @@ def render_text(proposal: dict) -> str:
 
 def selection(root: Path) -> tuple[str, int] | None:
     """The one issue the queue picks for triage, as (repository, number)."""
-    first = preview(read_snapshot(root), "triage")["first_candidate"]
+    from . import interactive_result  # which imports modules that import this one
+
+    snapshot, investigated = read_snapshot(root), interactive_result.investigated()
+    first = preview(snapshot, "triage", investigated)["first_candidate"]
     return None if first is None else (first["repository"], first["number"])
 
 
@@ -511,7 +514,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "triage-one":
             result, render = investigate(Path.cwd()), render_report
         else:
-            result, render = preview(read_snapshot(Path.cwd()), args.step), render_text
+            from . import interactive_result  # which imports modules that import this one
+
+            snapshot, investigated = read_snapshot(Path.cwd()), interactive_result.investigated()
+            result, render = preview(snapshot, args.step, investigated), render_text
     except PreviewError as error:
         print(f"agent-dispatcher: {error}", file=sys.stderr)
         return 2

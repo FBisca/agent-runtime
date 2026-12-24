@@ -1,5 +1,6 @@
 """Label routing through the same preview boundary used by the command."""
 
+from datetime import datetime, timezone
 from itertools import permutations
 
 import pytest
@@ -15,6 +16,39 @@ def issue(*labels, repository="acme/app", number=7, created_at="2026-01-01T00:00
         "created_at": created_at,
         "labels": [{"name": label} for label in labels],
     }
+
+
+@pytest.mark.spec("One issue triage selection")
+@pytest.mark.parametrize(
+    ("changed", "step"),
+    [
+        ("2026-01-02T00:00:00Z", "waiting"),
+        ("2026-01-02T00:00:09Z", "waiting"),
+        ("2026-01-02T00:00:11Z", "triage"),
+        (None, "triage"),
+        ("unreadable", "triage"),
+    ],
+    ids=["unchanged", "changed-by-the-run", "changed-since", "not-said", "damaged"],
+)
+def test_an_investigated_issue_waits_until_something_on_it_changes(changed, step):
+    first = {**issue("bug", repository="Acme/App"), "updated_at": changed}
+    second = issue("bug", number=8, created_at="2026-01-03T00:00:00Z")
+    done = datetime(2026, 1, 2, 0, 0, 10, tzinfo=timezone.utc).timestamp()
+
+    result = preview([first, second], "triage", {("acme/app", 7): done})
+
+    assert [row["step"] for row in result["rows"]] == [step, "triage"]
+    assert result["first_candidate"]["number"] == (8 if step == "waiting" else 7)
+    if step == "waiting":
+        assert result["rows"][0]["reason"] == "investigated"
+
+
+@pytest.mark.spec("One issue triage selection")
+def test_an_investigated_issue_with_a_status_goes_on_as_its_status_says():
+    ready = {**issue("bug", "status:verify"), "updated_at": "2026-01-01T00:00:00Z"}
+    assert preview([ready], None, {("acme/app", 7): 9e9})["first_candidate"]["step"] == (
+        "release-verification"
+    )
 
 
 @pytest.mark.spec("Issue status routing")

@@ -1,5 +1,7 @@
 """Read-only proposals from current issue labels."""
 
+from datetime import datetime
+
 READY_STEPS = {
     "ready-to-plan": "planning",
     "ready-to-build": "build-eligibility-check",
@@ -41,7 +43,17 @@ def route(labels: set[str]) -> tuple[str, str]:
     return "triage", "no-status"
 
 
-def preview(issues: list[dict], step: str | None = None) -> dict:
+def is_settled(issue: dict, investigated: dict) -> bool:
+    """Whether nothing on the issue changed since its investigation, which `investigated` gives as
+    seconds by (repository in lower case, number)."""
+    done = investigated.get((issue["repository"].casefold(), issue["number"]))
+    try:
+        return done is not None and datetime.fromisoformat(issue["updated_at"]).timestamp() <= done
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def preview(issues: list[dict], step: str | None = None, investigated: dict | None = None) -> dict:
     rows = []
     for issue in sorted(
         issues,
@@ -52,6 +64,8 @@ def preview(issues: list[dict], step: str | None = None) -> dict:
         ),
     ):
         routed, reason = route({label["name"] for label in issue.get("labels", [])})
+        if routed == "triage" and is_settled(issue, investigated or {}):
+            routed, reason = "waiting", "investigated"
         rows.append(
             {
                 "repository": issue["repository"],

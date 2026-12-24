@@ -2150,6 +2150,26 @@ def test_choosing_an_agent_for_an_issue_approves_that_run_and_says_so_first(
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
+def test_an_issue_with_a_proposal_can_be_investigated_again(world, monkeypatch):
+    kept, terminal = over("kept", "completed", result=1)
+    hc(monkeypatch, terminal, "words")
+    offering(world, monkeypatch, triage=None)  # the queue has passed it
+    world.overview = answer(dispatcher={**ready(), "interactive_jobs": [kept]})
+    screen = world.screen()
+    select(screen, "app #7 · Claude")
+    screen.press("enter")
+    world.settle()
+    select(screen, "Investigate again")
+    screen.press("enter")
+    assert "Choosing one approves it" in " ".join(" ".join(text(screen)).split())
+
+    select(screen, "↳ Pi")
+    screen.press("enter")
+    world.settle()
+    assert world.chosen == [start_of("pi-openai")]
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
 def test_a_run_past_a_limit_and_a_check_still_ask_in_their_review(world, monkeypatch):
     offering(world, monkeypatch)
     world.overview = answer(dispatcher=ready(claude_code=STALE))

@@ -5,7 +5,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from agent_dispatcher import cli
+from agent_dispatcher import cli, interactive_result
 
 pytestmark = pytest.mark.unit
 
@@ -130,6 +130,24 @@ def rev_parse_calls(calls, cwd):
         for call in calls
         if call[0][:2] == ["git", "rev-parse"] and call[1].resolve() == cwd.resolve()
     ]
+
+
+@pytest.mark.spec("One issue triage selection")
+def test_the_queue_passes_over_an_issue_already_investigated(
+    machine, github, monkeypatch, tmp_path, capsys
+):
+    issues, _, _ = github
+    root = workspace(tmp_path, "repos: {app: ../app}\n")
+    old = "2026-01-01T00:00:00Z"
+    issues.update(plans=[], app=[{**issue(7), "updated_at": old}, {**issue(8), "updated_at": old}])
+    monkeypatch.setattr(interactive_result, "investigated", lambda: {("acme/app", 7): 9e9})
+
+    found = queue(monkeypatch, root, capsys)["queue"]
+
+    assert found["triage"] == {"repository": "acme/app", "number": 8}
+    assert found["by_step"] == {"triage": 1, "waiting": 1}
+    # The command that picks one by itself agrees.
+    assert cli.selection(root) == ("acme/app", 8)
 
 
 def expected_queue(root):

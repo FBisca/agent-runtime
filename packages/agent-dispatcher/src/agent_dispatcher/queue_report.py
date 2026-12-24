@@ -21,7 +21,10 @@ def report(cwd: Path) -> dict:
     workspace, refusals = find_workspace(cwd)
     if workspace is None:
         return {"queue": None, "way_out": way_out(refusals)}
-    proposal = preview(snapshot(workspace_checkouts(workspace)))
+    from . import interactive_result  # which imports modules that import this one
+
+    issues = snapshot(workspace_checkouts(workspace))
+    proposal = preview(issues, investigated=interactive_result.investigated())
     counts = Counter(row["step"] for row in proposal["rows"])
     triage = next((row for row in proposal["rows"] if row["step"] == "triage"), None)
     return {

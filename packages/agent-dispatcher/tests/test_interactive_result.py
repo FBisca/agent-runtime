@@ -1,6 +1,7 @@
 """One interactive proposal from synthetic evidence and a simulated session: checked and kept."""
 
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -361,6 +362,22 @@ def test_a_later_try_replaces_what_the_first_one_noted(state):
     assert interactive_result.update_of(ASSIGNMENT) == done
     assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in kept(state))
     assert len(kept(state)) == 2
+
+
+@pytest.mark.spec("One issue triage selection")
+def test_an_issue_counts_as_investigated_from_its_latest_note(state):
+    assert interactive_result.investigated() == {}
+    for name in ("first", "second", "no-note", "damaged"):
+        offer(assignment=name)
+    for name, at in (("first", 1000), ("second", 2000), ("damaged", 3000)):
+        interactive_result.note_update(name, HELD)
+        [note] = [path for path in kept(state) if path.name == f"{name}.update.json"]
+        if name == "damaged":
+            note.write_text("{")
+        os.utime(note, (at, at))
+    interactive_result.note_update("no-proposal", HELD)
+
+    assert interactive_result.investigated() == {("acme/app", 7): 2000}
 
 
 @pytest.mark.spec("Issue update after triage")
