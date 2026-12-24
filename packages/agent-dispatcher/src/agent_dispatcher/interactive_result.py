@@ -170,6 +170,13 @@ def note_answer(assignment: str, said: str) -> None:
 
     It is typed into the next run's terminal, so it may hold only text and line breaks.
     """
+    require_answer(said)
+    path = _path(assignment).with_suffix(".answer.json")
+    _note(path, {"answer": said}, "your answer ({}); nothing was started")
+
+
+def require_answer(said: str) -> None:
+    """Refuse an answer of the operator's that is not plain text an agent may be given."""
     if not said.strip():
         raise Unavailable("the answer is empty, so nothing was kept")
     if len(said) > ANSWER_CHARS:
@@ -178,8 +185,6 @@ def note_answer(assignment: str, said: str) -> None:
         raise Unavailable("the answer holds control characters, so nothing was kept")
     if triage_evidence.SENSITIVE_TEXT.search(said):
         raise Unavailable("the answer may hold a secret, so nothing was kept")
-    path = _path(assignment).with_suffix(".answer.json")
-    _note(path, {"answer": said}, "your answer ({}); nothing was started")
 
 
 def asks(assignment: str) -> bool:

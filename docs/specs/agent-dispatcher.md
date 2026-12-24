@@ -946,3 +946,18 @@ A plan that an agent hands in SHALL be accepted only when the orchestrator's pla
 #### Scenario: S3
 - WHEN a plan carries an approval of its own
 - THEN it is refused, because only the owner approves a plan
+
+### Requirement: Team in sight of the operator
+Every agent of a run SHALL be able to tell the operator what it does, what it decided and why, what concerns it and what only the operator can settle.
+
+#### Scenario: S1
+- WHEN an agent of the run tells its state, a decision, a concern or a pull request in plain, whole and bounded text
+- THEN the run's board holds the latest of each, and refuses anything else with what to correct
+
+#### Scenario: S2
+- WHEN an agent asks the operator a question
+- THEN it waits under that run until the operator answers, and the agent then reads that answer
+
+#### Scenario: S3
+- WHEN an agent changes the words of a question it already asked
+- THEN the change is refused, so an answer always belongs to the question that was read
