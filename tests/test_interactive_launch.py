@@ -1,18 +1,19 @@
-"""The launcher of an interactive readiness check, against the offline Pi guest and provider peers."""
+"""The launcher of an interactive readiness check, against each route's offline guest and
+provider peers."""
 
-import json
 import os
 import threading
 from functools import partial
 from types import SimpleNamespace
 
 import pytest
-from agent_runtime import interactive_channel, interactive_launch, interactive_pi
+from agent_runtime import interactive_channel, interactive_launch, interactive_pi, pilot_guest
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
 from agent_runtime import triage_containment as containment
-from test_interactive_pi import MODEL, REPORT, Watching, prepared, sampled  # noqa: F401
+from interactive_agents import agent  # noqa: F401
+from test_interactive_pi import Watching
 from test_interactive_triage import CLICK, operator, states  # noqa: F401
 from test_pilot_guest import stand_in  # noqa: F401
 from test_triage_containment import MAC, machine  # noqa: F401
@@ -28,22 +29,22 @@ PRIVATE = b"triage acme/app#7 with PRIVATE-EVIDENCE"
 SUPERVISED = ("dial", "ended", "require", "passed_organization", "personal")
 
 
-def approve(operator, route="pi-openai", model=MODEL):  # noqa: F811
+def approve(operator, agent):  # noqa: F811
     operator.answers(CLICK)
-    return interactive.review_check(route, model, "high")
+    return interactive.review_check(agent.provider, agent.model, "high")
 
 
-def private_grant(operator):  # noqa: F811
+def private_grant(operator, agent):  # noqa: F811
     """An approval of a private scope, which this launcher has no use for."""
     scope = interactive.Scope(
         assignment_id="triage-private",
         repository="acme/app",
         number=7,
         issue={"state": "open"},
-        provider="pi-openai",
-        model=MODEL,
+        provider=agent.provider,
+        model=agent.model,
         effort="high",
-        recipient={**controls.sampling_routes()["pi-openai"], "organization": None},
+        recipient={**controls.sampling_routes()[agent.provider], "organization": None},
         revisions=(("acme/app", "1" * 40),),
     )
     operator.answers("approve acme/app#7")
@@ -66,20 +67,21 @@ def run(grant, typed, launch=interactive_launch.check):
 
 
 @pytest.fixture
-def guest(prepared, operator, monkeypatch):  # noqa: F811
-    """The prepared Pi guest, whose client connects to the provider as soon as it can."""
+def guest(agent, operator, monkeypatch):  # noqa: F811
+    """The prepared guest, whose client connects to the provider as soon as it can."""
     monkeypatch.setattr(interactive_channel, "Control", Watching)
-    return prepared
+    return agent.machine
 
 
 @MAC
 @VERIFICATION
 @SPENDING
-def test_a_check_gives_pi_only_the_fixed_prompt_and_follow_up_on_its_supervised_channel(
+def test_a_check_gives_the_client_only_the_fixed_prompt_and_follow_up_on_its_supervised_channel(
     guest,
     operator,  # noqa: F811
+    agent,  # noqa: F811
 ):
-    grant = approve(operator)
+    grant = approve(operator, agent)
 
     reservation, said = run(grant, PRIVATE + b"\r" + PRIVATE + b"\r\x03")
 
@@ -97,20 +99,24 @@ def test_a_check_gives_pi_only_the_fixed_prompt_and_follow_up_on_its_supervised_
 @MAC
 @BOUNDARY
 @VERIFICATION
-@pytest.mark.parametrize("offered", ["private-grant", "check-grant", "closed-claude-route"])
-def test_a_launcher_takes_only_its_own_kind_of_grant_of_pi(guest, operator, offered):  # noqa: F811
+@pytest.mark.parametrize("offered", ["private-grant", "check-grant", "unprepared-guest"])
+def test_a_launcher_takes_only_its_own_kind_of_grant_of_a_prepared_route(
+    guest,
+    operator,  # noqa: F811
+    monkeypatch,
+    agent,  # noqa: F811
+    offered,
+):
     launch = interactive_launch.check
     if offered == "private-grant":
-        grant, reason = private_grant(operator), "not-a-readiness-check"
+        grant, reason = private_grant(operator, agent), "not-a-readiness-check"
     elif offered == "check-grant":  # a synthetic approval cannot carry a private task
-        grant, reason = approve(operator), "not-an-assignment"
+        grant, reason = approve(operator, agent), "not-an-assignment"
         launch = partial(interactive_launch.investigate, task=PRIVATE.decode(), serve=dict)
     else:
-        controls.configure_sampling(
-            {"claude-code": {"provider": "claude", "account": "local", "max_age_seconds": 60}}
-        )
-        grant = approve(operator, "claude-code", "claude-sonnet-5-6")
-        reason = "clearance-pending"
+        grant = approve(operator, agent)
+        monkeypatch.setattr(pilot_guest, "_volume", lambda name: None)
+        reason = "guest-unprepared"
 
     reservation, said = run(grant, b"\r\x03", launch)
 
@@ -119,14 +125,14 @@ def test_a_launcher_takes_only_its_own_kind_of_grant_of_pi(guest, operator, offe
     assert "create" not in guest.calls()
 
 
-def another_account(guest, monkeypatch):
+def another_account(agent, monkeypatch):  # noqa: F811
     """A guest signed in elsewhere, past the launcher's own look at its sign-in."""
     monkeypatch.setattr(interactive_pi, "_unproven", lambda *_: None)
-    guest.configure(report=json.dumps({**REPORT, "email": "another@example.invalid"}))
+    agent.machine.configure(report=agent.report(email="another@example.invalid"))
 
 
-def paused_while_booting(guest, monkeypatch):
-    launch = interactive_pi._launch
+def paused_while_booting(agent, monkeypatch):  # noqa: F811
+    launch = agent.module._launch
 
     def paused(*args, channel, **kwargs):
         def start(name):
@@ -136,7 +142,7 @@ def paused_while_booting(guest, monkeypatch):
         held = {name: getattr(channel, name) for name in SUPERVISED}
         return launch(*args, channel=SimpleNamespace(starting=start, **held), **kwargs)
 
-    monkeypatch.setattr(interactive_pi, "_launch", paused)
+    monkeypatch.setattr(agent.module, "_launch", paused)
 
 
 @MAC
@@ -152,9 +158,10 @@ def test_nothing_is_sent_unless_the_channel_accepts_the_guest_at_the_handoff(
     monkeypatch,
     spoil,
     reason,
+    agent,  # noqa: F811
 ):
-    grant = approve(operator)
-    spoil(guest, monkeypatch)
+    grant = approve(operator, agent)
+    spoil(agent, monkeypatch)
 
     reservation, said = run(grant, b"\r\x03")
 
@@ -170,16 +177,17 @@ def test_a_guest_the_pool_has_no_start_record_of_reaches_no_provider(
     operator,  # noqa: F811
     stand_in,  # noqa: F811
     monkeypatch,  # noqa: F811
+    agent,  # noqa: F811
 ):
-    launch = interactive_pi._launch
+    launch = agent.module._launch
 
     def unrecorded(*args, channel, **kwargs):
         held = {name: getattr(channel, name) for name in SUPERVISED}
         channel = SimpleNamespace(starting=lambda name: None, **held)
         return launch(*args, channel=channel, **kwargs)
 
-    monkeypatch.setattr(interactive_pi, "_launch", unrecorded)
-    grant = approve(operator)
+    monkeypatch.setattr(agent.module, "_launch", unrecorded)
+    grant = approve(operator, agent)
 
     reservation, said = run(grant, b"\r\x03")
 
@@ -188,9 +196,9 @@ def test_a_guest_the_pool_has_no_start_record_of_reaches_no_provider(
 
 @MAC
 @SPENDING
-def test_a_launched_check_whose_guest_is_not_proven_gone_stays_held(guest, operator):  # noqa: F811
-    guest.configure(report=json.dumps(REPORT), vm="survives")
-    grant = approve(operator)
+def test_a_launched_check_whose_guest_is_not_proven_gone_stays_held(guest, operator, agent):  # noqa: F811
+    guest.configure(report=agent.report(), vm="survives")
+    grant = approve(operator, agent)
 
     reservation, said = run(grant, b"\r\x03")
 
@@ -213,9 +221,10 @@ def test_a_check_that_did_not_finish_properly_proves_nothing(
     typed,
     status,
     reason,
+    agent,  # noqa: F811
 ):
-    guest.configure(report=json.dumps(REPORT), status=status)
-    grant = approve(operator)
+    guest.configure(report=agent.report(), status=status)
+    grant = approve(operator, agent)
 
     reservation, said = run(grant, typed)
 
@@ -228,8 +237,8 @@ def test_a_check_that_did_not_finish_properly_proves_nothing(
 
 @MAC
 @pytest.mark.spec("Connected interactive investigation")
-def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatch):  # noqa: F811
-    reservation, _ = run(approve(operator), b"\r\x03")
+def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatch, agent):  # noqa: F811
+    reservation, _ = run(approve(operator, agent), b"\r\x03")
     operator.answers(CLICK)
     interactive.verify_check(reservation)
     stopped, asked, answered = threading.Event(), [], []
@@ -251,10 +260,10 @@ def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatc
         raise containment.ContainmentError(control.reason)
 
     monkeypatch.setattr(interactive_channel, "Control", Signalling)
-    monkeypatch.setattr(interactive_pi, "_launch", asking_twice)
+    monkeypatch.setattr(agent.module, "_launch", asking_twice)
     launch = partial(interactive_launch.investigate, task=PRIVATE.decode(), serve=serve)
 
-    reservation, said = run(private_grant(operator), b"", launch)
+    reservation, said = run(private_grant(operator, agent), b"", launch)
 
     assert reservation is None and "operator-paused" in said, said
     assert (asked, answered) == ([1], [None, None])

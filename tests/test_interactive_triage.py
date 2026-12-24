@@ -10,7 +10,6 @@ import signal
 import socket
 import struct
 import sys
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
@@ -23,13 +22,19 @@ from threading import Event
 import pytest
 from agent_dispatcher import triage_terminal
 from agent_runtime import agent_runtime as runtime
-from agent_runtime import interactive_guest, managed_build, pilot_guest
+from agent_runtime import (
+    guest_terminal,
+    interactive_channel,
+    interactive_guest,
+    managed_build,
+    pilot_guest,
+)
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
 from agent_runtime import managed_triage as triage
 from agent_runtime import triage_containment as containment
-from test_interactive_guest import LOGIN, cleared, prepared, reported  # noqa: F401
+from test_interactive_guest import LOGIN, prepared, reported  # noqa: F401
 from test_managed_admission import request
 from test_pilot_guest import StandIn, relay_command, stand_in, through  # noqa: F401
 from test_triage_containment import MAC, alive, machine  # noqa: F401
@@ -667,17 +672,22 @@ def reconciled(reservation):
 
 def assignment():
     """The assignment's own program: supervised, attended at its terminal and run in its guest."""
-    stop, said = threading.Event(), ""
-    with interactive.supervise(interactive.review(scoped), stop=stop.set) as held:
-        run = partial(
-            interactive_guest.run,
-            "claude-sonnet-5-6",
-            "high",
-            stop=stop,
-            channel=held,
-        )
+    control, said = interactive_channel.Control(), ""
+    stop = partial(control.stop, "its supervisor stopped it")
+    with interactive.supervise(interactive.review(scoped), stop=stop) as held:
+
+        def launch(terminal):
+            return interactive_guest._launch(
+                "a synthetic task",
+                model=SCOPE.model,
+                effort=SCOPE.effort,
+                control=control,
+                channel=held,
+                terminal=guest_terminal.Ends(*terminal),
+            )
+
         try:
-            triage_terminal.attend(lambda terminal: run(terminal=terminal))
+            triage_terminal.attend(launch)
         except (containment.ContainmentError, controls.ControlError) as error:
             said = str(error)
     return {"said": said, "lost": held.lost, "unsettled": held.unsettled}
@@ -756,18 +766,18 @@ class Terminal:
 
 
 @pytest.fixture
-def attended(pool, operator, cleared):  # noqa: F811
+def attended(pool, operator, prepared):  # noqa: F811
     """The assignment at its own terminal, ready to be launched against a stand-in machine."""
     opened = []
     prove(operator, Provider())
 
     def launch(**machine_changes):
         signed_in = reported(login={**LOGIN, "email": "local"})  # the pool's mapped account
-        cleared.configure(**{"report": signed_in, **machine_changes})
+        prepared.configure(**{"report": signed_in, **machine_changes})
         opened.append(Terminal(assignment))
         return opened[-1]
 
-    launch.stood_in = cleared
+    launch.stood_in = prepared
     yield launch
     for each in opened:
         each.discard()

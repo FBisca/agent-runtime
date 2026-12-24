@@ -462,13 +462,13 @@ def _ensure_volume(name, size):
         )
 
 
-def _require_prepared(*volumes):
+def _require_prepared(*volumes, how="as the agent-dispatcher README describes"):
     containment._require_installation()  # before the command is asked anything else
     for name in volumes or (CLIENT_VOLUME, LOGIN_VOLUME):
         if LABEL not in (_volume(name) or {}):
             raise containment.ContainmentError(
                 "Triage attempt denied: guest-unprepared; %s is not a volume this runtime "
-                "prepared. Prepare the guest as the agent-dispatcher README describes." % name
+                "prepared. Prepare the guest %s." % (name, how)
             )
 
 

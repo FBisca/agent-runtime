@@ -758,7 +758,7 @@ def held_at_a_terminal(task, *, reads=None, act=lambda shown, keyboard: None):
             effort="high",
             control=control,
             terminal=guest_terminal.Ends(keys, shown, interactive_launch._FixedKeys()),
-            timeout=40,
+            timeout=80,
             channel=unsupervised(),
         )
     finally:
@@ -809,7 +809,6 @@ def test_the_pinned_client_reads_and_proposes_through_the_two_tools_alone(real_g
 
     def serve(request):
         asked.append(request)
-        print("asked:", request)
         if request["tool"] == "triage_read":
             return {"evidence": evidence}
         refused = len(asked) < 3

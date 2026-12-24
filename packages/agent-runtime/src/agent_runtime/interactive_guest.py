@@ -383,7 +383,8 @@ def _launch(
 
 
 def _require_prepared():
-    pilot_guest._require_prepared(CLIENT_VOLUME, LOGIN_VOLUME)
+    how = "with agent-dispatcher triage-interactive --prepare-claude <release>"
+    pilot_guest._require_prepared(CLIENT_VOLUME, LOGIN_VOLUME, how=how)
 
 
 def _require_report(report, channel, investigating):

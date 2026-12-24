@@ -61,6 +61,8 @@ def test_a_route_the_operator_names_runs_past_the_limits_they_read(
     assert cli.main(["status", "--json"]) == 0
     (job,) = json.loads(capsys.readouterr().out)["interactive_jobs"]
     assert job["passed_limits"] == "daily-baseline-missing, operator-paused"
+    assert cli.main(["status"]) == 0
+    assert "ran past daily-baseline-missing, operator-paused" in capsys.readouterr().out
 
 
 @pytest.mark.spec("Triage route selection")

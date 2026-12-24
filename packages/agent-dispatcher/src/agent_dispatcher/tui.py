@@ -29,13 +29,15 @@ from typing import Any, NamedTuple
 from agent_orchestrator import plan as yaml_plan
 from agent_orchestrator import workbench, workbench_needs
 
-from . import controls, overview, quota, reading, triage_terminal
+from . import controls, overview, quota, reading, triage_routes, triage_terminal
 from .reading import REASONS, clean
 
 REFRESH_SECONDS = 20
 # A wider terminal would only push a row's state away from its name.
 WIDTH = 72
 ROUTES = {"claude-code": "Claude", "pi-openai": "OpenAI"}
+# The agent each route's guest runs, as the actions name it.
+AGENTS = {"claude-code": "Claude", "pi-openai": "Pi"}
 STEPS = {
     "release-verification": "verify",
     "build-eligibility-check": "build",
@@ -314,6 +316,12 @@ def job_line(room: int, job: dict, over: str = "") -> Line:
     return phrase(room, (f"{mark} ", style), name, right=right, tail=style)
 
 
+def past_limits(room: int, job: dict) -> list[Row]:
+    """The limits the operator set aside for this one run, if any."""
+    limits = job.get("passed_limits")
+    return wrapped(room, f"run past {limits}", "need", "  ") if limits else []
+
+
 def job_name(job: dict) -> str:
     return f"{issue_name(job)} · {ROUTES.get(job['route'], job['route'])}"
 
@@ -462,26 +470,27 @@ def run_command(argv: list[str], timeout: float, *, cwd=None) -> str:
     return result.stdout
 
 
-def start_pi(workspace: str, issue: str | None) -> str:
+def start_agent(provider: str, workspace: str, issue: str | None) -> str:
+    """Open the child that checks this provider's route or investigates `issue` on it.
+
+    It names the route, so a limit does not refuse it here: its Review names the limit and asks.
+    """
     step = ["--investigate", "--issue", issue] if issue else ["--check"]
-    command = [
-        sys.executable,
-        "-P",
-        "-m",
-        "agent_dispatcher.cli",
-        "triage-interactive",
-        *step,
-        "--route",
-        "pi-openai/openai-codex/gpt-6.1-sol@high",
-    ]
-    try:
-        run_command(command, 120, cwd=workspace)
-    except ValueError as error:
-        # The reading may expire between drawing the action and running it.
-        if "override is not eligible: pi-openai: sample-stale (" in str(error):
-            raise ValueError("Pi reading expired. [u] refresh quota. Nothing started.") from error
-        raise
+    route = triage_routes.name_of(triage_routes.built_in(provider))
+    command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "triage-interactive"]
+    run_command([*command, *step, "--route", route], 120, cwd=workspace)
     return "opened; choose Review when ready"
+
+
+def limits_on(status: dict, provider: str) -> list[str]:
+    """What the shown status says would hold a new assignment of this provider."""
+    found = [status["operator_intent"]] if status.get("operator_intent") in HALTED else []
+    if status.get("unresolved_operations"):
+        found.append("another job runs")
+    quota = (status.get("providers", {}).get(provider) or {}).get("quota") or {}
+    if not quota.get("available"):
+        found.append(quota.get("reason") or "no reading")
+    return found
 
 
 def stop_job(assignment: str) -> str:
@@ -730,6 +739,10 @@ class Screen:
         self.outcomes: list[dict] = []
         self.notice = ""
         self.reported: str | None = None
+        # A start in flight: its command, then the first overview asked for after it, which lists
+        # its job. Until then no other starts.
+        self.starting: str | None = None
+        self.listing = False
         # Triage events that need the operator now, and those that once did and went away.
         self.standing: set[tuple] = set()
         self.lapsed: set[tuple] = set()
@@ -743,7 +756,7 @@ class Screen:
             # What changed meanwhile may be missing from the answer on its way.
             self.again = True
         else:
-            self.loading = True
+            self.loading, self.listing = True, self.starting == "listing"
             self.start(overview.overview, self._loaded)
         if queue and not self.queue_loading:
             self.queue_loading = True
@@ -760,6 +773,8 @@ class Screen:
             self.failure = str(error) or type(error).__name__
         else:
             self.answer, self.failure = answer, None
+            if self.listing and "error" not in answer["dispatcher"]:
+                self.starting = None
             self._report()
             if self.views[-1].kind == "job":
                 self._load(self.views[-1])
@@ -880,7 +895,18 @@ class Screen:
         self.views.append(view)
         self._load(view)
 
-    def _act(self, label: str, work) -> None:
+    def _start(self, label: str, work) -> None:
+        """One press starts one assignment, however often it is pressed until its job is listed."""
+        if self.starting:
+            return
+        self.starting = "command"
+
+        def ended(error):
+            self.starting = None if error else "listing"
+
+        self._act(label, work, ended)
+
+    def _act(self, label: str, work, ended=lambda error: None) -> None:
         """Every press runs its own command: a slow one never holds back a pause."""
         outcome = {"label": label, "text": f"{label}: running…", "failed": False, "running": True}
         self.outcomes = [old for old in self.outcomes if old["running"]] + [outcome]
@@ -888,6 +914,7 @@ class Screen:
         def done(result, error):
             said = result if not error else str(error) or type(error).__name__
             outcome.update(text=f"{label}: {said}", failed=bool(error), running=False)
+            ended(error)
             self.refresh()
 
         self.start(work, done, keep=True)
@@ -994,7 +1021,11 @@ class Screen:
         """Every run in sight but those that ended with nothing to read, which fold into one line."""
         jobs = (self._status() or {}).get("interactive_jobs", ())
         earlier = [job for job in jobs if job["phase"] in ENDED and not job.get("result")]
-        rows = [self._job_row(room, job) for job in jobs if job not in earlier]
+        rows = []
+        for job in jobs:
+            if job not in earlier:
+                rows.append(self._job_row(room, job))
+                rows += past_limits(room, job) if job["phase"] not in ENDED else []
         if earlier:
             opened = EARLIER in self.folded
             said = f"{'▾' if opened else '▸'} {len(earlier)} without a proposal"
@@ -1034,6 +1065,7 @@ class Screen:
         ago = f"{spelled(self.clock() - times[1])} ago" if times else ""
         title = phrase(inner, (f"{mark} {word}", f"{style} head"), right=ago, tail="dim")
         rows = wrapped(inner, f"ran for {spelled(times[1] - times[0])}" if times else "", "dim")
+        rows += past_limits(inner, job)
         why = wrapped(inner, why_over(view.data or "")) if not job.get("result") else []
         if view.failure or not job.get("ran_at"):
             gone = view.failure or "no terminal is recorded for this run"
@@ -1079,15 +1111,10 @@ class Screen:
             )
         found = (self.queue or {}).get("queue") or {}
         workspace = found.get("workspace")
-        if (
-            not workspace
-            or self.queue_failure
-            or running
-            or status.get("operator_intent") in HALTED
-        ):
+        if not workspace or self.queue_failure or "error" in status:
             return rows
-        provider = status.get("providers", {}).get("pi-openai") or {}
-        if (provider.get("quota") or {}).get("reason") == "sample-stale":
+        limits = {provider: limits_on(status, provider) for provider in AGENTS}
+        if any("sample-stale" in found for found in limits.values()):
             rows.append(
                 Row(
                     action_line(room, "Refresh quota", "[u]"),
@@ -1095,28 +1122,32 @@ class Screen:
                     partial(self._act, QUOTA[0], QUOTA[2]),
                 )
             )
-            return rows
-
-        def start(verb, target, issue):
-            label = f"{verb} {target}" if issue else verb
-            rows.append(
-                Row(
-                    action_line(room, verb, target),
-                    ("start", workspace, issue),
-                    None
-                    if label in self.running()
-                    else partial(self._act, label, partial(start_pi, workspace, issue)),
-                )
-            )
-
-        start("Check Pi", "readiness", None)
-        if candidate := found.get("triage"):
-            start(
-                "Investigate",
-                issue_name(candidate),
-                f"{candidate['repository']}#{candidate['number']}",
-            )
+        candidate = found.get("triage") or {}
+        issue = f"{candidate['repository']}#{candidate['number']}" if candidate else None
+        for provider, agent in AGENTS.items():
+            if held := limits[provider]:
+                said = f"{agent} is held: {', '.join(held)}. “Anyway” is for that one run."
+                rows += wrapped(room, said, "dim")
+            rows.append(self._start_row(room, workspace, provider, f"Check {agent}", "readiness"))
+            if issue:
+                verb = f"Investigate with {agent}"
+                named = issue_name(candidate)
+                rows.append(self._start_row(room, workspace, provider, verb, named, issue))
         return rows
+
+    def _start_row(
+        self, room: int, workspace: str, provider: str, verb: str, target: str, issue=None
+    ) -> Row:
+        """What starts one assignment. Past a limit it is another row, so that a limit that comes
+        up under the cursor is never passed by a key meant for the plain one."""
+        held = limits_on(self._status() or {}, provider)
+        verb += " anyway" if held else ""
+        work = partial(start_agent, provider, workspace, issue)
+        return Row(
+            action_line(room, verb, target),
+            ("start", workspace, provider, issue, bool(held)),
+            None if self.starting else partial(self._start, f"{verb} {target}", work),
+        )
 
     def _queue_rows(self, room: int) -> list[Row]:
         rows = []

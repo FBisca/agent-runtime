@@ -222,7 +222,7 @@ The dispatcher SHALL exercise proposal generation with a controlled test worker 
 - THEN the command refuses that response without echoing raw output, writing to GitHub or trying another worker
 
 ### Requirement: Inactive live triage boundary
-The installed dispatcher SHALL keep general live dispatch and issue mutations closed, allowing only separately authorized synthetic checks, the original one-shot private pilot and one independently gated interactive private trial.
+The installed dispatcher SHALL keep general live dispatch and issue mutations closed, allowing only separately authorized synthetic checks, the original one-shot private pilot and interactive assignments the operator approves one at a time.
 
 #### Scenario: an unapproved launch is requested
 - WHEN a CLI, library, tool, environment variable or executable substitution requests an unapproved launch
@@ -427,13 +427,13 @@ The dispatcher SHALL resolve one supported eligible route before review from ope
 - WHEN eligible routes compete for the default Regular tier or explicitly selected Simple tier
 - THEN the preview deterministically ranks eligible routes by remaining relative policy headroom within Regular (Sonnet or Sol, high) or Simple (Haiku or Terra, medium), using validated local triage defaults independent of orchestration
 
-#### Scenario: the operator supplies a supported eligible model and effort override
-- WHEN the operator supplies a supported eligible model and effort override
+#### Scenario: the operator supplies a supported model and effort
+- WHEN the operator supplies a supported model and effort
 - THEN the review shows that exact provider, tier-approved model and supported effort for this assignment only, never Astra
 
-#### Scenario: an override is invalid, an effort is unsupported on the requested route or no eligible candidate remains
-- WHEN an override is invalid, an effort is unsupported on the requested route or no eligible candidate remains
-- THEN no substitute or guest starts and the refusal names the limiting condition
+#### Scenario: the requested route is invalid, its effort is unsupported or no eligible candidate remains
+- WHEN the requested route is invalid, its effort is unsupported or no eligible candidate remains
+- THEN no substitute starts and the refusal names the limiting condition, which only the operator's own override can pass when it is a limit
 
 ### Requirement: Confined native Pi conversation
 The interactive Pi route SHALL require its own qualified native Pi client and verified OpenAI subscription inside a disposable Apple Container guest.
@@ -481,10 +481,10 @@ The runtime SHALL enforce shared capacity, operator intent, account and quota th
 
 #### Scenario: two providers contend for the last capacity or the same issue
 - WHEN two providers contend for the last capacity or the same issue
-- THEN only the winning assignment acquires capacity under the shared one-issue and two-worker limits
+- THEN only the winning assignment acquires capacity under the shared one-issue and two-worker limits unless the operator overrides them
 
-#### Scenario: an active or detached assignment loses eligibility through pause, disallowed drain, stale or contradictory evidence, identity drift, monitoring loss or insufficient quota
-- WHEN an active or detached assignment loses eligibility through pause, disallowed drain, stale or contradictory evidence, identity drift, monitoring loss or insufficient quota
+#### Scenario: an active or detached assignment breaks a limit the operator did not override, or its identity drifts
+- WHEN an active or detached assignment breaks a limit the operator did not override, or its identity drifts
 - THEN the supervisor cuts off current and new connections for verified shutdown without fallback or loss of a retained proposal
 
 #### Scenario: transmission fails or delivery is uncertain
@@ -492,30 +492,15 @@ The runtime SHALL enforce shared capacity, operator intent, account and quota th
 - THEN neither Dispatcher nor the supervisor replays the assignment even though native retries remain possible
 
 ### Requirement: Interactive assignment eligibility
-Both interactive routes SHALL use the normal unchanged spending policy with no hard-cap claim and no exception but **Synthetic test budget**.
+Both interactive routes SHALL use the normal spending policy with no hard-cap claim unless the operator overrides it for that assignment.
 
-#### Scenario: a route lacks eligible evidence at the last pre-launch check
-- WHEN either route lacks fresh matching eligible evidence at the last pre-launch check, including a daily limit or reserve refusal
-- THEN no native assignment starts or receives evidence even with an explicit override, except that **Synthetic test budget** excuses a missing daily baseline for a synthetic check
+#### Scenario: a route lacks fresh matching eligible evidence at the last pre-launch check and the operator has not overridden it
+- WHEN a route lacks fresh matching eligible evidence at the last pre-launch check and the operator has not overridden it
+- THEN no native assignment starts or receives evidence
 
-#### Scenario: a connection is reused or retried between samples
+#### Scenario: the active client reuses an encrypted connection or retries between samples without another terminal event
 - WHEN the active client reuses an encrypted connection or retries between samples without another terminal event
-- THEN the supervisor continues checking independently of client activity and blocks that connection when the next observation or freshness deadline invalidates eligibility
-
-### Requirement: Synthetic test budget
-The runtime SHALL preserve the existing two nonrenewing synthetic Pi sessions solely for a missing daily baseline under the Madrid policy of at most 15 daily points and at least 30 percent reserve.
-
-#### Scenario: only a missing daily baseline blocks the fixed Pi check with a successful personal reading today at most 300 seconds old and no organization evidence
-- WHEN only a missing daily baseline blocks the fixed Pi check with a successful personal reading today at most 300 seconds old and no organization evidence
-- THEN terminal review discloses the account, personal subscription confirmation, unknown spend and remaining sessions
-
-#### Scenario: a check reaches the last eligible handoff after operator approval and guest identity checks
-- WHEN a check reaches the last eligible handoff after operator approval and guest identity checks
-- THEN the shared count increases exactly once immediately before possible transmission, never for a refusal before handoff
-
-#### Scenario: two sessions were counted or a Pi check was verified
-- WHEN two sessions were counted or a Pi check was verified
-- THEN the budget stays closed across builds, restarts and later days
+- THEN the supervisor continues checking independently of client activity and blocks that connection when a limit that was not overridden no longer holds
 
 ### Requirement: Interactive triage result
 The dispatcher SHALL finish without routine questions by making a validated, local, read-only recommendation available through Dispatcher.
@@ -559,22 +544,26 @@ Interactive triage SHALL avoid routine external notifications and duplicate aler
 - THEN at most one content-free alert for that event directs the operator to Herdr
 
 ### Requirement: Confined native Claude conversation
-The interactive Claude route SHALL require a qualified native Claude Code session inside one disposable Apple Container guest.
+The interactive Claude route SHALL run a pinned native Claude Code session inside one disposable Apple Container guest.
 
-#### Scenario: the pinned client takes a synthetic task and follow-up
-- WHEN the pinned native client receives a synthetic task and follow-up through an offline provider stand-in
-- THEN a pinned Claude Code session against a local test peer remembers the follow-up with only its isolated normal subscription login path, never imported credentials or the one-shot pilot
+#### Scenario: the pinned client receives a synthetic task and follow-up through an offline provider stand-in
+- WHEN the pinned client receives a synthetic task and follow-up through an offline provider stand-in
+- THEN it remembers the follow-up with only its own isolated subscription login, never imported credentials or the one-shot pilot
 
-#### Scenario: login, isolation or supervisor control cannot be demonstrated
-- WHEN Claude login, effective isolation or supervisor control of the guest and its opaque provider connection cannot be demonstrated
-- THEN the Claude interactive route stays unavailable with a specific reason
+#### Scenario: an investigation starts
+- WHEN an investigation starts
+- THEN the client reports exactly the two triage tools, no built-in tool and no second process
+
+#### Scenario: Claude's login, isolation or supervised connection cannot be demonstrated
+- WHEN Claude's login, isolation or supervised connection cannot be demonstrated
+- THEN the Claude route stays unavailable with a specific reason
 
 ### Requirement: Interactive guest isolation
 The runner SHALL isolate each conversation from host authority and other guests independently of model cooperation.
 
-#### Scenario: a guest tries to use something it was not given
-- WHEN either guest tries to use host files or sockets, unrestricted networking, host or other-provider credentials, inherited skills, plugins, MCP servers or delegation
-- THEN the guest boundary denies host and cross-guest access and restricts egress; trust the pinned native client with its own separate guest login only, disable forbidden tools and keep a route with a known unresolved disclosure path unavailable
+#### Scenario: either guest tries to use host files or sockets, unrestricted networking, host or other-provider credentials, inherited skills, plugins, other MCP servers or delegation
+- WHEN either guest tries to use host files or sockets, unrestricted networking, host or other-provider credentials, inherited skills, plugins, other MCP servers or delegation
+- THEN the guest boundary denies it and trusts the pinned native client with its own separate guest login only
 
 #### Scenario: an assignment ends and another guest starts
 - WHEN an assignment ends and another guest starts
@@ -611,19 +600,19 @@ The runtime SHALL account for the original guest and channel through proven term
 - THEN the interrupted job retains its hold until reconciled without resuming or replaying the conversation
 
 ### Requirement: Separate interactive verification
-The installed interactive path SHALL require matching provider-specific verification and a separate single-use private claim without borrowing or spending legacy pilot proof.
+The installed interactive path SHALL require provider-specific verification and one operator approval per private assignment without borrowing or spending legacy pilot proof.
 
 #### Scenario: the operator completes a synthetic conversation
 - WHEN the operator completes a synthetic conversation
 - THEN only an explicit attestation of the correct follow-up after proven shutdown can verify that check for that installation, route, model, account and restrictions
 
-#### Scenario: the requested private assignment lacks matching current verification, ordinary eligibility, guest restrictions or live consent
-- WHEN the requested private assignment lacks matching current verification, ordinary eligibility, guest restrictions or live consent
+#### Scenario: a private assignment lacks guest restrictions, live consent, or a verification or eligibility the operator did not override
+- WHEN a private assignment lacks guest restrictions, live consent, or a verification or eligibility the operator did not override
 - THEN the guest receives no private evidence
 
-#### Scenario: concurrent, cross-provider or restarted callers contend for the one private trial
-- WHEN concurrent, cross-provider or restarted callers contend for the one private trial
-- THEN at most one handoff obtains the irreversible claim before possible transmission
+#### Scenario: concurrent or restarted callers use the same approval
+- WHEN concurrent or restarted callers use the same approval
+- THEN at most one handoff sends anything
 
 ### Requirement: Legacy triage separation
 The dispatcher SHALL preserve the existing one-shot and noninteractive interfaces under their original authority.
@@ -641,14 +630,14 @@ The dispatcher SHALL preserve the existing one-shot and noninteractive interface
 - THEN it still needs its own exact packet approval and original confined Claude command, never an interactive scope grant
 
 ### Requirement: Connected interactive investigation
-The dispatcher SHALL connect an approved native Pi investigation to its scoped evidence reader and validated local proposal without using terminal text as a control channel.
+The dispatcher SHALL connect an approved native Claude or Pi investigation to its scoped evidence reader and validated local proposal without using terminal text as a control channel.
 
-#### Scenario: the installed workflow runs a guest under a private assignment
-- WHEN the installed workflow runs a native guest against an offline peer and synthetic repositories under a simulated private assignment
+#### Scenario: the installed workflow runs either native guest against an offline peer and synthetic repositories under a simulated private assignment
+- WHEN the installed workflow runs either native guest against an offline peer and synthetic repositories under a simulated private assignment
 - THEN the guest can request a permitted read, receive its citation and finish with one proposal the operator can reopen after verified shutdown without copying anything by hand
 
-#### Scenario: a request exceeds scope, the session ends or terminal text imitates one
-- WHEN a request exceeds scope, the session ends, or terminal text imitates a read or a final answer
+#### Scenario: a request exceeds scope, the session ends or terminal text imitates a read or a final answer
+- WHEN a request exceeds scope, the session ends or terminal text imitates a read or a final answer
 - THEN no unauthorized evidence is served and no forged result is accepted as a completed investigation
 
 ### Requirement: Operator terminal approval
@@ -671,7 +660,7 @@ Dispatcher SHALL use the same explicit terminal review for checks, verification 
 - THEN the request closes without a reusable decision
 
 ### Requirement: Pi handoff parity
-The Pi check and private handoff SHALL judge the same guest evidence by the same personal subscription rule before spending either attempt.
+The Pi check and private handoff SHALL judge the same guest evidence by the same personal subscription rule before sending anything.
 
 #### Scenario: the mapped account matches apart from ASCII email case with a recognized personal plan or a missing plan explicitly confirmed for this attempt
 - WHEN the mapped account matches apart from ASCII email case with a recognized personal plan or a missing plan explicitly confirmed for this attempt
@@ -679,17 +668,17 @@ The Pi check and private handoff SHALL judge the same guest evidence by the same
 
 #### Scenario: the account is absent or conflicting, the sign-in expires too soon, billing conflicts or a missing plan lacks confirmation
 - WHEN the account is absent or conflicting, the sign-in expires too soon, billing conflicts or a missing plan lacks confirmation
-- THEN the refusal names the failed condition without exposing login data or consuming the private trial
+- THEN the refusal names the failed condition without exposing login data or sending anything
 
 #### Scenario: a private guest definitively fails before the final authorized handoff
 - WHEN a private guest definitively fails before the final authorized handoff
-- THEN the private trial remains available only through a new operator decision
+- THEN another attempt needs only a new operator approval
 
 ### Requirement: Transient collection failure
-Only an already running interactive assignment SHALL tolerate a temporary collection failure within the original freshness deadline of matching eligible evidence.
+Only an already running interactive assignment SHALL tolerate a temporary collection failure within the original freshness deadline of matching eligible evidence without the operator's override.
 
-#### Scenario: the newest collection failed before launch or before the first handoff
-- WHEN the newest collection failed before launch or before the first handoff
+#### Scenario: the newest collection failed before launch or before the first handoff and the operator has not overridden it
+- WHEN the newest collection failed before launch or before the first handoff and the operator has not overridden it
 - THEN the attempt cannot start transmitting even if an earlier reading remains fresh
 
 #### Scenario: a collection fails without conflicting evidence during an eligible conversation
@@ -716,23 +705,15 @@ The installed Dispatcher SHALL supply its existing Herdr panel and terminal UI w
 - THEN the same row reports the observed outcome without treating an uncertain shutdown as a released slot
 
 ### Requirement: Start and review in Dispatcher
-Dispatcher SHALL let the operator start and review the fixed check or the eligible queue candidate inside the existing Herdr interface.
+Dispatcher SHALL let the operator start and review a check or the eligible queue candidate with Claude or Pi inside the existing Herdr interface.
 
-#### Scenario: the codeowner starts the synthetic check from Dispatcher
-- WHEN the codeowner starts the synthetic check from Dispatcher
+#### Scenario: the operator starts a synthetic check
+- WHEN the operator starts a synthetic check
 - THEN its in-app review identifies the fixed Enter follow-up and how to finish rather than inviting free typing
 
-#### Scenario: the codeowner selects Investigate for the displayed eligible issue
-- WHEN the codeowner selects Investigate for the displayed eligible issue
-- THEN Dispatcher presents that issue's pending scope for approval in place before any private handoff
-
-#### Scenario: the operator presses Enter again while starting
-- WHEN a Pi start is still in progress
-- THEN another Enter on that same command starts nothing and does not prevent pausing
-
-#### Scenario: the Pi reading has expired
-- WHEN Dispatcher sees an expired Pi reading
-- THEN it offers quota refresh instead of starting either assignment, and recovery never turns that selection into a start
+#### Scenario: the operator selects Investigate with Claude or with Pi for the displayed issue
+- WHEN the operator selects Investigate with Claude or with Pi for the displayed issue
+- THEN Dispatcher presents that issue's pending scope on that agent for approval in place before any private handoff
 
 #### Scenario: the candidate or request is no longer the one displayed
 - WHEN the candidate or request is no longer the one displayed
@@ -767,3 +748,91 @@ The codeowner SHALL assess the installed workflow on one separately approved rea
 #### Scenario: the codeowner checks the completed trial
 - WHEN the codeowner checks the completed trial
 - THEN the recorded outcome confirms no GitHub mutation, running guest or remaining reservation for that assignment
+
+### Requirement: Operator override
+Dispatcher SHALL let the operator run one displayed assignment past any limit that holds it.
+
+#### Scenario: a quota, reserve, stale or missing reading, pause, capacity limit or missing readiness check holds a start the operator asked for
+- WHEN a quota, reserve, stale or missing reading, pause, capacity limit or missing readiness check holds a start the operator asked for
+- THEN Dispatcher names each limit that holds it and offers to run anyway
+
+#### Scenario: the operator accepts running anyway in their own terminal
+- WHEN the operator accepts running anyway in their own terminal
+- THEN that one assignment starts and the limits it named do not end it
+
+#### Scenario: an agent, a guest, a script, a schedule or redirected input asks to run anyway
+- WHEN an agent, a guest, a script, a schedule or redirected input asks to run anyway
+- THEN the limits still hold
+
+### Requirement: Operator override lifetime
+An override SHALL cover one assignment and leave the operator in control of it.
+
+#### Scenario: the operator pauses or stops during an assignment that runs past a limit
+- WHEN the operator pauses or stops during an assignment that runs past a limit
+- THEN that assignment ends with verified shutdown
+
+#### Scenario: the next assignment starts after one that ran past a limit
+- WHEN the next assignment starts after one that ran past a limit
+- THEN every limit applies to it again
+
+#### Scenario: the operator reads the status of an assignment that ran past a limit
+- WHEN the operator reads the status of an assignment that ran past a limit
+- THEN it names the limits that were passed
+
+### Requirement: Approved source is readable
+Dispatcher SHALL hold every revision it asks the operator to approve before it asks.
+
+#### Scenario: a published revision is missing from the local checkout
+- WHEN a published revision is missing from the local checkout
+- THEN it is fetched before the review without changing the checkout's branch or files
+
+#### Scenario: a revision cannot be fetched
+- WHEN a revision cannot be fetched
+- THEN no approval is asked for and the refusal names the repository
+
+### Requirement: Project rules in triage
+An investigation SHALL start from the project's own published instructions and the issue's current labels.
+
+#### Scenario: the workspace's repository publishes an AGENTS.md
+- WHEN the workspace's repository publishes an AGENTS.md
+- THEN the task names it as the project's rules and gives the issue's current labels
+
+#### Scenario: the workspace's repository publishes no AGENTS.md
+- WHEN the workspace's repository publishes no AGENTS.md
+- THEN the task says the project has no published rules and the investigation still runs
+
+### Requirement: Search coverage
+A source search SHALL reach as many permitted files as its limits allow.
+
+#### Scenario: the permitted files hold more bytes than one search may read
+- WHEN the permitted files hold more bytes than one search may read
+- THEN the files the request names are read first and then the smallest
+
+### Requirement: Claude guest setup
+The operator SHALL be able to prepare and sign in Claude's guest with the same steps as Pi's.
+
+#### Scenario: the operator prepares the guest from the pinned Claude Code release
+- WHEN the operator prepares the guest from the pinned Claude Code release
+- THEN only that release is installed in Claude's own volumes
+
+#### Scenario: the operator signs the guest in at their own terminal
+- WHEN the operator signs the guest in at their own terminal
+- THEN the Claude route becomes available without reading a login of the Mac
+
+### Requirement: Provider parity
+Claude and Pi SHALL offer the same interactive triage workflow.
+
+#### Scenario: the readiness check, a permitted read, a refused read, a proposal, a stop or an override runs on either route
+- WHEN the readiness check, a permitted read, a refused read, a proposal, a stop or an override runs on either route
+- THEN the outcome the operator sees is the same on both
+
+#### Scenario: one route is unavailable
+- WHEN one route is unavailable
+- THEN the other stays usable and nothing falls back to it by itself
+
+### Requirement: One start at a time
+Dispatcher SHALL open one assignment for one request to start.
+
+#### Scenario: the operator presses Enter again before the first assignment is listed
+- WHEN the operator presses Enter again before the first assignment is listed
+- THEN nothing else starts and pausing stays possible

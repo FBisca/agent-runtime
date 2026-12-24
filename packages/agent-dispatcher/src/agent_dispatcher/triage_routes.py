@@ -50,6 +50,11 @@ def approved_route(tier: str, text) -> dict:
     return {"provider": provider, "model": model, "effort": effort}
 
 
+def built_in(provider: str, tier: str = DEFAULT_TIER) -> dict:
+    """The route this provider has on a tier unless the operator names another."""
+    return {"provider": provider, "model": APPROVED[tier][provider], "effort": TIER_EFFORT[tier]}
+
+
 def defaults_path() -> Path:
     root = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     if not root.is_absolute():
@@ -75,8 +80,7 @@ def default_routes(tier: str) -> list[dict]:
         # Both tiers are checked, so that a mistake does not wait for the run that needs it.
         routes = {}
         for name, models in APPROVED.items():
-            built_in = [f"{route}/{model}@{TIER_EFFORT[name]}" for route, model in models.items()]
-            listed = configured.get(name, built_in)
+            listed = configured.get(name, [name_of(built_in(route, name)) for route in models])
             if not isinstance(listed, list) or not listed:
                 raise Refused(f"{name} must be a list of routes")
             routes[name] = [approved_route(name, text) for text in listed]

@@ -358,16 +358,17 @@ def midnight():
     )
 
 
-def sample(organization=None, account=ACCOUNT, limited=True):
-    """Today's opening and current readings of the mapped OpenAI subscription."""
+def sample(organization=None, account=ACCOUNT, limited=True, route="pi-openai"):
+    """Today's opening and current readings of the route's mapped subscription."""
+    provider = {"claude-code": "claude", "pi-openai": "codex"}[route]
     managed_controls.configure_sampling(
-        {"pi-openai": {"provider": "codex", "account": account, "max_age_seconds": 121}}
+        {route: {"provider": provider, "account": account, "max_age_seconds": 121}}
     )
     rules = policy() if limited else policy(daily_limit_percent=None, timezone=None)
-    managed_controls.configure_quota({"pi-openai": rules})
+    managed_controls.configure_quota({route: rules})
     for at in (midnight(), time.time()):
         publish(
-            "pi-openai",
+            route,
             at,
             account=account,
             organization=organization,

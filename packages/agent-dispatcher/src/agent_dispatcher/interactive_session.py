@@ -1,5 +1,5 @@
-"""The attended commands of interactive triage: prepare Pi's guest, run its readiness check and
-investigate the one issue the queue picks.
+"""The attended commands of interactive triage: prepare an agent's guest, run its readiness check
+and investigate the one issue the queue picks.
 
 `--check` and `--investigate` open a verified child of the operator's terminal and return. The
 child, its own command, asks for the approval and holds the session. Use a regular terminal for approval unless
@@ -17,20 +17,21 @@ from . import controls, interactive_consent, triage_routes, triage_terminal
 from .discovery import PreviewError
 
 PROVIDERS = ("claude-code", "pi-openai")
+# The agent in each provider's guest: its name and the options that set the guest up.
+AGENTS = {"claude-code": ("Claude", "claude"), "pi-openai": ("Pi", "pi")}
 NO_STEP = (
-    "private interactive triage starts only with --investigate; choose --prepare-pi, --sign-in-pi, "
-    "--check or --investigate. Nothing was read, claimed or sent"
+    "private interactive triage starts only with --investigate; choose --prepare-claude, "
+    "--sign-in-claude, --prepare-pi, --sign-in-pi, --check or --investigate. Nothing was read, "
+    "claimed or sent"
 )
 CHECK_SESSION = (
-    "Once Pi has answered, press Enter for the one follow-up; once it has answered that, press "
+    "Once %s has answered, press Enter for the one follow-up; once it has answered that, press "
     "Ctrl+C twice."
 )
-CHECK_INSTRUCTIONS = "Approve the readiness check in the dialog. " + CHECK_SESSION
 SESSION = (
-    "Pi investigates without asking you anything and its session ends once its proposal is kept; "
+    "%s investigates without asking you anything and its session ends once its proposal is kept; "
     "you may add context meanwhile. Ctrl+C twice ends it without one."
 )
-INSTRUCTIONS = "Approve the assignment in the dialog. " + SESSION
 IN_TERMINAL = "run agent-dispatcher approve in an operator terminal"
 # All the guest is told of a failure that is not about its proposal.
 NOT_KEPT = (
@@ -40,31 +41,25 @@ NOT_KEPT = (
 
 
 def command(args) -> int:
-    if not (args.prepare_pi or args.sign_in_pi or args.check or args.investigate or args.attend):
+    setup = _setup(args)
+    if not (setup or args.check or args.investigate or args.attend):
         print(f"agent-dispatcher: {NO_STEP}", file=sys.stderr)
         return 2
-    if args.ssh and (args.prepare_pi or args.sign_in_pi):
+    if args.ssh and setup:
         print(
             "agent-dispatcher: --ssh goes with --check or --investigate, which ask for an "
             "approval; run this step without it",
             file=sys.stderr,
         )
         return 2
-    args.ssh = not (args.desktop or args.prepare_pi or args.sign_in_pi)
+    args.ssh = not (args.desktop or setup)
     try:
         if args.ssh:
             controls.ssh_boundary()  # before anything is opened that could not be approved
-        launcher, pi, refusals = controls.launcher_boundary()
+        launcher, refusals = controls.launcher_boundary()
         try:
-            if args.prepare_pi:
-                pi.prepare(args.prepare_pi)
-                print(
-                    "Installed the guest's Pi client; sign it in with agent-dispatcher "
-                    "triage-interactive --sign-in-pi."
-                )
-            elif args.sign_in_pi:
-                pi.sign_in()
-                print("Signed in; run agent-dispatcher triage-interactive --check.")
+            if setup:
+                _set_up(launcher, *setup)
             elif args.check:
                 _open_check(args, launcher)
             elif args.investigate:
@@ -81,6 +76,28 @@ def command(args) -> int:
         print(f"agent-dispatcher: {error}", file=sys.stderr)
         return 2
     return 0
+
+
+def _setup(args) -> tuple[str, str | None] | None:
+    """Which provider's guest this sets up, and the release file; None there signs it in."""
+    for provider, (_, option) in AGENTS.items():
+        if release := getattr(args, f"prepare_{option}"):
+            return provider, release
+        if getattr(args, f"sign_in_{option}"):
+            return provider, None
+    return None
+
+
+def _set_up(launcher, provider: str, release: str | None) -> None:
+    name, option = AGENTS[provider]
+    guest, command = launcher.CLIENTS[provider], "agent-dispatcher triage-interactive"
+    if release:
+        guest.prepare(release)
+        print(f"Installed the guest's {name} client; sign it in with {command} --sign-in-{option}.")
+        return
+    guest.sign_in()
+    route = triage_routes.name_of(triage_routes.built_in(provider))
+    print(f"Signed in; run {command} --check --route {route}.")
 
 
 def approve(args) -> int:
@@ -186,7 +203,8 @@ def _attend(args, launcher) -> None:
         route["provider"], route["model"], route["effort"], args.attend, **_asked(args)
     )
     interactive.jobs.phase(args.attend, "investigating")
-    print(CHECK_SESSION if args.ssh else CHECK_INSTRUCTIONS, flush=True)
+    asked = "" if args.ssh else "Approve the readiness check in the dialog. "
+    print(asked + CHECK_SESSION % AGENTS[route["provider"]][0], flush=True)
     reservation = triage_terminal.attend(lambda terminal: launcher.check(grant, terminal=terminal))
     interactive.verify_check(reservation, **_asked(args))
     print("Readiness recorded for this installation, route and account.", flush=True)
@@ -246,7 +264,8 @@ def _investigate(args, launcher, refusals) -> None:
     task = interactive_consent.task(root, scope)
     reopen = f"the proposal is kept: agent-dispatcher triage-result {args.attend}"
     jobs.phase(args.attend, "investigating")
-    print(SESSION if args.ssh else INSTRUCTIONS, flush=True)
+    asked = "" if args.ssh else "Approve the assignment in the dialog. "
+    print(asked + SESSION % AGENTS[route["provider"]][0], flush=True)
     try:
         triage_terminal.attend(
             lambda ends: launcher.investigate(grant, task=task, serve=serve, terminal=ends)

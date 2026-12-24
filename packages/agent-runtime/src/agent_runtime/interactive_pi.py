@@ -349,6 +349,11 @@ def command(model, effort=None, *, reads=False):
     return chosen + (("--thinking", effort) if effort else ())
 
 
+def _require_prepared():
+    how = "with agent-dispatcher triage-interactive --prepare-pi <archive>"
+    pilot_guest._require_prepared(*_volumes(), how=how)
+
+
 def unavailable():
     """Why no interactive Pi conversation can start on this installation, or None.
 
@@ -356,7 +361,7 @@ def unavailable():
     checks them again before it sends anything.
     """
     try:
-        pilot_guest._require_prepared(*_volumes())
+        _require_prepared()
     except containment.ContainmentError as error:
         return UNAVAILABLE + str(error)
     return None
@@ -390,7 +395,7 @@ def sign_in(*, timeout=pilot_guest.SIGN_IN_SECONDS):
             "Sign-in denied: terminal-required; only you can sign in, by entering the client's code "
             "at the address it prints. Run it yourself in a plain terminal."
         )
-    pilot_guest._require_prepared(*_volumes())
+    _require_prepared()
     guest = _guest(_program(carry=True), SIGN_IN_HOSTS, writable_login=True)
     attended = replace(guest, converse=pilot_guest._attend)
     result = containment.run(SIGN_IN, b"\0", timeout=timeout, guest=attended)
