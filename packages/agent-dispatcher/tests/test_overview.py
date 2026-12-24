@@ -593,6 +593,13 @@ def test_a_lost_supervisor_never_looks_like_work_or_a_pending_decision():
     assert shown["phase"] == "blocked" and shown["held"] and not shown.get("request")
 
 
+@pytest.mark.spec("Triage runs")
+def test_only_a_run_that_is_over_names_the_terminal_it_had():
+    jobs = [{**job(phase, phase), "address": "t9"} for phase in ("investigating", "failed")]
+    found = overview.with_children({"interactive_jobs": jobs}, None)["interactive_jobs"]
+    assert [(each["address"], each["ran_at"]) for each in found] == [(None, None), (None, "t9")]
+
+
 @pytest.mark.spec("Herdr triage visibility")
 def test_a_job_keeps_its_address_only_while_hc_lists_its_own_child_there(
     machine, shown, monkeypatch

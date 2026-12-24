@@ -56,6 +56,17 @@ border is amber while something needs you. It reads what `overview --json` print
 every 20 seconds, and the issue queue from GitHub only when it starts and when
 you press `g`.
 
+**Triage runs** lists what `triage-interactive` ran. The runs that ended without
+a proposal fold into one line. `→` or Enter on a run that is over shows when it
+ended, how long it took and why, and offers its proposal and its conversation.
+The conversation is there only while Herdr still has the run's terminal; the
+proposal is kept apart from it.
+
+A plan, its brief, a proposal, an ended conversation and the list of checkouts
+that cannot be read open in [`bat`](https://github.com/sharkdp/bat), or in `less`
+where `bat` is not installed. `←` or `q` goes back. A live worker's output stays
+on the screen, where it goes on being read.
+
 **Next issue** and the counts describe the queue. **Actions** lists commands:
 `↳` points to the verb and the right column names its target or shortcut.
 For example, the next issue can need verification while **Investigate** targets
@@ -742,8 +753,8 @@ and returns, printing the assignment id. In that child:
 3. You may type context or redirect it. Once a proposal is kept the session ends
    by itself; Ctrl+C twice ends it without one.
 4. Choose **Stop** to cancel rather than detach. A stop request never frees a
-   slot. An uncertain shutdown keeps the reservation. After shutdown choose
-   **Read proposal**, or reopen it with the printed id:
+   slot. An uncertain shutdown keeps the reservation. After shutdown open
+   the run under **Triage runs** and choose **Read proposal**, or reopen it with the printed id:
    `agent-dispatcher triage-result <assignment>`.
 
 The tools' requests leave the guest over its one relay, for a name this Mac
