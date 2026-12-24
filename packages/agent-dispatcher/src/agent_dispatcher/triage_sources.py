@@ -298,8 +298,9 @@ def search(
     terms = terms[:TERM_LIMIT]
     if missing or not all(permitted(entry, scope) for entry in named):
         reasons.append("source-omitted")
-    # Named files are read first, so that the total bound never crowds them out.
-    wanted = dict.fromkeys([*named, *(entries if terms else ())])
+    # Named files are read first, then the smallest, so that the total bound leaves out the fewest.
+    smallest_first = sorted(entries, key=lambda entry: entry.size) if terms else ()
+    wanted = dict.fromkeys([*named, *smallest_first])
     selected, over = within_bounds([entry for entry in wanted if permitted(entry, scope)])
     if over:
         reasons.append("bound-reached")

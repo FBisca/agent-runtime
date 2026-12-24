@@ -157,6 +157,10 @@ The collector SHALL confine code evidence to relevant, permitted text from the v
 - WHEN the repository identity, revision or relevant code cannot be verified
 - THEN the report records the code check as incomplete rather than inferring a fix
 
+#### Scenario: the repository holds more than a search may read
+- WHEN the permitted files exceed the bytes one search may read
+- THEN the search reads named files first and then the smallest, and records that it reached its bound
+
 ### Requirement: Private triage report
 The dispatcher SHALL show a local evidence summary without publishing or automatically sharing private content.
 
