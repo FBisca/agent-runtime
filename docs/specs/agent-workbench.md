@@ -169,19 +169,23 @@ The TUI SHALL show the local evidence report of one triage candidate as a card: 
 - THEN no evidence is collected until the operator presses refresh
 
 ### Requirement: Triage runs
-The TUI SHALL list the triage runs under a header of their own and open each one.
+The TUI and the panel SHALL list the triage runs under a header of their own and open each one.
 
 #### Scenario: the list
 - WHEN some runs ended without a proposal
-- THEN one line counts them until the operator opens it, and every other run has a row with its outcome and, once it is over, how long ago that was
+- THEN one line counts them until the operator opens it, and every other run has a row with its outcome and, once it is over, how long ago that was; the line stays as the operator left it after a restart
 
 #### Scenario: a run that is over
 - WHEN the operator presses Enter or Right on it
 - THEN the screen shows how it ended, when, how long it took and, without a proposal, why, and offers what can be read of it
 
+#### Scenario: a run pressed in the panel
+- WHEN the operator presses a run that is over in the panel
+- THEN a terminal of its own opens with the reader on the run's proposal or, without one, on why it ended and its conversation
+
 #### Scenario: a terminal that is not the run's
 - WHEN the run's terminal is gone or another program has its address
-- THEN none of that terminal is shown and a kept proposal can still be read
+- THEN none of that terminal is shown, no time is claimed for the run, and a kept proposal can still be read
 
 ### Requirement: Text reader
 The TUI SHALL open text that no longer changes in `bat`, highlighted, and return to the same place.
@@ -496,7 +500,7 @@ The panel's Dispatcher section SHALL show the dispatcher's state, slots, weekly 
 
 #### Scenario: the queue
 - WHEN the queue has been read
-- THEN the section shows the next issue with its step and the count per step
+- THEN the section shows the next issue with its step and the count per step under a header of their own, between the triage runs and the actions
 
 ### Requirement: Panel actions
 The panel SHALL run the operator's actions through the dispatcher's own commands and show their outcome.

@@ -600,6 +600,37 @@ def test_only_a_run_that_is_over_names_the_terminal_it_had():
     assert [(each["address"], each["ran_at"]) for each in found] == [(None, None), (None, "t9")]
 
 
+@pytest.mark.spec("Triage runs")
+def test_a_run_that_is_over_says_when_from_its_own_terminal_alone(machine, shown, monkeypatch):
+    phases = {"over": "failed", "closing": "failed", "replaced": "completed", "running": "approval"}
+    jobs = [{**job(each, phase), "address": each} for each, phase in phases.items()]
+    names = {each["assignment_id"]: triage_terminal.child_name(each) for each in jobs}
+    times = {"created_ms": 1_000_000, "finished_ms": 1_240_000}
+    kept = {
+        "over": {"name": names["over"], **times},
+        "closing": {"name": names["closing"], **times, "finished_ms": None},
+        "replaced": {"name": "someone-else", **times},
+        "running": {"name": names["running"], **times},
+    }
+    for address, listed in kept.items():
+        (machine.root / address).write_text(json.dumps(listed), encoding="utf-8")
+    listing = f'cat "{machine.terminals}"'
+    machine.program("hc", f'[ "$1" = get ] && exec cat "{machine.root}/$2"; {listing}')
+    monkeypatch.setattr(controls, "request", lambda _action: {**IDLE, "interactive_jobs": jobs})
+
+    found = {
+        each["assignment_id"]: (each["began_at"], each["ended_at"])
+        for each in shown()["dispatcher"]["interactive_jobs"]
+    }
+    unknown = (None, None)
+    assert found == {
+        "over": (1000, 1240),
+        "closing": unknown,
+        "replaced": unknown,
+        "running": unknown,
+    }
+
+
 @pytest.mark.spec("Herdr triage visibility")
 def test_a_job_keeps_its_address_only_while_hc_lists_its_own_child_there(
     machine, shown, monkeypatch

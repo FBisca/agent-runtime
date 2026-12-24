@@ -95,4 +95,12 @@ def test_a_dispatcher_that_cannot_be_read_shows_its_error_and_offers_no_control(
 
 @pytest.mark.spec("Operate one investigation in Herdr")
 def test_panel_actions_select_the_assignment():
-    node_passes("the panel opens Dispatcher for review and targets Stop and Result by assignment")
+    node_passes("the panel opens Dispatcher for review and targets Stop by assignment")
+
+
+@pytest.mark.spec("Triage runs")
+def test_the_panel_lists_the_triage_runs_and_opens_one_that_is_over():
+    node_passes(
+        "the triage runs have a header, a row for each and one line for those without a proposal"
+    )
+    node_passes("a run that is over opens to be read in a terminal of its own")

@@ -83,7 +83,7 @@ test("checkouts the overview could not read are one line that opens to name each
 test("a queue that cannot be read says why in the Dispatcher section", async () => {
   const stderr = "usage: agent-dispatcher [-h]\nagent-dispatcher: error: invalid choice: 'queue'\n";
   const view = await panel({ answers: { queue: { code: 2, stdout: "", stderr } } });
-  assert.match(view.text("queue") ?? "", /invalid choice: 'queue'.*agent-dispatcher queue --json/, view.text());
+  assert.match(view.text("part-next") ?? "", /invalid choice: 'queue'.*agent-dispatcher queue --json/, view.text());
   assert.ok(view.text(row("/work/zulu", "runner")), "the plans are not the queue's");
 });
 
@@ -295,6 +295,19 @@ test("a project's plans fold behind their count when its name is pressed, and st
 
   await view.press("project-/work/zulu");
   for (const id of plans) assert.ok(view.text(id), id);
+});
+
+// spec: Triage runs
+test("the runs without a proposal stay open after a restart once they were opened", async () => {
+  const failed = { assignment_id: "a", repository: "acme/app", number: 7, route: "claude-code", phase: "failed" };
+  const answers = { overview: overview({ dispatcher: { ...OVERVIEW.dispatcher, interactive_jobs: [failed] } }) };
+  const shared = new Map();
+  const view = await panel({ answers, shared });
+  assert.equal(view.text("job-a"), null);
+  await view.press("earlier");
+  for (const each of [view, await panel({ answers, shared })]) assert.ok(each.text("job-a"), each.text());
+  await view.press("earlier");
+  assert.equal(view.text("job-a"), null);
 });
 
 const running = (lead, over = {}) => driven("/work/app", "runner", 21, lead, {

@@ -1,11 +1,12 @@
-// The Dispatcher section: its state, the weekly quota left, the triage jobs, the held slots, the queue and the
-// operator's actions.
+// The Dispatcher section: its state, the weekly quota left and the held slots, then the triage runs, the next issue and
+// the operator's actions, each under a header of its own.
 // It draws the answers it is handed and holds no timer. The actions are clicks only, never mod commands, so
 // `herdr-app do` cannot press them.
 //
 // Input: `dispatcher` is the overview's dispatcher status (or `{error, way_out}`), `queue` what `queue --json` printed
 // (null until read) and `run(command, args, options)` runs one command, as Herdr's `exec` does. `terminals()` lists
-// Herdr's terminals and `open(target)` takes the operator to one.
+// Herdr's terminals and `open(target)` takes the operator to one. `runsOpen` is whether the runs that ended without a
+// proposal are listed, and `onRuns(cx)` turns that around.
 import { View, div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { theme } from "herdr";
@@ -40,6 +41,8 @@ const PHASES = {
   cancelled: ["○", "cancelled", "muted"],
 };
 const RUNNING = new Set(["preparing", "collecting", "investigating", "approval"]);
+// The phases of a run that ended by itself or was stopped, with nothing left to settle.
+const ENDED = new Set(["completed", "failed", "cancelled"]);
 const issueName = ({ repository, number }) => `${repository.split("/").pop()} #${number}`;
 
 /** The percentage of the week left, or null: only a reading the dispatcher itself trusts is shown, and never as 0. */
@@ -85,15 +88,34 @@ function quotaRow(route, provider, t) {
       .child(weekTime(resets * 1000)).child(refreshIcon())));
 }
 
-/** One triage job by its issue and provider. It is a button only with an address the overview verified as the job's
- *  own child. */
-function jobRow(job, onOpen, t) {
-  const [glyph, word, tone] = PHASES[job.phase] ?? ["·", job.phase, "muted"];
-  return h_flex().id(`job-${job.assignment_id}`).gap(8).items_center()
-    .when(Boolean(job.address), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
-      .on_click((_event, cx) => onOpen(job.assignment_id, cx)))
-    .child(div().flex_1().min_w(0).truncate().font_semibold().child(`${issueName(job)} · ${ROUTES[job.route] ?? job.route}`))
-    .child(div().flex_none().text_size(12).text_color(colorOf(tone, t)).child(`${glyph} ${word}`));
+/** A header with what it says at its end, and its rows, under a line that parts it from what stands above. */
+const part = (id, title, said, rows, t) => v_flex().id(`part-${id}`).mx(-12).px(12).pt(8).mt(2).gap(2)
+  .border_t(1).border_color(t.border)
+  .child(h_flex().items_center().pb(2)
+    .child(div().flex_1().text_color(t.muted).child(title))
+    .child(div().flex_none().text_size(12).text_color(t.dim).child(said)))
+  .children(rows);
+
+/** A row that lights up to the panel's edges when it can be pressed; `press` is null when it cannot. */
+const pressable = (id, press, t) => h_flex().id(id).mx(-8).px(8).py(3).gap(8).items_center().rounded(7)
+  .when(Boolean(press), (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_event, cx) => press(cx)));
+
+const mark = (glyph) => div().w(12).flex_none().text_size(12).child(glyph);
+
+const withoutProposal = (job) => ENDED.has(job.phase) && !job.result;
+
+/** One triage run: how it stands, its issue and provider and, once it is over, how long ago that was. */
+function jobRow(job, press, t) {
+  const [glyph, phase, tone] = PHASES[job.phase] ?? ["·", job.phase, "muted"];
+  const colour = colorOf(tone, t);
+  return pressable(`job-${job.assignment_id}`, press, t)
+    .child(mark(glyph).text_color(colour))
+    .child(div().flex_1().min_w(0).truncate().text_color(withoutProposal(job) ? t.dim : t.foreground)
+      .child(`${issueName(job)} · ${ROUTES[job.route] ?? job.route}`))
+    .child(div().flex_none().text_size(12).text_color(colour).child(job.result ? "proposal" : phase))
+    // The times stand in a column of their own.
+    .when(!RUNNING.has(job.phase), (el) => el.child(h_flex().w(52).flex_none().justify_end().text_size(12).text_color(t.dim)
+      .child(job.ended_at ? spelled(Date.now() - job.ended_at * 1000) : "")));
 }
 
 /** The held slots drawn as slots. A running job's slot is its own row: releasing it is no substitute for a shutdown. */
@@ -115,19 +137,17 @@ function slotRow(hold, onRelease, t) {
 }
 
 /** `answer.queue` is null when no workspace lists its repositories; `answer.way_out` then says what to do. */
-function queueRows(answer, t) {
-  const rows = v_flex().id("queue").gap(4);
+function nextPart(answer, t) {
   const queue = answer.queue;
-  if (!queue) return rows.child(note(answer.way_out, t));
+  if (!queue) return part("next", "Next issue", "", [note(answer.way_out, t)], t);
   const next = queue.next;
   const counts = Object.entries(queue.by_step ?? {}).map(([step, count]) => `${count} ${stepWord(step)}`);
-  return rows
-    .child(next
-      ? h_flex().id("queue-next").gap(8).items_center()
-        .child(div().flex_1().min_w(0).truncate().font_semibold().child(issueName(next)))
-        .child(div().flex_none().text_size(12).text_color(t.muted).child(`next · ${stepWord(next.step)}`))
-      : div().id("queue-next").text_size(12).text_color(t.dim).child("no next issue"))
-    .when(counts.length > 0, (el) => el.child(div().id("queue-steps").text_size(12).text_color(t.dim).child(counts.join(" · "))));
+  return part("next", "Next issue", next ? stepWord(next.step) : "", [
+    next
+      ? div().id("queue-next").truncate().child(issueName(next))
+      : div().id("queue-next").text_size(12).text_color(t.dim).child("no next issue"),
+    ...(counts.length > 0 ? [div().id("queue-steps").text_size(12).text_color(t.dim).child(counts.join(" · "))] : []),
+  ], t);
 }
 
 export default class DispatcherSection extends View {
@@ -191,12 +211,12 @@ export default class DispatcherSection extends View {
     this.input.open(openTerminal(job.address));
   }
 
-  // Approval needs a real foreground terminal, never a button that supplies an answer.
-  console(workspace, cx) {
+  /** Run a dispatcher command in a terminal of its own, made with `options`, and take the operator there. */
+  inTerminal(options, args, cx) {
     cx.spawn(async (cx) => {
       try {
         const { code, stdout, stderr } = await this.input.run("hc",
-          ["run", "--bg", "--json", "--no-notify", "--cwd", workspace, COMMAND, "tui"], { timeout: TIMEOUT_MS });
+          ["run", "--bg", "--json", "--no-notify", ...options, COMMAND, ...args], { timeout: TIMEOUT_MS });
         if (code !== 0) throw new Error(stderr || "could not open Dispatcher");
         const { address } = JSON.parse(stdout);
         if (!address) throw new Error("Dispatcher address missing");
@@ -207,15 +227,49 @@ export default class DispatcherSection extends View {
     });
   }
 
-  jobActions(job, t) {
+  // Approval needs a real foreground terminal, never a button that supplies an answer.
+  console(workspace, cx) {
+    this.inTerminal(["--cwd", workspace], ["tui"], cx);
+  }
+
+  /** What a run that is over left to read. Its terminal goes away with the reader. */
+  read(assignment, cx) {
+    this.inTerminal(["--rm"], ["triage-result", assignment, "--read"], cx);
+  }
+
+  /** One run, with Stop under it while it can be stopped. A running one opens only the address the overview verified as
+   *  its own child. */
+  runRows(job, t) {
     const id = job.assignment_id;
-    const actions = [];
-    if (job.phase === "investigating" && job.held && !job.cancelled) {
-      actions.push({ id: `stop-${id}`, label: "Stop", args: ["triage-stop", id] });
-    }
-    if (job.result) actions.push({ id: `result-${id}`, label: "Read proposal", args: ["triage-result", id] });
-    return actions.map((action) => button(action.id, action.label,
-      (_event, cx) => this.act({ ...action, shows: true }, cx), t));
+    let press = null;
+    if (!RUNNING.has(job.phase)) press = (cx) => this.read(id, cx);
+    else if (job.address) press = (cx) => this.open(id, cx);
+    const stops = job.phase === "investigating" && job.held && !job.cancelled;
+    const stop = (_event, cx) => this.act({ label: "Stop", args: ["triage-stop", id], shows: true }, cx);
+    return [jobRow(job, press, t), ...(stops ? [h_flex().child(button(`stop-${id}`, "Stop", stop, t))] : [])];
+  }
+
+  /** Every run, but those that ended with no proposal fold into one line. */
+  runsPart(jobs, t) {
+    const earlier = jobs.filter(withoutProposal);
+    const opened = Boolean(this.input.runsOpen);
+    const fold = () => pressable("earlier", (cx) => this.input.onRuns(cx), t).text_size(12).text_color(t.dim)
+      .child(mark(opened ? "▾" : "▸")).child(`${earlier.length} without a proposal`);
+    return part("triage", "Triage runs", String(jobs.length), [
+      ...jobs.filter((job) => !withoutProposal(job)).flatMap((job) => this.runRows(job, t)),
+      ...(earlier.length > 0 ? [fold()] : []),
+      ...(opened ? earlier.flatMap((job) => this.runRows(job, t)) : []),
+    ], t);
+  }
+
+  actionsPart(status, workspace, t) {
+    const actions = [...(HALTED.has(status.operator_intent) ? [RESUME] : [PAUSE, DRAIN]), REFRESH];
+    return part("actions", "Actions", "", [
+      h_flex().id("dispatcher-actions").pt(2).gap(6).flex_wrap()
+        .children(actions.map((action) => button(action.id, action.label, (_event, cx) => this.act(action, cx), t)))
+        .when(Boolean(workspace), (el) => el.child(button("triage-console", "Start triage",
+          (_event, cx) => this.console(workspace, cx), t))),
+    ], t);
   }
 
   renderState(status, t) {
@@ -230,33 +284,29 @@ export default class DispatcherSection extends View {
     if (status.error) {
       return [v_flex().id("dispatcher-error").gap(2).child(note(status.error, t, t.blocked)).child(note(status.way_out, t))];
     }
-    const actions = [...(HALTED.has(status.operator_intent) ? [RESUME] : [PAUSE, DRAIN]), REFRESH];
     const onRelease = (reservation, cx) => this.release(reservation, cx);
     return [
       ...Object.entries(status.providers ?? {}).map(([route, provider]) => quotaRow(route, provider, t)),
-      ...(status.interactive_jobs ?? []).flatMap((job) => [
-        jobRow(job, (assignment, cx) => this.open(assignment, cx), t), ...this.jobActions(job, t),
-      ]),
       ...slotsOf(status).map((hold) => slotRow(hold, onRelease, t)),
-      h_flex().id("dispatcher-actions").gap(6).flex_wrap().children(actions.map((action) =>
-        button(action.id, action.label, (_event, cx) => this.act(action, cx), t))),
     ];
   }
 
   render() {
     const t = theme();
     const { dispatcher: status, queue } = this.input;
+    const answered = Boolean(status && !status.error);
+    const jobs = (answered && status.interactive_jobs) || [];
     return v_flex().id("dispatcher").gap(6).px(12).py(8)
       .child(h_flex().gap(8).items_center()
         .when(Boolean(this.input.headingInset), (el) => el.pr(this.input.headingInset))
         .child(div().flex_1().text_color(t.muted).child("Dispatcher"))
-        .when(Boolean(status && !status.error), (el) => el.child(this.renderState(status, t))))
+        .when(answered, (el) => el.child(this.renderState(status, t))))
       .children(this.renderStatus(status, t))
-      .when(Boolean(queue?.queue?.workspace), (el) => el.child(button("triage-console", "Start or review in Dispatcher",
-        (_event, cx) => this.console(queue.queue.workspace, cx), t)))
+      .when(jobs.length > 0, (el) => el.child(this.runsPart(jobs, t)))
+      .when(Boolean(queue), (el) => el.child(nextPart(queue, t)))
+      .when(answered, (el) => el.child(this.actionsPart(status, queue?.queue?.workspace, t)))
       .when(this.outcomes.length > 0, (el) => el.child(v_flex().id("dispatcher-outcome")
         .children(this.outcomes.flatMap(({ text, failed }) =>
-          text.split("\n").map((line) => note(line, t, failed ? t.blocked : t.dim))))))
-      .when(Boolean(queue), (el) => el.child(queueRows(queue, t)));
+          text.split("\n").map((line) => note(line, t, failed ? t.blocked : t.dim))))));
   }
 }

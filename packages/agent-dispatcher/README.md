@@ -60,7 +60,8 @@ you press `g`.
 a proposal fold into one line. `→` or Enter on a run that is over shows when it
 ended, how long it took and why, and offers its proposal and its conversation.
 The conversation is there only while Herdr still has the run's terminal; the
-proposal is kept apart from it.
+proposal is kept apart from it. The Herdr panel lists the same runs, and a press on
+one that is over opens what it left to read in a terminal of its own.
 
 A plan, its brief, a proposal, an ended conversation and the list of checkouts
 that cannot be read open in [`bat`](https://github.com/sharkdp/bat), or in `less`
@@ -733,6 +734,7 @@ or writes to GitHub. The one-shot pilot and the previews are unchanged.
 | `approve [REQUEST]` | reviews one decision in a foreground operator terminal |
 | `triage-stop ASSIGNMENT` | asks that assignment's supervisor to stop the guest |
 | `triage-result ASSIGNMENT [--json]` | reopens a kept proposal as inert text |
+| `triage-result ASSIGNMENT --read` | opens it in the reader; without a proposal, why the run ended and its conversation |
 
 ### Interactive readiness check
 

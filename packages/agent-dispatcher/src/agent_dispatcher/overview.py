@@ -6,6 +6,7 @@ are read in every checkout, because a plan being written often exists only in it
 Nothing is written and GitHub is never asked.
 """
 
+import contextlib
 import json
 import os
 import re
@@ -319,6 +320,36 @@ def triage_jobs(status: dict, phases: tuple = PHASES) -> list[dict]:
     return [job for job in status.get("interactive_jobs", ()) if job["phase"] in phases]
 
 
+def terminal_at(address: str) -> dict:
+    """What hc says of one terminal, live or over."""
+    result = subprocess.run(
+        ["hc", "get", address, "--json"], capture_output=True, text=True, timeout=15
+    )
+    if result.returncode:
+        raise ValueError((result.stderr or result.stdout).strip() or f"exit {result.returncode}")
+    return json.loads(result.stdout)
+
+
+def its_terminal(job: dict) -> dict:
+    """What hc says of the terminal a run that is over had, while it is still that run's."""
+    listed = terminal_at(job["ran_at"])
+    if listed.get("name") != triage_terminal.child_name(job):
+        raise ValueError("that terminal is no longer this run's, so nothing was read")
+    return listed
+
+
+def with_times(job: dict) -> dict:
+    """The job with when it began and ended, in seconds; None while it runs, and once nothing says
+    so any more."""
+    listed = {}
+    if job["ran_at"]:
+        with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+            listed = its_terminal(job)
+    over = listed.get("finished_ms")
+    began, ended = (listed["created_ms"] / 1000, over / 1000) if over else (None, None)
+    return {**job, "began_at": began, "ended_at": ended}
+
+
 def with_children(status: dict, terminals: list | None) -> dict:
     """The status with each job's address kept only while hc lists that job's own child there.
 
@@ -382,6 +413,8 @@ def overview() -> dict:
     status = with_children(dispatcher_status(), terminals if live is not None else None)
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
+        if jobs := status.get("interactive_jobs"):
+            status["interactive_jobs"] = list(pool.map(with_times, jobs))
         repos = repositories(folders + driven(errors), pool, errors)
         named = names(repos)
         for repo, checkouts in repos.items():
