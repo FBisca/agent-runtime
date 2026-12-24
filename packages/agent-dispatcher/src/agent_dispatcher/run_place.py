@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Sequence
 from importlib import resources
 from pathlib import Path
 
@@ -33,6 +34,8 @@ SETTLE = {
     "../../bin/cache/dart-sdk/bin/dart pub get --offline --example"
 }
 SCRATCH = ("home", "tmp", "copies")
+# What the sandbox itself is started with: some programs it starts by name, outside itself.
+OUTER = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": "/tmp"}  # its socket needs a short one
 RUN = re.compile(r"[a-z0-9][a-z0-9-]{0,80}")
 
 
@@ -94,19 +97,34 @@ def folder(run: str) -> Path:
     return _root("XDG_STATE_HOME", ".local/state") / "places" / run
 
 
-def create(name: str, step: str, repository: str, work: list[Path]) -> Path:
-    """Open this run's place and return its file. `work` is every folder it may change."""
+def create(
+    name: str, step: str, repository: str, work: list[Path], read: Sequence[Path] = ()
+) -> Path:
+    """Open this run's place and return its file. `work` is every folder it may change and start an
+    agent in, and `read` what it may read beside the settings' folders. A refusal leaves nothing."""
     where = places.place(step, repository)
     if where.kind != "sandbox":
         raise Refused(f"{step} runs in a {where.kind}, which opens no folder of this Mac")
     try:
-        from agent_runtime import place
+        from agent_runtime import place  # noqa: F401 - asked here, before anything is made
     except ImportError as error:
         raise Refused(f"the installed runtime has no place for {step}; update it") from error
     command = sandbox()
     own = folder(name)
     if own.exists():
         raise Refused(f"{name} has a place already: {own}")
+    try:
+        return _created(own, where, command, work, read)
+    except BaseException:
+        _removed(own)
+        raise
+
+
+def _created(
+    own: Path, where: places.Place, command: list[str], work: list[Path], read: Sequence[Path]
+) -> Path:
+    from agent_runtime import place
+
     # Short names, side by side: a tool's socket in `tmp` must stay under this Mac's 104 characters.
     home, temporary, copied = (own / name for name in SCRATCH)
     for each in (home, temporary, copied):
@@ -121,11 +139,17 @@ def create(name: str, step: str, repository: str, work: list[Path]) -> Path:
             sandbox=command,
             work=work,
             scratch=[home, temporary, copied],
-            read=where.folders,
+            read=[*where.folders, *read],
             programs=programs,
             sites=where.sites,
             local_ports=where.local_ports,
-            variables={"HOME": str(home), "TMPDIR": str(temporary), **VARIABLES, **caches},
+            variables={
+                "HOME": str(home),
+                "TMPDIR": str(temporary),
+                "TMPPREFIX": str(temporary / "zsh"),  # where a shell keeps the text of a heredoc
+                **VARIABLES,
+                **caches,
+            },
         )
     except place.PlaceError as error:
         raise Refused(str(error)) from error
@@ -140,22 +164,41 @@ def create(name: str, step: str, repository: str, work: list[Path]) -> Path:
 def run(file: Path, command: str, folder: Path, timeout: int = 120) -> subprocess.CompletedProcess:
     """Run one command of Dispatcher's own in a run's place, as its agents' commands run."""
     said = json.loads(file.read_bytes())
-    return subprocess.run(
-        [*said["sandbox"], "-c", f". '{said['shell']}'\n{command}"],
-        cwd=folder,
-        env={**said["environment"], "TMPDIR": "/tmp"},  # the sandbox's own socket: a short path
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        timeout=timeout,
-    )
+    try:
+        return subprocess.run(
+            [*said["sandbox"], "-c", f". '{said['shell']}'\n{command}"],
+            cwd=folder,
+            env={**said["environment"], **OUTER},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise Refused(f"a command took longer than {timeout} seconds: {command[:200]}") from error
 
 
 def close(run: str) -> None:
     """Drop what only the run needed; its place's settings stay as a record of what was open."""
     for name in SCRATCH:
-        shutil.rmtree(folder(run) / name, ignore_errors=True)
+        _removed(folder(run) / name)
+
+
+def _removed(folder: Path) -> None:
+    """Remove a folder of the run's own, also where a tool made parts of it read-only."""
+
+    def opened(remove, path, _error):
+        for each in (os.path.dirname(path), path):
+            if not os.path.islink(each):
+                os.chmod(each, 0o700)
+        remove(path) if remove in (os.unlink, os.rmdir) else shutil.rmtree(path)
+
+    if folder.exists():
+        try:
+            shutil.rmtree(folder, onerror=opened)
+        except OSError as error:
+            raise Refused(f"{folder} could not be removed: {error}") from error
 
 
 def _git_identity() -> str:

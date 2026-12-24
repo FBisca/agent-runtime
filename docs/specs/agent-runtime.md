@@ -567,11 +567,15 @@ An agent started in a place SHALL reach only what the place opens, whichever CLI
 - THEN permission mode, settings and trust options given earlier are replaced by the place's, commands run in the sandbox with an environment free of logins, and the agent's own environment keeps only the names it needs
 
 #### Scenario: what this Mac would run or obey later
-- WHEN an agent writes agent settings, hooks, Git's configuration or a worktree's `.git` link in a work folder
+- WHEN an agent writes agent settings, skills, hooks, Git's configuration or a worktree's `.git` link in a work folder, or makes a folder with agent settings elsewhere to move it in
 - THEN it is refused, while commits in the folder and in its worktrees work
 
+#### Scenario: a folder to read
+- WHEN an agent writes to a folder the place opens only to read, also one inside a work folder
+- THEN its commands and its file tools are both refused
+
 #### Scenario: a place that cannot hold
-- WHEN the place file is unreadable or of another version, its folder is writable to the agents, or the CLI has no launcher (`codex`)
+- WHEN the place file is unreadable or of another version, its folder is writable to the agents, the CLI has no launcher (`codex`), an agent would start outside the work folders, or the repository's Claude settings start a program
 - THEN nothing starts and the error says why
 
 ### Requirement: Call command

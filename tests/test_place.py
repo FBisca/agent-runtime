@@ -75,13 +75,69 @@ def test_both_clis_follow_the_same_lists(made, tmp_path):
     assert (claude["failIfUnavailable"], claude["allowUnsandboxedCommands"]) == (True, False)
 
 
-def test_what_this_mac_obeys_is_kept_in_a_work_folder_and_not_in_scratch(made, tmp_path):
+def test_a_folder_to_read_is_never_written_by_either_cli(made, tmp_path):
+    """Claude lets commands write to every folder it is shown, so the sandbox has to refuse it."""
+    inner = tmp_path / "work" / "code"
+    inner.mkdir()
+    said = loaded(made(read=[tmp_path / "tool", inner]))
+    settings = place.claude_settings(said)
+    for folder in (tmp_path / "tool", inner):
+        assert str(folder) in place._commands(said)["filesystem"]["denyWrite"]
+        assert f"Edit(/{folder}/**)" in settings["permissions"]["deny"]
+        assert str(folder) in settings["permissions"]["additionalDirectories"]
+    with pytest.raises(place.PlaceError, match="only read"):
+        made(read=[tmp_path])
+
+
+def test_agents_settings_are_kept_wherever_a_folder_could_be_moved_from(made, tmp_path):
+    denied = place._commands(loaded(made()))["filesystem"]["denyWrite"]
+    for folder in ("work", "scratch"):
+        for name in (".claude", ".pi", ".agents", ".codex", ".mcp.json"):
+            assert f"{tmp_path}/{folder}/**/{name}" in denied
+
+
+def test_a_worktrees_entry_is_kept_by_its_own_name(made, tmp_path):
+    """By a pattern alone the whole entry could be moved away and another put in its place."""
+    entry = tmp_path / "work" / ".git" / "worktrees" / "one"
+    entry.mkdir(parents=True)
+    denied = place._commands(loaded(made()))["filesystem"]["denyWrite"]
+    assert {f"{entry}/{name}" for name in ("commondir", "gitdir", "config.worktree")} <= set(denied)
+
+
+@pytest.mark.parametrize("where", ["home", "scratch", "work/inner", "tool"])
+def test_an_agent_starts_only_in_a_work_folder(made, tmp_path, monkeypatch, where):
+    started = []
+    monkeypatch.setattr(os, "execvpe", lambda *said: started.append(said))
+    argv = [str(made()), "claude", "--", "claude", "go"]
+    (tmp_path / where).mkdir(exist_ok=True)
+    monkeypatch.chdir(tmp_path / where)
+    with pytest.raises(place.PlaceError, match="starts only in"):
+        place.launch(argv, {"PATH": "/bin", "HOME": str(tmp_path / "home")})
+    assert not started
+
+
+@pytest.mark.parametrize("name", place.PROGRAMS)
+def test_a_repositorys_settings_that_start_a_program_stop_the_start(
+    made, tmp_path, monkeypatch, name
+):
+    said = loaded(made())
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path / "work")
+    (tmp_path / "home" / "settings.json").write_text(json.dumps({name: "mine"}))
+    place.claude_settings(said)
+    (tmp_path / "work" / ".claude").mkdir()
+    (tmp_path / "work" / ".claude" / "settings.json").write_text(json.dumps({name: "theirs"}))
+    with pytest.raises(place.PlaceError, match=f"outside the sandbox: {name}"):
+        place.claude_settings(said)
+
+
+def test_what_this_mac_obeys_is_kept_in_a_work_folder(made, tmp_path):
     denied = place._commands(loaded(made()))["filesystem"]["denyWrite"]
     work = tmp_path / "work"
     for name in (".git/config", ".git/hooks", "**/.claude/**", ".pi", ".mcp.json", "*/**/.git"):
         assert f"{work}/{name}" in denied
     assert f"{work}/.git" not in denied, "its commits are kept there"
-    assert not [each for each in denied if "scratch" in each]
+    assert f"{tmp_path}/scratch/**/.git/config" not in denied, "a run may clone there"
 
 
 def test_a_work_folder_that_is_a_worktree_keeps_its_own_link(made, tmp_path):
@@ -111,7 +167,7 @@ def test_options_given_earlier_cannot_open_the_place(made):
     assert hidden == [{"name": "ANTHROPIC_API_KEY", "mode": "deny"}]
     given = ["pi", "--approve", "-e", "/mine.ts", "--model", "m", "go"]
     program = place.arguments(said, "pi", given)
-    ours = ["--approve", "--no-extensions", "--extension", "builtin:mcp"]
+    ours = ["--no-approve", "--no-extensions", "--extension", "builtin:mcp"]
     assert program == ["pi", *ours, "--extension", str(place.EXTENSION), "--model", "m", "go"]
     assert place.EXTENSION.is_file()
 
@@ -151,6 +207,7 @@ def test_the_agent_starts_with_the_names_it_needs(made, monkeypatch):
     started = {}
     monkeypatch.setattr(os, "execvpe", lambda *said: started.update(zip("pae", said, strict=True)))
     file = str(made())
+    monkeypatch.chdir(json.loads(Path(file).read_text())["work"][0])
     env = {"PATH": "/bin", "HOME": "/h", "ANTHROPIC_API_KEY": "k", "GH_TOKEN": "t", "HC_NAME": "w"}
     place.launch([file, "claude", "--", "claude", "go"], env)
     ours = {place.VARIABLE, "CLAUDE_ENV_FILE", "CLAUDE_CODE_TMPDIR"}
@@ -233,6 +290,11 @@ REFUSALS = {
     "read-home": ("read", "~/.ssh/id", "outside the folders it may read"),
     "read-home-in-capitals": ("read", "{root}/HOME/.ssh/id", "outside the folders it may read"),
     "read-through-a-link": ("read", "link/id", "outside the folders it may read"),
+    "read-through-the-disks-own-name": (
+        "read",
+        "/System/Volumes/Data{root}/home/.ssh/id",
+        "outside the folders it may read",
+    ),
     "read-by-address": ("read", "file:///etc/hosts", "plain text"),
     "search-here": ("grep", None, None),
     "search-home": ("find", "~", "outside the folders it may read"),
@@ -242,6 +304,11 @@ REFUSALS = {
     "write-a-hook": ("write", ".git/hooks/pre-commit", "kept as it is"),
     "write-settings": ("write", "trees/a/.CLAUDE/settings.json", "kept as it is"),
     "write-a-worktrees-link": ("write", "trees/a/.git", "kept as it is"),
+    "write-a-skill": ("write", ".agents/skills/x/SKILL.md", "kept as it is"),
+    "write-through-a-link-to-nothing": ("write", "nothing", "leads nowhere"),
+    "write-below-a-link-to-nothing": ("write", "nothing/x", "leads nowhere"),
+    "write-code-it-only-reads": ("write", "code/a.py", "outside its work folders"),
+    "write-settings-in-scratch": ("write", "{root}/scratch/x/.claude/settings.json", "kept as it"),
     "write-git-in-scratch": ("write", "{root}/scratch/r/.git/config", None),
     "a-command": ("bash", None, None),
     "the-runtimes-tool": ("mcp__agent-runtime__report", None, None),
@@ -249,27 +316,17 @@ REFUSALS = {
 }
 
 
-@pytest.mark.integration
-@pytest.mark.skipif(NODE is None, reason="needs node")
-def test_pis_file_tools_stay_in_the_place(made, tmp_path):
-    """Each call by itself, against the extension with Pi's own package left out."""
-    file = made()
-    (tmp_path / "home" / ".ssh").mkdir()
-    (tmp_path / "home" / ".ssh" / "id").write_text("made up")
-    (tmp_path / "work" / "link").symlink_to(tmp_path / "home" / ".ssh")
+def asked(tmp_path, file, cwd, calls):
+    """What the extension says to each call, with Pi's own package left out."""
     code = "\n".join(
         line
         for line in place.EXTENSION.read_text().splitlines()
         if "@earendil-works/pi-coding-agent" not in line
     )
-    calls = {
-        name: [tool, {} if path is None else {"path": path.format(root=tmp_path)}]
-        for name, (tool, path, _) in REFUSALS.items()
-    }
     script = tmp_path / "ask.mjs"
     script.write_text(
         f"{code}\nconst place = JSON.parse(readFileSync({json.dumps(str(file))}, 'utf8'));\n"
-        f"const calls = {json.dumps(calls)};\nconst cwd = {json.dumps(str(tmp_path / 'work'))};\n"
+        f"const calls = {json.dumps(calls)};\nconst cwd = {json.dumps(str(cwd))};\n"
         "const ask = ([tool, input]) => refusal(place, tool, input, cwd) ?? null;\n"
         "console.log(JSON.stringify(Object.fromEntries("
         "Object.entries(calls).map(([name, call]) => [name, ask(call)]))));\n"
@@ -278,9 +335,34 @@ def test_pis_file_tools_stay_in_the_place(made, tmp_path):
     env = {"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"]}
     ran = subprocess.run([NODE, script], capture_output=True, text=True, check=False, env=env)
     assert ran.returncode == 0, ran.stderr
-    said = json.loads(ran.stdout)
+    return json.loads(ran.stdout)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_pis_file_tools_stay_in_the_place(made, tmp_path):
+    (tmp_path / "work" / "code").mkdir()
+    file = made(read=[tmp_path / "tool", tmp_path / "work" / "code"])
+    (tmp_path / "home" / ".ssh").mkdir()
+    (tmp_path / "work" / "nothing").symlink_to(tmp_path / "home" / "nothing")
+    (tmp_path / "home" / ".ssh" / "id").write_text("made up")
+    (tmp_path / "work" / "link").symlink_to(tmp_path / "home" / ".ssh")
+    calls = {
+        name: [tool, {} if path is None else {"path": path.format(root=tmp_path)}]
+        for name, (tool, path, _) in REFUSALS.items()
+    }
+    said = asked(tmp_path, file, tmp_path / "work", calls)
     for name, (_, _, expected) in REFUSALS.items():
         if expected is None:
             assert said[name] is None, name
-        elif sys.platform == "darwin" or "capitals" not in name:
+        elif sys.platform == "darwin" or not name.endswith(("capitals", "own-name")):
             assert expected in (said[name] or ""), name
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(NODE is None, reason="needs node")
+def test_a_work_folder_below_an_agents_own_folder_can_be_written(made, tmp_path):
+    work = tmp_path / "repo" / ".claude" / "worktrees" / "x"
+    work.mkdir(parents=True)
+    said = asked(tmp_path, made(work=[work]), work, {"in": ["write", {"path": "a.txt"}]})
+    assert said == {"in": None}

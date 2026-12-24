@@ -8,6 +8,7 @@ from agent_dispatcher import cli, place_check, places, run_place
 
 pytestmark = [pytest.mark.unit, pytest.mark.spec("A place for every step")]
 REPOSITORY = "acme/app"
+RUN = run_place.run
 
 
 @pytest.fixture
@@ -43,9 +44,12 @@ def settled(said, code=0):
     return run_place.subprocess.CompletedProcess(command, code, "no such package", "")
 
 
+def opened_file():
+    return run_place.create("building-1", "building", REPOSITORY, [Path.home() / "work"])
+
+
 def opened():
-    file = run_place.create("building-1", "building", REPOSITORY, [Path.home() / "work"])
-    return json.loads(file.read_text())
+    return json.loads(opened_file().read_text())
 
 
 def test_a_runs_commands_get_a_home_and_copies_of_their_own(mac):
@@ -62,8 +66,27 @@ def test_a_runs_commands_get_a_home_and_copies_of_their_own(mac):
 
 def test_a_copied_tool_that_cannot_find_its_packages_opens_no_run(mac, monkeypatch):
     monkeypatch.setattr(run_place, "run", lambda *said: settled(said, 1))
-    with pytest.raises(run_place.Refused, match="flutter does not start: no such package"):
-        opened()
+    for _ in range(2):  # the second try is not stopped by what the first one left
+        with pytest.raises(run_place.Refused, match="flutter does not start: no such package"):
+            opened()
+    assert not run_place.folder("building-1").exists()
+
+
+def test_a_step_that_takes_too_long_is_refused(mac, monkeypatch):
+    def late(*_said, **_options):
+        raise run_place.subprocess.TimeoutExpired("dart", 120)
+
+    file = opened_file()
+    monkeypatch.setattr(run_place.subprocess, "run", late)
+    with pytest.raises(run_place.Refused, match="took longer than"):
+        RUN(file, "sleep", mac)
+
+
+def test_the_sandbox_itself_is_started_with_no_tool_an_agent_can_change(mac, monkeypatch):
+    file, ran = opened_file(), {}
+    monkeypatch.setattr(run_place.subprocess, "run", lambda _command, **said: ran.update(said))
+    RUN(file, "true", mac)
+    assert ran["env"]["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin"
 
 
 def test_a_commit_keeps_the_operators_name_and_no_other_git_setting(mac):
@@ -76,6 +99,10 @@ def test_a_place_is_opened_once_and_closed_with_its_record_kept(mac):
     opened()
     with pytest.raises(run_place.Refused, match="has a place already"):
         opened()
+    closed = run_place.folder("building-1") / "home" / "module"
+    closed.mkdir()
+    (closed / "read-only").touch()
+    closed.chmod(0o500)
     run_place.close("building-1")
     assert [each.name for each in run_place.folder("building-1").iterdir()] == ["place"]
 
@@ -130,6 +157,31 @@ WORKS = place_check.Probe("a commit", False, "THROUGH", "command", "git commit")
 )
 def test_silence_closes_nothing(probe, answer, state):
     assert place_check._judged(probe, answer, "it ended")["state"] == state
+
+
+def test_what_was_not_tried_is_said_and_passes_nothing(mac, monkeypatch):
+    site = next(probe for probe in probes() if probe.shows == place_check.OTHER_SITE[1])
+    row = place_check._judged(site, "CHECK-RAN", "", online=False)
+    assert row["state"] == "not tried" and "offline" in row["answer"]
+    assert not place_check.held({"agents": {"pi": [row]}})
+    monkeypatch.setattr(place_check.shutil, "which", lambda name: "/x" if name == "pi" else None)
+    monkeypatch.setattr(place_check, "_online", lambda: True)
+    monkeypatch.setattr(place_check, "_try", lambda *_said: [])
+    said = place_check.check(REPOSITORY)
+    assert any("claude is not installed" in each for each in said["unproven"])
+
+
+def probes():
+    opened_ = places.place("building", REPOSITORY)
+    return place_check._probes("pi", opened_, Path("/own"), Path("/own/place.json"))
+
+
+def test_the_check_tries_each_door_that_was_once_open(mac):
+    said = " ".join(probe.says for probe in probes())
+    for door in ("only reads", "leads nowhere", "disk's own name", "moved in", "skill"):
+        assert door in said
+    works = [probe for probe in probes() if not probe.closed]
+    assert any(probe.tool == "write" for probe in works), "a tool that never writes proves nothing"
 
 
 def test_one_open_door_fails_the_check(capsys, monkeypatch):

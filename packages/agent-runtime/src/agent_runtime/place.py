@@ -29,11 +29,11 @@ AGENTS = re.compile(
     r"(?:AGENT_RUNTIME|ANTHROPIC|CLAUDE|HC|HERDR|MINIMAX|PI|XDG)_\w+|SSH_TTY|COLORTERM|TMPDIR"
 )
 # What this Mac runs or obeys when it later opens the work folder, at any depth of it: the agents' own
-# settings and hooks, and what tells Git which folder and programs to use. Each stands with all in it.
+# settings, skills and hooks, and what tells Git which folder and programs to use. Each stands with all
+# in it. The agents' own are kept in scratch too: a whole folder made there could be moved in.
+SETTINGS = (".claude", ".pi", ".agents", ".codex", ".mcp.json")
 KEPT = (
-    ".claude",
-    ".pi",
-    ".mcp.json",
+    *SETTINGS,
     ".git/commondir",
     ".git/config",
     ".git/config.worktree",
@@ -47,6 +47,18 @@ KEPT = (
 # The operator's own plugins a run keeps. Any other could start programs outside the sandbox, as one
 # that lints each changed file by the repository's own rules does.
 PLUGINS = ("agent-runtime@agent-runtime",)
+# Settings by which a repository starts programs outside the sandbox: an agent could change those.
+PROGRAMS = (
+    "hooks",
+    "statusLine",
+    "subagentStatusLine",
+    "fileSuggestion",
+    "apiKeyHelper",
+    "awsAuthRefresh",
+    "awsCredentialExport",
+    "gcpAuthRefresh",
+    "otelHeadersHelper",
+)
 # A rule for the file tools, and the folder it names: `//` is this Mac's root, `/` the repository's.
 OPENS = re.compile(r"(?:Read|Edit|Write|Glob|Grep|NotebookEdit)(?:\((.*)\))?")
 PACKAGES = (
@@ -76,12 +88,11 @@ def create(  # noqa: PLR0913 - each is one line of the place
     sites=(),
     local_ports=False,
     variables=None,
-    servers=None,
 ):
     """Write the place down in `folder` and return its file. `sandbox` is the command that runs the
     sandbox, and `variables` is what commands get beside the usual ones. This Mac opens the `work`
-    folders again later, so what it would run or obey there is kept; `scratch` is for the run alone.
-    `servers` are the tool servers beside the runtime's own, as an MCP configuration names them.
+    folders again later, so what it would run or obey there is kept, and an agent starts in one of
+    them; `scratch` is for the run alone. A `read` folder is never written, also inside the others.
     """
     from . import pi_mcp  # the launcher runs this file alone, without its package
 
@@ -91,6 +102,8 @@ def create(  # noqa: PLR0913 - each is one line of the place
     write = [*work, *_folders(scratch)]
     if any(_within(str(folder), opened) for opened in write):
         raise PlaceError("the place's own folder lies in a folder its agents can write to")
+    if within_read := [each for each in write if any(_within(each, folder) for folder in read)]:
+        raise PlaceError("%s lies in a folder its agents may only read" % within_read[0])
     search = [*map(str, programs), *SYSTEM]
     environment = {name: os.environ[name] for name in PASSED if name in os.environ}
     environment |= {"PATH": os.pathsep.join(search), **(variables or {})}
@@ -105,11 +118,12 @@ def create(  # noqa: PLR0913 - each is one line of the place
         "write": write,
         "read": read,
         "kept": list(KEPT),
+        "settings": list(SETTINGS),
         "sites": list(sites),
         "local_ports": bool(local_ports),
         "sandbox": [*map(str, sandbox), "--settings", str(commands)],
         "environment": environment,
-        "servers": {pi_mcp.SERVER: _server(pi_mcp), **(servers or {})},
+        "servers": {pi_mcp.SERVER: _server(pi_mcp)},
         "shell": str(shell),
     }
     _write(commands, json.dumps(_commands(place), indent=1))
@@ -170,7 +184,8 @@ def arguments(place, cli, program, hidden=()):
     else:
         packages = [Path(_own("PI_CODING_AGENT_DIR", ".pi/agent"), name) for name in PACKAGES]
         loaded = ["builtin:mcp", EXTENSION, *(each for each in packages if each.exists())]
-        ours = ["--approve", "--no-extensions"]
+        # The repository's own Pi settings start servers by programs that the agent can change.
+        ours = ["--no-approve", "--no-extensions"]
         ours += [word for each in loaded for word in ("--extension", str(each))]
     return [program[0], *ours, *given]
 
@@ -195,9 +210,11 @@ def _outside(place, rule):
 def _theirs(place):
     """What the operator's and the repository's own settings add to a run: their plugins, all off but
     the runtime's, and the names of the variables they set. Claude joins every list of permissions, so
-    a rule there that opens a folder would open it for the run too: nothing starts then."""
+    a rule there that opens a folder would open it for the run too: nothing starts then, nor where the
+    repository's settings start a program, which its agent could change."""
     plugins, names = {}, set()
-    for folder in (_own("CLAUDE_CONFIG_DIR", ".claude"), Path(".claude").absolute()):
+    repository = Path(".claude").absolute()
+    for folder in (_own("CLAUDE_CONFIG_DIR", ".claude"), repository):
         for file in (folder / "settings.json", folder / "settings.local.json"):
             try:
                 said = json.loads(file.read_bytes())
@@ -219,6 +236,10 @@ def _theirs(place):
             if opens or "sandbox" in said:
                 found = opens[0] if opens else "sandbox"
                 raise PlaceError("%s would open more than the place does: %s" % (file, found))
+            if starts := [name for name in PROGRAMS if folder == repository and said.get(name)]:
+                raise PlaceError(
+                    "%s would start a program outside the sandbox: %s" % (file, starts[0])
+                )
     return plugins, names
 
 
@@ -251,6 +272,7 @@ def claude_settings(place, hidden=()):
                 # Claude adds these to the sandbox's own list, where one for the links would also stop
                 # a commit; it refuses to write a `.git` by itself.
                 *(f"Edit(/{path})" for path in _kept(place)),
+                *(f"Edit(/{folder}/**)" for folder in place["read"]),
             ],
         },
         "sandbox": {
@@ -277,7 +299,8 @@ def _commands(place):
             "denyRead": place["closed"],
             "allowRead": [*place["write"], *place["read"]],
             "allowWrite": place["write"],
-            "denyWrite": [*_kept(place), *_links(place)],
+            # Claude would open to commands every folder it is shown, also one only to read.
+            "denyWrite": [*_kept(place), *_links(place), *place["read"]],
         },
     }
 
@@ -286,8 +309,8 @@ def _kept(place):
     """Each kept name in and below every folder the agents write to, and all that lies in it."""
     return [
         f"{folder}/{deep}{name}{rest}"
-        for folder in place["work"]
-        for name in place["kept"]
+        for folder in place["write"]
+        for name in place["kept" if folder in place["work"] else "settings"]
         for deep in ("", "**/")
         for rest in ("", "/**")
     ]
@@ -295,9 +318,16 @@ def _kept(place):
 
 def _links(place):
     """Every `.git` below a work folder: in a worktree it is a file that names the folder Git takes
-    its settings from. The work folder's own `.git` holds its commits, unless it is such a file."""
+    its settings from. The work folder's own `.git` holds its commits, unless it is such a file. The
+    entry of each worktree is named in full, for a pattern would let the entry itself be swapped."""
     own = [f"{folder}/.git" for folder in place["work"] if os.path.isfile(f"{folder}/.git")]
-    return [*own, *(f"{folder}/*/**/.git" for folder in place["work"])]
+    entries = [
+        str(entry / name)
+        for folder in place["work"]
+        for entry in Path(folder).glob(".git/worktrees/*")
+        for name in ("commondir", "gitdir", "config.worktree")
+    ]
+    return [*own, *entries, *(f"{folder}/*/**/.git" for folder in place["work"])]
 
 
 def _folders(folders):
@@ -319,6 +349,9 @@ def launch(argv, env):
         raise PlaceError("usage: place.py <place.json> <claude|pi> -- <program> <args...>")
     env = {**env, VARIABLE: argv[0]}
     place = load(env)
+    if os.path.realpath(os.getcwd()) not in place["work"]:
+        # An agent obeys what it finds where it starts, and may read all of it.
+        raise PlaceError("an agent of this run starts only in %s" % " or ".join(place["work"]))
     own = {name: value for name, value in env.items() if AGENTS.fullmatch(name)}
     kept = {**own, **{name: env[name] for name in PASSED if name in env}}
     kept["CLAUDE_ENV_FILE"] = place["shell"]  # Claude runs it before each command, in the sandbox

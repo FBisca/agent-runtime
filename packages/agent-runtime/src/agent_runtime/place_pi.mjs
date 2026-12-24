@@ -1,6 +1,6 @@
 // Keeps a Pi agent in its place: every command runs in the sandbox, and every file tool stays in the
 // folders the sandbox opens. place.py starts Pi with this file and names the place in its environment.
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { createBashTool } from "@earendil-works/pi-coding-agent";
@@ -12,16 +12,22 @@ const OTHERS = /^(?:bash|tool_search|mcp__agent-runtime__\w+)$/;
 
 const quoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
 
-/** Where the path leads, with every link followed; the part that does not exist yet is kept. */
+// Where macOS mounts the disk that holds every home folder, beside the usual names of what is on it.
+const DISK = /^\/system\/volumes\/data(?=\/|$)/i;
+
+/** Where the path leads, with every link followed; the part that does not exist yet is kept. A link
+ * to nothing is not such a part: what is written there appears where the link says. */
 function led(path, cwd) {
   let at = path === "~" || path.startsWith("~/") ? join(homedir(), path.slice(1)) : path;
   at = isAbsolute(at) ? resolve(at) : resolve(cwd, at);
   const missing = [];
-  while (!existsSync(at) && dirname(at) !== at) {
+  while (!lstatSync(at, { throwIfNoEntry: false }) && dirname(at) !== at) {
     missing.unshift(basename(at));
     at = dirname(at);
   }
-  return join(realpathSync.native(at), ...missing);
+  let real = realpathSync.native(at);
+  while (DISK.test(real)) real = real.replace(DISK, "") || "/";
+  return join(real, ...missing);
 }
 
 /** This Mac's disk does not tell `.SSH` from `.ssh`, and may spell an accent in two ways. */
@@ -31,9 +37,14 @@ const within = (path, folders) =>
 
 /** Whether the path is, or lies in, something the place keeps as it is; a `*` stands for one name. */
 function kept(place, path) {
-  const names = place.kept.map((name) =>
-    plain(name).split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]+"));
-  return new RegExp(`/(?:${names.join("|")}|\\.git$)(?:/|$)`).test(plain(path));
+  return place.write.some((folder) => {
+    if (!within(path, [folder])) return false;
+    const work = place.work.includes(folder);
+    const names = place[work ? "kept" : "settings"].map((name) =>
+      plain(name).split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]+"));
+    if (work) names.push("\\.git$");
+    return new RegExp(`/(?:${names.join("|")})(?:/|$)`).test(plain(path).slice(plain(folder).length));
+  });
 }
 
 /** Why the call may not run, or undefined. The path it checked is the one the tool then gets. */
@@ -43,10 +54,15 @@ export function refusal(place, tool, input, cwd) {
   if (!writes && !READS.includes(tool)) return `${tool} is not one of its tools`;
   const said = input.path ?? ".";
   if (typeof said !== "string" || said.startsWith("file:")) return "write the path as plain text";
-  const path = led(said, cwd);
+  let path;
+  try {
+    path = led(said, cwd);
+  } catch {
+    return `${said} leads nowhere`;
+  }
   input.path = path;
-  if (writes && !within(path, place.write)) return `${path} is outside its work folders`;
-  if (writes) return within(path, place.work) && kept(place, path) ? `${path} is kept as it is in every run` : undefined;
+  if (writes && (!within(path, place.write) || within(path, place.read))) return `${path} is outside its work folders`;
+  if (writes) return kept(place, path) ? `${path} is kept as it is in every run` : undefined;
   const closed = within(path, place.closed) && !within(path, [...place.write, ...place.read]);
   return closed ? `${path} is outside the folders it may read` : undefined;
 }
@@ -58,7 +74,9 @@ export default function (pi) {
     spawnHook: ({ command, cwd }) => ({
       command: [...place.sandbox, "-c", `. ${quoted(place.shell)}\n${command}`].map(quoted).join(" "),
       cwd,
-      env: { ...place.environment, TMPDIR: "/tmp" }, // the sandbox's own socket needs a short path
+      // The sandbox starts some programs by name, outside itself: never one an agent can change. The
+      // command gets its own path from the line above. The sandbox's socket needs a short folder.
+      env: { ...place.environment, PATH: "/usr/bin:/bin:/usr/sbin:/sbin", TMPDIR: "/tmp" },
     }),
   });
   const execute = (id, input, signal, update) => bash.execute(id, input, signal, update);
