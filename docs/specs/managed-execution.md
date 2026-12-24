@@ -83,6 +83,10 @@ The controller SHALL limit total observed consumption since local midnight in pe
 - WHEN a day with a proven opening has a weekly reset between fresh readings of the same account on adjoining windows
 - THEN daily use counts the old window's whole capacity less the opening, never the last reading before the reset, plus the new window's use
 
+#### Scenario: the first reading of a local day follows a reading of an earlier day past its freshness limit, in the same weekly window with no lower use and no conflicting organization readings since
+- WHEN the first reading of a local day follows a reading of an earlier day past its freshness limit, in the same weekly window with no lower use and no conflicting organization readings since
+- THEN all use since that reading counts toward the new day, for as long as the current reading is fresh
+
 #### Scenario: a runtime without rollover accounting shares the store after a bracketed reset
 - WHEN a runtime without rollover accounting shares the store after a bracketed reset
 - THEN it computes the same daily use or withholds permission
@@ -98,9 +102,17 @@ The controller SHALL withhold daily permission where a defensible upper bound on
 - WHEN the weekly window resets during the local day without evidence covering both sides
 - THEN the route stays unavailable rather than gaining a new daily allowance
 
-#### Scenario: a fresh pre-midnight reading bounds consumption across midnight in the same weekly window
-- WHEN a fresh pre-midnight reading bounds consumption across midnight in the same weekly window
+#### Scenario: the newest reading of an earlier day bounds consumption across midnight in the same weekly window
+- WHEN the newest reading of an earlier day bounds consumption across midnight in the same weekly window
 - THEN the estimate includes all consumption since that reading
+
+#### Scenario: that earlier reading was disputed, is in another weekly window or shows more use than the first reading of the day, or the organization readings since it conflict
+- WHEN that earlier reading was disputed, is in another weekly window or shows more use than the first reading of the day, or the organization readings since it conflict
+- THEN the day stays unknown
+
+#### Scenario: an organization conflict or contradicting weekly evidence from after an earlier-day opening arrives once the day has opened
+- WHEN an organization conflict or contradicting weekly evidence from after an earlier-day opening arrives once the day has opened
+- THEN daily permission is withheld
 
 #### Scenario: the readings around a weekly reset are too far apart, their windows do not join or an organization conflict appears even after acceptance
 - WHEN the readings around a weekly reset are too far apart, their windows do not join or an organization conflict appears even after acceptance
