@@ -817,7 +817,12 @@ agent-dispatcher triage-interactive --investigate [--desktop] [--difficulty simp
 It takes the issue `triage-one` would pick, opens a child terminal named for it
 and returns, printing the assignment id. In that child:
 
-1. Choose **Review** or run `agent-dispatcher approve`. It names the model, account,
+1. Choosing the agent in Dispatcher is your approval of that one run: Dispatcher says
+   first what is sent and to whom, and the run starts by itself once its evidence
+   is collected. What was approved is printed in the run's own terminal. It asks for a
+   **Review** instead when a limit holds it, when it was started by this command, or
+   when Dispatcher was closed before the run asked.
+   A **Review**, or `agent-dispatcher approve`, names the model, account,
    organization, issue and repository revisions, and any part of the issue's
    discussion that could not be read. A published revision that your checkout
    lacks is fetched first, without changing its branches or files. A partial clone

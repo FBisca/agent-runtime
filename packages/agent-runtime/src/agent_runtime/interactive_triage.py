@@ -498,16 +498,32 @@ def _require_same_name(db, route, grant, passed):
         )
 
 
+def _start(scope: Scope) -> dict:
+    """The run, as whoever chose it names it."""
+    issue = f"{scope.repository}#{scope.number}"
+    return {"assignment": scope.assignment_id, "issue": issue, "provider": scope.provider}
+
+
 def _approves(scope: Scope, passed, *, synthetic, ssh: Announce | None) -> bool:
     """Whether the operator approves this scope, in the dialog or at the terminal."""
     if ssh:
         text = (_check_disclosure if synthetic else disclosure)(
             scope, SSH_ANYWAY if passed else SSH_ANSWER, passed
         )
-        subject = "the approval of this assignment"
-        return ssh_approval.ask(
-            subject, text, ssh, seconds=APPROVAL_SECONDS, assignment=scope.assignment_id
+        # Choosing the agent for the issue says yes to all of this but to passing a limit.
+        start = None if synthetic or passed else _start(scope)
+        approved = ssh_approval.ask(
+            "the approval of this assignment",
+            text,
+            ssh,
+            seconds=APPROVAL_SECONDS,
+            assignment=scope.assignment_id,
+            start=start,
         )
+        if approved and start:
+            # It may not have been shown before, so the run's own terminal keeps it.
+            ssh(disclosure(scope, "Approved in Dispatcher or in its review."))
+        return approved
     if synthetic:
         return _answer(_check_disclosure(scope), CLICK_DIALOG) == CLICKED
     return _answer(disclosure(scope)) == _phrase(scope)

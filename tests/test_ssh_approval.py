@@ -466,3 +466,66 @@ def test_an_agent_cannot_ask(session, operator, monkeypatch):  # noqa: F811
     with pytest.raises(interactive.Refused, match="only you can approve"):
         interactive.review(lambda: SCOPE, ssh=said.append)
     assert said == [] and sockets() == []
+
+
+START = {"assignment": ID, "issue": "acme/app#7", "provider": "claude-code"}
+
+
+def offered(start=START):
+    return Asking(
+        lambda say: ssh_approval.ask("this run", TEXT, say, seconds=60, start=start)
+    ).waiting()
+
+
+def chosen(start=START):
+    """What answering for `start` says, from a program in the foreground of its own terminal."""
+
+    def program():
+        code = next(iter(ssh_approval._sockets()))
+        try:
+            return ssh_approval.answer(code, start)
+        except controls.ControlError as error:
+            return "refused: %s" % error
+
+    screen = Terminal(program)
+    try:
+        return screen.report(), screen.shown
+    finally:
+        screen.discard()
+
+
+def test_the_run_the_operator_chose_is_approved_without_being_asked(session):
+    question = offered()
+    assert chosen() == (True, b""), "nothing is drawn over the screen it was chosen on"
+    assert question.result() is True
+
+
+@pytest.mark.parametrize(
+    "offer",
+    [
+        None,
+        {**START, "assignment": "triage-" + "f" * 32},
+        {**START, "issue": "acme/app#8"},
+        {**START, "provider": "pi-openai"},
+    ],
+    ids=["review-only", "other-assignment", "other-issue", "other-agent"],
+)
+def test_a_choice_answers_no_other_question_and_leaves_it_to_its_review(session, offer):
+    question = offered(offer)
+    assert chosen()[0] is False
+    assert question.thread.is_alive(), "the question still waits for its Review"
+    answered(b"n\n")
+    assert question.result() is False
+
+
+@pytest.mark.parametrize(
+    "arrange", [above(args="claude"), answering(foreground=0)], ids=["agent", "background"]
+)
+def test_a_choice_from_anyone_but_the_operator_approves_nothing(session, arrange):
+    question = offered()
+    table = dict(session.table)
+    arrange(session)
+    assert "refused: " in str(chosen()[0])
+    session.table, session.peer = table, {}
+    answered(b"n\n")
+    assert question.result() is False
