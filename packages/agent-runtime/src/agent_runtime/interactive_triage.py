@@ -129,6 +129,10 @@ def disclosure(scope: Scope) -> str:
             f"{_inert(organization or 'unverified')}",
             f"Issue: {_inert(scope.repository)}#{scope.number}",
             *(f"Source: {_inert(name)}@{_inert(revision)}" for name, revision in scope.revisions),
+            *(
+                f"Not read in full: the issue's discussion ({_inert(reason)})"
+                for reason in scope.issue.get("gaps", ())
+            ),
             "",
             "Without asking again until this assignment ends, the agent may read this issue, "
             "related open and closed issues of those repositories and their committed source at "
@@ -532,6 +536,11 @@ class Supervised:
             self._connections.append(connection)
             self.dialled = True
         return connection
+
+    def require_open(self):
+        """Refuse once the channel closed, so that nothing more is read into the guest."""
+        if self._over.is_set():
+            raise Refused(self._refusal())
 
     def require(self, account: str):
         """Read everything again now, before anything is handed to the guest, or refuse.

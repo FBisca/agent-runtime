@@ -71,6 +71,7 @@ def test_an_incomplete_discussion_is_named_in_the_approved_scope(
 ):
     investigation.answers[COMMENTS] = [None]
     assert review(investigation).approved()["issue"].get("gaps") == ["read-failed"]
+    assert "\nNot read in full: the issue's discussion (read-failed)\n" in operator.shown()[-1]
 
 
 @pytest.mark.parametrize("change", ["comment-edited", "paused", "revision-moved", "account"])

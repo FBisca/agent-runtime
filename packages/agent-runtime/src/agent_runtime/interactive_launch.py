@@ -1,12 +1,12 @@
-"""Run an approved interactive readiness check in its guest, over its supervised channel.
+"""Run an approved interactive assignment in its guest, over its supervised channel.
 
-The launcher, not its caller, decides what the guest is given: its connections, its record and the
-identity check at the handoff are the channel's own, and a check's prompt and follow-up are fixed
-here. No caller's text reaches the client, and of what is typed only Enter and Ctrl+C do, so
-nothing of an issue can stand in for the synthetic inputs.
+The launcher, not its caller, decides what the guest is given: its connections, its tools, its
+record and the identity check at the handoff are its own and the channel's. A check's prompt and
+follow-up are fixed here, so no caller's text reaches that client, and of what is typed only Enter
+and Ctrl+C do. A private assignment takes the host's instruction and answers its two tools through
+the caller, only while the channel is open; what is typed passes the terminal's own filter.
 
-Only Pi's readiness check is launched. No private assignment has a launcher: nothing yet carries
-its evidence into a guest or its proposal back.
+Only Pi's route is launched.
 """
 
 from functools import partial
@@ -41,11 +41,11 @@ class _FixedKeys:
 
 
 def unavailable(provider: str) -> str | None:
-    """Why no readiness check of this provider's route can be launched now, or None."""
+    """Why no conversation on this provider's route can be launched now, or None."""
     if provider == interactive_pi.ROUTE:
         return interactive_pi.unavailable()
     if provider != "claude-code":
-        return "Interactive triage denied: route-unknown; only the Pi route can be checked."
+        return "Interactive triage denied: route-unknown; only the Pi route is launched."
     return interactive_guest.unavailable() or (
         "Interactive Claude unavailable: no-launcher; this build launches only the Pi route."
     )
@@ -59,41 +59,114 @@ def check(grant, *, terminal=(0, 1), timeout=interactive_guest.SESSION_SECONDS) 
     follow-up, ended by itself, kept its eligibility and was proven shut down. Raises the
     runtime's ControlError otherwise. Call it from the program's main thread.
     """
-    scope = grant.approved()
     if not grant.synthetic:
         raise interactive.Refused(
-            "Interactive triage denied: not-a-readiness-check; only a readiness check is launched, "
-            "with its own fixed prompt, and no private assignment has a launcher. Nothing was "
-            "claimed or sent."
+            "Interactive triage denied: not-a-readiness-check; a check is launched only with its "
+            "own synthetic approval, never a private one. Nothing was claimed or sent."
         )
-    reason = unavailable(scope["provider"])
-    if reason:  # before anything is claimed or held
-        raise interactive.Refused(reason)
+    scope = _launchable(grant)
     control, keys = interactive_pi.Control(), _FixedKeys()
-    stop = partial(control.stop, "its supervisor stopped it")
-    with interactive.supervise(grant, stop=stop, dial=pilot_guest.dial) as held:
-        try:
-            result = interactive_pi._launch(
-                CHECK_PROMPT,
-                model=scope["model"],
-                effort=scope["effort"],
-                control=control,
-                channel=held,
-                terminal=guest_terminal.Ends(*terminal, keys),
-                timeout=timeout,
-            )
-        except containment.ContainmentError as error:
-            raise interactive.Refused(" ".join(filter(None, (held.lost, str(error))))) from error
-        if result.status:
+    with _supervised(grant, control) as held:
+        status = _converse(
+            held,
+            control,
+            scope,
+            CHECK_PROMPT,
+            terminal=guest_terminal.Ends(*terminal, keys),
+            timeout=timeout,
+        )
+        if status:
             raise interactive.Refused(
                 "Interactive triage denied: check-failed; the client exited %d, so the check proves "
-                "nothing. Run the check again." % result.status
+                "nothing. Run the check again." % status
             )
         if not keys.sent:
             raise interactive.Refused(
                 "Interactive triage denied: follow-up-unsent; the session ended before Enter sent "
                 "the fixed follow-up, so it proves nothing. Run the check again."
             )
+    return _settled(held)
+
+
+def investigate(
+    grant, *, task, serve, terminal=(0, 1), timeout=interactive_guest.SESSION_SECONDS
+) -> str:
+    """Hold one approved private assignment on Pi's route at `terminal`; return its reservation.
+
+    Only a grant of interactive_triage.review() is launched, and only where supervise() gives it
+    the pool's one private trial. `task` is the client's first prompt. `serve(request)` answers each
+    request of the guest's two tools while the channel is open; what it raises, such as a voided
+    approval, ends the assignment. Raises the runtime's ControlError unless the client ended by
+    itself, kept its eligibility and was proven shut down. Call it from the program's main thread.
+    """
+    if grant.synthetic:
+        raise interactive.Refused(
+            "Interactive triage denied: not-an-assignment; a readiness check reads nothing. Review "
+            "the private assignment to approve it."
+        )
+    scope = _launchable(grant)
+    control = interactive_pi.Control()
+    with _supervised(grant, control) as held:
+
+        def answer(request):
+            try:
+                held.require_open()
+                answered = serve(request)
+                held.require_open()
+            except Exception as error:  # whatever it is, nothing more is served on a doubt
+                control.stop(str(error))
+                return None
+            return answered
+
+        control.reads = answer
+        status = _converse(
+            held,
+            control,
+            scope,
+            task,
+            terminal=guest_terminal.Ends(*terminal),
+            timeout=timeout,
+        )
+        if status:
+            raise interactive.Refused(
+                "Interactive triage denied: client-failed; the client exited %d. Nothing is resent "
+                "or relaunched, and the one private trial is spent." % status
+            )
+    return _settled(held)
+
+
+def _launchable(grant) -> dict:
+    """The approved scope, refused before anything is claimed or held if it cannot be launched."""
+    scope = grant.approved()
+    reason = unavailable(scope["provider"])
+    if reason:
+        raise interactive.Refused(reason)
+    return scope
+
+
+def _supervised(grant, control):
+    stop = partial(control.stop, "its supervisor stopped it")
+    return interactive.supervise(grant, stop=stop, dial=pilot_guest.dial)
+
+
+def _converse(held, control, scope, task, *, terminal, timeout) -> int:
+    """The client's exit status, once its guest is proven gone."""
+    try:
+        result = interactive_pi._launch(
+            task,
+            model=scope["model"],
+            effort=scope["effort"],
+            control=control,
+            channel=held,
+            terminal=terminal,
+            timeout=timeout,
+        )
+    except containment.ContainmentError as error:
+        raise interactive.Refused(" ".join(filter(None, (held.lost, str(error))))) from error
+    return result.status
+
+
+def _settled(held) -> str:
     if held.lost or held.unsettled:
         raise controls.ControlError(held.lost or held.unsettled)
     return held.reservation_id

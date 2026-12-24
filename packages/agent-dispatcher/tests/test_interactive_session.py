@@ -134,6 +134,11 @@ def agent_session(monkeypatch):
     return CHECK, "Agent sessions"
 
 
+def agent_investigates(monkeypatch):
+    agent_session(monkeypatch)
+    return ["triage-interactive", "--investigate"], "Agent sessions"
+
+
 def agent_attends(monkeypatch):
     agent_session(monkeypatch)
     child = ["triage-interactive", "--attend", interactive.check_id()]
@@ -143,7 +148,8 @@ def agent_attends(monkeypatch):
 @MAC
 @BOUNDARY
 @pytest.mark.parametrize(
-    "arrange", [closed_claude_route, unprepared_pi_guest, agent_session, agent_attends]
+    "arrange",
+    [closed_claude_route, unprepared_pi_guest, agent_session, agent_investigates, agent_attends],
 )
 def test_a_check_that_cannot_run_opens_no_child_and_asks_for_no_approval(
     guest,

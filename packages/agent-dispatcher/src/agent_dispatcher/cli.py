@@ -1,7 +1,8 @@
 """Read-only issue previews, evidence reviews and local operator controls, and attended attempts.
 
 Only the two pilot commands and triage-interactive can start anything, and only where the operator
-has prepared their guest. Of an interactive conversation only a synthetic readiness check starts.
+has prepared their guest. An interactive investigation also needs a verified readiness check of its
+route and the operator's approval, and there is one private trial.
 """
 
 import argparse
@@ -346,7 +347,7 @@ def command_parser() -> argparse.ArgumentParser:
     route.add_argument("--json", action="store_true", help="print the route as JSON")
     interactive = commands.add_parser(
         "triage-interactive",
-        help="prepare Pi's guest or run its synthetic readiness check; no private issue",
+        help="prepare Pi's guest, run its synthetic readiness check or investigate one issue",
         allow_abbrev=False,
     )
     step = interactive.add_mutually_exclusive_group()
@@ -362,6 +363,12 @@ def command_parser() -> argparse.ArgumentParser:
         help="open a child terminal that tries one synthetic conversation",
     )
     step.add_argument("--attend", metavar="ASSIGNMENT", help=argparse.SUPPRESS)
+    step.add_argument(
+        "--investigate",
+        action="store_true",
+        help="open a child terminal that investigates the queue's triage pick, once approved",
+    )
+    interactive.add_argument("--issue", help=argparse.SUPPRESS)  # the attending child's
     interactive.add_argument(
         "--difficulty", choices=tuple(triage_routes.APPROVED), default=triage_routes.DEFAULT_TIER
     )

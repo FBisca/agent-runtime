@@ -7,7 +7,9 @@ provider. The host therefore counts no requests, and the client may send several
 again. What the host holds instead is the connection and the VM, and `Control.stop` takes both
 away whatever the terminal is doing.
 
-A conversation reaches the model and nothing else, and its sign-in is mounted read-only. Others can
+A readiness check reaches the model and nothing else. An investigation also has the two tools of
+EXTENSION, whose requests leave over the same relay for READS, a name this host answers itself and
+never dials. Every sign-in a conversation sees is mounted read-only. Others can
 type into its terminal, so it must not be able to sign in again: that would send what follows to
 another account. It cannot renew the login either, so one about to expire is refused. Signing in
 is a separate guest that reaches the sign-in service alone.
@@ -20,6 +22,7 @@ import hashlib
 import inspect
 import json
 import os
+import socket
 import stat
 import threading
 import time
@@ -44,6 +47,100 @@ MODELS = "openai-codex/"
 # What each kind of guest may reach: the subscription's model service, or its sign-in service.
 CONVERSATION_HOSTS = ("chatgpt.com:443",)
 SIGN_IN_HOSTS = ("auth.openai.com:443",)
+# Where an investigation's two tools send their requests. `.invalid` resolves nowhere: the relay
+# hands the connection to this process, which answers it from the approved scope.
+READS = "reads.triage.invalid:443"
+# The longest request read: above a proposal at its limit, escaped.
+REQUEST_BYTES = 300_000
+TOOLS = ("triage_read", "triage_propose")
+EXTENSION_FILE = "/tmp/pi/triage.mjs"
+# The client's whole extension: it asks this host and shows the answer. It holds no rule of its
+# own, so what it may read or hand in is decided here alone.
+EXTENSION = (
+    r"""
+import net from "node:net";
+
+const text = { type: "string" };
+const number = { type: "integer" };
+const words = { type: "array", items: text };
+
+function ask(tool, args) {
+  const proxy = new URL(process.env.HTTPS_PROXY);
+  return new Promise((answer, failed) => {
+    const socket = net.connect(Number(proxy.port), proxy.hostname);
+    const received = [];
+    socket.on("connect", () => {
+      const request = JSON.stringify({ tool, arguments: args });
+      socket.write("CONNECT %s HTTP/1.1\r\n\r\n" + request + "\n");
+    });
+    socket.on("data", (data) => received.push(data));
+    socket.on("error", failed);
+    socket.on("close", () => {
+      const said = Buffer.concat(received).toString();
+      const body = said.slice(said.indexOf("\r\n\r\n") + 4);
+      if (said.startsWith("HTTP/1.1 200") && body.endsWith("\n")) answer(JSON.parse(body));
+      else failed(new Error("the host served nothing: the assignment ended or the request was bad"));
+    });
+  });
+}
+
+const shown = (answer) => ({
+  content: [{ type: "text", text: JSON.stringify(answer) }],
+  details: {},
+});
+
+export default function (pi) {
+  pi.registerTool({
+    name: "triage_read",
+    label: "Read",
+    description:
+      "Read the approved issue, related issues and approved source. `read` is one of: issue " +
+      "(repository, number), search_issues (words), search_source (repository, terms) and source " +
+      "(repository, path, first_line). Give only that read's fields. Cite evidence by its id.",
+    parameters: {
+      type: "object",
+      properties: {
+        read: { type: "string", enum: ["issue", "search_issues", "search_source", "source"] },
+        repository: text,
+        number,
+        words,
+        terms: words,
+        path: text,
+        first_line: number,
+      },
+      required: ["read"],
+    },
+    async execute(_id, params) {
+      return shown(await ask("triage_read", params));
+    },
+  });
+  const proposal = {
+    outcome: text,
+    labels: words,
+    next_step: text,
+    citations: words,
+    missing_checks: words,
+    open_questions: words,
+    handoff: { type: ["string", "null"] },
+  };
+  pi.registerTool({
+    name: "triage_propose",
+    label: "Propose",
+    description:
+      "Hand in the one proposal that completes this triage. If it is refused, fix what the " +
+      "refusal names and call again. Once it is accepted the session ends.",
+    parameters: { type: "object", properties: proposal, required: Object.keys(proposal) },
+    async execute(_id, params, _signal, _update, context) {
+      const answer = await ask("triage_propose", params);
+      if (!answer.accepted) return shown(answer);
+      context.shutdown();
+      return { ...shown(answer), terminate: true };
+    },
+  });
+}
+"""
+    % READS
+)
 ENVIRONMENT = (
     "HOME=/tmp/home",
     "PI_CODING_AGENT_DIR=/tmp/pi",
@@ -169,6 +266,9 @@ def converse(approved, attest, carry, rows, columns):
         keep_sign_in(LOGIN, STATE)
         with open(os.path.join(STATE, "settings.json"), "w") as file:
             json.dump(SETTINGS, file)
+        if EXTENSION:
+            with open(os.path.join(STATE, "triage.mjs"), "w") as file:
+                file.write(EXTENSION)
         os.chdir(WORK)
         if attest:
             print("report " + json.dumps(signed_in(STATE)), flush=True)
@@ -289,10 +389,14 @@ class Control:
 
     It cuts the provider connection at once, refuses any other, and ends the guest; the launch
     then returns only once the VM is proven gone. A stop is final, also before the launch.
+
+    Setting `reads` before the launch makes the conversation an investigation: the client has its
+    two tools, and each request of theirs is answered by what `reads(request)` returns, or not at
+    all when that is None.
     """
 
     def __init__(self):
-        self.reason = None
+        self.reason, self.reads = None, None
         self._lock, self._relay = threading.Lock(), None
 
     def stop(self, reason):
@@ -314,9 +418,13 @@ class Control:
             yield relay
 
 
-def command(model, effort=None):
-    """The client's command: its own terminal interface, with no tool and nothing inherited."""
-    chosen = ("pi", "--offline", "--no-session", "--no-tools", "--no-extensions", "--no-mcp")
+def command(model, effort=None, *, reads=False):
+    """The client's command: its own terminal interface and nothing inherited. It has no tool,
+    or with `reads` the two of EXTENSION alone."""
+    tools = ("--no-tools",)
+    if reads:
+        tools = ("--tools", ",".join(TOOLS), "--extension", EXTENSION_FILE)
+    chosen = ("pi", "--offline", "--no-session", *tools, "--no-extensions", "--no-mcp")
     chosen += ("--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files")
     chosen += ("--no-approve", "--model", model)
     return chosen + (("--thinking", effort) if effort else ())
@@ -378,14 +486,16 @@ def _volumes():
     return CLIENT_VOLUME, LOGIN_VOLUME
 
 
-def _program(*, attest=False, carry=False, size=(40, 120)):
+def _program(*, attest=False, carry=False, size=(40, 120), reads=False):
     functions = "\n".join(
         inspect.getsource(part) for part in (client_digest, unapproved, keep_sign_in, signed_in)
     )
     settings = (
         "CLIENT, LOGIN, STATE, HOME, WORK = "
         "'/client', '/login', '/tmp/pi', '/tmp/home', '/tmp/work'\n"
-        "READABLE, WRITABLE, SETTINGS = %r, %r, %r\n" % (READABLE, WRITABLE, SETTINGS)
+        "READABLE, WRITABLE, SETTINGS = %r, %r, %r\n"
+        % (READABLE, WRITABLE, SETTINGS)
+        + "EXTENSION = %r\n" % (EXTENSION if reads else None)
     )
     program = containment.GUARD_LIBRARY + pilot_guest.KEEPER + GUEST + settings + functions
     return program + "converse(%r, %r, %r, %d, %d)\n" % (CLIENT_DIGEST, attest, carry, *size)
@@ -449,6 +559,41 @@ def _refuse_stopped(control):
         )
 
 
+class _Reads:
+    """The host's end of an investigation's tools: one request and one answer to a connection.
+
+    Requests are answered one at a time, and none once this is left: leaving waits for the one in
+    hand, so nothing is served or kept after the launch returned.
+    """
+
+    def __init__(self, answer):
+        self._answer, self._lock, self._closed = answer, threading.Lock(), False
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        with self._lock:
+            self._closed = True
+
+    def connect(self):
+        guest, host = socket.socketpair()
+        threading.Thread(target=self._serve, args=(host,), daemon=True).start()
+        return guest
+
+    def _serve(self, connection):
+        # A cut connection or a request that is no JSON gets no answer, which the tool reports.
+        with connection, suppress(OSError, ValueError, RecursionError):
+            with connection.makefile("rb") as received:
+                line = received.readline(REQUEST_BYTES)
+            if not line.endswith(b"\n"):
+                return
+            with self._lock:
+                answered = None if self._closed else self._answer(json.loads(line))
+            if answered is not None:
+                connection.sendall(json.dumps(answered).encode() + b"\n")
+
+
 def _launch(
     task,
     *,
@@ -492,24 +637,31 @@ def _launch(
     size = (40, 120)
     with suppress(OSError):
         size = tuple(reversed(os.get_terminal_size(terminal.screen)))
-    guest = _guest(_program(attest=True, size=size), CONVERSATION_HOSTS)
-    guest = replace(
-        guest,
-        report=said.append,
-        channel=lambda name: control._carrying(
-            pilot_guest._connection(name, channel.dial, destinations=CONVERSATION_HOSTS)
-        ),
-        converse=partial(_converse, terminal=terminal, control=control),
-    )
-    return containment.run(
-        command(model, effort),
-        task.encode() + b"\0",
-        timeout=timeout,
-        guest=guest,
-        handoff=proven,
-        starting=channel.starting,
-        ended=channel.ended,
-    )
+    investigating = control.reads is not None
+    hosts = CONVERSATION_HOSTS + ((READS,) if investigating else ())
+    with _Reads(control.reads) as served:
+
+        def dial(destination):
+            return served.connect() if destination == READS else channel.dial(destination)
+
+        guest = _guest(_program(attest=True, size=size, reads=investigating), CONVERSATION_HOSTS)
+        guest = replace(
+            guest,
+            report=said.append,
+            channel=lambda name: control._carrying(
+                pilot_guest._connection(name, dial, destinations=hosts)
+            ),
+            converse=partial(_converse, terminal=terminal, control=control),
+        )
+        return containment.run(
+            command(model, effort, reads=investigating),
+            task.encode() + b"\0",
+            timeout=timeout,
+            guest=guest,
+            handoff=proven,
+            starting=channel.starting,
+            ended=channel.ended,
+        )
 
 
 def _converse(client, data, timeout, *, terminal, control):

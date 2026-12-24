@@ -154,6 +154,9 @@ elif args[0] == "start":
                         break
                     os.write(1, b"heard " + data + b"\n")
             mode["reply"] = ""
+        elif mode["reply"] == "script":  # a client the test wrote, on the guest's own streams
+            subprocess.run([sys.executable, path("client.py")])
+            mode["reply"] = ""
         else:
             open(path("received"), "wb").write(sys.stdin.buffer.read())
         if mode["reply"] == "flood":  # far past the bound, and the stream never ends

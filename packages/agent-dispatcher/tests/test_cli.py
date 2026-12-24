@@ -136,18 +136,19 @@ def test_the_installed_route_preview_without_quota_evidence_starts_nothing(works
 @pytest.mark.parametrize(
     "options,refusal",
     [
-        ((), "private interactive triage is not available"),
+        ((), "starts only with --investigate"),
         (
             ("--route", "pi-openai/openai-codex/gpt-6.1-sol@high"),
-            "private interactive triage is not available",
+            "starts only with --investigate",
         ),
-        (("--difficulty", "simple"), "private interactive triage is not available"),
+        (("--difficulty", "simple"), "starts only with --investigate"),
+        (("--investigate",), "no eligible regular triage route"),
         (("--schedule", "daily"), "unrecognized arguments: --schedule"),
         (("--publish",), "unrecognized arguments: --publish"),
         (("--comment",), "unrecognized arguments: --comment"),
         (("--yes",), "unrecognized arguments: --yes"),
     ],
-    ids=["private", "route", "difficulty", "schedule", "publish", "comment", "yes-flag"],
+    ids=["bare", "route", "difficulty", "unmapped", "schedule", "publish", "comment", "yes-flag"],
 )
 def test_the_installed_interactive_command_launches_and_schedules_nothing_private(
     workspace, options, refusal
