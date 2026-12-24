@@ -426,24 +426,21 @@ def test_a_decision_or_a_stopped_driver_needs_you_once_the_lead_stopped_acting(
     assert leads == [{"address": "lead", "state": state}] * 2
 
 
-MERGING = {"packet": {"unit": "t2"}, "gate": "awaiting-merge", "pr": PULL}
-
-
 @pytest.mark.spec("Overview needs you")
 @pytest.mark.parametrize(
-    ("other", "task", "terminals", "needed"),
+    ("other", "gate", "terminals", "needed"),
     [
         ("IN PROGRESS", None, {"resting": ["lead"]}, False),
         ("IN PROGRESS", None, {}, False),
         ("TO-DO", None, {"live": ["lead"]}, False),
         ("TO-DO", None, {"resting": ["lead"]}, True),
         ("TO-DO", None, {}, True),
-        ("IN PROGRESS · awaiting merge", MERGING, {"resting": ["lead"]}, True),
-        ("IN PROGRESS · decision pending", asking(ago(30)), {"resting": ["lead"]}, True),
+        ("IN PROGRESS · awaiting merge", "awaiting-merge", {"resting": ["lead"]}, True),
+        ("IN PROGRESS · decision pending", "requested", {"resting": ["lead"]}, True),
     ],
 )
 def test_the_operators_own_step_needs_you_once_no_other_ticket_gets_on(
-    machine, shown, other, task, terminals, needed
+    machine, shown, other, gate, terminals, needed
 ):
     repo = machine.repository("app")
     machine.plan(repo, "alpha")
@@ -452,7 +449,8 @@ def test_the_operators_own_step_needs_you_once_no_other_ticket_gets_on(
         "alpha",
         state="RUNNING",
         statuses={"T1": "needs you: send the examples", "T2": other},
-        tasks={"t2": task} if task else {},
+        # A question this young is still the lead's own.
+        tasks={"t2": {**asking(ago(30)), "gate": gate, "pr": PULL}} if gate else {},
         # A driver logs while it waits, so the newest entry never says that a plan stands still.
         events=[started(os.getpid()), {"at": ago(5), "kind": "idle", "interval": 30}],
     )
