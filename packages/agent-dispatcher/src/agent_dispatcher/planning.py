@@ -284,7 +284,7 @@ def hold(name: str) -> int:
     if run.phase != "starting":
         raise Refused(f"{name} was started already")
     for each in (signal.SIGTERM, signal.SIGHUP):  # a closed terminal says the second
-        signal.signal(each, lambda *_: sys.exit(1))
+        signal.signal(each, _stopped)
     try:
         _plan(run)
     except PreviewError as error:
@@ -300,6 +300,13 @@ def hold(name: str) -> int:
         _dismissed()
         _cleared(run)
     return 0 if run.phase == "ready" else 1
+
+
+def _stopped(*_) -> None:
+    """hc says hangup, then terminate: the second must not cut short what the first one ends."""
+    for each in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(each, signal.SIG_IGN)
+    sys.exit(1)
 
 
 def _cleared(run: Run) -> None:
@@ -674,9 +681,10 @@ class Agent:
     def _helpers(self, over: threading.Event) -> None:
         """While the turn goes on, show each agent this one started, as hc lists it."""
         seen: set[str] = set()
+        known: dict[tuple, str | None] = {}
         while not over.wait(3):
             with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
-                listed = {each["name"]: each.get("status") for each in _started()}
+                listed = {each["name"]: each.get("status") for each in _started(known)}
                 seen |= set(listed)
                 for name in seen:
                     busy = "working" if listed.get(name) == "working" else "waiting"
@@ -690,23 +698,26 @@ class Agent:
         )
 
 
-PARENTS: dict[str, str | None] = {}  # which terminal started each, as hc said; it never changes
-
-
-def _started() -> list[dict]:
-    """Each live terminal that this one started, or that one of those did."""
+def _started(known: dict[tuple, str | None]) -> list[dict]:
+    """Each live terminal that this one started, or that one of those did. `known` keeps who
+    started which, for one that only shows them: hc gives an old address to a new terminal."""
     me = os.environ.get("HC_TERMINAL_ID")
     if not me:
         return []
     said = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=15)
+    parents = {}
     live = [e for e in json.loads(said.stdout)["terminals"] if e.get("state") == "live"]
     for each in live:  # the list does not say whose child a terminal is
-        if each["address"] not in PARENTS:
-            asked = ["hc", "get", each["address"], "--json"]
-            one = subprocess.run(asked, capture_output=True, text=True, timeout=15)
-            PARENTS[each["address"]] = json.loads(one.stdout).get("parent")
+        key = (each["address"], each.get("name"))
+        # One that closed meanwhile, or that hc is unclear about, hides none of the others.
+        with contextlib.suppress(OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            if key not in known:
+                asked = ["hc", "get", each["address"], "--json"]
+                one = subprocess.run(asked, capture_output=True, text=True, timeout=15)
+                known[key] = json.loads(one.stdout).get("parent")
+            parents[each["address"]] = known[key]
     ours, found = {me}, []
-    while more := [e for e in live if e not in found and PARENTS[e["address"]] in ours]:
+    while more := [e for e in live if e not in found and parents.get(e["address"]) in ours]:
         found += more
         ours |= {each["address"] for each in more}
     return [{**each, "name": each.get("name") or each["address"]} for each in found]
@@ -714,19 +725,20 @@ def _started() -> list[dict]:
 
 def _dismissed() -> None:
     """End every agent still open that this run started: nobody reads its report any more."""
-    with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
-        for each in _started():
-            subprocess.run(["hc", "kill", each["address"]], capture_output=True, timeout=30)
+    unclear = (OSError, ValueError, KeyError, subprocess.SubprocessError)
+    with contextlib.suppress(*unclear):
+        for each in _started({}):
+            with contextlib.suppress(*unclear):
+                subprocess.run(["hc", "kill", each["address"]], capture_output=True, timeout=30)
 
 
 def _end(child: subprocess.Popen) -> None:
-    """End an agent's program and all it started; one that does not listen is not asked twice."""
-    for each in (signal.SIGTERM, signal.SIGKILL):
+    """End an agent's program and all it started; what does not listen is not asked twice."""
+    for each in (signal.SIGTERM, signal.SIGKILL):  # the second also where only a child is left
         with contextlib.suppress(OSError):
             os.killpg(child.pid, each)
         with contextlib.suppress(subprocess.TimeoutExpired):
             child.wait(END_SECONDS)
-            return
 
 
 @dataclass
