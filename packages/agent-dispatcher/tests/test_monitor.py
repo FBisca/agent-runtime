@@ -3,6 +3,7 @@
 import os
 import plistlib
 import shlex
+import subprocess
 
 import pytest
 from agent_dispatcher import cli, monitor
@@ -185,17 +186,35 @@ def test_a_loaded_job_without_its_plist_is_refused_with_the_recovery_commands(
     assert "bootout " not in (service / "calls").read_text()
 
 
-def test_scheduled_command_only_refreshes_quota(monkeypatch):
-    from subprocess import CompletedProcess
-
-    calls = []
+@pytest.mark.parametrize(
+    ("ends", "code"),
+    [
+        ([0], 0),
+        ([2, 0], 0),
+        ([2, 2], 2),
+        ([subprocess.TimeoutExpired("refresh", 1), 0], 0),
+    ],
+    ids=["read", "read-the-second-time", "not-read", "too-slow-once"],
+)
+def test_scheduled_command_only_refreshes_quota_and_tries_a_failed_read_once_more(
+    monkeypatch, ends, code
+):
+    """A reading stands for less than two intervals: one that failed cannot wait for the next."""
+    calls, left = [], list(ends)
 
     def run(argv, **kwargs):
         calls.append((argv, kwargs))
-        return CompletedProcess(argv, 2)
+        ended = left.pop(0)
+        if isinstance(ended, Exception):
+            raise ended
+        return subprocess.CompletedProcess(argv, ended)
 
     monkeypatch.setattr(monitor.subprocess, "run", run)
-    assert monitor.tick() == 2
-    ((argv, options),) = calls
-    assert argv[1:] == ["-I", "-m", "agent_dispatcher.cli", "quota", "refresh", "--provider", "all"]
-    assert options["timeout"] < 180
+    assert monitor.tick() == code
+    assert not left
+    for argv, _ in calls:
+        assert argv[1:] == [
+            *("-I", "-m", "agent_dispatcher.cli", "quota", "refresh"),
+            *("--provider", "all"),
+        ]
+    assert sum(options["timeout"] for _, options in calls) < monitor.INTERVAL

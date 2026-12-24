@@ -1045,6 +1045,34 @@ def test_a_slot_that_is_not_a_triage_attempt_offers_no_release(world):
     assert world.ran == []
 
 
+@pytest.mark.spec("Dispatcher TUI")
+def test_only_the_runs_are_read_between_two_readings_of_every_project(world, monkeypatch):
+    """Reading every checkout starts hundreds of programs, which slows the run being watched."""
+    read = []
+    monkeypatch.setattr(overview, "overview", lambda: read.append("all") or world.overview)
+    monkeypatch.setattr(overview, "runs_now", lambda last: read.append("runs") or last)
+    working = {**status(), "interactive_jobs": [job("a", "investigating")]}
+    world.overview = answer(dispatcher=working)
+    screen = world.screen()
+    read.clear()
+
+    def after(seconds):
+        screen.tick(seconds)
+        world.settle()
+
+    for second in range(0, 121):
+        after(second)
+
+    assert read.count("all") == 2 and 35 <= read.count("runs") <= 40
+    read.clear()
+    world.overview = answer()
+    screen.refresh()
+    world.settle()
+    for second in range(121, 180):
+        after(second)
+    assert read == ["all"], "with no run there is nothing to read in between"
+
+
 @pytest.mark.spec("TUI actions")
 def test_a_refresh_never_moves_an_action_to_another_row(world):
     def slots(*names):

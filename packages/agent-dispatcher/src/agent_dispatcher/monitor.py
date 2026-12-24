@@ -171,6 +171,12 @@ def undo_interrupted_install(path: Path, domain: str, job: bytes) -> None:
 
 
 def tick() -> int:
+    """Refresh every route, and once more when one was not read: a reading stands for less than two
+    intervals, so one read that failed on a busy machine could end a run before the next."""
+    return refresh() and refresh()
+
+
+def refresh() -> int:
     """Bound the entire refresh including provider startup and publication."""
     try:
         return subprocess.run(
@@ -187,7 +193,7 @@ def tick() -> int:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            timeout=90,
+            timeout=80,
             check=False,
         ).returncode
     except (OSError, subprocess.SubprocessError):

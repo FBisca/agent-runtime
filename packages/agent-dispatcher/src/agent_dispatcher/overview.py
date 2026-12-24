@@ -370,6 +370,29 @@ def triage_needs(status: dict) -> list[dict]:
     ]
 
 
+def run_needs(status: dict, live: dict | None) -> list[dict]:
+    """What the dispatcher's own runs hold for the operator."""
+    # With no listing, whether a slot's worker is alive is unknown.
+    held = held_slots(status, live) if live is not None else []
+    return held + triage_needs(status)
+
+
+def runs_now(last: dict) -> dict:
+    """`last`, an earlier overview, with the dispatcher's status and its runs read anew.
+
+    It starts one program where the whole overview starts several for each checkout, so a run can
+    be followed closely without slowing it down."""
+    try:
+        terminals = live_terminals()
+    except ValueError:
+        terminals = None
+    live = None if terminals is None else {row["address"]: row.get("status") for row in terminals}
+    status = with_children(dispatcher_status(), terminals)
+    kinds = ("held_slot", *TRIAGE_NEEDS.values())
+    others = [need for need in last["needs_you"] if need["kind"] not in kinds]
+    return {**last, "dispatcher": status, "needs_you": others + run_needs(status, live)}
+
+
 def overview() -> dict:
     errors: list = []
     live, folders, terminals = None, [], []
@@ -398,10 +421,7 @@ def overview() -> dict:
                 need(item[0], name, shown["slug"], *item[1:])
                 for item in for_operator(shown, items, live, now)
             ]
-    # With no listing, whether a slot's worker is alive is unknown, which `errors` already says.
-    if live is not None:
-        needs += held_slots(status, live)
-    needs += triage_needs(status)
+    needs += run_needs(status, live)
     return {
         "schema_version": SCHEMA_VERSION,
         "dispatcher": status,
