@@ -391,16 +391,43 @@ def is_held(job: dict) -> bool:
     return (job.get("update") or {}).get("state") in ("held", "failed")
 
 
-def overview() -> dict:
-    errors: list = []
-    live, folders, terminals = None, [], []
+def run_needs(status: dict, live: dict | None) -> list[dict]:
+    """What the dispatcher's own runs hold for the operator."""
+    # With no listing, whether a slot's worker is alive is unknown.
+    held = held_slots(status, live) if live is not None else []
+    return held + triage_needs(status)
+
+
+def listed_terminals(errors: list) -> tuple[list | None, dict | None]:
+    """hc's live rows and each address's status, or None for both and why among `errors`."""
     try:
         terminals = live_terminals()
-        live = {row["address"]: row.get("status") for row in terminals}
-        folders = [row["cwd"] for row in terminals if row.get("cwd")]
+        return terminals, {row["address"]: row.get("status") for row in terminals}
     except (ValueError, KeyError) as error:
         errors.append(failed(None, error))
-    status = with_children(dispatcher_status(), terminals if live is not None else None)
+        return None, None
+
+
+def runs_now(last: dict) -> dict:
+    """`last`, an earlier overview, with the dispatcher's status and its runs read anew.
+
+    It starts one program where the whole overview starts several for each checkout, so a run can
+    be followed closely without slowing it down."""
+    # Only the listing's own error names no checkout.
+    errors = [error for error in last["errors"] if error["checkout"] is not None]
+    terminals, live = listed_terminals(errors)
+    status = with_children(dispatcher_status(), terminals)
+    kinds = ("held_slot", *RUN_NEEDS)
+    others = [need for need in last["needs_you"] if need["kind"] not in kinds]
+    needs = others + run_needs(status, live)
+    return {**last, "dispatcher": status, "needs_you": needs, "errors": errors}
+
+
+def overview() -> dict:
+    errors: list = []
+    terminals, live = listed_terminals(errors)
+    folders = [row["cwd"] for row in terminals or () if row.get("cwd")]
+    status = with_children(dispatcher_status(), terminals)
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
         repos = repositories(folders + driven(errors), pool, errors)
@@ -419,10 +446,7 @@ def overview() -> dict:
                 need(item[0], name, shown["slug"], *item[1:])
                 for item in for_operator(shown, items, live, now)
             ]
-    # With no listing, whether a slot's worker is alive is unknown, which `errors` already says.
-    if live is not None:
-        needs += held_slots(status, live)
-    needs += triage_needs(status)
+    needs += run_needs(status, live)
     return {
         "schema_version": SCHEMA_VERSION,
         "dispatcher": status,

@@ -133,6 +133,10 @@ A driven plan SHALL show on the terminal screen and in the panel what its lead d
 - WHEN something needs the operator
 - THEN the border around the dispatcher, Needs you and Next is amber, and dim otherwise
 
+#### Scenario: a run under way
+- WHEN a triage run is under way
+- THEN the screen reads the runs every few seconds and the projects no more often than without one
+
 #### Scenario: a message beside the screen
 - WHEN the system writes to the error output while the screen is drawn or a conversation is shown
 - THEN none of it appears over them
