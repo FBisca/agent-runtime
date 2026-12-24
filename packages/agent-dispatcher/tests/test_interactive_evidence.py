@@ -204,7 +204,7 @@ def test_nothing_forbidden_reaches_the_conversation(investigation, conversation)
         ("withheld", ("thread", "sensitive-content")),
         ("incomplete", ("thread", "read-failed")),
         ("stale-related-issue", ("duplicates", "stale")),
-        ("stale-revision", ("assignment", "stale")),
+        ("changed-issue", ("assignment", "stale")),
         ("reopened-search-row", ("duplicates", "stale")),
         ("retitled-search-row", ("duplicates", "stale")),
     ],
@@ -229,8 +229,8 @@ def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
     if shortfall == "stale-related-issue":
         investigation.answers[RELATED] = [issue(3, body="Reopened: not fixed.")]
         investigation.publish()
-    elif shortfall == "stale-revision":
-        move(investigation, "2" * 40)
+    elif shortfall == "changed-issue":
+        investigation.selected["title"] = "Another problem"
         investigation.publish()
     elif searched:
         changed = (
@@ -269,9 +269,26 @@ def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
     if shortfall == "withheld":
         with pytest.raises(triage.Refused, match="unknown-evidence"):
             offer("thread", ["The whole discussion"])
-    if shortfall == "stale-revision":
+    if shortfall == "changed-issue":
         with pytest.raises(interactive_triage.Refused, match="void"):
             reader.serve(read("source", path="src/export.py", first_line=1))
+
+
+@pytest.mark.spec("Assignment scope consent")
+def test_a_merge_meanwhile_leaves_the_agent_reading_the_approved_revision(
+    investigation, conversation
+):
+    reader, approved = conversation(), investigation.revision
+    commit(investigation, {"src/export.py": "def rewritten():\n    pass\n"})
+    assert investigation.revision != approved
+    investigation.publish()
+
+    answer = reader.serve(read("source", path="src/export.py", first_line=1))
+
+    (item,) = answer["evidence"]
+    assert item["id"].startswith(f"code:{APP}@{approved}:src/export.py")
+    assert "rewritten" not in json.dumps(answer)
+    assert gap("assignment", "stale") not in reader.served()["gaps"]
 
 
 @pytest.mark.parametrize("search", [True, False])
@@ -291,9 +308,9 @@ def test_a_reverted_change_does_not_hide_stale_evidence(investigation, conversat
     assert gap("duplicates", "stale") in reader.served()["gaps"]
 
 
-def test_a_source_that_moves_during_a_read_is_not_handed_over(investigation, conversation):
+def test_an_issue_that_changes_during_a_read_is_not_handed_over(investigation, conversation):
     reader = conversation()
-    move(investigation, "2" * 40)
+    investigation.selected["title"] = "Another problem"
     investigation.publish()
     with pytest.raises(interactive_triage.Refused, match="void"):
         reader.serve(read("issue", number=7))

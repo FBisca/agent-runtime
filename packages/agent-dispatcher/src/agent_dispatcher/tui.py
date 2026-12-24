@@ -1769,7 +1769,8 @@ def run(debug: bool = False) -> int:
     terminal = partial(os.write, sys.stdout.fileno())
     screen = Screen(background(results), terminal, folds=folds_path(), debug=debug)
     try:
-        curses.wrapper(loop, screen, results)
+        with triage_terminal.undisturbed():
+            curses.wrapper(loop, screen, results)
     except KeyboardInterrupt:
         pass
     except curses.error as error:

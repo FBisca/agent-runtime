@@ -93,6 +93,26 @@ def attach(address: str, *, keyboard=0):
         os.close(writer)
 
 
+@contextmanager
+def undisturbed():
+    """Nothing is written over what this terminal shows by way of stderr until this ends.
+
+    macOS writes there itself in the copy of this process that starts a helper, before the
+    helper's own output is caught. A stderr that goes elsewhere is left as it is.
+    """
+    if not os.isatty(2):
+        yield
+        return
+    kept, nowhere = os.dup(2), os.open(os.devnull, os.O_WRONLY)
+    os.dup2(nowhere, 2)
+    os.close(nowhere)
+    try:
+        yield
+    finally:
+        os.dup2(kept, 2)
+        os.close(kept)
+
+
 def attend(converse, *, terminal=(0, 1)):
     """Hold `converse((keyboard, screen))` at this terminal and report its status around it.
 
@@ -101,7 +121,7 @@ def attend(converse, *, terminal=(0, 1)):
     keyboard, screen = terminal
     os.write(screen, status_report("working"))
     try:
-        with _as_typed(keyboard):
+        with _as_typed(keyboard), undisturbed():
             return converse(terminal)
     finally:
         with suppress(OSError):  # nothing reads a closed terminal, and the outcome is what counts
