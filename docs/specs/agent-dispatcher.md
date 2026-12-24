@@ -962,6 +962,10 @@ Every agent of a run SHALL be able to tell the operator what it does, what it de
 - WHEN an agent changes the words of a question it already asked
 - THEN the change is refused, so an answer always belongs to the question that was read
 
+#### Scenario: S4
+- WHEN a question gets a second answer, at once or later
+- THEN the first one stays and the second is refused
+
 ### Requirement: Team drawn in Dispatcher
 Dispatcher SHALL show the team of a run under that run, and take the operator's answer to what one of its agents asks without ending the run.
 

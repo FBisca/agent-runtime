@@ -3,20 +3,22 @@
 One board per assignment: its agents and what each does, the decisions with their reasoning, the
 reviewer's concerns, the pull requests, and the questions that wait for the operator. What an agent
 tells is only data: it is kept when it is plain, whole and bounded, and it never changes what the
-run may do. Only the program that holds the run writes its board; the answers lie beside it, one
-file each, so the two never write over one another.
+run may do. Only the program that holds the run writes its board, one thing at a time. Each answer
+is a file of its own beside it, made once, so that no two answers write over one another.
 """
 
+import hashlib
 import json
+import re
 import time
 from pathlib import Path
 
 from . import controls, interactive_result, triage, triage_evidence
 from .interactive_result import Unavailable
 
-LINE_CHARS, NAME_CHARS = 2_000, 200
-# How many of each kind a board holds: above any plan so far, and still readable.
-ROWS = 60
+LINE_CHARS, NAME_CHARS = 600, 120
+# How many of each kind a board holds: above any plan so far, and quick to draw.
+ROWS = 40
 
 
 def _name(value) -> bool:
@@ -106,8 +108,12 @@ class Board:
             return _refused(f"{kind} takes exactly {', '.join(fields)}")
         if wrong := [name for name, sound in fields.items() if not sound(row[name])]:
             return _refused(f"{kind}: {', '.join(wrong)} is not one plain line of its kind")
-        if triage_evidence.SENSITIVE_TEXT.search(json.dumps(row, ensure_ascii=False)):
-            return _refused(f"{kind}: it may hold a secret; leave the value out")
+        for name, value in row.items():
+            if isinstance(value, str):
+                if triage_evidence.SENSITIVE_TEXT.search(value):
+                    return _refused(f"{kind}: {name} may hold a secret; leave the value out")
+                # A run of spaces could push words to a line that looks like the screen's own.
+                row[name] = re.sub(" {2,}", " ", value.strip())
         board = _read(path)
         if board is None:
             if path.exists():
@@ -134,7 +140,7 @@ class Board:
 
     def answer_to(self, question: str) -> str | None:
         """What the operator answered, or None while the question waits."""
-        return _answers(self._assignment).get(question)
+        return _answer(self._assignment, question)
 
 
 def read(assignment: str) -> dict | None:
@@ -142,8 +148,7 @@ def read(assignment: str) -> dict | None:
     board = _read(_path(assignment))
     if board is None:
         return None
-    said = _answers(assignment)
-    questions = [{**row, "answer": said.get(row["id"])} for row in board["questions"]]
+    questions = [{**row, "answer": _answer(assignment, row["id"])} for row in board["questions"]]
     return {**board, "questions": questions}
 
 
@@ -159,9 +164,9 @@ def answer(assignment: str, question: str, said: str) -> None:
     interactive_result.require_answer(said)
     if question not in {row["id"] for row in waiting(assignment)}:
         raise Unavailable("no such question waits for you; it was answered or is of another run")
-    path = _path(assignment).with_suffix(".answers.json")
-    given = {**_answers(assignment), question: said}
-    interactive_result._note(path, given, "your answer ({}); the agent still waits")
+    record = json.dumps({"question": question, "answer": said}).encode()
+    kept = "an answer to that question is kept already, so this one was not"
+    interactive_result._publish(_answer_path(assignment, question), record, kept)
 
 
 def _require_operator() -> None:
@@ -206,8 +211,14 @@ def _is_row(row, fields: dict) -> bool:
     )
 
 
-def _answers(assignment: str) -> dict[str, str]:
-    said = _loaded(_path(assignment).with_suffix(".answers.json"))
-    if not isinstance(said, dict):
-        return {}
-    return {name: text for name, text in said.items() if isinstance(text, str)}
+def _answer_path(assignment: str, question: str) -> Path:
+    # An agent chose the question's id, so it names no file by itself.
+    name = hashlib.sha256(question.encode()).hexdigest()[:16]
+    return _path(assignment).with_suffix(f".answer-{name}.json")
+
+
+def _answer(assignment: str, question: str) -> str | None:
+    kept = _loaded(_answer_path(assignment, question))
+    if not isinstance(kept, dict) or kept.get("question") != question:
+        return None
+    return kept["answer"] if isinstance(kept.get("answer"), str) else None

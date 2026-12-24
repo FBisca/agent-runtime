@@ -319,8 +319,10 @@ def _path(assignment: str) -> Path:
     return root / "agent-dispatcher" / "triage-results" / f"{assignment}.json"
 
 
-def _publish(path: Path, record: bytes) -> None:
-    """Make the whole record appear at once, private to the operator, and never over another."""
+def _publish(path: Path, record: bytes, taken: str = "") -> None:
+    """Make the whole record appear at once, private to the operator, and never over another.
+
+    `taken` says that there is one already, where the record is not a run's result."""
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent) as stream:
@@ -331,7 +333,8 @@ def _publish(path: Path, record: bytes) -> None:
                 os.link(stream.name, path)
             except FileExistsError as error:
                 raise Unavailable(
-                    f"assignment {path.stem} already has one retained result, which is kept "
+                    taken
+                    or f"assignment {path.stem} already has one retained result, which is kept "
                     "unchanged — reopen it instead"
                 ) from error
     except OSError as error:

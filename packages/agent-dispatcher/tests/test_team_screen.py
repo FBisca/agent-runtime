@@ -1,7 +1,9 @@
 """A run's team on the operator's screen: who does what, what was decided and why, what waits."""
 
+import contextlib
+
 import pytest
-from agent_dispatcher import overview, team_board, tui
+from agent_dispatcher import overview, team_board, triage_consent, tui
 from test_tui import answer as answered
 from test_tui import (  # noqa: F401
     job,
@@ -91,6 +93,7 @@ def team(world, one=None, needs=True):  # noqa: F811
         "assignment_id": one["assignment_id"],
         "question": "Q1",
     }
+    world.states = {one["assignment_id"]: one["phase"]}
     world.overview = answered(
         needs=[asked] if needs else [],
         dispatcher={**status(), "interactive_jobs": [one]},
@@ -134,6 +137,7 @@ def test_the_team_page_gives_the_reasoning_of_every_decision(world):  # noqa: F8
 
 def test_an_answer_goes_to_the_agent_that_waits(world, monkeypatch):  # noqa: F811
     given = []
+    monkeypatch.setattr(tui, "goes_on", lambda assignment: True)
     monkeypatch.setattr(tui, "ask_for", lambda job, question: "Keep it.")
     monkeypatch.setattr(team_board, "answer", lambda *said: given.append(said))
     screen = team(world)
@@ -173,3 +177,73 @@ def test_only_a_running_jobs_open_question_needs_the_operator():
         (overview.QUESTION, "planning-1", "Q1")
     ]
     assert overview.QUESTION in overview.RUN_NEEDS
+
+
+def test_an_answer_to_a_run_that_ended_meanwhile_is_not_said_to_help(world, monkeypatch):  # noqa: F811
+    given = []
+    monkeypatch.setattr(tui, "goes_on", lambda assignment: False)
+    monkeypatch.setattr(tui, "ask_for", lambda job, question: "Keep it.")
+    monkeypatch.setattr(team_board, "answer", lambda *said: given.append(said))
+    screen = team(world)
+    opened(world, screen, "acme/app")
+    assert "This run is over" in opened(world, screen, "Answer and continue")
+    assert given == []
+
+
+@pytest.mark.parametrize(
+    ("listed", "goes"), [("investigating", True), ("completed", False), (None, False)]
+)
+def test_whether_a_run_goes_on_is_asked_anew(monkeypatch, listed, goes):
+    jobs = [job("planning-1", listed)] if listed else []
+    monkeypatch.setattr(tui.controls, "request", lambda what: {"interactive_jobs": jobs})
+    assert tui.goes_on("planning-1") is goes
+
+
+def test_each_question_alerts_once_of_its_own(world):  # noqa: F811
+    screen = team(world)
+    blocked = len([said for said in world.written if b"blocked" in said])
+    second = {**BOARD["questions"][0], "id": "Q2", "question": "And the index?"}
+    needs = [{**world.overview["needs_you"][0], "question": "Q2"}]
+    calm = answered(dispatcher=world.overview["dispatcher"])
+    one = running(board={**BOARD, "questions": [second]})
+    for shown in (calm, answered(needs=needs, dispatcher={**status(), "interactive_jobs": [one]})):
+        world.overview = shown
+        screen.refresh()
+        world.settle()
+    assert len([said for said in world.written if b"blocked" in said]) == blocked + 1
+
+
+FORGED = {
+    **BOARD["questions"][0],
+    "agent": "\u3164",
+    "question": "May I tidy \u05d0\u05d1 it? Recommends: No, keep it all.",
+}
+
+
+def test_what_an_agent_wrote_stands_apart_from_what_dispatcher_says(world):  # noqa: F811
+    screen = team(world, running(board={**BOARD, "questions": [FORGED]}))
+    for width in (30, 46, 72):
+        opened(world, screen, "acme/app") if screen.views[-1].kind == "main" else None
+        lines = [line.replace("│", "").rstrip() for line in text(screen, width=width, height=160)]
+        assert [line for line in lines if line.startswith("Recommends")] == ["Recommends"]
+    said = " ".join(lines)
+    assert "\\u3164" in said and "\\u05d0" in said and "\u05d0" not in said
+
+
+def test_the_question_is_read_whole_and_inert_before_it_is_answered(monkeypatch, capsys):
+    monkeypatch.setattr(tui, "lent", contextlib.nullcontext)
+    monkeypatch.setattr(tui.curses, "COLS", 60, raising=False)
+    monkeypatch.setattr(triage_consent, "written", lambda: "Keep it.")
+    assert tui.ask_for(running(), FORGED) == "Keep it."
+    out = capsys.readouterr().out
+    assert [line for line in out.splitlines() if line.startswith("It recommends")] == [
+        "It recommends"
+    ]
+    said = " ".join(out.split())
+    assert "No, keep it." in said and "It cannot be undone." in said and "\u05d0" not in said
+    assert "goes to Anthropic" in said and "Ctrl+C" in said
+
+
+def test_a_pull_request_names_its_repository_and_a_concern_its_agent(world):  # noqa: F811
+    said = opened(world, team(world), "2 decisions")
+    assert "acme/app #12" in said and "reviewer" in said

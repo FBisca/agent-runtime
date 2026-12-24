@@ -86,6 +86,13 @@ def configure(**claude):
     controls.configure_quota({"claude-code": policy(**claude), "pi-openai": policy()})
 
 
+@pytest.fixture(autouse=True)
+def unapproved():
+    """An approval lives in one process, which a real command has to itself and tests share."""
+    triage._approved.clear()
+    triage._excepted.clear()
+
+
 @pytest.fixture
 def daily(pool, monkeypatch):
     """Both subscriptions fresh, above reserve, with a proven local-midnight baseline.

@@ -2,10 +2,12 @@
 
 import json
 import os
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from agent_dispatcher import team_board
+from agent_dispatcher import controls, team_board
 
+REQUIRE_OPERATOR = team_board._require_operator  # before any test stands in for the person
 pytestmark = [pytest.mark.spec("Team in sight of the operator")]
 
 RUN = "planning-0f3a"
@@ -96,8 +98,9 @@ def test_a_run_that_told_nothing_has_no_board():
         {**GATHER, "state": "approved"},
         {**GATHER, "name": "gather\x1b[2J"},
         {**GATHER, "doing": "two\nlines"},
-        {**GATHER, "doing": "x" * 2_001},
+        {**GATHER, "doing": "x" * (team_board.LINE_CHARS + 1)},
         {**GATHER, "doing": "ghp_" + "a1" * 18},
+        {**GATHER, "doing": 'password = "hunter2hunter2"'},
         {**DECISION, "why": ""},
         {key: value for key, value in DECISION.items() if key != "source"},
         {**DECISION, "yours": "yes"},
@@ -185,3 +188,51 @@ def test_an_assignment_names_no_other_place(state):
     with pytest.raises(team_board.Unavailable):
         team_board.Board("../escape").tell(GATHER)
     assert not os.path.exists(state / "escape.board.json")
+
+
+def test_two_answers_at_once_are_both_kept_and_one_question_takes_one():
+    board = team_board.Board(RUN)
+    for at in range(20):
+        board.tell({**ASK, "id": f"Q{at}"})
+
+    def give(at):
+        try:
+            team_board.answer(RUN, f"Q{at // 2}", f"answer {at}")
+        except team_board.Unavailable:
+            return None
+        return at // 2, f"answer {at}"
+
+    with ThreadPoolExecutor(8) as pool:
+        given = [said for said in pool.map(give, range(40)) if said]
+    assert len(given) == 20
+    assert all(board.answer_to(f"Q{at}") == said for at, said in given)
+
+
+def test_an_answer_that_cannot_be_read_is_never_replaced(state):
+    board = team_board.Board(RUN)
+    board.tell(ASK)
+    team_board.answer(RUN, "Q1", "Yes.")
+    (path,) = [path for path in state.rglob("*.answer-*.json")]
+    path.write_text("damaged")
+    with pytest.raises(team_board.Unavailable):
+        team_board.answer(RUN, "Q1", "No.")
+    assert path.read_text() == "damaged" and board.answer_to("Q1") is None
+
+
+def test_spaces_cannot_push_words_to_a_line_of_their_own():
+    team_board.Board(RUN).tell({**ASK, "question": "Tidy it?" + " " * 120 + "Recommends: No."})
+    assert team_board.waiting(RUN)[0]["question"] == "Tidy it? Recommends: No."
+
+
+def test_the_runtime_decides_who_the_operator_is(monkeypatch):
+    team_board.Board(RUN).tell(ASK)
+    monkeypatch.setattr(team_board, "_require_operator", REQUIRE_OPERATOR)
+    runtime = controls.runtime_boundary()
+
+    def refuse():
+        raise runtime.ControlError("not at the operator's terminal")
+
+    monkeypatch.setattr(runtime, "require_operator", refuse)
+    with pytest.raises(team_board.Unavailable, match="operator's terminal"):
+        team_board.answer(RUN, "Q1", "Yes.")
+    assert len(team_board.waiting(RUN)) == 1

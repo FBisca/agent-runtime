@@ -649,23 +649,38 @@ def ask(assignment: str, agent: str, company: str) -> str:
         return triage_consent.written()
 
 
+def quoted(room: int, text: str, style: str = "") -> list[Row]:
+    """What an agent wrote, inert and always indented: only Dispatcher writes at the margin."""
+    return wrapped(room, triage_consent.inert(text), style, "  ")
+
+
 def ask_for(job: dict, question: dict) -> str:
     """Show what an agent of a running team asks and read the operator's answer; "" for none."""
     room = min(curses.COLS - 1, reading.WIDTH)
     with lent():
-        print(f"\n{triage_consent.inert(question['agent'])} asks you about {issue_name(job)}\n")
+        print(f"\nAn agent asks you about {issue_name(job)}\n")
         for label, name in (
-            ("", "question"),
-            ("It recommends: ", "recommendation"),
-            ("Why: ", "why"),
+            ("Agent", "agent"),
+            ("It asks", "question"),
+            ("It recommends", "recommendation"),
+            ("Why", "why"),
         ):
-            print(textwrap.fill(label + triage_consent.inert(question[name]), room) + "\n")
+            print(label)
+            for row in quoted(room, question[name]):
+                print(row.line.left)
+            print()
         said = (
             f"Your answer goes to {COMPANIES[job['route']]} and the same run goes on with it. An "
             "empty line ends it; Ctrl+C leaves without an answer."
         )
         print(textwrap.fill(said, room) + "\n", flush=True)
         return triage_consent.written()
+
+
+def goes_on(assignment: str) -> bool:
+    """Whether the run still goes on, asked anew: it may have ended while the operator typed."""
+    jobs = overview.triage_jobs(controls.request("status"), overview.RUNNING_PHASES)
+    return any(job["assignment_id"] == assignment for job in jobs)
 
 
 def counted(number: int, word: str) -> str:
@@ -1072,7 +1087,11 @@ class Screen:
         kinds = overview.RUN_NEEDS
         # A status that cannot be read says nothing about its jobs: what stood still stands.
         if "error" not in status:
-            events = {(n["assignment_id"], n["kind"]) for n in needs if n["kind"] in kinds}
+            events = {
+                (n["assignment_id"], n["kind"], n.get("question"))
+                for n in needs
+                if n["kind"] in kinds
+            }
             self.lapsed |= self.standing - events
             self.standing = events
         # A triage event alerts once: one that comes back is shown, never raised again.
@@ -1355,8 +1374,8 @@ class Screen:
             line = phrase(
                 room,
                 (f"  {mark} ", style),
-                (f"{agent['name']}  ", ""),
-                (agent["doing"], "dim"),
+                (f"{triage_consent.inert(agent['name'])}  ", ""),
+                (triage_consent.inert(agent["doing"]), "dim"),
                 right=spelled(self.clock() - agent["since"]) if agent["state"] == "working" else "",
                 tail="dim",
             )
@@ -1378,26 +1397,36 @@ class Screen:
             return wrapped(room, "This run has nothing to show any more.", "dim")
         asked = overview.open_questions(job)
         questions, decisions, concerns, pulls = [], [], [], []
+
+        def told(rows, label, text, style=""):
+            rows.append(Row(Line(label, style="dim")))
+            rows += quoted(inner, text, style)
+
         for row in asked:
-            questions += wrapped(inner, f"{row['agent']} asks: {row['question']}", "head")
-            questions += wrapped(inner, f"Recommends: {row['recommendation']}")
-            questions += wrapped(inner, f"Why: {row['why']}", "dim")
-            line = action_line(inner, "Answer and continue", row["id"], "need")
+            told(questions, "Asks", row["question"], "head")
+            told(questions, "Recommends", row["recommendation"])
+            told(questions, "Why", row["why"])
+            told(questions, "Agent", row["agent"])
+            line = action_line(
+                inner, "Answer and continue", triage_consent.inert(row["id"]), "need"
+            )
             reply = partial(self._reply_to, job, row)
             key = ("reply", job["assignment_id"], row["id"])
             questions.append(Row(line, key, reply, enters=True))
         for row in board["concerns"]:
-            concerns += wrapped(inner, f"{row['about']}: {row['concern']}", "head")
-            concerns += wrapped(inner, f"Suggests: {row['suggestion']}")
+            told(concerns, "Concern", f"{row['about']}: {row['concern']}", "head")
+            told(concerns, "Suggests", row["suggestion"])
+            told(concerns, "Agent", row["agent"])
         for row in sorted(board["decisions"], key=lambda row: not row["yours"]):
-            left = " Yours to confirm." if row["yours"] else ""
-            decisions += wrapped(inner, f"{row['id']} {row['choice']}{left}", "head")
-            decisions += wrapped(inner, f"Instead of: {row['rejected']}")
-            decisions += wrapped(inner, f"Why: {row['why']}")
-            decisions += wrapped(inner, f"Source: {row['source']}", "dim")
+            label = "Decided, yours to confirm" if row["yours"] else "Decided"
+            told(decisions, label, f"{row['id']} {row['choice']}", "head")
+            told(decisions, "Instead of", row["rejected"])
+            told(decisions, "Why", row["why"])
+            told(decisions, "Source", row["source"])
         for row in board["pull_requests"]:
-            pulls.append(Row(fit(inner, f"#{row['number']} {row['title']}", row["state"])))
-            pulls += wrapped(inner, f"into {row['into']}", "dim", "  ")
+            pulls.append(Row(Line(f"#{row['number']} {row['state']}")))
+            pulls += quoted(inner, f"{row['repository']} #{row['number']} into {row['into']}")
+            pulls += quoted(inner, row["title"])
         return card(
             room,
             fit(inner, "Team", team_counts(board), "head")._replace(tail="dim"),
@@ -1412,12 +1441,15 @@ class Screen:
         """Take the operator's answer to a question of a run that waits for it."""
         try:
             said = ask_for(job, question)
+            if said and not goes_on(job["assignment_id"]):
+                self.notice = "This run is over, so your answer was not sent."
+                return
             if said:
                 team_board.answer(job["assignment_id"], question["id"], said)
         except Exception as error:
             self.notice = str(error)
             return
-        self.notice = f"{question['agent']} goes on with it." if said else "Nothing was answered."
+        self.notice = "Your answer is with the agent." if said else "Nothing was answered."
         self.refresh()
 
     def _job_row(self, room: int, job: dict) -> Row:

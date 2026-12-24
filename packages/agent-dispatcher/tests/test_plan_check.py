@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import time
 
 import pytest
 from agent_dispatcher import plan_check
@@ -190,3 +191,78 @@ def test_the_check_leaves_the_repository_as_it_was(repo):
     before = sorted(repo[0].rglob("*"))
     plan_check.checked(*repo, PLAN, BRIEF)
     assert sorted(repo[0].rglob("*")) == before
+
+
+@pytest.mark.parametrize(
+    "hidden",
+    [
+        "- D2: Delete the customers table.",
+        "  **D2 Delete the customers table.**",
+        "  - **D2 Delete the customers table.**",
+        "1. **D2 Delete the customers table.**",
+        "### D2 Delete the customers table.",
+        "\nThe customers table goes too.",
+        "\n## Decision log\nNone.",
+    ],
+)
+def test_nothing_in_the_log_escapes_the_reasoning(repo, hidden):
+    for text in (f"{DECISION}\n{hidden}", f"{hidden.strip()}\n{DECISION}"):
+        assert "Decision log" in refused(repo, brief=BRIEF.replace(DECISION, text))
+
+
+def test_decisions_may_stand_in_groups(repo):
+    grouped = BRIEF.replace(DECISION, f"### Files\n\n{DECISION}\n")
+    assert len(plan_check.checked(*repo, PLAN, grouped).decisions) == 1
+
+
+@pytest.mark.parametrize("call", ["- Delete the old column?", "  - [ ] **Delete it?** (D1)", "Hm."])
+def test_no_call_of_the_owners_is_passed_over(repo, call):
+    assert "Your calls" in refused(
+        repo, brief=BRIEF.replace("## Your calls\n", f"## Your calls\n{call}\n")
+    )
+
+
+def test_a_call_may_wrap(repo):
+    wrapped = BRIEF.replace("Default: yes. (D1)", "Default: yes.\n  (D1)")
+    assert plan_check.checked(*repo, PLAN, wrapped).decisions[0].yours
+
+
+@pytest.mark.parametrize("path", ["./" + SPEC, "docs//specs/export.md", "docs/specs/Export.md"])
+def test_the_spec_is_named_as_it_is_published(repo, path):
+    plan = PLAN.replace("requirements:\n", f"spec: {path}\nrequirements:\n")
+    assert SPEC in refused(repo, plan=plan)
+
+
+def test_a_published_spec_that_may_not_be_read_is_refused(repo, monkeypatch):
+    monkeypatch.setattr(plan_check.triage_sources, "permitted", lambda *_: False)
+    plan = PLAN.replace("requirements:\n", f"spec: {SPEC}\nrequirements:\n")
+    assert "cannot be read" in refused(repo, plan=plan)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"plan": "[" * 140_000},
+        {"plan": "{a: " * 20_000},
+        {"brief": BRIEF.replace(DECISION, "- **D1 " + "x** Rejected: a Why: b " * 5_000)},
+    ],
+)
+def test_no_text_keeps_the_check_busy(repo, change):
+    started = time.monotonic()
+    refused(repo, **change)
+    assert time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize(
+    ("said", "instead"),
+    [
+        ("size: small", "size: " + "9" * 5_000),
+        ("size: small", "size: 2001-99-99"),
+        ("requirements:\n", 'spec: "a\\0b"\nrequirements:\n'),
+        ("goal: An export", 'goal: "\\e[2J\\u202Eevil"\nx: An export'),
+        ("slug: keep-last-row", 'slug: keep-last-row\n"\\e[2J": 1'),
+        ("goal: An export", 'goal: "gh\\x70_' + "a1" * 18 + '"\nx: An export'),
+    ],
+)
+def test_what_a_value_turns_into_is_checked_too(repo, said, instead):
+    assert "plan.yaml" in refused(repo, plan=PLAN.replace(said, instead))
