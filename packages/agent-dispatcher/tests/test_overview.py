@@ -762,6 +762,59 @@ def test_two_repositories_of_one_name_are_told_apart(machine, shown):
 
 
 @pytest.mark.spec("Machine overview")
+def test_the_runs_are_read_anew_without_reading_any_project(machine, shown, monkeypatch):
+    repo = machine.repository("app")
+    machine.plan(repo, "alpha")
+    machine.open(repo)
+    held = {"reservation_id": "r", "assignment_id": "x", "repository": "acme/app", "address": None}
+    asks = {**IDLE, "interactive_jobs": [job("a", "approval")], "unresolved_operations": [held]}
+    ended = {**IDLE, "interactive_jobs": [job("a", "completed"), job("b", "blocked", 8)]}
+    monkeypatch.setattr(controls, "request", lambda _action: asks)
+    before = shown()
+    # What a plan needs is not the runs', and stays as it was read.
+    before["needs_you"].insert(0, item("needs_you", "alpha", ticket="t1"))
+    monkeypatch.setattr(controls, "request", lambda _action: ended)
+    monkeypatch.setattr(overview, "checkouts_of", lambda folder: pytest.fail("read a project"))
+
+    now = overview.runs_now(before)
+
+    assert [each["phase"] for each in now["dispatcher"]["interactive_jobs"]] == [
+        "completed",
+        "blocked",
+    ]
+    assert [each["kind"] for each in now["needs_you"]] == ["needs_you", "triage_blocked"]
+    assert now["projects"] == before["projects"] and now["errors"] == before["errors"]
+
+
+@pytest.mark.spec("Machine overview")
+def test_the_runs_read_alone_say_whether_the_terminals_could_be_listed(monkeypatch):
+    """Without a listing no run is called lost and no slot abandoned, as in the whole overview."""
+    run = {**job("a", "investigating"), "address": "t9", "held": True, "child": "x"}
+    held = {"reservation_id": "r", "assignment_id": "x", "repository": "acme/app", "address": None}
+    status = {**IDLE, "interactive_jobs": [run], "unresolved_operations": [held]}
+    monkeypatch.setattr(controls, "request", lambda _action: status)
+    other = {"checkout": "/work/app", "reason": "unreadable"}
+    last = {"dispatcher": status, "needs_you": [], "projects": [], "errors": [other]}
+
+    def refuse():
+        raise ValueError("the terminals cannot be listed")
+
+    for listing in (refuse, lambda: [{"state": "live"}]):  # refused, or a row that names no address
+        monkeypatch.setattr(overview, "live_terminals", listing)
+        blind = overview.runs_now(last)
+        assert [each["phase"] for each in blind["dispatcher"]["interactive_jobs"]] == [
+            "investigating"
+        ]
+        assert blind["needs_you"] == []
+        assert blind["errors"][0] == other and len(blind["errors"]) == 2
+
+    monkeypatch.setattr(overview, "live_terminals", lambda: [])
+    seen = overview.runs_now(blind)
+    assert seen["errors"] == [other]
+    assert [each["kind"] for each in seen["needs_you"]] == ["held_slot", "triage_blocked"]
+
+
+@pytest.mark.spec("Machine overview")
 def test_the_overview_writes_nothing_and_makes_no_github_request(machine, shown, monkeypatch):
     repo = machine.repository("app")
     machine.plan(repo, "alpha")

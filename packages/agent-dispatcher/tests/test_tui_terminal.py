@@ -192,9 +192,9 @@ def test_a_reader_that_fails_says_why(tmp_path):
 def test_a_plan_opens_in_bat_and_the_plan_is_still_there_after_it(tmp_path):
     env = environment(tmp_path.resolve())
     bat, asked = tmp_path / "bin" / "bat", tmp_path / "asked"
-    # Holds the terminal until a key, as a pager does.
+    # Holds the terminal until a key, as a pager does. The screen's session has no /dev/tty.
     bat.write_text(
-        f"#!/bin/sh\necho \"$@\" > '{asked}'\ncat\nhead -c 1 < /dev/tty > /dev/null\n",
+        f"#!/bin/sh\necho \"$@\" > '{asked}'\ncat\nhead -c 1 <&1 > /dev/null\n",
         encoding="utf-8",
     )
     bat.chmod(0o755)

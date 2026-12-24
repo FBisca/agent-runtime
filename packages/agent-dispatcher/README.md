@@ -53,8 +53,9 @@ hc run --name dispatcher agent-dispatcher tui
 One narrow column, made for a phone on Herdr Mobile: a card with the dispatcher,
 what needs you and what comes next, then every project's active plans. The card's
 border is amber while something needs you. It reads what `overview --json` prints
-every 20 seconds, and the issue queue from GitHub only when it starts and when
-you press `g`.
+every minute, and between two readings only the runs, every 3 seconds while one
+is under way. It reads the issue queue from GitHub only when it starts and when
+you press `g`, which reads everything else anew too.
 
 **Triage runs** lists what `triage-interactive` ran. The runs that ended without
 a proposal fold into one line. `→` or Enter on a run that is over shows when it
@@ -1036,7 +1037,7 @@ coverage gap. No result says that an issue is fixed.
 After configuring the routes below, run `agent-dispatcher start` from a plain
 terminal to install one LaunchAgent for the logged-in user. It runs the bounded
 `quota refresh --provider all` command on load, at login and every 180 seconds
-while awake. Repeating start does not add another job. Stop any previous
+while awake, and at once again for a route that could not be read. Repeating start does not add another job. Stop any previous
 foreground polling loop first. Quota collection can invoke the provider CLI
 when a route explicitly selects it. No issue work, dispatch activation or
 operator intent changes are part of start or stop.

@@ -1,8 +1,10 @@
 """Exercise dispatcher commands with fake launchd and private operator state."""
 
+import json
 import os
 import plistlib
 import shlex
+import subprocess
 
 import pytest
 from agent_dispatcher import cli, monitor
@@ -185,17 +187,45 @@ def test_a_loaded_job_without_its_plist_is_refused_with_the_recovery_commands(
     assert "bootout " not in (service / "calls").read_text()
 
 
-def test_scheduled_command_only_refreshes_quota(monkeypatch):
-    from subprocess import CompletedProcess
+def said(**routes):
+    """What a refresh prints of the routes it got to: one line for each."""
+    names = {"claude": "claude-code", "pi": "pi-openai"}
+    lines = [{"route": names[name], "attempt_reason": why} for name, why in routes.items()]
+    return "".join(json.dumps(line) + "\n" for line in lines).encode()
 
-    calls = []
+
+GOOD, LATE = "ok", "collector-timeout"
+SLOW = subprocess.TimeoutExpired("refresh", 1, output=said(pi=GOOD))
+
+
+@pytest.mark.parametrize(
+    ("ends", "asked", "code"),
+    [
+        ([(0, said(claude=GOOD, pi=GOOD))], ["all"], 0),
+        ([(2, said(claude=GOOD, pi=LATE)), (0, said(pi=GOOD))], ["all", "pi-openai"], 0),
+        ([(2, said(claude=LATE, pi=GOOD)), (2, said(claude=LATE))], ["all", "claude-code"], 2),
+        ([(2, said(claude=LATE, pi=LATE)), (0, b"")], ["all", "all"], 0),
+        ([SLOW, (0, said(claude=GOOD))], ["all", "claude-code"], 0),
+        ([subprocess.TimeoutExpired("refresh", 1), (0, b"")], ["all", "all"], 0),
+    ],
+    ids=["read", "one-late", "one-signed-out", "both-late", "cut-after-one", "cut-before-any"],
+)
+def test_scheduled_command_only_refreshes_quota_and_tries_only_a_failed_route_once_more(
+    monkeypatch, ends, asked, code
+):
+    """A reading stands for less than two intervals, so one that failed cannot wait for the next;
+    a good one is not read again, as a failure would then hide it."""
+    calls, left = [], list(ends)
 
     def run(argv, **kwargs):
         calls.append((argv, kwargs))
-        return CompletedProcess(argv, 2)
+        ended = left.pop(0)
+        if isinstance(ended, Exception):
+            raise ended
+        return subprocess.CompletedProcess(argv, *ended)
 
     monkeypatch.setattr(monitor.subprocess, "run", run)
-    assert monitor.tick() == 2
-    ((argv, options),) = calls
-    assert argv[1:] == ["-I", "-m", "agent_dispatcher.cli", "quota", "refresh", "--provider", "all"]
-    assert options["timeout"] < 180
+    assert monitor.tick() == code
+    command = ["-I", "-m", "agent_dispatcher.cli", "quota", "refresh", "--json", "--provider"]
+    assert [argv[1:] for argv, _ in calls] == [[*command, which] for which in asked]
+    assert sum(options["timeout"] for _, options in calls) < monitor.INTERVAL

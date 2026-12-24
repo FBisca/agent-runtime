@@ -1,5 +1,6 @@
 """A user-owned macOS LaunchAgent supervising bounded quota refreshes only."""
 
+import json
 import os
 import plistlib
 import shlex
@@ -13,6 +14,7 @@ from . import controls, quota
 LAUNCHCTL = "/bin/launchctl"
 LABEL = "local.agent-dispatcher.quota"
 INTERVAL = 180
+ROUTES = ("claude-code", "pi-openai")
 
 
 def definition() -> bytes:
@@ -171,27 +173,46 @@ def undo_interrupted_install(path: Path, domain: str, job: bytes) -> None:
 
 
 def tick() -> int:
-    """Bound the entire refresh including provider startup and publication."""
+    """Refresh every route, and at once again the one that was not read: a reading stands for less
+    than two intervals, so one read that failed on a busy machine could end a run before the next."""
+    code, read = refresh("all")
+    if not code:
+        return 0
+    left = [route for route in ROUTES if route not in read]
+    # One that was read is left alone: a second read that failed would hide the good one.
+    return refresh(left[0] if len(left) == 1 else "all")[0] if left else 0
+
+
+def refresh(which: str) -> tuple[int, set[str]]:
+    """The exit code and the routes that were read. The bound covers the entire refresh, including
+    provider startup and publication."""
+    command = [sys.executable, "-I", "-m", "agent_dispatcher.cli", "quota", "refresh", "--json"]
     try:
-        return subprocess.run(
-            [
-                sys.executable,
-                "-I",
-                "-m",
-                "agent_dispatcher.cli",
-                "quota",
-                "refresh",
-                "--provider",
-                "all",
-            ],
+        done = subprocess.run(
+            [*command, "--provider", which],
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
-            timeout=90,
+            timeout=80,
             check=False,
-        ).returncode
+        )
+    except subprocess.TimeoutExpired as cut:
+        return 2, _read_routes(cut.output)
     except (OSError, subprocess.SubprocessError):
-        return 2
+        return 2, set()
+    return done.returncode, _read_routes(done.stdout)
+
+
+def _read_routes(said: bytes | None) -> set[str]:
+    read = set()
+    for line in (said or b"").splitlines():
+        try:
+            route = json.loads(line)
+        except ValueError:  # cut in the middle
+            continue
+        if route.get("attempt_reason") == "ok":
+            read.add(route["route"])
+    return read
 
 
 if __name__ == "__main__":
