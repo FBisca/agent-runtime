@@ -4,10 +4,11 @@ import itertools
 import json
 import subprocess
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
-from agent_dispatcher import controls, overview, quota, triage_terminal, tui
-from agent_runtime import guest_releases, managed_controls
+from agent_dispatcher import cli, controls, overview, quota, triage_terminal, tui
+from agent_runtime import guest_releases, interactive_launch, managed_controls
 
 pytestmark = pytest.mark.unit
 
@@ -1619,6 +1620,40 @@ def test_checks_are_shown_only_when_debugging(world, monkeypatch):
     screen.press("enter")
     world.settle()
     assert world.ran == [("pi-openai", "/plans", None)]
+
+
+@MENUS
+def test_the_tui_command_passes_its_debug_option_to_the_screen(monkeypatch):
+    built = []
+    monkeypatch.setattr(tui.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(tui.sys, "stdout", SimpleNamespace(isatty=lambda: True, fileno=lambda: 1))
+    monkeypatch.setattr(tui.curses, "wrapper", lambda loop, screen, results: built.append(screen))
+    assert [cli.main(["tui"]), cli.main(["tui", "--debug"])] == [0, 0]
+    assert [screen.debug for screen in built] == [False, True]
+
+
+@MENUS
+def test_agents_that_cannot_be_read_are_all_listed_and_right_starts_none(world, monkeypatch):
+    offering(world, monkeypatch)
+    world.overview = answer(dispatcher=ready())
+
+    def unread():
+        raise controls.ControlError("no launcher")
+
+    monkeypatch.setattr(controls, "agents", unread)
+    screen = world.screen(menu="Investigate")
+    for agent in ("Claude", "Pi"):
+        select(screen, f"↳ {agent}")
+        screen.press("right")
+        world.settle()
+    assert world.ran == []
+
+
+@MENUS
+def test_each_agent_is_asked_whether_its_own_guest_is_prepared(monkeypatch):
+    for route, client in interactive_launch.CLIENTS.items():
+        monkeypatch.setattr(client, "unavailable", lambda route=route: f"why {route}")
+    assert controls.agents() == {r: f"why {r}" for r in ("claude-code", "pi-openai")}
 
 
 @pytest.mark.spec("One conversation per agent")

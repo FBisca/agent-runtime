@@ -871,15 +871,15 @@ nothing. It releases only on what the pool can show:
 | No launch was claimed, or no VM was ever asked to start | released as `never-started` |
 | The supervisor recorded the kernel's report that the VM exited | released as `stopped` |
 | The Mac has booted again since the VM was asked to start | released as `stopped` |
-| No process has the container's disk open, and the service deletes the container | released as `stopped` |
+| Its container is removed and no process has a file of it open | released as `stopped` |
 | Anything else | stays held |
 
 Elapsed time, a process id, and the state or name of a container count for
-nothing, and no option asserts that a worker stopped. A deleted container can
-never start again, so that releases an attempt whose supervisor was killed or
-whose VM never started. If it stays held, try again in a minute, or restart the
-Mac and run the command again. A container it names afterwards may still hold
-what the worker printed; remove it.
+nothing, and no option asserts that a worker stopped. `reconcile` removes the
+container of an attempt whose supervisor was killed or whose VM never started,
+once nothing runs it. A removed container can never start again. If it stays
+held, try again in a minute, or restart the Mac and run the command again. A
+container it names afterwards may still hold what the worker printed; remove it.
 A rehearsal's test worker has no VM to show, so its hold stays. General managed
 work is not released here.
 

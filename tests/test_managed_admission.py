@@ -14,6 +14,7 @@ from agent_runtime import hc_tools, profiles, usage, worker_launch
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
 from agent_runtime import managed_triage as triage
+from agent_runtime import triage_containment as containment
 from agent_runtime.dispatch_store import Store
 from test_managed_identity import bind, prove_unrelated_terminal
 
@@ -21,11 +22,15 @@ pytest_plugins = ["test_managed_identity"]
 pytestmark = pytest.mark.integration
 
 ISSUE = {"host": "github.com", "repository": "owner/project", "number": 17}
+CONTAINER = containment.CONTAINER  # the installed one
 
 
 @pytest.fixture
 def pool(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    if containment.CONTAINER == CONTAINER and os.environ.get("AGENT_RUNTIME_LIVE_VM") != "1":
+        # Reconciling removes a container, which must never be one of this Mac's.
+        monkeypatch.setattr(containment, "CONTAINER", str(tmp_path / "no-container"))
     now = time.time()
     monkeypatch.setattr(controls, "require_operator", lambda: None)
     controls.operator_request("resume")

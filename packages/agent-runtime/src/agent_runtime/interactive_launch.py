@@ -84,6 +84,11 @@ def check(grant, *, terminal=(0, 1), timeout=interactive_guest.SESSION_SECONDS) 
                 "Interactive triage denied: follow-up-unsent; the session ended before Enter sent "
                 "the fixed follow-up, so it proves nothing. Run the check again."
             )
+        if not held.dialled:
+            raise interactive.Refused(
+                "Interactive triage denied: provider-not-reached; the client never connected, so "
+                "the check proves nothing. Check the network and run it again."
+            )
     return _settled(held)
 
 

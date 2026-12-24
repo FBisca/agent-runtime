@@ -24,6 +24,7 @@ import pytest
 from agent_dispatcher import triage_terminal
 from agent_runtime import agent_runtime as runtime
 from agent_runtime import (
+    guest_releases,
     guest_terminal,
     interactive_channel,
     interactive_guest,
@@ -476,6 +477,7 @@ def release_the_hold(route, monkeypatch):
         (hang_the_reading, "lapsed"),
         ("issue", "issue changed"),
         ("build", "build changed"),
+        ("client", "client changed"),
     ],
 )
 def test_losing_eligibility_cuts_the_detached_channel_and_stops_the_guest_once(
@@ -492,6 +494,9 @@ def test_losing_eligibility_cuts_the_detached_channel_and_stops_the_guest_once(
             now[0] = replace(now[0], issue={**SCOPE.issue, "state": "closed"})
         elif cause == "build":
             monkeypatch.setattr(managed_build, "unchanged", lambda: "another build")
+        elif cause == "client":
+            another = guest_releases.Release("9.10.0", "sha256:" + "0" * 64)
+            guest_releases.record("claude-code", another)
         else:
             release = cause("claude-code", monkeypatch)
         assert guest.stopped.wait(5), "the guest was not told to stop"
@@ -949,7 +954,7 @@ def test_a_restarted_supervisor_keeps_the_hold_until_it_is_reconciled_and_replay
 
 @MAC
 @SETTLEMENT
-@pytest.mark.parametrize("left", ["stopped", "in-use", "not-removed"])
+@pytest.mark.parametrize("left", ["stopped", "already-removed", "in-use", "not-removed"])
 def test_a_lost_guest_is_released_without_a_restart_once_nothing_runs_it(
     ready,
     operator,
@@ -960,7 +965,10 @@ def test_a_lost_guest_is_released_without_a_restart_once_nothing_runs_it(
     disk = machine.root / "containers" / "triage-guest" / "rootfs.ext4"
     disk.parent.mkdir(parents=True)
     disk.touch()
-    (machine.root / "container.json").write_text("{}")
+    if left == "already-removed":  # by hand, or by a reconcile that was cut short
+        disk.unlink()
+    else:
+        (machine.root / "container.json").write_text(json.dumps({"id": "triage-guest"}))
     machine.configure(delete="fails" if left == "not-removed" else "works")
 
     if left == "in-use":
@@ -971,7 +979,7 @@ def test_a_lost_guest_is_released_without_a_restart_once_nothing_runs_it(
     else:
         said = reconciled(held_id())
 
-    if left == "stopped":
+    if left in ("stopped", "already-removed"):
         assert (said, states(ID)) == (("stopped", True), ["stopped"])
     else:
         assert "termination-unproven" in said and states(ID) == ["reserved"]

@@ -41,9 +41,9 @@ from dataclasses import asdict, dataclass, replace
 from functools import partial
 from typing import NamedTuple
 
+from . import guest_releases, managed_build, managed_triage, pilot_guest, ssh_approval
 from . import interactive_jobs as jobs
 from . import managed_admission as admission
-from . import managed_build, managed_triage, pilot_guest, ssh_approval
 from . import managed_controls as controls
 from .managed_samples import (
     billed_organization_at,
@@ -271,7 +271,7 @@ class Grant:
     def __init__(
         self,
         approved: Scope,
-        build: str,
+        installed: tuple[str, guest_releases.Release],
         current: Callable[[], Scope],
         *,
         synthetic,
@@ -286,7 +286,7 @@ class Grant:
         # Who the reading on the review named, which every later one is held to.
         self._named = named
         self._approved = _sealed(approved)
-        self._build = build
+        self._build, self._client = installed  # this build, and the client in the guest
         self._current = current
         self._claim_lock = threading.Lock()
         self._claimed = False
@@ -375,6 +375,8 @@ class Grant:
             self._void = "its %s changed" % changed
         elif managed_build.unchanged() != self._build:
             self._void = "the installed build changed"
+        elif guest_releases.installed(json.loads(current)["provider"]) != self._client:
+            self._void = "its guest's client changed"
         if self._void:
             raise self._voided()
 
@@ -528,6 +530,7 @@ def _review(prepare, *, synthetic, ssh) -> Grant:
     with controls.control_database() as db:
         named = {route: _named(db, route) for route in AGENTS}
     scope = prepare()
+    client = guest_releases.installed(scope.provider)
     # Only the operator's own terminal is asked to set a limit aside; the dialog's approval leaves
     # every one in place, to refuse the launch by name.
     with controls.control_database() as db:
@@ -540,7 +543,7 @@ def _review(prepare, *, synthetic, ssh) -> Grant:
         )
     return Grant(
         scope,
-        build,
+        (build, client),
         prepare,
         synthetic=synthetic,
         named=named[scope.provider],
@@ -572,6 +575,7 @@ class Supervised:
         self.reservation_id = reservation_id
         self.lost = ""  # why eligibility was lost, once it was
         self.handed = False  # whether the guest was accepted and given anything
+        self.dialled = False  # whether a connection of its reached the provider
         self.unsettled = ""  # why the reservation is still held once the assignment is over
         self._recorded = False  # whether the pool has a record of the guest
         self.shutdown_error: Exception | None = None
@@ -633,6 +637,7 @@ class Supervised:
                 raise ConnectionRefusedError(self._refusal())
             self._connections = [open_ for open_ in self._connections if open_.fileno() != -1]
             self._connections.append(connection)
+            self.dialled = True
         return connection
 
     def require_open(self):

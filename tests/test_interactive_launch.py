@@ -195,6 +195,17 @@ def test_a_guest_the_pool_has_no_start_record_of_reaches_no_provider(
 
 
 @MAC
+@VERIFICATION
+def test_a_check_that_never_reached_the_provider_is_not_reported_as_answered(
+    agent,  # noqa: F811
+    operator,  # noqa: F811
+):
+    reservation, said = run(approve(operator, agent), b"\r\x03")
+
+    assert reservation is None and "provider-not-reached" in said, said
+
+
+@MAC
 @SPENDING
 def test_a_launched_check_whose_guest_is_not_proven_gone_stays_held(guest, operator, agent):  # noqa: F811
     guest.configure(report=agent.report(), vm="survives")

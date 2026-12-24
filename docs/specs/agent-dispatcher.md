@@ -244,8 +244,8 @@ The runtime SHALL deny the attended pilot unless it can enforce a fixed, confine
 - THEN only positive proof of termination of the original VM can establish shutdown, never just worker exit or a reused container name
 
 #### Scenario: a guest does not start, or its supervisor is lost
-- WHEN no process has the disk of an attempt's container open and the service then deletes that container
-- THEN the attempt counts as ended without a restart of the Mac, because a deleted container can never start
+- WHEN the service no longer lists an attempt's container and no process has a file of that container open
+- THEN the attempt counts as ended without a restart of the Mac, because a removed container can never start
 
 #### Scenario: a probe attempts to reach a prohibited resource
 - WHEN a probe attempts to reach a checkout, unrelated home files, shell, delegation, hooks, plugins, MCP, GitHub or unrelated network destinations

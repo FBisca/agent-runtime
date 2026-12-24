@@ -7,9 +7,10 @@ The guest has no network, no host share, no forwarded agent or socket and a read
 runs as nobody without capabilities. A guard in that guest, supplied from here, then leaves the
 worker one process that can execute only itself and can read no other program. A recipe
 (pilot_guest) may add named volumes, a tmpfs and one connection held by this host, and nothing
-else is accepted. On this host the VM
-is a Virtualization.framework process holding the attempt's disk. Only the kernel reporting that this very process exited proves
-the VM ended: not the attach client, a reported state, or a name that can be used again.
+else is accepted. On this host the VM is a Virtualization.framework process holding the attempt's
+disk. Two things prove that it ended: the kernel reporting that this very process exited, or its
+container being gone from the service while no process has a file of it open. The attach client, a
+reported state or a name alone prove nothing.
 """
 
 import ctypes
@@ -20,6 +21,7 @@ import select
 import selectors
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from collections.abc import Callable
@@ -37,6 +39,7 @@ VM_PROGRAM = (
     "com.apple.Virtualization.VirtualMachine.xpc/Contents/MacOS/"
     "com.apple.Virtualization.VirtualMachine"
 )
+LSOF = "/usr/sbin/lsof"
 USER = "65534:65534"
 CONFINEMENT = (
     "--network",
@@ -392,7 +395,7 @@ def _converse(client, data, timeout):
 
 
 def _shut_down(name, nonce, client, vm, ended):
-    """Return only once this attempt's own VM is proven gone, and then remove its container."""
+    """Return only once this attempt's own VM is proven gone and its container is removed."""
     with client:
         if vm is None or not vm.exited(0):
             with suppress(ContainmentError):  # the proof below decides, not the command
@@ -415,38 +418,49 @@ def _shut_down(name, nonce, client, vm, ended):
 
 
 def remove_unused(name):
-    """Remove a container whose disk no process has open; whether that is now proven.
+    """Remove the container `name` once nothing runs it; whether it is proven that nothing ever will.
 
-    A VM has its container's disk open for as long as it runs, the service deletes only a stopped
-    container and a deleted one can never start, so nothing of this attempt runs or will.
+    A VM has its container's files open for as long as it runs, and a container the service no
+    longer lists cannot start. The files are looked at last: a deletion can wait for a VM that is
+    still booting and miss it. What cannot be told, or takes longer than a VM needs to end, proves
+    nothing.
     """
+    deadline = time.monotonic() + EXIT_SECONDS
     with suppress(ContainmentError, OSError):
-        app_root, _ = _require_installation()
-        if not _users(os.path.join(app_root, "containers", name, "rootfs.ext4")):
-            return not _container("delete", name).returncode
+        _require_installation()
+        while True:
+            listed = _answer("list", "--all", "--format", "json", reason="service-unavailable")
+            present = any(entry.get("configuration", {}).get("id") == name for entry in listed)
+            if not _in_use(name):
+                if not present:
+                    return True
+                if not _container("delete", name).returncode:
+                    continue
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.2)
     return False
 
 
-def _users(disk):
-    """The other processes that have `disk` open. Raises when that cannot be told."""
-    with open(disk, "rb"):
-        found = set(_pids(disk))
-    if os.getpid() not in found:  # it has it open right now, so the answer is not to be believed
-        raise ContainmentError("Triage attempt denied: disk-unreadable; lsof gave no answer.")
-    return found - {os.getpid()}
+def _in_use(name):
+    """Whether any process has a file of this container open, also one deleted since."""
+    with tempfile.NamedTemporaryFile() as known:
+        found = _lsof("-n", "-P", "-w", "-u", str(os.getuid()), "-Fn")
+    names = {line[1:] for line in found.splitlines() if line.startswith("n")}
+    if os.path.realpath(known.name) not in names:  # it was open, so the answer is not whole
+        raise ContainmentError("Triage attempt denied: files-unreadable; lsof gave no answer.")
+    return any("/containers/%s/" % name in opened for opened in names)
 
 
 def _require_free(configuration):
-    """Refuse a guest that would write to a volume in use: a second VM on it cannot start."""
+    """Refuse a guest while another one uses a volume of its: on one it writes to, it can't start."""
     for mount in configuration.get("mounts", []):
-        if _mount(mount)[0] != "volume" or "ro" in mount.get("options", []):
-            continue
-        with suppress(FileNotFoundError):
-            if _users(mount.get("source", "")):
-                raise ContainmentError(
-                    "Triage attempt denied: guest-busy; another conversation of this agent still "
-                    "uses its sign-in. End it with Open conversation or Stop, then start again."
-                )
+        if _mount(mount)[0] == "volume" and _machines(mount.get("source", "")):
+            raise ContainmentError(
+                "Triage attempt denied: guest-busy; another conversation of this agent still uses "
+                "its guest. End it with Open conversation or Stop, or release what is left of it "
+                "with Reconcile slot, then start again."
+            )
 
 
 class _Watch:
@@ -479,18 +493,14 @@ def _watch(name, nonce, disk):
     return None
 
 
-def _pids(disk):
-    """The processes lsof shows with `disk` open."""
+def _lsof(*args):
     try:
         found = subprocess.run(
-            ["/usr/sbin/lsof", "-t", "--", disk],
-            capture_output=True,
-            text=True,
-            timeout=CLI_SECONDS,
+            [LSOF, *args], capture_output=True, text=True, errors="replace", timeout=CLI_SECONDS
         )
     except subprocess.TimeoutExpired:
-        raise ContainmentError("Triage attempt denied: disk-unreadable; lsof timed out.") from None
-    return [int(pid) for pid in found.stdout.split()]
+        raise ContainmentError("Triage attempt denied: files-unreadable; lsof timed out.") from None
+    return found.stdout
 
 
 def _machines(disk):
@@ -498,7 +508,7 @@ def _machines(disk):
     libc, path = ctypes.CDLL(None), ctypes.create_string_buffer(4096)
     return [
         pid
-        for pid in _pids(disk)
+        for pid in map(int, _lsof("-t", "--", disk).split())
         if libc.proc_pidpath(pid, path, len(path)) > 0 and os.fsdecode(path.value) == VM_PROGRAM
     ]
 

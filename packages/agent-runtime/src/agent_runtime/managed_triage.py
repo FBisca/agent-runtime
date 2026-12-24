@@ -921,7 +921,7 @@ def _proof(reservation_id, db, launched):
             return "stopped"
     raise admission.AdmissionError(
         "Managed triage unresolved: termination-unproven; nothing shows that the attempt's VM "
-        "ended: its disk is still in use, or its container could not be removed. Its reservation "
+        "ended: a process still has its files open, or its container is not gone. Its reservation "
         "stays held: try again in a minute, or restart this Mac, which ends every VM, then run "
         "agent-dispatcher reconcile %s." % reservation_id
     )

@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -181,6 +182,13 @@ elif args[0] == "kill":
 elif args[0] == "delete":
     if mode["delete"] == "fails":
         sys.exit(1)
+    if mode["delete"] == "boots":  # one that waited for a VM still booting, and missed it
+        name = json.load(open(path("container.json")))["id"]
+        with open(path("containers", name, "rootfs.ext4")) as disk:
+            vm = subprocess.Popen(["/bin/sleep", "30"], stdin=disk, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, start_new_session=True)
+        open(path("vm"), "w").write(str(vm.pid))
+        os.remove(path("containers", name, "rootfs.ext4"))
     os.remove(path("container.json"))
 """
 
@@ -408,25 +416,50 @@ def test_a_container_that_may_remain_is_reported(machine, failure):
 
 @MAC
 @SPEC
+def test_a_vm_that_takes_a_moment_to_end_is_waited_for(machine, monkeypatch):
+    monkeypatch.setattr(containment, "EXIT_SECONDS", 5)
+    watch = containment._watch
+    # It runs, but could not be told apart.
+    monkeypatch.setattr(containment, "_watch", lambda *at: watch(*at) and None)
+    kill = containment._container
+
+    def slowly(command, *args):
+        if command == "kill":
+            threading.Timer(0.8, kill, (command, *args)).start()
+            return None
+        return kill(command, *args)
+
+    monkeypatch.setattr(containment, "_container", slowly)
+    ended = []
+
+    assert "vm-unidentified" in refusal(ended=lambda: ended.append(alive(machine.vm())))
+    assert ended == [False]
+
+
+@MAC
+@SPEC
 def test_a_guest_that_never_started_is_removed_and_settled(machine):
     machine.configure(start="fails")
     journal = Journal(machine)
     ended = []
 
-    said = refusal(starting=journal.starting, ended=lambda: ended.append(machine.calls()[-1]))
+    said = refusal(
+        starting=journal.starting, ended=lambda: ended.append("delete" in machine.calls())
+    )
 
     assert "vm-unidentified" in said and "unproven" not in said, said
-    assert ended == ["delete"], "its container is gone before its end is recorded"
+    assert ended == [True], "its container is gone before its end is recorded"
     assert machine.received() == b""
 
 
 @MAC
 @SPEC
-@pytest.mark.parametrize("spoil", ["container-remains", "disk-unreadable"])
-def test_a_guest_that_may_still_start_is_not_settled(machine, monkeypatch, spoil):
-    machine.configure(start="fails", delete="fails" if spoil == "container-remains" else "works")
-    if spoil == "disk-unreadable":  # lsof does not even list this process, which has it open
-        monkeypatch.setattr(containment, "_pids", lambda disk: [])
+@pytest.mark.parametrize("spoil", ["container-remains", "vm-boots-meanwhile", "lsof-fails"])
+def test_a_guest_that_may_still_run_is_not_settled(machine, monkeypatch, spoil):
+    delete = {"container-remains": "fails", "vm-boots-meanwhile": "boots"}.get(spoil, "works")
+    machine.configure(start="fails", delete=delete)
+    if spoil == "lsof-fails":  # it does not even list a file this process has open
+        monkeypatch.setattr(containment, "LSOF", "/usr/bin/true")
 
     assert "termination-unproven" in refusal(ended=lambda: pytest.fail("recorded as ended"))
 
@@ -434,11 +467,16 @@ def test_a_guest_that_may_still_start_is_not_settled(machine, monkeypatch, spoil
 @MAC
 @SPEC
 @pytest.mark.spec("One conversation per agent")
-def test_a_guest_whose_writable_disk_is_in_use_is_not_started(machine):
-    volume = ("--volume", "login:/login")
-    guest = containment.Guest(options=volume, mounts=(("volume", "/login", "login", False),))
+@pytest.mark.parametrize("read_only", [False, True])
+def test_a_guest_whose_volume_another_guest_uses_is_not_started(machine, read_only):
+    volume = ("--volume", "login:/login" + (":ro" if read_only else ""))
+    guest = containment.Guest(options=volume, mounts=(("volume", "/login", "login", read_only),))
     disk = machine.root / "login.img"
     disk.touch()
+    with disk.open() as used, subprocess.Popen(["/usr/bin/tail", "-f"], stdin=used) as reader:
+        assert attempt(guest=guest).reply == b"reply", "something else that reads it is no guest"
+        reader.kill()
+    (machine.root / "calls").unlink()
     with disk.open() as used, subprocess.Popen(["/bin/sleep", "30"], stdin=used) as other:
         started = []
         said = refusal(guest=guest, starting=started.append)
