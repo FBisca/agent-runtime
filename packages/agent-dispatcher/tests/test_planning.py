@@ -318,25 +318,66 @@ def test_no_concern_is_lost_in_the_words_around_it(plan, said):
     assert [row["concern"] for row in board["concerns"]] == [CONCERN["concern"]]
 
 
-def test_no_helper_outlives_the_turn_that_started_it(home, monkeypatch):
-    """`gather` is the lead's, `deep` is gather's, and the operator's own terminal stays."""
-    parents = {"t1": "t0", "t2": "t1", "t9": None}
-    ended = []
+class Terminals:
+    """The operator's terminals as hc lists them: each address with the one that started it."""
 
-    def hc(command, **_options):
+    def __init__(self, monkeypatch, parents, broken=()):
+        self.parents, self.broken, self.ended = parents, broken, []
+        monkeypatch.setenv("HC_TERMINAL_ID", "t0")
+        monkeypatch.setattr(planning.subprocess, "run", self)
+
+    def __call__(self, command, **_options):
         if command[1] == "ls":
-            listed = [{"address": a, "name": a, "state": "live", "status": "idle"} for a in parents]
-            said = {"terminals": listed}
+            rows = [{"address": a, "name": a, "state": "live"} for a in self.parents]
+            said = {"terminals": rows}
+        elif (command[1], command[2]) in self.broken:
+            raise subprocess.TimeoutExpired(command, 15)
+        elif command[2] not in self.parents:
+            return subprocess.CompletedProcess(command, 3, "", '{"error": {"kind": "not_found"}}')
         else:
-            said = {"parent": parents[command[2]]}
-            ended.extend([command[2]] if command[1] == "kill" else [])
+            said = {"parent": self.parents[command[2]]}
+            self.ended.extend([command[2]] if command[1] == "kill" else [])
         return subprocess.CompletedProcess(command, 0, json.dumps(said), "")
 
-    monkeypatch.setenv("HC_TERMINAL_ID", "t0")
-    monkeypatch.setattr(planning, "PARENTS", {})
-    monkeypatch.setattr(planning.subprocess, "run", hc)
+
+@pytest.mark.parametrize(
+    ("broken", "ended"),
+    [((), ["t1", "t2"]), ((("get", "t9"),), ["t1", "t2"]), ((("kill", "t1"),), ["t2"])],
+    ids=["all answer", "another's is unclear", "one does not end"],
+)
+def test_no_helper_outlives_the_turn_that_started_it(home, monkeypatch, broken, ended):
+    """`gather` is the lead's, `deep` is gather's, and the operator's own terminal stays."""
+    hc = Terminals(monkeypatch, {"t9": None, "t1": "t0", "t2": "t1"}, broken)
     planning._dismissed()
-    assert sorted(ended) == ["t1", "t2"]
+    assert sorted(hc.ended) == ended
+
+
+def test_a_terminal_that_got_a_helpers_old_address_is_not_ended(home, monkeypatch):
+    hc = Terminals(monkeypatch, {"t1": "t0"})
+    known = {}
+    assert [each["address"] for each in planning._started(known)] == ["t1"]
+    hc.parents["t1"] = None  # the helper ended, and the operator opened a terminal
+    planning._dismissed()
+    assert not hc.ended
+
+
+@pytest.fixture
+def signals():
+    both = (signal.SIGTERM, signal.SIGHUP)
+    before = [signal.getsignal(each) for each in both]
+    yield both
+    for each, handler in zip(both, before, strict=True):
+        signal.signal(each, handler)
+
+
+def test_the_second_signal_does_not_cut_the_clean_up_short(signals):
+    """hc says hangup, then terminate; the first one already ends the agents."""
+    for each in signals:
+        signal.signal(each, planning._stopped)
+    with pytest.raises(SystemExit):
+        signal.raise_signal(signal.SIGHUP)
+    signal.raise_signal(signal.SIGTERM)
+    signal.raise_signal(signal.SIGHUP)
 
 
 @pytest.mark.parametrize(
