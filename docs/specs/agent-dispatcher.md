@@ -548,6 +548,21 @@ Dispatcher SHALL apply a completed proposal to the investigated issue by adding 
 - WHEN the operator applies a held proposal
 - THEN it is applied to the open issue as it reads now, without creating a label or publishing what may be a secret
 
+### Requirement: Answer to a held decision
+Dispatcher SHALL let the operator answer a proposal that asks for a decision and hand the answer to a new run of that issue, without writing it to GitHub itself.
+
+#### Scenario: the operator answers a proposal that needs a decision
+- WHEN the operator types an answer to a proposal that needs a decision
+- THEN the answer is kept on this Mac and the same agent investigates the issue again with it, that answer being its approval unless a limit holds the agent
+
+#### Scenario: the new run ends without a proposal
+- WHEN the new run ends without a proposal
+- THEN the decision waits again and the kept answer reaches the next run of that issue
+
+#### Scenario: an answer is empty, may hold a secret or cannot be typed into a terminal
+- WHEN an answer is empty, may hold a secret or holds control characters
+- THEN nothing is kept or started
+
 ### Requirement: Herdr triage visibility
 The existing Dispatcher panel and terminal UI SHALL identify a live triage conversation by its verified HC child without changing legacy addressless holds.
 

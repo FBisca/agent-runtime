@@ -1,11 +1,13 @@
 """One operator's approval of one transmission, at a synthetic terminal, GitHub and subscription."""
 
+import fcntl
 import json
 import os
 import pty
 import select
 import subprocess
 import sys
+import termios
 import time
 from pathlib import Path
 
@@ -366,3 +368,76 @@ def test_an_approval_at_the_terminal_is_refused_once_the_issue_changes(investiga
     assert "evidence changed after the review" in screen
     assert "approved and unchanged" not in screen
     assert investigation.requests().count(OPEN_ISSUES) == 1, "no substitute is selected"
+
+
+LONG = "long " * 600 + "end"
+WRITTEN = {
+    "a-line": (b"Keep it.\n\n", "Keep it."),
+    "lines": (b"One.\nTwo.\n\n", "One.\nTwo."),
+    "a-paste": (b"One.\n\nTwo, pasted\n\n", "One.\n\nTwo, pasted"),
+    "a-marked-paste": (b"\x1b[200~One.\r\rTwo\x1b[201~\r\r", "One.\n\nTwo"),
+    "a-marked-paste-that-pauses": (
+        b"\x1b[200~But:\r\r|only here.\r\r|\x1b[201~\r",
+        "But:\n\nonly here.",
+    ),
+    "a-paste-whose-end-is-cut": (b"\x1b[200~One.\r\rTwo\x1b|[201~\r\r", "One.\n\nTwo"),
+    "a-paste-that-never-ends": (b"\x1b[200~Half\r\r|\x03", ""),
+    "windows-lines": (b"One.\r\nTwo.\r\n|\r\n", "One.\nTwo."),
+    "alt-and-an-arrow": (b"Up\x1b\x1b[A.\r\r", "Up."),
+    "a-cut-escape": (b"Up\x1b|[|A\x1b[20|0~.\x1b[201~\n\n", "Up."),
+    "escape-alone": (b"Yes\x1b|, keep it.\n\n", "Yes, keep it."),
+    "spaces": ("Keep 1\t2, 10\u00a0% of it.\n\n".encode(), "Keep 1 2, 10 % of it."),
+    "an-open-paste": (b"One.\n\nTwo, unfinished", "One.\n\nTwo, unfinished"),
+    # Its empty line ends what arrives first: this terminal is written 512 bytes at a time.
+    "a-paste-in-parts": (b"x" * 510 + b"\n\nTwo\n\n", "x" * 510 + "\n\nTwo"),
+    "a-long-line": (f"{LONG}\n\n".encode(), LONG),
+    "corrected": ("Não, à noitf\x7fe.\x1b[D\n\n".encode(), "Não, à noite."),
+    "nothing": (b"\n", ""),
+    "ctrl-c": (b"Half\n\x03", ""),
+    "ctrl-d-and-z": (b"Half\x04\x1a\n|\n", "Half"),
+}
+
+
+@pytest.mark.spec("Answer to a held decision")
+@pytest.mark.parametrize(("keys", "said"), WRITTEN.values(), ids=WRITTEN)
+def test_what_the_operator_writes_is_read_whole(keys, said):
+    def own_terminal():
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    keyboard, own = pty.openpty()
+    code = (
+        "import sys; from agent_dispatcher import triage_consent; "
+        "said = triage_consent.written(); print('SAID' + ascii(said) + 'END', flush=True); "
+        "sys.stdin.read()"  # until all of it is read: a closed terminal drops what it showed
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdin=own,
+        stdout=own,
+        stderr=own,
+        start_new_session=True,
+        preexec_fn=own_terminal,
+    )
+    os.close(own)
+    shown, parts = b"", keys.split(b"|")  # a pause at each
+    pause = 0.1 if b"[|A" in keys else 0.4  # a key cut in two goes on at once
+    try:
+        while b"END" not in shown:
+            if select.select([keyboard], [], [], pause)[0]:
+                shown += os.read(keyboard, 4096)
+                if b"> " not in shown or len(shown) > 5_000 and not parts:
+                    continue
+            elif len(parts) > 1 or keys.endswith(b"unfinished"):
+                assert b"SAID" not in shown, "a pause in a paste is no end"
+                parts = parts[1:] or [b"\n\n"]
+                keys = b""
+            if parts and parts[0] and b"> " in shown:
+                parts[0] = parts[0][os.write(keyboard, parts[0][:512]) :]
+        flags = termios.tcgetattr(keyboard)[3]
+    finally:
+        child.kill()
+        child.wait()
+        os.close(keyboard)
+    assert b"\x1b[?2004h> " in shown and b"\x1b[?2004l" in shown, "pastes are marked meanwhile"
+    assert all(flags & each for each in (termios.ICANON, termios.ECHO, termios.ISIG))
+    assert shown.decode().partition("SAID")[2].partition("END")[0] == ascii(said), shown

@@ -6,7 +6,13 @@ import sys
 from pathlib import Path
 
 import pytest
-from agent_dispatcher import controls, interactive_consent, triage_evidence, triage_sources
+from agent_dispatcher import (
+    controls,
+    interactive_consent,
+    interactive_result,
+    triage_evidence,
+    triage_sources,
+)
 from agent_dispatcher.discovery import PreviewError
 from agent_runtime import interactive_triage
 from test_cli import HEAD, ISSUE
@@ -264,6 +270,23 @@ def test_the_task_names_the_projects_published_rules_and_the_issues_labels(
     task = interactive_consent.task(investigation.repo, grant.approved())
     assert "The project's rules are AGENTS.md in acme/app" in task
     assert "Its current labels: debt, training." in task
+
+
+@pytest.mark.spec("Answer to a held decision")
+def test_the_task_hands_on_what_the_operator_answered(
+    investigation, subscription, operator, monkeypatch
+):
+    grant = review(investigation)
+    monkeypatch.setattr(interactive_result, "answers", lambda *_issue: [])
+    assert "already decided" not in interactive_consent.task(investigation.repo, grant.approved())
+    asked = {
+        ("acme/app", 7): [(["1. Keep the \u202eheader?", "2. And the footer?"], "Yes.\nAlways.")]
+    }
+    monkeypatch.setattr(interactive_result, "answers", lambda *issue: asked[issue])
+    task = interactive_consent.task(investigation.repo, grant.approved())
+    assert "already decided" in task and "Yes.\nAlways." in task
+    assert "2. And the footer?" in task
+    assert "Keep the \\u202eheader?" in task, "an agent wrote the question, so it is drawn inert"
 
 
 @pytest.mark.spec("Project rules in triage")

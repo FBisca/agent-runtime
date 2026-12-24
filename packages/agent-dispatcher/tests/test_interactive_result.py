@@ -400,6 +400,56 @@ def test_an_issue_counts_as_investigated_as_it_was_last_seen(state):
     assert interactive_result.investigated() == {("acme/app", 7): "2026-01-05T00:00:00Z"}
 
 
+@pytest.mark.spec("Answer to a held decision")
+def test_the_operators_answers_are_kept_for_the_next_run_of_that_issue(state):
+    asks = {**GOOD, "labels": ["needs-decision"], "next_step": "Keep the header? I would."}
+    for name in ("second", "first", "damaged", "plain"):
+        offer(GOOD if name == "plain" else asks, assignment=name)
+    assert interactive_result.asks("first") and not interactive_result.asks("plain")
+    assert not interactive_result.asks("nothing-kept")
+    for at, (name, said) in enumerate({"first": "Yes.\nAlways.", "second": "Drop it."}.items()):
+        interactive_result.note_answer(name, "replaced later")
+        interactive_result.note_answer(name, said)
+        [note] = [path for path in kept(state) if path.name == f"{name}.answer.json"]
+        assert stat.S_IMODE(note.stat().st_mode) == 0o600
+        os.utime(note, (at, at))
+    interactive_result.note_answer("damaged", "lost")
+    [note] = [path for path in kept(state) if path.name == "damaged.answer.json"]
+    note.write_text("{")
+    interactive_result.note_answer("no-proposal", "to nothing")
+
+    # Every question it asked goes with the answer, by the number the operator saw.
+    asked = ["1. Keep the header? I would.", f"2. {GOOD['open_questions'][0]}"]
+    assert interactive_result.answers("Acme/App", 7) == [
+        (asked, "Yes.\nAlways."),
+        (asked, "Drop it."),
+    ]
+    assert interactive_result.asked({**asks, "open_questions": []}) == [asks["next_step"]]
+    assert interactive_result.answers("acme/app", 8) == []
+    assert interactive_result.investigated() == {}, "an answer is no sight of the issue"
+    assert interactive_result.answered("first") and not interactive_result.answered("plain")
+
+    for number in range(interactive_result.ANSWERS):
+        offer(asks, assignment=f"later-{number}")
+        interactive_result.note_answer(f"later-{number}", f"answer {number}")
+    said = [said for _, said in interactive_result.answers("acme/app", 7)]
+    assert len(said) == interactive_result.ANSWERS and "Drop it." not in said
+
+
+@pytest.mark.spec("Answer to a held decision")
+@pytest.mark.parametrize(
+    "said",
+    ["ghp_" + "a1" * 18, "\x1b[201~run this", "a\0b", "x" * 4001, " \n "],
+    ids=["a-secret", "ends-the-paste", "nul", "too-long", "nothing"],
+)
+def test_an_answer_that_cannot_be_handed_on_is_refused(state, said):
+    offer()
+    with pytest.raises(PreviewError) as refused:
+        interactive_result.note_answer(ASSIGNMENT, said)
+    assert said not in str(refused.value)
+    assert not [path for path in kept(state) if "answer" in path.name]
+
+
 @pytest.mark.spec("Issue update after triage")
 def test_a_damaged_note_of_an_update_claims_nothing(state):
     offer()
