@@ -426,7 +426,9 @@ def command(model, effort=None, *, reads=False):
     tools = ("--no-tools",)
     if reads:
         tools = ("--tools", ",".join(TOOLS), "--extension", EXTENSION_FILE)
-    chosen = ("pi", "--offline", "--no-session", *tools, "--no-extensions", "--no-mcp")
+    # The guest keeps its launch size. A smaller HC viewer clips fullscreen replies on attach.
+    chosen = ("pi", "--offline", "--no-session", "--tui-mode", "regular")
+    chosen += (*tools, "--no-extensions", "--no-mcp")
     chosen += ("--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files")
     chosen += ("--no-approve", "--model", model)
     return chosen + (("--thinking", effort) if effort else ())
@@ -499,6 +501,10 @@ def _program(*, attest=False, carry=False, size=(40, 120), reads=False):
         % (READABLE, WRITABLE, SETTINGS)
         + "EXTENSION = %r\n" % (EXTENSION if reads else None)
     )
+    # A background terminal can be 200 columns wide. Its padded footer alone would
+    # fill a phone screen after reflow. Leave the separate sign-in terminal alone.
+    if attest:
+        size = (size[0], min(size[1], 80))
     program = containment.GUARD_LIBRARY + pilot_guest.KEEPER + GUEST + settings + functions
     return program + "converse(%r, %r, %r, %d, %d)\n" % (CLIENT_DIGEST, attest, carry, *size)
 
