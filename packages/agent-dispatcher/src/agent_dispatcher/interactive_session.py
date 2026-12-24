@@ -252,6 +252,10 @@ def _investigate(args, launcher, refusals) -> None:
         grant.authorize(args.attend)  # a voided or ended approval completes nothing
         offered = json.dumps(arguments, ensure_ascii=False).encode("utf-8", "surrogatepass")
         try:
+            # Stands until the run applies it: one that ends any other way leaves it to the operator.
+            waits = issue_update.outcome_of("held", "the run ended before it was applied")
+            if not kept:
+                interactive_result.note_update(args.attend, waits)
             interactive_result.retain(
                 args.attend,
                 offered,
@@ -289,7 +293,4 @@ def _investigate(args, launcher, refusals) -> None:
         )
     print(reopen[0].upper() + reopen[1:], flush=True)
     # The guest is gone, so nothing it does can meet what is written now.
-    proposal = interactive_result.reopen(args.attend)
-    outcome = issue_update.apply_from(root, proposal, scope["issue"])
-    interactive_result.note_update(args.attend, outcome)
-    print(interactive_result.became(args.attend), flush=True)
+    print(issue_update.first(root, args.attend, scope["issue"]), flush=True)

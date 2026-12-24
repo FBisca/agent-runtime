@@ -17,9 +17,15 @@ from .discovery import PreviewError
 STATUSES = {"status:ready-to-plan", "status:verify"}
 TYPES = {"bug", "feature", "debt", "chore", "docs"}
 LABEL_PAGES = 5
-FENCED = re.compile(r"^(```|~~~).*?^\1", re.MULTILINE | re.DOTALL)
-HEADING = re.compile(r"^(#{1,6})[ \t]+next step:?[ \t]*\r?$", re.MULTILINE | re.IGNORECASE)
+FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
+CODE = re.compile(r"(?<!`)`[^`\n]+`(?!`)")
+HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+next step:?[ \t]*\r?$", re.MULTILINE | re.IGNORECASE)
 INLINE = re.compile(r"^\*\*next step(?::\*\*|\*\*:?)", re.MULTILINE | re.IGNORECASE)
+# A line that starts something else than the Next step it follows: a marker, a rule or a label.
+OTHER = r"<!--|([-*_])[ \t]*(?:\1[ \t]*){2,}\r?$|\*\*[^*\n]+(?::\*\*|\*\*:)"
+# What a replaced text may not hold, because its other half could stand outside: a tag, a comment,
+# or a line that turns the one above it into a heading.
+ENTANGLED = re.compile(r"<[A-Za-z/!?]|-->|\S[^\n]*\n {0,3}(?:=+|-+)[ \t]*\r?$", re.MULTILINE)
 
 
 class Held(PreviewError):
@@ -30,10 +36,38 @@ def settle(root: Path, assignment: str, *, leave: bool = False) -> str:
     """The operator's word on a proposal that was held: apply it to the issue as it is now, or
     leave the issue alone. Returns what became of it."""
     controls.runtime_boundary().require_operator()
-    kept = interactive_result.reopen(assignment)
-    outcome = _outcome("left", "") if leave else apply_from(root, kept, None)
-    interactive_result.note_update(assignment, outcome)
+    with interactive_result.settling(assignment) as noted:
+        if not noted or noted["state"] not in interactive_result.WAITS:
+            raise PreviewError("nothing waits for you here: the proposal was settled")
+        if leave:
+            outcome = {**noted, "state": "left", "reason": ""}
+            interactive_result.note_update(assignment, outcome)
+        else:
+            _write(root, assignment, None, noted)
     return interactive_result.became(assignment)
+
+
+def first(root: Path, assignment: str, approved: dict) -> str:
+    """Apply the proposal of a run that just ended, whose approval said how the issue read."""
+    with interactive_result.settling(assignment) as noted:
+        _write(root, assignment, approved, noted or outcome_of("held", ""))
+    return interactive_result.became(assignment)
+
+
+def _write(root: Path, assignment: str, approved: dict | None, noted: dict) -> None:
+    """Apply the proposal and note what came of it, with what an earlier try had done."""
+    kept = interactive_result.reopen(assignment)
+    # Stands only if this is cut off, when nobody can say how much of it arrived.
+    cut = {**noted, "state": "unknown", "reason": "it was cut off while it was being applied"}
+    interactive_result.note_update(assignment, cut)
+    done = apply_from(root, kept, approved)
+    state = done["state"]
+    if noted["state"] == "unknown" and state != "updated":
+        state = "unknown"
+    added = list(dict.fromkeys([*noted["added"], *done["added"]]))
+    stepped = noted["next_step"] or done["next_step"]
+    outcome = {"state": state, "reason": done["reason"], "added": added, "next_step": stepped}
+    interactive_result.note_update(assignment, outcome)
 
 
 def apply_from(root: Path, kept: dict, approved: dict | None) -> dict:
@@ -42,7 +76,7 @@ def apply_from(root: Path, kept: dict, approved: dict | None) -> dict:
         repositories = triage_evidence.configured_repositories(root)
         _, checkout = triage_evidence.selected_repository(repositories, kept["issue"]["repository"])
     except PreviewError as error:
-        return _outcome("held", str(error))
+        return outcome_of("held", str(error))
     return apply(checkout, kept, approved)
 
 
@@ -50,30 +84,18 @@ def apply(checkout: Path, kept: dict, approved: dict | None) -> dict:
     """Write the proposal to its issue and read it back; what happened, as a record to keep.
 
     `approved` is how the issue read when the run was approved, or None where the operator, having
-    read the proposal, asks for it anyway: their word settles what was held for them. The state is "updated" only when
-    the issue was seen to say it, "held" when nothing was written, and "failed" otherwise.
+    read the proposal, asks for it anyway: their word settles what was held for them. The state is
+    "updated" only when the issue was seen to say it, "held" when nothing was written, "failed"
+    when it was seen not to say all of it, and "unknown" when it could not be read back.
     """
     repository, number = kept["issue"]["repository"], kept["issue"]["number"]
     try:
-        known = _labels(checkout, repository)
-        # Last before the writes: GitHub cannot be told to write only over what was read.
-        read = triage_evidence.read_thread(checkout, repository, number)
-        if read[1].state != "open":
-            raise Held("the issue is closed")
-        if approved and interactive_consent.reads_as(read) != approved:
-            raise Held("the issue changed after this run started")
-        before, had = read[0], read[1].labels
-        if unknown := [label for label in kept["labels"] if label not in known]:
-            raise Held(f"the repository has no label {', '.join(unknown)}")
-        if approved:
-            _require_ordinary(kept["labels"], had)
-        added = [label for label in kept["labels"] if label not in had]
-        body = with_next_step(before.body, _plain(kept["next_step"]))
+        before, body, added = _decided(checkout, kept, approved)
     except PreviewError as error:
-        return _outcome("held", str(error))
+        return outcome_of("held", str(error))
     endpoint, lost = f"repos/{repository}/issues/{number}", ""
     try:
-        if body != before.body:
+        if body != before:
             send(checkout, "PATCH", endpoint, {"body": body})
         if added:
             send(checkout, "POST", f"{endpoint}/labels", {"labels": added})
@@ -82,16 +104,49 @@ def apply(checkout: Path, kept: dict, approved: dict | None) -> dict:
     try:
         after, stamp, _ = triage_evidence.read_thread(checkout, repository, number)
     except PreviewError:
-        return _outcome("failed", "the issue could not be read back; check it on GitHub")
+        return outcome_of("unknown", "the issue could not be read back; check it on GitHub")
     arrived = [label for label in added if label in stamp.labels]
-    stepped = body != before.body and _same(after.body, body)
+    stepped = body != before and _same(after.body, body)
     if arrived == added and _same(after.body, body):
-        return _outcome("updated", "", added, stepped)
+        return outcome_of("updated", "", added, stepped)
     said = "only part of it arrived" if arrived or stepped else "nothing changed"
-    return _outcome("failed", f"{said}: {lost or 'the issue does not say it'}", arrived, stepped)
+    return outcome_of("failed", f"{said}: {lost or 'the issue does not say it'}", arrived, stepped)
 
 
-def _outcome(state: str, reason: str, added=(), next_step=False) -> dict:
+def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple[str, str, list[str]]:
+    """The issue's text, the text to give it and the labels to add. Raises where the operator has
+    to settle it."""
+    repository, number = kept["issue"]["repository"], kept["issue"]["number"]
+    known = _labels(checkout, repository)
+    read = triage_evidence.read_thread(checkout, repository, number)
+    if read[1].state != "open":
+        raise Held("the issue is closed")
+    if approved and interactive_consent.reads_as(read) != approved:
+        raise Held("the issue changed after this run started")
+    before, had = read[0], read[1].labels
+    if unknown := [label for label in kept["labels"] if label not in known]:
+        raise Held(f"the repository has no label {', '.join(unknown)}")
+    if approved:
+        _require_ordinary(kept["labels"], had)
+        if triage_evidence.github(checkout, f"repos/{repository}").get("private") is not True:
+            raise Held("the repository is public and the run could read private code")
+    statuses = {label for label in [*had, *kept["labels"]] if label.startswith("status:")}
+    if len(statuses) > 1:
+        raise Held(f"it would leave the issue with {' and '.join(sorted(statuses))}")
+    added = [label for label in kept["labels"] if label not in had]
+    step = _plain(kept["next_step"])
+    body = with_next_step(before.body, step)
+    if with_next_step(body, step) != body:
+        raise Held("its Next step would not read as one")
+    # Last before the writes: GitHub cannot be told to write only over what was read.
+    now = triage_evidence.read_issue(checkout, repository, number)
+    labels = tuple(sorted(label["name"] for label in now.get("labels", [])))
+    if (now.get("body") or "", now["state"], labels) != (before.body, "open", had):
+        raise Held("the issue changed while it was being read")
+    return before.body, body, added
+
+
+def outcome_of(state: str, reason: str, added=(), next_step=False) -> dict:
     return {"state": state, "reason": reason, "added": list(added), "next_step": next_step}
 
 
@@ -120,8 +175,6 @@ def _require_ordinary(proposed: list[str], had: tuple[str, ...]) -> None:
     if "needs-decision" in proposed:
         raise Held("it needs your decision")
     statuses = [label for label in proposed if label.startswith("status:")]
-    if len(statuses) > 1:
-        raise Held("it proposes more than one status")
     if not STATUSES.issuperset(statuses):
         raise Held(f"{statuses[0]} is yours to give")
     if len(types := sorted(TYPES.intersection([*had, *proposed]))) > 1:
@@ -129,37 +182,83 @@ def _require_ordinary(proposed: list[str], had: tuple[str, ...]) -> None:
 
 
 def _plain(step: str) -> str:
-    """The guest's line as text that notifies nobody and cannot hide what follows it."""
+    """The guest's line as one paragraph of text: it notifies nobody, loads nothing, and neither
+    hides nor restructures what stands around it."""
     if triage_evidence.SENSITIVE_TEXT.search(step):
         raise Held("its Next step may hold a secret")
-    return re.sub(
-        r"(`[^`]*`)|(@\w[\w/-]*)|<",
-        lambda found: found[1] or (f"`{found[2]}`" if found[2] else "&lt;"),
-        step,
+    step = re.sub(
+        r"^(?:#+\s+)?(?:\*\*)?next step(?::\*\*|\*\*:?|:|$)", "", step.strip(), flags=re.I
     )
+    step = re.sub(r"^\*\*([^*]+)\*\*", r"\1", step.strip())
+    if not step:
+        raise Held("its Next step says nothing")
+    # Only where every backtick plainly opens or closes a span is the text between them code.
+    plain = "\\" not in step and "``" not in step and step.count("`") % 2 == 0
+    parts = re.split(r"(`[^`]*`)", step) if plain else [step]
+    escaped = "".join(part if plain and at % 2 else _escaped(part) for at, part in enumerate(parts))
+    block = r"#|~~~|=|\||>|[-+*_](?=[-+*_\s]*$|\s)|\[(?=[^\]]*\]:)"
+    return re.sub(rf"^(?={block})", r"\\", escaped)
+
+
+def _escaped(text: str) -> str:
+    text = re.sub(r"[\\`]", r"\\\g<0>", text).replace("&", "&amp;").replace("<", "&lt;")
+    # An unseen character parts the @ from the name; a picture would be fetched by its reader.
+    return text.replace("@", "@&#8203;").replace("![", r"!\[")
+
+
+def _seen(body: str) -> str:
+    """The text with code and comments blanked, each place kept: a place found here is the same
+    place in the issue's own text."""
+    lines, fence = [], ""
+    for line in body.split("\n"):
+        mark = FENCE.match(line.rstrip("\r"))
+        if fence:
+            text = line.strip()
+            if mark and text.startswith(fence) and not text.strip(fence[0]):
+                fence = ""
+        elif mark:
+            fence = mark[1]
+        else:
+            lines.append(CODE.sub(lambda found: "." * len(found[0]), line))
+            continue
+        lines.append(re.sub(r"[^\r]", ".", line))
+    # What a comment holds is blanked, never its two ends.
+    seen = re.sub(
+        r"(?<=<!--).*?(?=-->)",
+        lambda found: re.sub(r"[^\r\n]", ".", found[0]),
+        "\n".join(lines),
+        flags=re.DOTALL,
+    )
+    if fence or re.search(r"<!--(?!.*?-->)", seen, re.DOTALL):
+        raise Held("the issue's text has a block that never closes")
+    return seen
 
 
 def with_next_step(body: str, step: str) -> str:
     """The issue's text with this Next step in place of its own, or after everything else."""
-    # Same length, so that a place found here is the same place in the text.
-    seen = FENCED.sub(lambda found: " " * len(found[0]), body)
-    if re.search(r"^(```|~~~)", seen, re.MULTILINE) or seen.count("<!--") != seen.count("-->"):
-        raise Held("the issue's text has a block that never closes")
+    seen = _seen(body)
     line = "\r\n" if "\r\n" in body else "\n"
     headings, inline = list(HEADING.finditer(seen)), list(INLINE.finditer(seen))
     if len(headings) + len(inline) > 1:
         raise Held("the issue has more than one Next step")
-    if inline:
-        start = inline[0].end()
-        end = re.compile(r"\r?\n[ \t]*\r?\n|\s*\Z").search(seen, start)
-        return f"{body[:start]} {step}{body[end.start() if end else len(body) :]}"
-    if not headings:
+    if not headings and not inline:
         before = body.rstrip() + line * 2 if body.strip() else ""
         return f"{before}## Next step{line * 2}{step}{line}"
-    start = headings[0].end()
-    level = len(headings[0][1])
-    end = re.compile(rf"^(?:#{{1,{level}}}[ \t]|<!--)", re.MULTILINE).search(seen, start)
-    rest = line + body[end.start() :] if end else ""
+    start = (headings or inline)[0].end()
+    level = len(headings[0][1]) if headings else 6
+    blank = "" if headings else r"|[ \t]*\r?$"
+    ends = re.compile(
+        rf"\n(?= {{0,3}}(?:#{{1,{level}}}(?:[ \t]|\r?$)|{OTHER}){blank})", re.MULTILINE
+    )
+    end = ends.search(seen, start)
+    stop = end.start() if end else len(body)
+    if ENTANGLED.search(seen, start, stop):
+        raise Held("the issue's Next step holds more than text; change it on GitHub")
+    if inline:
+        # A line's own ending stays with what follows it.
+        kept = body[stop - 1 :] if end and body[stop - 1] == "\r" else body[stop:]
+        return f"{body[:start]} {step}{kept}"
+    rest = line + body[stop + 1 :] if end else ""
     return f"{body[:start].rstrip()}{line * 2}{step}{line}{rest}"
 
 

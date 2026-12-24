@@ -29,12 +29,14 @@ class GitHub:
             "repository_url": f"https://api.github.com/repos/{REPO}",
             "updated_at": "2026-12-24T10:00:00Z",
         }
-        self.comments, self.writes = [], []
+        self.comments, self.writes, self.private = [], [], True
         self.before = lambda method: None
 
     def get(self, _checkout, endpoint):
         path, _, query = endpoint.partition("?")
         first = query.endswith("&page=1")
+        if path == f"repos/{REPO}":
+            return {"private": self.private}
         if path == f"repos/{REPO}/issues/7":
             return json.loads(json.dumps(self.issue))
         if path == f"repos/{REPO}/issues/7/comments":
@@ -135,7 +137,10 @@ def test_an_issue_that_changed_since_the_run_started_is_left_alone(github, edit)
         ({"labels": ["bug", "status:building"]}, "status:building"),
         ({"labels": ["bug", "enhancement"]}, "enhancement"),
         ({"labels": ["debt"]}, "bug"),
-        ({"labels": ["bug", "status:verify", "status:ready-to-plan"]}, "more than one status"),
+        (
+            {"labels": ["bug", "status:verify", "status:ready-to-plan"]},
+            "status:ready-to-plan and status:verify",
+        ),
         ({"next_step": "Use token = 'abcd1234efgh'."}, "secret"),
     ],
     ids=["decision", "approval", "not-triage", "unknown", "other-type", "two-statuses", "secret"],
@@ -196,8 +201,34 @@ def test_the_operators_word_reaches_no_closed_issue(github):
         ),
         ("```\n## Next step\n```\nA", "```\n## Next step\n```\nA\n\n## Next step\n\nNew.\n"),
         ("## Next step\n```\n# not a heading\n```\n## B", "## Next step\n\nNew.\n\n## B"),
+        (
+            "<!--\n## Next step\nhint\n-->\n\nReport.",
+            "<!--\n## Next step\nhint\n-->\n\nReport.\n\n## Next step\n\nNew.\n",
+        ),
+        (
+            "````\n```\n## Next step\n```\n````\nEnd",
+            "````\n```\n## Next step\n```\n````\nEnd\n\n## Next step\n\nNew.\n",
+        ),
+        (
+            "**Next step:** old\n**Owner:** Sam\n**Blocked by:** #3",
+            "**Next step:** New.\n**Owner:** Sam\n**Blocked by:** #3",
+        ),
+        ("**Next step:** old\n## Notes\nB", "**Next step:** New.\n## Notes\nB"),
+        ("**Next step:** old\n<!-- moved:16 -->", "**Next step:** New.\n<!-- moved:16 -->"),
+        ("## Next step\n\nOld\n\n  ## Notes\nB", "## Next step\n\nNew.\n\n  ## Notes\nB"),
+        ("## Next step\n\nOld\n\n---\nB", "## Next step\n\nNew.\n\n---\nB"),
+        (
+            "## Next step\n\nOld\n\n**Owner:** Sam\n",
+            "## Next step\n\nNew.\n\n**Owner:** Sam\n",
+        ),
+        ("A --> B", "A --> B\n\n## Next step\n\nNew.\n"),
+        ("Close `<!--` here", "Close `<!--` here\n\n## Next step\n\nNew.\n"),
     ],
-    ids=["empty", "section", "subsection", "inline", "crlf", "marker", "quoted", "with-code"],
+    ids=[
+        *("empty", "section", "subsection", "inline", "crlf", "marker", "quoted", "with-code"),
+        *("template-comment", "nested-fence", "inline-labels", "inline-heading", "inline-marker"),
+        *("indented-heading", "rule", "label-after", "arrow", "comment-in-code"),
+    ],
 )
 def test_only_the_next_step_of_the_text_changes(body, expected):
     assert issue_update.with_next_step(body, "New.") == expected
@@ -205,19 +236,115 @@ def test_only_the_next_step_of_the_text_changes(body, expected):
 
 @pytest.mark.parametrize(
     "body",
-    ["## Next step\nA\n## Next step\nB", "A\n```\nnever closed", "A <!-- never closed"],
-    ids=["two", "open-code", "open-comment"],
+    [
+        "## Next step\nA\n## Next step\nB",
+        "A\n```\nnever closed",
+        "A\n````\nnever closed\n```\n",
+        "A <!-- never closed",
+        "## Next step\nOld\n\nNotes\n=====\nB",
+        "<details>\n\n## Next step\nOld\n\n</details>\n\nB",
+        "**Next step:** old <b>\nbold</b>",
+        "## Next step\nOld <!-- hidden\n## Notes\n-->",
+    ],
+    ids=[
+        *("two", "open-code", "shorter-close", "open-comment"),
+        *("underlined-heading", "details", "inline-html", "comment-inside"),
+    ],
 )
 def test_a_text_whose_next_step_cannot_be_told_is_held(github, body):
     made = github(body=body)
     assert (applied()["state"], made.writes) == ("held", [])
 
 
-def test_the_agents_words_notify_nobody_and_hide_nothing(github):
+@pytest.mark.parametrize(
+    ("step", "written"),
+    [
+        (
+            "Ask @someone about `@types/node` and `a < b` <!-- hide",
+            "Ask @&#8203;someone about `@types/node` and `a < b` &lt;!-- hide",
+        ),
+        (r"Ask \@someone", r"Ask \\@&#8203;someone"),
+        (r"\` @someone <details> \`", r"\\\` @&#8203;someone &lt;details> \\\`"),
+        ("``` @someone `", r"\`\`\` @&#8203;someone \`"),
+        ("&#64;someone", "&amp;#64;someone"),
+        ("~~~ hide", r"\~~~ hide"),
+        ("# Loud", r"\# Loud"),
+        ("[a]: https://example.com", r"\[a]: https://example.com"),
+        ("See ![x](https://example.com/?q=1)", r"See !\[x](https://example.com/?q=1)"),
+        ("## Next step: Plan it.", "Plan it."),
+        ("**Next step:** Plan it.", "Plan it."),
+        ("**Owner:** decide.", "Owner: decide."),
+    ],
+)
+@pytest.mark.parametrize("body", ["A", "**Next step:** old\n**Owner:** Sam"])
+def test_the_agents_words_notify_nobody_and_change_no_other_text(github, step, written, body):
+    made = github(body=body)
+    assert applied(next_step=step)["state"] == "updated"
+    after = made.issue["body"]
+    if body == "A":
+        assert after == f"A\n\n## Next step\n\n{written}\n"
+    else:
+        assert after == f"**Next step:** {written}\n**Owner:** Sam"
+    # Applied again, it changes nothing.
+    applied(next_step=step)
+    assert made.issue["body"] == after
+
+
+def test_a_step_that_says_nothing_is_held(github):
     made = github()
-    applied(next_step="Ask @someone about `@types/node` and `a < b` <!-- hide")
-    written = made.issue["body"].splitlines()[-1]
-    assert written == "Ask `@someone` about `@types/node` and `a < b` &lt;!-- hide"
+    assert (applied(next_step="## Next step")["state"], made.writes) == ("held", [])
+
+
+def test_an_edit_made_while_the_issue_was_read_is_not_written_over(github, monkeypatch):
+    made = github()
+    scope, get = approved(), made.get
+
+    def edited(checkout, endpoint):
+        answer = get(checkout, endpoint)
+        if "/comments" in endpoint:
+            made.issue["body"] = "A person's edit."
+        return answer
+
+    monkeypatch.setattr(triage_evidence, "github", edited)
+    done = applied(scope)
+    assert (done["state"], made.writes) == ("held", []) and "changed" in done["reason"]
+
+
+@pytest.mark.parametrize("word", [True, False], ids=["approved", "operator"])
+def test_an_issue_is_not_given_a_second_status(github, word):
+    made = github(labels=("bug", "status:building"))
+    scope = approved() if word else None
+    done = issue_update.apply(HERE, proposal(), scope)
+    assert (done["state"], made.writes) == ("held", []) and "status:building" in done["reason"]
+
+
+def test_a_public_issue_waits_for_the_operator(github):
+    made = github()
+    made.private = False
+    done = applied()
+    assert (done["state"], made.writes) == ("held", []) and "public" in done["reason"]
+    assert issue_update.apply(HERE, proposal(), None)["state"] == "updated"
+
+
+@pytest.mark.parametrize("answer", ["not a list", PreviewError("offline")])
+def test_labels_that_cannot_be_read_hold_the_proposal(github, monkeypatch, answer):
+    made = github()
+    scope, get = approved(), made.get
+
+    def broken(checkout, endpoint):
+        if "/labels?" not in endpoint:
+            return get(checkout, endpoint)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(triage_evidence, "github", broken)
+    assert (applied(scope)["state"], made.writes) == ("held", [])
+
+
+def test_an_unmapped_repository_holds_the_proposal(monkeypatch):
+    monkeypatch.setattr(triage_evidence, "configured_repositories", lambda _root: {})
+    assert issue_update.apply_from(HERE, proposal(), None)["state"] == "held"
 
 
 def test_a_write_that_did_not_arrive_says_that_nothing_changed(github):
@@ -273,7 +400,7 @@ def test_an_issue_that_cannot_be_read_back_is_not_called_updated(github, monkeyp
 
     monkeypatch.setattr(triage_evidence, "github", gone)
     done = applied(scope)
-    assert done["state"] == "failed" and "could not be read back" in done["reason"]
+    assert done["state"] == "unknown" and "could not be read back" in done["reason"]
 
 
 def test_a_write_goes_to_github_as_data_and_never_as_an_argument(monkeypatch):

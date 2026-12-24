@@ -41,6 +41,8 @@ TRIAGE_NEEDS = {"approval": "triage_approval", "blocked": "triage_blocked"}
 # A proposal that was not applied to its issue, or not wholly, and what each need of a run is called.
 HELD = "triage_held"
 RUN_NEEDS = (*TRIAGE_NEEDS.values(), HELD)
+# The phases of a run that ended by itself or was stopped, with nothing left to settle.
+ENDED = ("completed", "failed", "cancelled")
 # While in these a job accounts for its own slot. An outcome is published once its supervisor has
 # settled, so a slot held past one is a shutdown nobody has proven.
 SLOT_PHASES = (*WORKING_PHASES, *TRIAGE_NEEDS)
@@ -387,8 +389,11 @@ def triage_needs(status: dict) -> list[dict]:
 
 
 def is_held(job: dict) -> bool:
-    """Whether the run's proposal still waits for the operator's word."""
-    return (job.get("update") or {}).get("state") in ("held", "failed")
+    """Whether the run is over and its proposal still waits for the operator's word."""
+    from . import interactive_result  # which imports modules that import this one
+
+    state = (job.get("update") or {}).get("state")
+    return job["phase"] in ENDED and state in interactive_result.WAITS
 
 
 def run_needs(status: dict, live: dict | None) -> list[dict]:

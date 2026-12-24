@@ -5,10 +5,12 @@ was given and never followed. Only the checked fields are kept, one record per a
 history stays in the Herdr terminal the record names; nothing of the transcript is copied here.
 """
 
+import fcntl
 import json
 import os
 import re
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import triage, triage_consent, triage_routes
@@ -40,6 +42,8 @@ RECORD = {
 
 # What is noted, beside the record, of its proposal on GitHub. It is written anew by a later try.
 UPDATE = {"state": str, "reason": str, "added": [str], "next_step": bool}
+# The states in which it still waits for the operator's word.
+WAITS = ("held", "failed", "unknown")
 
 # What the conversation is asked to end with: the check below accepts no other shape.
 TASK = """\
@@ -129,10 +133,27 @@ def render(result: dict) -> str:
     return "\n".join([said, *map(triage_consent.inert, lines)])
 
 
+@contextmanager
+def settling(assignment: str):
+    """What is noted of this assignment's proposal, while nothing else can apply or settle it."""
+    path = _path(assignment).with_suffix(".lock")
+    try:
+        stream = open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600))
+    except OSError as error:
+        raise Unavailable(f"cannot write in {path.parent}; check its permissions") from error
+    with stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise Unavailable("this proposal is already being settled") from error
+        yield update_of(assignment)
+
+
 def note_update(assignment: str, outcome: dict) -> None:
     """Keep what became of this assignment's proposal on GitHub."""
     path = _path(assignment).with_suffix(".update.json")
     try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
             stream.write(json.dumps(outcome).encode())
         os.replace(stream.name, path)
@@ -165,11 +186,17 @@ def said_of(noted: dict | None) -> str:
     changed, why = "; ".join(did), noted["reason"]
     if noted["state"] == "updated":
         if not changed:
-            return "The issue already said this. Nothing was changed on GitHub."
+            return "The issue already says this."
         return f"Updated on GitHub: {changed}."
     if noted["state"] == "left":
-        return "You left the issue as it is."
-    if noted["state"] == "held":
+        before = f" Changed on GitHub before that: {changed}." if changed else ""
+        return f"You left the issue as it is.{before}"
+    if noted["state"] == "unknown":
+        before = f" Changed before that: {changed}." if changed else ""
+        return (
+            f"It is not known whether this was applied: {why}. Check the issue on GitHub.{before}"
+        )
+    if noted["state"] == "held" and not changed:
         return f"Not applied: {why}. Nothing was changed on GitHub."
     if changed:
         return f"Not fully applied: {why}. Changed on GitHub: {changed}."

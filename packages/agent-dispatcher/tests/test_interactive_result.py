@@ -18,6 +18,7 @@ from agent_dispatcher import (
     triage_sources,
     tui,
 )
+from agent_dispatcher.discovery import PreviewError
 
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Interactive triage result")]
 
@@ -200,7 +201,7 @@ def test_the_reopened_result_reads_as_inert_text_that_names_its_history():
         ),
         (
             {"state": "updated", "reason": "", "added": [], "next_step": False},
-            "The issue already said this. Nothing was changed on GitHub.",
+            "The issue already says this.",
         ),
         (
             {"state": "held", "reason": "it needs your decision", "added": [], "next_step": False},
@@ -214,8 +215,23 @@ def test_the_reopened_result_reads_as_inert_text_that_names_its_history():
             {"state": "failed", "reason": "offline", "added": [], "next_step": False},
             "Not applied: offline. Check the issue on GitHub.",
         ),
+        (
+            {"state": "unknown", "reason": "offline", "added": [], "next_step": False},
+            "It is not known whether this was applied: offline. Check the issue on GitHub.",
+        ),
+        (
+            {"state": "held", "reason": "it is closed", "added": [], "next_step": True},
+            "Not fully applied: it is closed. Changed on GitHub: wrote the Next step.",
+        ),
+        (
+            {"state": "left", "reason": "", "added": ["bug"], "next_step": False},
+            "You left the issue as it is. Changed on GitHub before that: added bug.",
+        ),
     ],
-    ids=["updated", "nothing-to-do", "held", "in-part", "unknown"],
+    ids=[
+        *("updated", "nothing-to-do", "held", "in-part", "nothing-arrived", "unknown"),
+        *("then-held", "then-left"),
+    ],
 )
 def test_a_proposal_says_first_what_became_of_it_on_github(outcome, said):
     offer()
@@ -228,6 +244,7 @@ def test_a_proposal_says_first_what_became_of_it_on_github(outcome, said):
 @pytest.mark.spec("Issue update after triage")
 def test_only_the_operator_settles_what_was_held(monkeypatch, tmp_path):
     offer()
+    interactive_result.note_update(ASSIGNMENT, HELD)
     applied = []
     monkeypatch.setattr(issue_update, "apply_from", lambda *asked: applied.append(asked) or UPDATED)
 
@@ -239,18 +256,84 @@ def test_only_the_operator_settles_what_was_held(monkeypatch, tmp_path):
     for leave in (False, True):
         with pytest.raises(controls.ControlError):
             issue_update.settle(tmp_path, ASSIGNMENT, leave=leave)
-    assert interactive_result.update_of(ASSIGNMENT) is None and not applied
+    assert interactive_result.update_of(ASSIGNMENT) == HELD and not applied
 
     boundary.require_operator = lambda: None
     said = issue_update.settle(tmp_path, ASSIGNMENT, leave=True)
     assert said == "You left the issue as it is." and not applied
+    interactive_result.note_update(ASSIGNMENT, HELD)
     said = issue_update.settle(tmp_path, ASSIGNMENT)
     assert said == "Updated on GitHub: added bug."
     [(root, kept_result, approved)] = applied
     assert (root, kept_result["assignment"], approved) == (tmp_path, ASSIGNMENT, None)
 
 
+HELD = {"state": "held", "reason": "it changed", "added": [], "next_step": False}
 UPDATED = {"state": "updated", "reason": "", "added": ["bug"], "next_step": False}
+
+
+@pytest.fixture
+def operator(monkeypatch):
+    boundary = SimpleNamespace(require_operator=lambda: None, ControlError=controls.ControlError)
+    monkeypatch.setattr(controls, "runtime_boundary", lambda: boundary)
+    offer()
+
+
+@pytest.mark.spec("Issue update after triage")
+@pytest.mark.parametrize("noted", [UPDATED, {**HELD, "state": "left"}, None])
+def test_what_was_settled_is_not_settled_again(operator, tmp_path, monkeypatch, noted):
+    monkeypatch.setattr(issue_update, "apply_from", lambda *asked: pytest.fail("applied"))
+    if noted:
+        interactive_result.note_update(ASSIGNMENT, noted)
+    for leave in (False, True):
+        with pytest.raises(PreviewError, match="nothing waits"):
+            issue_update.settle(tmp_path, ASSIGNMENT, leave=leave)
+    assert interactive_result.update_of(ASSIGNMENT) == noted
+
+
+@pytest.mark.spec("Issue update after triage")
+def test_a_second_press_does_not_meet_the_first(operator, tmp_path, monkeypatch):
+    interactive_result.note_update(ASSIGNMENT, HELD)
+
+    def pressed_again(*_asked):
+        # Cut off here, nobody could say how much of it reached GitHub.
+        noted = interactive_result.update_of(ASSIGNMENT)
+        assert noted is not None and noted["state"] == "unknown"
+        with pytest.raises(PreviewError, match="being settled"):
+            issue_update.settle(tmp_path, ASSIGNMENT, leave=True)
+        return UPDATED
+
+    monkeypatch.setattr(issue_update, "apply_from", pressed_again)
+    issue_update.settle(tmp_path, ASSIGNMENT)
+    assert interactive_result.update_of(ASSIGNMENT) == UPDATED
+
+
+@pytest.mark.spec("Issue update after triage")
+@pytest.mark.parametrize(
+    ("first", "then", "kept_note"),
+    [
+        (
+            {**HELD, "state": "failed", "next_step": True},
+            HELD,
+            {**HELD, "next_step": True},
+        ),
+        (
+            {**HELD, "state": "failed", "next_step": True},
+            UPDATED,
+            {**UPDATED, "next_step": True},
+        ),
+        ({**HELD, "state": "unknown"}, HELD, {**HELD, "state": "unknown"}),
+        ({**HELD, "state": "unknown"}, UPDATED, UPDATED),
+    ],
+    ids=["partly-then-held", "partly-then-done", "unknown-then-held", "unknown-then-done"],
+)
+def test_a_later_try_forgets_nothing_the_first_one_did(
+    operator, tmp_path, monkeypatch, first, then, kept_note
+):
+    interactive_result.note_update(ASSIGNMENT, first)
+    monkeypatch.setattr(issue_update, "apply_from", lambda *_asked: then)
+    issue_update.settle(tmp_path, ASSIGNMENT)
+    assert interactive_result.update_of(ASSIGNMENT) == kept_note
 
 
 @pytest.mark.spec("Issue update after triage")
