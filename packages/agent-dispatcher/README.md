@@ -3,7 +3,10 @@
 Issue previews remain read-only: `agent-dispatcher run-once --dry-run` never
 refreshes quota, reserves capacity or launches work. Live dispatch stays disabled.
 Add `--step triage` to select the oldest issue with no status instead: the rows
-stay the same, and only the first candidate changes.
+stay the same, and only the first candidate changes. An issue whose investigation left
+a proposal waits until something on it changes, such as a comment or an edit, also one made
+while the run was going. A mention of it elsewhere counts as a change too. To redo it
+sooner, open its run under **Triage runs** and choose **Investigate again**.
 
 ## Install
 

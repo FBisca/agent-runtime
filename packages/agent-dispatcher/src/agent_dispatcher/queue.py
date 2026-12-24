@@ -41,7 +41,15 @@ def route(labels: set[str]) -> tuple[str, str]:
     return "triage", "no-status"
 
 
-def preview(issues: list[dict], step: str | None = None) -> dict:
+def is_settled(issue: dict, investigated: dict) -> bool:
+    """Whether nothing on the issue changed since its investigation. `investigated` gives, by
+    (repository in lower case, number), the date GitHub gave it then; they sort as text."""
+    seen = investigated.get((issue["repository"].casefold(), issue["number"]))
+    changed = issue.get("updated_at")
+    return seen is not None and isinstance(changed, str) and changed <= seen
+
+
+def preview(issues: list[dict], step: str | None = None, investigated: dict | None = None) -> dict:
     rows = []
     for issue in sorted(
         issues,
@@ -52,6 +60,8 @@ def preview(issues: list[dict], step: str | None = None) -> dict:
         ),
     ):
         routed, reason = route({label["name"] for label in issue.get("labels", [])})
+        if routed == "triage" and is_settled(issue, investigated or {}):
+            routed, reason = "waiting", "investigated"
         rows.append(
             {
                 "repository": issue["repository"],

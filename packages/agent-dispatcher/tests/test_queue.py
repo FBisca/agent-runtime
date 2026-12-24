@@ -17,6 +17,38 @@ def issue(*labels, repository="acme/app", number=7, created_at="2026-01-01T00:00
     }
 
 
+@pytest.mark.spec("One issue triage selection")
+@pytest.mark.parametrize(
+    ("changed", "step"),
+    [
+        ("2026-01-02T00:00:09Z", "waiting"),
+        ("2026-01-02T00:00:10Z", "waiting"),
+        ("2026-01-02T00:00:11Z", "triage"),
+        (None, "triage"),
+        ("unreadable", "triage"),
+    ],
+    ids=["older", "as-it-was-seen", "changed-since", "not-said", "damaged"],
+)
+def test_an_investigated_issue_waits_until_something_on_it_changes(changed, step):
+    first = {**issue("bug", repository="Acme/App"), "updated_at": changed}
+    second = issue("bug", number=8, created_at="2026-01-03T00:00:00Z")
+
+    result = preview([first, second], "triage", {("acme/app", 7): "2026-01-02T00:00:10Z"})
+
+    assert [row["step"] for row in result["rows"]] == [step, "triage"]
+    assert result["first_candidate"]["number"] == (8 if step == "waiting" else 7)
+    if step == "waiting":
+        assert result["rows"][0]["reason"] == "investigated"
+
+
+@pytest.mark.spec("One issue triage selection")
+def test_an_investigated_issue_with_a_status_goes_on_as_its_status_says():
+    ready = {**issue("bug", "status:verify"), "updated_at": "2026-01-01T00:00:00Z"}
+    assert preview([ready], None, {("acme/app", 7): "2027"})["first_candidate"]["step"] == (
+        "release-verification"
+    )
+
+
 @pytest.mark.spec("Issue status routing")
 def test_a_typed_issue_without_status_still_needs_triage():
     result = preview([issue("bug", "area:api")])

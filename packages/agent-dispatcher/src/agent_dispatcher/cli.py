@@ -41,9 +41,23 @@ def render_text(proposal: dict) -> str:
     return "\n".join(lines)
 
 
-def selection(root: Path) -> tuple[str, int] | None:
-    """The one issue the queue picks for triage, as (repository, number)."""
-    first = preview(read_snapshot(root), "triage")["first_candidate"]
+def selection(root: Path, named: str | None = None) -> tuple[str, int] | None:
+    """The one issue the queue picks for triage, as (repository, number). With `named`, that issue,
+    if it is the one picked, or one that waits for triage and was already investigated."""
+    from . import interactive_result  # which imports modules that import this one
+
+    snapshot, investigated = read_snapshot(root), interactive_result.investigated()
+    proposal = preview(snapshot, "triage", investigated)
+    first = proposal["first_candidate"]
+    if named:
+        rows = [first] if first else []
+        rows += [
+            row
+            for row in proposal["rows"]
+            if (row["repository"].casefold(), row["number"]) in investigated
+            and row["reason"] in ("investigated", "no-status")
+        ]
+        first = next((r for r in rows if f"{r['repository']}#{r['number']}" == named), None)
     return None if first is None else (first["repository"], first["number"])
 
 
@@ -511,7 +525,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "triage-one":
             result, render = investigate(Path.cwd()), render_report
         else:
-            result, render = preview(read_snapshot(Path.cwd()), args.step), render_text
+            from . import interactive_result  # which imports modules that import this one
+
+            snapshot, investigated = read_snapshot(Path.cwd()), interactive_result.investigated()
+            result, render = preview(snapshot, args.step, investigated), render_text
     except PreviewError as error:
         print(f"agent-dispatcher: {error}", file=sys.stderr)
         return 2

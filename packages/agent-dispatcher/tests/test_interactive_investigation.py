@@ -656,6 +656,40 @@ def test_a_changed_queue_selection_opens_nothing(world, guest, capsys):
     assert "candidate changed" in capsys.readouterr().err
 
 
+@MAC
+@pytest.mark.spec("One issue triage selection")
+@pytest.mark.parametrize("commented", [False, True], ids=["nothing-new", "a-comment-meanwhile"])
+def test_an_investigated_issue_is_passed_over_until_someone_says_more(
+    world, guest, monkeypatch, capsys, commented
+):
+    def changed(at):
+        """GitHub's date of the issue, by itself and in its repository's list."""
+        world.investigation.selected["updated_at"] = at
+        ((rows,),) = world.investigation.answers[f"repos/{APP}/issues?state=open&per_page=100"]
+        next(row for row in rows if row["number"] == 7)["updated_at"] = at
+        world.investigation.publish()
+
+    changed("2026-01-05T00:00:00Z")
+    moves = [read("issue", repository=APP, number=7), propose()]
+    guest([moves[0], {"wait": "go"}, moves[1]], status=1)  # it breaks off after its proposal
+    run = world.investigate()
+    settled((guest.root / "waiting").exists)
+    if commented:
+        changed("2026-01-06T00:00:00Z")
+    (guest.root / "go").write_text("")
+    assert run.child.report(seconds=30) == 2, run.child.shown
+
+    root = world.investigation.repo
+    assert cli.selection(root) == (APP, 7 if commented else 9)
+    # The operator's word starts it again, through the command that Dispatcher runs.
+    capsys.readouterr()
+    monkeypatch.setenv("HC_TERMINAL_ID", "t3")  # Dispatcher's own terminal again
+    code = cli.main(["triage-interactive", "--investigate", "--issue", f"{APP}#7"])
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    assert f"Investigation of {APP}#7 opened" in out
+
+
 # The pinned release in a real disposable VM from here on: no network interface, test-only volumes,
 # a made-up sign-in and a TLS stand-in for the provider in this process.
 

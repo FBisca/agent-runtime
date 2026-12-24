@@ -2150,6 +2150,54 @@ def test_choosing_an_agent_for_an_issue_approves_that_run_and_says_so_first(
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
+def test_an_issue_with_a_proposal_can_be_investigated_again(world, monkeypatch):
+    kept, terminal = over("kept", "completed", result=1)
+    hc(monkeypatch, terminal, "words")
+    offering(world, monkeypatch, triage=None)  # the queue has passed it
+    world.overview = answer(dispatcher={**ready(), "interactive_jobs": [kept]})
+    screen = world.screen()
+    select(screen, "app #7 · Claude")
+    screen.press("enter")
+    world.settle()
+    select(screen, "Investigate again")
+    screen.press("enter")
+    assert "Choosing one approves it" in " ".join(" ".join(text(screen)).split())
+
+    select(screen, "↳ Pi")
+    screen.press("enter")
+    world.settle()
+    assert world.chosen == [start_of("pi-openai")]
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
+def test_a_run_without_a_proposal_is_not_offered_again(world, monkeypatch):
+    """Its issue is still the queue's own."""
+    failed, terminal = over("bad", "failed")
+    hc(monkeypatch, terminal, "words")
+    offering(world, monkeypatch, triage=None)
+    world.overview = answer(dispatcher={**ready(), "interactive_jobs": [failed]})
+    screen = world.screen()
+    select(screen, "1 without a proposal")
+    screen.press("enter")
+    select(screen, "app #7 · Claude")
+    screen.press("enter")
+    world.settle()
+    assert "Investigate again" not in " ".join(text(screen))
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
+def test_the_next_issue_is_read_again_once_a_run_is_over(world, monkeypatch):
+    offering(world, monkeypatch)
+    world.overview = triage(job("a", "investigating"))
+    screen = world.screen()
+    world.queue = {"queue": {**world.queue["queue"], "triage": {**PICKED, "number": 8}}}
+    refreshed(screen, world, triage(job("a", "investigating")))
+    assert "app #7" in shown(screen, "Investigate")
+    refreshed(screen, world, triage({**job("a", "completed"), "result": 1}))
+    assert "app #8" in shown(screen, "Investigate")
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
 def test_a_run_past_a_limit_and_a_check_still_ask_in_their_review(world, monkeypatch):
     offering(world, monkeypatch)
     world.overview = answer(dispatcher=ready(claude_code=STALE))

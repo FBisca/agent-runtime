@@ -856,8 +856,7 @@ class Screen:
         else:
             self._read(overview.overview)
         if queue and not self.queue_loading:
-            self.queue_loading = True
-            self.start(read_queue, self._queue_read)
+            self._read_queue()
             self.start(controls.newest_clients, self._newest_read)
             self.start(controls.agents, self._agents_read)
         view = self.views[-1]
@@ -865,6 +864,11 @@ class Screen:
         # A job's own view reads once the overview has verified its address anew.
         if queue or view.kind not in ("triage", "job"):
             self._load(view)
+
+    def _read_queue(self) -> None:
+        if not self.queue_loading:
+            self.queue_loading = True
+            self.start(read_queue, self._queue_read)
 
     def _read(self, overviewed) -> None:
         self.loading, self.listing = True, self.starting == "listing"
@@ -897,7 +901,12 @@ class Screen:
             self.failure = str(error) or type(error).__name__
             self.outdated = self.outdated or self.whole
         else:
+            before = self._status() or {}
             self.answer = self._spared(answer)
+            running = overview.triage_jobs(before, overview.RUNNING_PHASES)
+            ended = overview.triage_jobs(answer["dispatcher"], overview.ENDED)
+            if {job["assignment_id"] for job in running} & {job["assignment_id"] for job in ended}:
+                self._read_queue()  # which passes over the issue it investigated
             # Reading the runs does not make projects that could not be read any newer.
             self.outdated = self.outdated and not self.whole
             self.failure = self.failure if self.outdated else None
@@ -1280,6 +1289,13 @@ class Screen:
         if view.data:
             actions.append(
                 self._read_row(inner, "conversation", job["ran_at"], lambda: view.data, "txt")
+            )
+        if job.get("result") and (workspace := self._workspace()):
+            # The queue passes over it until something on it changes; the operator need not wait.
+            issue, installed = f"{job['repository']}#{job['number']}", self._installed()
+            target = issue_name(job)
+            actions += self._menu_rows(
+                inner, "Investigate again", target, workspace, installed, issue
             )
         return card(
             room,

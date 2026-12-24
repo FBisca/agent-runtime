@@ -5,7 +5,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from agent_dispatcher import cli
+from agent_dispatcher import cli, interactive_result
 
 pytestmark = pytest.mark.unit
 
@@ -130,6 +130,36 @@ def rev_parse_calls(calls, cwd):
         for call in calls
         if call[0][:2] == ["git", "rev-parse"] and call[1].resolve() == cwd.resolve()
     ]
+
+
+@pytest.mark.spec("One issue triage selection")
+def test_the_queue_passes_over_an_issue_already_investigated(
+    machine, github, monkeypatch, tmp_path, capsys
+):
+    issues, _, _ = github
+    root = workspace(tmp_path, "repos: {app: ../app}\n")
+    old = "2026-01-01T00:00:00Z"
+    issues.update(plans=[], app=[{**issue(number), "updated_at": old} for number in (7, 8, 10)])
+    monkeypatch.setattr(interactive_result, "investigated", lambda: {("acme/app", 7): old})
+
+    found = queue(monkeypatch, root, capsys)["queue"]
+
+    assert found["triage"] == {"repository": "acme/app", "number": 8}
+    assert found["by_step"] == {"triage": 2, "waiting": 1}
+    # The command that picks one by itself agrees.
+    assert cli.selection(root) == ("acme/app", 8)
+    assert cli.main(["run-once", "--dry-run", "--step", "triage", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["first_candidate"]["number"] == 8
+    # The operator may name the one it passed over, and no other.
+    named = [cli.selection(root, f"acme/app#{number}") for number in (7, 8, 9, 10)]
+    assert named == [("acme/app", 7), ("acme/app", 8), None, None]
+    # Also once somebody commented on it, while an older issue is still the next one.
+    issues["app"][2]["updated_at"] = "2026-01-02T00:00:00Z"
+    monkeypatch.setattr(interactive_result, "investigated", lambda: {("acme/app", 10): old})
+    assert cli.selection(root) == ("acme/app", 7)
+    assert cli.selection(root, "acme/app#10") == ("acme/app", 10)
+    issues["app"][2]["labels"] = [{"name": "status:verify"}]
+    assert cli.selection(root, "acme/app#10") is None
 
 
 def expected_queue(root):

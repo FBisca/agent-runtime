@@ -11,6 +11,7 @@ import os
 import re
 import tempfile
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from . import triage, triage_consent, triage_routes
@@ -41,7 +42,9 @@ RECORD = {
 }
 
 # What is noted, beside the record, of its proposal on GitHub. It is written anew by a later try.
-UPDATE = {"state": str, "reason": str, "added": [str], "next_step": bool}
+# `seen` is the date GitHub gave the issue when all it said was known to the run, or "" when that
+# could not be read.
+UPDATE = {"state": str, "reason": str, "added": [str], "next_step": bool, "seen": str}
 # The states in which it still waits for the operator's word.
 WAITS = ("held", "failed", "unknown")
 
@@ -166,11 +169,32 @@ def note_update(assignment: str, outcome: dict) -> None:
 
 def update_of(assignment: str) -> dict | None:
     """What was noted of this assignment's proposal on GitHub; None when nothing readable was."""
+    path = _path(assignment).with_suffix(".update.json")
     try:
-        noted = triage.parsed(_path(assignment).with_suffix(".update.json").read_bytes())
+        noted, written = triage.parsed(path.read_bytes()), path.stat().st_mtime
     except OSError:
         return None
+    if isinstance(noted, dict) and "seen" not in noted:  # a build that did not keep it
+        date = datetime.fromtimestamp(written, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        noted = {**noted, "seen": date}
     return noted if _shaped(noted, UPDATE) else None
+
+
+def investigated() -> dict[tuple[str, int], str]:
+    """How each issue whose investigation kept a proposal was last seen, as the date GitHub gave
+    it, by its repository in lower case and its number."""
+    found: dict[tuple[str, int], str] = {}
+    for note in _path("any").parent.glob("*.update.json"):
+        assignment = note.name.removesuffix(".update.json")
+        try:
+            if (noted := update_of(assignment)) is None:
+                continue
+            issue = reopen(assignment)["issue"]
+        except Unavailable:
+            continue
+        key = (issue["repository"].casefold(), issue["number"])
+        found[key] = max(noted["seen"], found.get(key, ""))
+    return found
 
 
 def became(assignment: str) -> str:
