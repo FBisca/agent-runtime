@@ -62,14 +62,15 @@ def subscription_of(db, route):
     return {key: config.get(key) for key in ("provider", "account")}
 
 
-def require_evidence(db, route, recipient, *, since=None):
+def require_evidence(db, route, recipient, *, since=None, eligible=eligible_provider):
     """The route's evidence while it is fresh, eligible and the approved recipient's, or a refusal.
 
-    One interactive assignment is held to this before its launch and for as long as it runs, with
-    no exception to any rule. `since` is when the reading it launched on was taken: every identity
-    read from then on has to agree.
+    One interactive assignment is held to this before its launch and for as long as it runs.
+    `since` is when the reading it launched on was taken: every identity read from then on has to
+    agree. `eligible` makes the quota decision; only the one attended exception
+    (interactive_exception) puts another in its place, and no other rule here has an exception.
     """
-    provider = eligible_provider(db, route)
+    provider = eligible(db, route)
     observation = provider["observation"]
     # A failed latest read can hide a changed account, however fresh the earlier reading is.
     if provider["last_read_reason"] != "ok":
@@ -100,7 +101,7 @@ def require_evidence(db, route, recipient, *, since=None):
     return provider
 
 
-def require_launch(db, route, recipient):
+def require_launch(db, route, recipient, *, eligible=eligible_provider):
     """What a new interactive assignment needs now; returns the evidence it would launch on."""
     mode = operator_intent(db)
     if mode != "running":  # a new attempt is never a continuation, so draining refuses it too
@@ -108,7 +109,7 @@ def require_launch(db, route, recipient):
             "Managed launch denied: operator-%s; inspect local operator status before retrying."
             % mode
         )
-    return require_evidence(db, route, recipient)
+    return require_evidence(db, route, recipient, eligible=eligible)
 
 
 def evidence_until(db, route, provider):
@@ -131,7 +132,9 @@ def holds(db, reservation_id):
     return db.execute(query, (reservation_id,)).fetchone() is not None
 
 
-def admit_assignment(*, issue, assignment_id, route, recipient, fingerprint):
+def admit_assignment(  # noqa: PLR0913
+    *, issue, assignment_id, route, recipient, fingerprint, eligible=eligible_provider
+):
     """Reserve shared capacity for one approved interactive assignment, or refuse.
 
     It takes the triage step's slot, so that no two triage attempts of an issue run at once,
@@ -141,7 +144,7 @@ def admit_assignment(*, issue, assignment_id, route, recipient, fingerprint):
     require_identity(assignment_id, fingerprint)
     permit = {"assignment_id": assignment_id, "worker_id": uuid.uuid4().hex}
     with controls.control_database(write=True) as db:
-        require_launch(db, route, recipient)
+        require_launch(db, route, recipient, eligible=eligible)
         # One launch per assignment, across processes and restarts: only proof that nothing
         # started lets the same one be asked for again.
         query = "SELECT 1 FROM reservations WHERE assignment_id=? AND state<>'never-started'"

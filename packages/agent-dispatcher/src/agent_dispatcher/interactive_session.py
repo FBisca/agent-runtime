@@ -68,11 +68,11 @@ def command(args) -> int:
     return 0
 
 
-def _route(args, launcher) -> dict:
+def _route(args, launcher, excepted=lambda _: False) -> dict:
     """The eligible route among those that can be launched now, for the operator alone."""
     controls.runtime_boundary().require_operator()
     closed = {name: launcher.unavailable(name) for name in PROVIDERS}
-    return triage_routes.resolve(args.difficulty, args.route, closed)
+    return triage_routes.resolve(args.difficulty, args.route, closed, excepted)
 
 
 def _open(route: dict, job: dict, *extra: str) -> dict:
@@ -84,8 +84,10 @@ def _open(route: dict, job: dict, *extra: str) -> dict:
 
 def _open_check(args, launcher) -> None:
     """Open the readiness check's child, only where its route can be launched now."""
-    route = _route(args, launcher)
     interactive = controls.interactive_boundary()
+    # The runtime's one attended exception is a readiness check's alone, and approved in the child.
+    offered = getattr(interactive, "exception_offered", lambda _: False)
+    route = _route(args, launcher, offered)
     job = {
         "assignment_id": interactive.check_id(),
         "repository": interactive.CHECK_REPOSITORY,

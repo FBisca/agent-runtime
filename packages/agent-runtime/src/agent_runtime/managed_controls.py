@@ -164,6 +164,12 @@ def migrate(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS interactive_trial "
         "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), reservation_id TEXT NOT NULL)"
     )
+    # The one claim of the interactive Pi check's attended exception, kept for good. Additive, like
+    # the tables above.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS interactive_exception (singleton INTEGER PRIMARY KEY "
+        "CHECK(singleton=1), day TEXT NOT NULL, reservation_id TEXT NOT NULL)"
+    )
     db.execute("PRAGMA user_version=6")
 
 

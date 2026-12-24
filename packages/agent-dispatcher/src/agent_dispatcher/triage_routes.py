@@ -6,7 +6,7 @@ Resolving a route only reads quota evidence: it reserves nothing and starts no c
 
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 from . import controls
@@ -122,12 +122,16 @@ def limit_on(provider: dict | None) -> tuple[str, str] | None:
 
 
 def resolve(
-    tier: str, override: str | None, closed: Mapping[str, str | None] | None = None
+    tier: str,
+    override: str | None,
+    closed: Mapping[str, str | None] | None = None,
+    excepted: Callable[[str], bool] = lambda _: False,
 ) -> dict:
     """The one route a new assignment of this tier would use now, with what it was chosen from.
 
     An override is for this call alone and is never replaced: the route it names is used or
-    refused. `closed` gives, by provider, why this caller cannot launch a route now. Raises
+    refused. `closed` gives, by provider, why this caller cannot launch a route now, and `excepted`
+    says whether the runtime would still launch one its quota refuses, which ranks last. Raises
     PreviewError when there is no route, and ControlError when the runtime
     cannot say.
     """
@@ -138,7 +142,9 @@ def resolve(
         provider = providers.get(route["provider"])
         reason = (closed or {}).get(route["provider"])
         limit = ("route-closed", reason) if reason else limit_on(provider)
-        if limit is None:
+        if limit and not reason and excepted(route["provider"]):
+            eligible.append({**route, "headroom": 0.0})  # nothing shows that any is left
+        elif limit is None:
             eligible.append({**route, "headroom": provider["quota"]["headroom"]})
         else:
             excluded.append({**route, "reason": limit[0], "remedy": limit[1]})
