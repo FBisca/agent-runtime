@@ -19,6 +19,7 @@ from typing import Any
 
 from .. import narrate, timeutil
 from ..runtime_client import OPERATION_ADOPTED, operation_state, refuses_operation_ids
+from . import publish
 from .answers import Unreadable
 from .pointers import collection
 from .records import context_verdict, terminal_gone, unit_task_md
@@ -518,6 +519,8 @@ class Spawning:
     def hand_over(self, task, successor, task_md, text, fresh=False, answer=None):
         """Put a worker on the successor attempt: the live pane resumed, a gone pane replaced."""
         name, unit = successor["worker"], successor["unit"]
+        if publish.publishes(self):
+            publish.refresh(self.driver, task)
         said = " The Lead's answer: %s" % answer if answer else ""
         spawn = self._spawn_task(successor, text + said)
         attempt = successor["task_id"]

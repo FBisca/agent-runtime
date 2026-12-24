@@ -11,13 +11,14 @@ and no class twenty-five public methods.
 
 from typing import Any
 
+from . import publish
 from .pointers import collection, owned_collections, owned_scope
 from .prompts import block, bullets, render
 from .records import CHECK_INSTRUCTIONS, unit_task_md
 from .report import describe
 
 
-def _worker_values(run_dir, task):
+def _worker_values(run_dir, task, commit):
     """What every brief to a worker says about where it works and what it runs: the checkout and branch, the
     scope and the checks it owes."""
     packet = task["packet"]
@@ -32,6 +33,7 @@ def _worker_values(run_dir, task):
         "scope_contents": owned_collections(packet["checkout"], packet["owns"]),
         "checks": "; ".join(packet["checks"]) or "the repository's full CI gate",
         "check_instructions": CHECK_INSTRUCTIONS,
+        "commit": commit,
     }
 
 
@@ -52,7 +54,7 @@ class Briefs:
         items = (task.get("fix") or {}).get("items") or []
         return render(
             "answer",
-            **_worker_values(self.run_dir, task),
+            **_worker_values(self.run_dir, task, publish.commit_words(self)),
             task_id=task_id,
             reason=task["event"]["reason"],
             instruction=decision["reason"],
@@ -65,7 +67,7 @@ class Briefs:
     def redo_text(self, task, new_id, new_dir, redo):
         return render(
             "redo",
-            **_worker_values(self.run_dir, task),
+            **_worker_values(self.run_dir, task, publish.commit_words(self)),
             task_id=new_id,
             reason=task["event"]["reason"],
             instruction=redo["reason"],
@@ -80,7 +82,7 @@ class Briefs:
         answer = task["fix"].get("answer")
         return render(
             "fix",
-            **_worker_values(self.run_dir, task),
+            **_worker_values(self.run_dir, task, publish.commit_words(self)),
             task_id=new_id,
             attempt=findings["attempt"],
             source=findings["source"],
@@ -96,8 +98,9 @@ class Briefs:
         """The brief of a rebase round: the branch conflicts with its base, so the worker rebases it."""
         return render(
             "rebase",
-            **_worker_values(self.run_dir, task),
+            **_worker_values(self.run_dir, task, publish.commit_words(self)),
             task_id=new_id,
             findings_path=new_dir / "findings.json",
             items=bullets(map(describe, findings["items"])),
+            base=self.args.base,
         )

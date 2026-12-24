@@ -188,7 +188,9 @@ class PointerRun(GateFixture, unittest.TestCase):
         current = self.task("t1r1")
         (self.run_dir / "t1r2").mkdir(exist_ok=True)
         (self.run_dir / "t1r2" / "findings.json").write_text("{}")
-        stub = cast(Any, SimpleNamespace(run_dir=self.run_dir))
+        stub = cast(
+            Any, SimpleNamespace(run_dir=self.run_dir, args=SimpleNamespace(base="origin/main"))
+        )
         rebase = Driver.rebase_text(stub, current, "t1r2", self.run_dir / "t1r2", {"items": []})
         current["event"] = {"reason": "needs an answer"}
         answer = Driver.answer_text(stub, current, {"reason": "continue", "answer": "continue"})
