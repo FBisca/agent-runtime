@@ -287,7 +287,7 @@ def run(
 
     `starting(name)` is called before the VM is asked to start, and refuses it by raising;
     `handoff()` once the guest is ready, and withholds `payload` by raising; `ended()` once the
-    kernel has reported that the VM exited.
+    kernel has reported that the VM exited, or it is proven that none started.
 
     Nothing of `payload` is sent until the installation and the guest's configuration are the
     approved ones, the VM is identified and the guard has had every restriction refused it.
@@ -314,7 +314,9 @@ def run(
             "Triage attempt denied: create-failed; check `container system status` and retry."
         )
     try:
-        _require_configuration(_own(name, nonce), command, guest, image_environment)
+        configuration = _own(name, nonce)
+        _require_configuration(configuration, command, guest, image_environment)
+        _require_free(configuration)
         starting(name)
     except BaseException:
         _delete(name, nonce)  # never started
@@ -331,7 +333,10 @@ def run(
     try:
         vm = _watch(name, nonce, os.path.join(app_root, "containers", name, "rootfs.ext4"))
         if vm is None:
-            raise ContainmentError("Triage attempt denied: vm-unidentified.")
+            raise ContainmentError(
+                "Triage attempt denied: vm-unidentified; its VM did not start or could not be told "
+                "from others, so nothing was sent. Start it again."
+            )
         _require_guard(client.stdout, guest.report)
         with guest.channel(name) if guest.channel else nullcontext():
             handoff()  # the last moment `payload` can be withheld: the worker starts when it is sent
@@ -394,6 +399,9 @@ def _shut_down(name, nonce, client, vm, ended):
                 if _own(name, nonce):
                     _container("kill", name)
         client.kill()  # this process's own child; it is not the VM
+    if vm is None and remove_unused(name):
+        ended()
+        return
     if vm is None or not vm.exited(EXIT_SECONDS):
         raise ContainmentError(
             "Triage attempt unresolved: termination-unproven; nothing shows that the VM of %s "
@@ -404,6 +412,41 @@ def _shut_down(name, nonce, client, vm, ended):
         ended()  # recorded before cleanup, which can take long enough to be interrupted
     finally:
         _delete(name, nonce)
+
+
+def remove_unused(name):
+    """Remove a container whose disk no process has open; whether that is now proven.
+
+    A VM has its container's disk open for as long as it runs, the service deletes only a stopped
+    container and a deleted one can never start, so nothing of this attempt runs or will.
+    """
+    with suppress(ContainmentError, OSError):
+        app_root, _ = _require_installation()
+        if not _users(os.path.join(app_root, "containers", name, "rootfs.ext4")):
+            return not _container("delete", name).returncode
+    return False
+
+
+def _users(disk):
+    """The other processes that have `disk` open. Raises when that cannot be told."""
+    with open(disk, "rb"):
+        found = set(_pids(disk))
+    if os.getpid() not in found:  # it has it open right now, so the answer is not to be believed
+        raise ContainmentError("Triage attempt denied: disk-unreadable; lsof gave no answer.")
+    return found - {os.getpid()}
+
+
+def _require_free(configuration):
+    """Refuse a guest that would write to a volume in use: a second VM on it cannot start."""
+    for mount in configuration.get("mounts", []):
+        if _mount(mount)[0] != "volume" or "ro" in mount.get("options", []):
+            continue
+        with suppress(FileNotFoundError):
+            if _users(mount.get("source", "")):
+                raise ContainmentError(
+                    "Triage attempt denied: guest-busy; another conversation of this agent still "
+                    "uses its sign-in. End it with Open conversation or Stop, then start again."
+                )
 
 
 class _Watch:
@@ -436,15 +479,26 @@ def _watch(name, nonce, disk):
     return None
 
 
+def _pids(disk):
+    """The processes lsof shows with `disk` open."""
+    try:
+        found = subprocess.run(
+            ["/usr/sbin/lsof", "-t", "--", disk],
+            capture_output=True,
+            text=True,
+            timeout=CLI_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        raise ContainmentError("Triage attempt denied: disk-unreadable; lsof timed out.") from None
+    return [int(pid) for pid in found.stdout.split()]
+
+
 def _machines(disk):
     """The virtual machine processes holding `disk` open."""
-    found = subprocess.run(
-        ["/usr/sbin/lsof", "-t", "--", disk], capture_output=True, text=True, timeout=CLI_SECONDS
-    )
     libc, path = ctypes.CDLL(None), ctypes.create_string_buffer(4096)
     return [
         pid
-        for pid in map(int, found.stdout.split())
+        for pid in _pids(disk)
         if libc.proc_pidpath(pid, path, len(path)) > 0 and os.fsdecode(path.value) == VM_PROGRAM
     ]
 

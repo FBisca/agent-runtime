@@ -27,11 +27,10 @@ from test_interactive_triage import (  # noqa: F401
     open_a_day,
     operator,
     pause,
-    prove,
-    proven,
     provider,
     reach_the_daily_limit,
     reach_the_reserve,
+    ready,
     remap_the_account,
     scoped,
     states,
@@ -108,11 +107,6 @@ def the_issue_is_being_triaged(route, monkeypatch):
     lose_a_supervisor(7)
 
 
-def a_new_installation(route, monkeypatch):
-    with controls.control_database(write=True) as db:
-        db.execute("DELETE FROM interactive_check")
-
-
 LIMITS = {
     "reserve": (reach_the_reserve, "weekly-reserve-reached"),
     "daily": (reach_the_daily_limit, "daily-limit-reached"),
@@ -130,7 +124,6 @@ LIMITS = {
     "draining": (drain, "operator-draining"),
     "another-issue": (another_issue_runs, "issue-slot-held"),
     "same-issue": (the_issue_is_being_triaged, "logical-attempt-held"),
-    "unchecked": (a_new_installation, "readiness-unverified"),
 }
 
 
@@ -139,7 +132,7 @@ LIMITS = {
 @pytest.mark.parametrize("route", PEERS)
 @pytest.mark.parametrize("arrange,reason", LIMITS.values(), ids=LIMITS)
 def test_the_operator_runs_one_assignment_past_the_limit_it_names(  # noqa: PLR0913
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     operator,  # noqa: F811
     provider,  # noqa: F811
     answer,
@@ -148,7 +141,6 @@ def test_the_operator_runs_one_assignment_past_the_limit_it_names(  # noqa: PLR0
     arrange,
     reason,
 ):
-    prove(operator, provider, "pi-openai")
     arrange(route, monkeypatch)
 
     hold(approve(route), provider)
@@ -161,7 +153,7 @@ def test_the_operator_runs_one_assignment_past_the_limit_it_names(  # noqa: PLR0
 
 @OVERRIDE
 def test_an_assignment_nothing_holds_is_offered_no_override(
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     provider,  # noqa: F811
     answer,
 ):
@@ -172,7 +164,7 @@ def test_an_assignment_nothing_holds_is_offered_no_override(
 @OVERRIDE
 @pytest.mark.parametrize("spoil", [reach_the_reserve, age_the_reading, no_opening, never_read])
 def test_a_limit_the_review_named_does_not_end_the_assignment(
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     provider,  # noqa: F811
     answer,
     monkeypatch,
@@ -201,7 +193,7 @@ def test_a_limit_the_review_named_does_not_end_the_assignment(
 @pytest.mark.parametrize("word", ["pause", "stop"])
 @pytest.mark.parametrize("held_by", [pause, reach_the_reserve])
 def test_the_operators_next_word_ends_an_overridden_assignment(
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     provider,  # noqa: F811
     answer,
     monkeypatch,
@@ -231,7 +223,7 @@ def test_the_operators_next_word_ends_an_overridden_assignment(
 
 @LIFETIME
 def test_the_next_assignment_has_every_limit_again(
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     operator,  # noqa: F811
     provider,  # noqa: F811
     answer,
@@ -250,7 +242,7 @@ def test_the_next_assignment_has_every_limit_again(
 
 @LIFETIME
 def test_status_names_the_limits_that_were_passed(
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     provider,  # noqa: F811
     answer,
     monkeypatch,
@@ -272,7 +264,7 @@ def test_status_names_the_limits_that_were_passed(
 
 @OVERRIDE
 def test_a_reading_of_another_account_is_no_limit_to_pass(
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     provider,  # noqa: F811
     answer,
     monkeypatch,
@@ -286,7 +278,7 @@ def test_a_reading_of_another_account_is_no_limit_to_pass(
 
 @OVERRIDE
 def test_a_change_of_who_is_billed_ends_it_whatever_limit_was_passed(
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     provider,  # noqa: F811
     answer,
     monkeypatch,
@@ -311,7 +303,7 @@ def test_a_change_of_who_is_billed_ends_it_whatever_limit_was_passed(
     ],
 )
 def test_readings_after_a_review_without_any_still_say_who_is_billed(
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     provider,  # noqa: F811
     answer,
     monkeypatch,
@@ -342,7 +334,7 @@ def test_readings_after_a_review_without_any_still_say_who_is_billed(
     ],
 )
 def test_a_limit_the_review_did_not_name_still_ends_it(
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     provider,  # noqa: F811
     answer,
     monkeypatch,
@@ -362,7 +354,7 @@ def test_a_limit_the_review_did_not_name_still_ends_it(
 
 @OVERRIDE
 def test_another_accounts_guest_is_handed_nothing_past_any_limit(
-    proven,  # noqa: F811
+    ready,  # noqa: F811
     provider,  # noqa: F811
     answer,
     monkeypatch,

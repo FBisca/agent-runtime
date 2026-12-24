@@ -1,8 +1,7 @@
 """Read-only issue previews, evidence reviews and local operator controls, and attended attempts.
 
 Only the two pilot commands and triage-interactive can start anything, and only where the operator
-has prepared their guest. An interactive investigation also needs a verified readiness check of its
-route, unless the operator runs past it, and always their approval.
+has prepared their guest, and an interactive investigation only with their approval.
 """
 
 import argparse
@@ -254,10 +253,10 @@ def overview_command(_args: argparse.Namespace) -> int:
     return 0
 
 
-def tui_command(_args: argparse.Namespace) -> int:
+def tui_command(args: argparse.Namespace) -> int:
     from . import tui  # loads the orchestrator, like the overview it draws
 
-    return tui.run()
+    return tui.run(debug=args.debug)
 
 
 def interactive_command(args: argparse.Namespace) -> int:
@@ -384,10 +383,13 @@ def command_parser() -> argparse.ArgumentParser:
         allow_abbrev=False,
     )
     overview.add_argument("--json", action="store_true", required=True, help="the only output")
-    commands.add_parser(
+    screen = commands.add_parser(
         "tui",
         help="show that report on a narrow terminal screen with the operator's keys",
         allow_abbrev=False,
+    )
+    screen.add_argument(
+        "--debug", action="store_true", help="also offer each agent's synthetic readiness check"
     )
     triage = commands.add_parser(
         "triage-one", help="report local evidence for one triage candidate", allow_abbrev=False

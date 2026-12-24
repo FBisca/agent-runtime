@@ -82,22 +82,6 @@ def test_nothing_but_a_release_its_publisher_lists_is_installed(agent, machine, 
 
 
 @MAC
-def test_a_client_that_changed_needs_a_new_readiness_check(guest, agent, operator):  # noqa: F811
-    reservation, said = run(approve(operator, agent), b"\r\x03")
-    assert reservation, said
-    operator.answers(CLICK)
-    interactive.verify_check(reservation)
-    agent.publisher.release(agent.provider, NEWER[agent.provider], "9.10.0")
-    agent.module.prepare()
-
-    with pytest.raises(managed_controls.ControlError, match="readiness-unverified"):
-        with interactive.supervise(
-            private_grant(operator, agent), stop=lambda: None, dial=lambda _: None
-        ):
-            pass
-
-
-@MAC
 def test_no_client_is_replaced_while_an_assignment_may_use_it(agent, operator):  # noqa: F811
     agent.publisher.release(agent.provider, NEWER[agent.provider], "9.10.0")
     asked = len(agent.publisher.asked)

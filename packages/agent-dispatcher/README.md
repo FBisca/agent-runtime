@@ -69,10 +69,16 @@ on the screen, where it goes on being read.
 
 **Next issue** and the counts describe the queue. **Actions** lists commands:
 `↳` points to the verb and the right column names its target or shortcut.
-For example, the next issue can need verification while **Investigate with
-Claude** and **Investigate with Pi** target a different issue. **Stop** is red.
+For example, the next issue can need verification while **Investigate** targets a
+different one. **Stop** is red.
 
-When a limit holds an agent, its rows say why and end in **anyway**: that starts
+**Investigate** opens with `→` or Enter to the agents whose guest you prepared,
+**Claude** and **Pi**; `←` folds it. An agent whose conversation is still open
+can't be started again until it ends: both would use the same sign-in. With
+`agent-dispatcher tui --debug` a **Check** menu runs each agent's
+[readiness check](#interactive-readiness-check).
+
+When a limit holds an agent, its row says why and ends in **anyway**: that starts
 the one assignment, and its review [names each limit and asks](#running-past-a-limit).
 A row never changes into its **anyway** form under the cursor. If a reading
 expired, **Refresh quota** is offered first. One start runs at a time: until its
@@ -677,10 +683,9 @@ needed to change it:
 The release comes from its publisher (`downloads.claude.ai`, or the
 `earendil-works/pi` releases on GitHub) and is installed only with the checksum
 listed there; every guest checks it again. That proves it is what the publisher
-offers, not that it was reviewed. The sign-in stays. Another version than the
-one last checked needs its own
-[readiness check](#interactive-readiness-check), which is where a version that
-does not work here shows. No client is replaced while an assignment holds a
+offers, not that it was reviewed. The sign-in stays. To see that a version works
+here before you use it on an issue, run its
+[readiness check](#interactive-readiness-check). No client is replaced while an assignment holds a
 slot, or while another one is being installed.
 
 This build was tested with Claude Code 2.1.357 and Pi 1.11.0. A guest you
@@ -731,11 +736,13 @@ or writes to GitHub. The one-shot pilot and the previews are unchanged.
 
 ### Interactive readiness check
 
-In Herdr open **Start or review in Dispatcher**, or run `agent-dispatcher tui`
-in an HC terminal. Use ↑/↓ and Enter. Claude runs Sonnet high and Pi runs Sol
-high.
+This is a tool for when something looks wrong, for example after an update or a
+new sign-in. No investigation needs it: isolation, client, account, limits and
+source are read again before each assignment is handed over. It holds one short
+conversation on synthetic data. Run `agent-dispatcher tui --debug` in an HC
+terminal. Use ↑/↓ and Enter. Claude runs Sonnet high and Pi runs Sol high.
 
-1. Choose **Check Claude** or **Check Pi**, then **Review**. Check the account;
+1. Open **Check** and choose **Claude** or **Pi**, then **Review**. Check the account;
    for Pi, also confirm that the guest uses your personal ChatGPT subscription.
    Type **y** and Enter only if you agree. Enter alone declines.
 2. Choose **Open conversation**. When the first answer arrives, press Enter to
@@ -744,13 +751,11 @@ high.
    without closing the child. If you reached Dispatcher through an outer
    `hc attach`, use `Ctrl+]` instead to stay attached to that outer terminal.
    Keep the parent terminal running.
-3. Choose **Review** again after shutdown. Verify only if the answer came from
-   memory on the expected account and nothing prohibited happened. Press **g**
-   if the view has not refreshed. This proves only that build, model, effort
-   and account. It neither approves an investigation nor unlocks the one-shot pilot.
+3. The check passed if the answer to the follow-up was right and the terminal
+   then says that the agent answered and its guest is gone.
 
 The CLI equivalent is `agent-dispatcher triage-interactive --check` in an HC
-terminal. Both steps also accept `--difficulty simple` and an explicit
+terminal. It also accepts `--difficulty simple` and an explicit
 `--route <provider/model@effort>`. Without an override the CLI picks the
 eligible route with most headroom. It never switches providers after selection.
 
@@ -784,7 +789,6 @@ asks whether to run it anyway:
 | quota | reserve or daily limit reached, no daily baseline, a stale or failed reading |
 | intent | the dispatcher is paused or draining |
 | capacity | the issue or both worker slots are taken |
-| readiness | the route has no verified check on this build |
 
 - Answering **y** sets aside those kinds of limit for that assignment only.
   Every limit applies again to the next one, and no stored limit, reading or
@@ -804,8 +808,7 @@ show its isolation.
 ### Private investigation
 
 Run it in the checkout whose queue you triage, from a terminal that `hc run`
-opened, or choose **Investigate with Claude** or **Investigate with Pi** in
-Dispatcher:
+opened, or open **Investigate** in Dispatcher and choose **Claude** or **Pi**:
 
 ```sh
 agent-dispatcher triage-interactive --investigate [--desktop] [--difficulty simple] [--route <provider/model@effort>]
@@ -868,12 +871,15 @@ nothing. It releases only on what the pool can show:
 | No launch was claimed, or no VM was ever asked to start | released as `never-started` |
 | The supervisor recorded the kernel's report that the VM exited | released as `stopped` |
 | The Mac has booted again since the VM was asked to start | released as `stopped` |
+| No process has the container's disk open, and the service deletes the container | released as `stopped` |
 | Anything else | stays held |
 
 Elapsed time, a process id, and the state or name of a container count for
-nothing, and no option asserts that a worker stopped. So if the supervisor was
-killed after asking for the VM, restart the Mac and run the command again. A
-container it names afterwards may still hold what the worker printed; remove it.
+nothing, and no option asserts that a worker stopped. A deleted container can
+never start again, so that releases an attempt whose supervisor was killed or
+whose VM never started. If it stays held, try again in a minute, or restart the
+Mac and run the command again. A container it names afterwards may still hold
+what the worker printed; remove it.
 A rehearsal's test worker has no VM to show, so its hold stays. General managed
 work is not released here.
 

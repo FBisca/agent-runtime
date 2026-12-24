@@ -13,7 +13,6 @@ import fcntl
 import json
 import os
 import shutil
-import socket
 import struct
 import subprocess
 import sys
@@ -26,8 +25,6 @@ import interactive_agents
 import pytest
 from agent_dispatcher import cli, interactive_evidence, interactive_result, triage
 from agent_runtime import interactive_channel
-from agent_runtime import interactive_triage as interactive
-from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
 from interactive_agents import agent  # noqa: F401
 from test_cli import TOKEN
@@ -220,21 +217,6 @@ def rows(table):
         return db.execute("SELECT * FROM %s" % table).fetchall()
 
 
-def proven(operator, agent):  # noqa: F811
-    """A verified readiness check of the agent's route on this installation, model and account."""
-    operator.answers("Approve")
-    grant = interactive.review_check(agent.provider, agent.model, "high")
-    with interactive.supervise(
-        grant, stop=lambda: None, dial=lambda _: socket.socketpair()[0]
-    ) as held:
-        held.starting("triage-guest")
-        held.dial(agent.host).close()
-        held.require(agent.account)
-        held.ended()
-    operator.answers("Approve")
-    interactive.verify_check(held.reservation_id)
-
-
 def attached(argv):
     """The command as a child terminal's own program, at a terminal of a usual size."""
 
@@ -293,8 +275,7 @@ def world(investigation, operator, tmp_path, monkeypatch, capsys):  # noqa: F811
 
 @pytest.fixture
 def guest(world, agent, monkeypatch):  # noqa: F811
-    """A prepared stand-in guest and a proven route, on each route in turn."""
-    proven(world.operator, agent)
+    """A prepared stand-in guest, on each route in turn."""
     world.operator.answers(PHRASE)
 
     class Published(interactive_channel.Control):
@@ -611,23 +592,6 @@ def test_a_changed_queue_selection_opens_nothing(world, guest, capsys):
     assert "candidate changed" in capsys.readouterr().err
 
 
-@MAC
-@pytest.mark.spec("Separate interactive verification")
-def test_an_unverified_route_gives_an_approved_assignment_no_guest(
-    world,
-    agent,  # noqa: F811
-):
-    world.operator.answers(PHRASE)
-
-    run = world.investigate()
-    status = run.child.report(seconds=30)
-
-    assert status == 2, run.child.shown
-    assert b"readiness-unverified" in run.child.shown
-    assert agent.machine.received() == b"" and "create" not in agent.machine.calls()
-    assert admission.status()["slots_held"] == 0
-
-
 # The pinned release in a real disposable VM from here on: no network interface, test-only volumes,
 # a made-up sign-in and a TLS stand-in for the provider in this process.
 
@@ -705,7 +669,6 @@ def test_the_pinned_client_investigates_and_leaves_one_proposal(
     world,
 ):
     sign_in_at_a_terminal()
-    proven(world.operator, SimpleNamespace(**interactive_agents.PI))
     world.operator.answers(PHRASE)
 
     run = world.investigate()
@@ -741,7 +704,6 @@ def test_the_pinned_claude_investigates_and_leaves_one_proposal(
     model, _ = real_guest
     claude = SimpleNamespace(**interactive_agents.CLAUDE)
     sample(route=claude.provider, account=claude.account)
-    proven(world.operator, claude)
     world.operator.answers(PHRASE)
     code = f"code:{APP}@{world.investigation.revision}:src/export.py:1-3"
     tools = dict(zip(("triage_read", "triage_propose"), claude.module.GUEST_TOOLS))

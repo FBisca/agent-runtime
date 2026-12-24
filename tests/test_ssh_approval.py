@@ -20,7 +20,6 @@ from test_interactive_triage import (
     boot,  # noqa: F401
     operator,  # noqa: F401
     provider,  # noqa: F401
-    run_check,
 )
 from test_triage_containment import MAC
 
@@ -389,18 +388,7 @@ def test_a_check_is_approved_and_verified_over_ssh_without_a_dialog(
         phone.discard()
     grant = asked.result()
     assert isinstance(grant, interactive.Grant) and grant.synthetic
-
-    reservation = run_check(operator, provider)
-    before = operator.shown()
-    for typed, state in ((b"n\n", "succeeded"), (b"y\n", "verified")):
-        verifying = Asking(lambda say: interactive.verify_check(reservation, ssh=say)).waiting()
-        assert "verif" in verifying.said[0]
-        answered(typed)
-        assert (verifying.result() is None) == (state == "verified")
-        with controls.control_database() as db:
-            assert db is not None
-            assert db.execute("SELECT state FROM interactive_check").fetchall() == [(state,)]
-    assert operator.shown() == before
+    assert operator.shown() == []
 
 
 @pytest.mark.usefixtures("pool")

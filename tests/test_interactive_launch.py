@@ -93,9 +93,7 @@ def test_a_check_gives_the_client_only_the_fixed_prompt_and_follow_up_on_its_sup
     # Each Enter after the first, and every other key but Ctrl+C, is dropped.
     assert guest.received() == f"{prompt}\0{follow_up}\r\x03".encode()
     # Its own reservation, settled on the record of the VM the channel was given.
-    assert states(grant.approved()["assignment_id"]) == ["stopped"]
-    operator.answers(CLICK)
-    interactive.verify_check(reservation)  # only a supervised hand-over and dial can be verified
+    assert reservation and states(grant.approved()["assignment_id"]) == ["stopped"]
 
 
 @MAC
@@ -231,18 +229,11 @@ def test_a_check_that_did_not_finish_properly_proves_nothing(
     reservation, said = run(grant, typed)
 
     assert reservation is None and reason in said, said
-    (held,) = admission_ids(grant)
-    operator.answers(CLICK)
-    with pytest.raises(interactive.Refused, match="check-unproven"):
-        interactive.verify_check(held)
 
 
 @MAC
 @pytest.mark.spec("Connected interactive investigation")
 def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatch, agent):  # noqa: F811
-    reservation, _ = run(approve(operator, agent), b"\r\x03")
-    operator.answers(CLICK)
-    interactive.verify_check(reservation)
     stopped, asked, answered = threading.Event(), [], []
 
     class Signalling(interactive_channel.Control):
@@ -281,9 +272,6 @@ def test_nothing_is_answered_before_the_guest_was_accepted(
     monkeypatch,
     agent,  # noqa: F811
 ):
-    reservation, _ = run(approve(operator, agent), b"\r\x03")
-    operator.answers(CLICK)
-    interactive.verify_check(reservation)
     asked = []
 
     def asking_early(task, *, control, **kwargs):
@@ -341,9 +329,3 @@ def test_a_claude_guest_of_another_organization_receives_nothing(
     assert bool(reservation) == accepted, said
     if not accepted:
         assert "organization-mismatched" in said and "org-" not in said, said
-
-
-def admission_ids(grant):
-    with controls.control_database() as db:
-        query = "SELECT id FROM reservations WHERE assignment_id=?"
-        return [row[0] for row in db.execute(query, (grant.approved()["assignment_id"],))]

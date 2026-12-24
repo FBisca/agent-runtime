@@ -93,6 +93,8 @@ JOB_LOOKS = {
 ENDED = ("completed", "failed", "cancelled")
 # What `folds` keeps once the operator opens the runs that ended without a proposal.
 EARLIER = "runs without a proposal"
+# What the runtime says of an agent whose guest was never prepared: it is not installed.
+NOT_INSTALLED = "guest-unprepared"
 STATES = {"DRAFT": "needs approval", "APPROVED": "ready to start"}
 HALTED = ("paused", "draining")
 GAPS = {"thread": "Issue thread", "duplicates": "Duplicates", "code": "Code"}
@@ -495,7 +497,7 @@ def update_client(provider: str, version: str) -> str:
             f"not installed within {UPDATE_SECONDS // 60} minutes; check the network and update "
             f"{agent} again"
         ) from error
-    return f"installed; check {agent} again"
+    return "installed"
 
 
 def limits_on(status: dict, provider: str) -> list[str]:
@@ -735,10 +737,13 @@ class Screen:
     `start(work, done, keep=...)` runs `work` off the screen's thread and hands `done` its result or
     error back on it; `keep` marks work that leaving must not cut short. `terminal` takes the bytes
     that report the program status; `clock` is the time every duration and the lead's grid read;
-    `folds` is the file that keeps the folded projects for the next start.
+    `folds` is the file that keeps the folded projects for the next start; `debug` also offers
+    each agent's check.
     """
 
-    def __init__(self, start, terminal, clock=time.time, folds: Path | None = None):
+    def __init__(
+        self, start, terminal, clock=time.time, folds: Path | None = None, debug: bool = False
+    ):
         self.start, self.terminal, self.clock = start, terminal, clock
         self.answer: dict | None = None
         self.failure: str | None = None
@@ -748,6 +753,11 @@ class Screen:
         self.queue_loading = False
         # The newest version of each guest's client at its publisher.
         self.newest: dict[str, str] = {}
+        # Why each agent cannot start now, as last read; None until it was, or where it can't be.
+        self.agents: dict[str, str | None] | None = None
+        self.debug = debug
+        # The actions whose agents are listed.
+        self.menus: set[str] = set()
         self.views = [View()]
         # The repositories whose plans the operator folded.
         self.folds = folds
@@ -780,6 +790,7 @@ class Screen:
             self.queue_loading = True
             self.start(read_queue, self._queue_read)
             self.start(controls.newest_clients, self._newest_read)
+            self.start(controls.agents, self._agents_read)
         view = self.views[-1]
         # Triage reads GitHub and the code for a minute or more, so the timer never starts it.
         # A job's own view reads once the overview has verified its address anew.
@@ -813,6 +824,19 @@ class Screen:
     def _newest_read(self, versions, error) -> None:
         # One that was not read offers no update; what is installed works on.
         self.newest = versions or {}
+
+    def _agents_read(self, agents, error) -> None:
+        # Where it cannot be told, every agent is listed and its start says what is wrong.
+        self.agents = agents
+
+    def _installed(self) -> dict[str, str]:
+        """The agents that have a guest, by provider."""
+        found = self.agents or {}
+        return {
+            provider: agent
+            for provider, agent in AGENTS.items()
+            if NOT_INSTALLED not in (found.get(provider) or "")
+        }
 
     def _queue_read(self, answer, error) -> None:
         self.queue_loading = False
@@ -1139,8 +1163,8 @@ class Screen:
         workspace = found.get("workspace")
         if not workspace or self.queue_failure or "error" in status:
             return rows
-        limits = {provider: limits_on(status, provider) for provider in AGENTS}
-        if any("sample-stale" in found for found in limits.values()):
+        installed = self._installed()
+        if any("sample-stale" in limits_on(status, provider) for provider in installed):
             rows.append(
                 Row(
                     action_line(room, "Refresh quota", "[u]"),
@@ -1148,47 +1172,61 @@ class Screen:
                     partial(self._act, QUOTA[0], QUOTA[2]),
                 )
             )
-        candidate = found.get("triage") or {}
-        issue = f"{candidate['repository']}#{candidate['number']}" if candidate else None
-        for provider, agent in AGENTS.items():
-            if held := limits[provider]:
-                said = f"{agent} is held: {', '.join(held)}. “Anyway” is for that one run."
-                rows += wrapped(room, said, "dim")
-            has, newest = (
-                (status.get("guest_clients") or {}).get(provider),
-                self.newest.get(provider),
-            )
+        for provider in installed:
+            has = (status.get("guest_clients") or {}).get(provider)
+            newest = self.newest.get(provider)
             if has and newest and controls.newer(newest, has):
                 rows.append(self._update_row(room, provider, has, newest))
-            rows.append(self._start_row(room, workspace, provider, f"Check {agent}", "readiness"))
-            if issue:
-                verb = f"Investigate with {agent}"
-                named = issue_name(candidate)
-                rows.append(self._start_row(room, workspace, provider, verb, named, issue))
+        if not installed:
+            said = "No agent is installed. Run agent-dispatcher with:"
+            rows += wrapped(room, said, "dim")
+            for option in ("--prepare-claude", "--prepare-pi"):
+                rows.append(Row(Line(f"  triage-interactive {option}", style="dim")))
+            return rows
+        if candidate := found.get("triage"):
+            issue = f"{candidate['repository']}#{candidate['number']}"
+            rows += self._menu_rows(
+                room, "Investigate", issue_name(candidate), workspace, installed, issue
+            )
+        if self.debug:
+            rows += self._menu_rows(room, "Check", "synthetic data", workspace, installed)
         return rows
 
+    def _menu_rows(self, room, menu, target, workspace, installed, issue=None) -> list[Row]:
+        """One action, which opens to the agents that can do it."""
+        opened = menu in self.menus
+        parts = (f"{'▾' if opened else '▸'} ", "work"), (menu, "head")
+        line = phrase(room, *parts, right=target, tail="dim")
+        rows = [Row(line, ("menu", menu), partial(self._toggle, menu), enters=not opened)]
+        for provider in installed if opened else ():
+            rows += self._agent_rows(room, menu, target, workspace, provider, issue)
+        return rows
+
+    def _agent_rows(self, room, menu, target, workspace, provider, issue) -> list[Row]:
+        """What starts one assignment. Past a limit it is another row, so that a limit that comes
+        up under the cursor is never passed by a key meant for the plain one."""
+        status, agent = self._status() or {}, AGENTS[provider]
+        running = overview.triage_jobs(status, overview.RUNNING_PHASES)
+        if any(job["route"] == provider for job in running):  # its sign-in serves one at a time
+            return [Row(fit(room, f"  ↳ {agent}", "conversation open", "dim"))]
+        held = limits_on(status, provider)
+        said = f"{agent} is held: {', '.join(held)}. “Anyway” is for that one run."
+        rows = wrapped(room, said, "dim", "  ") if held else []
+        name = f"{agent} anyway" if held else agent
+        work = partial(start_agent, provider, workspace, issue)
+        key = ("start", workspace, provider, issue, bool(held))
+        label = f"{menu} with {name}, {target}"
+        start = None if self.starting else partial(self._start, label, work)
+        return [*rows, Row(phrase(room, ("  ↳ ", "work"), (name, "head")), key, start)]
+
     def _update_row(self, room: int, provider: str, has: str, newest: str) -> Row:
-        """What installs a newer client in the agent's guest, which then needs its check again."""
+        """What installs a newer client in the agent's guest."""
         verb = f"Update {AGENTS[provider]}"
         work = partial(update_client, provider, newest)
         return Row(
             action_line(room, verb, f"{has} → {newest}"),
             ("update", provider, newest),
             None if self.starting else partial(self._start, f"{verb} {newest}", work),
-        )
-
-    def _start_row(
-        self, room: int, workspace: str, provider: str, verb: str, target: str, issue=None
-    ) -> Row:
-        """What starts one assignment. Past a limit it is another row, so that a limit that comes
-        up under the cursor is never passed by a key meant for the plain one."""
-        held = limits_on(self._status() or {}, provider)
-        verb += " anyway" if held else ""
-        work = partial(start_agent, provider, workspace, issue)
-        return Row(
-            action_line(room, verb, target),
-            ("start", workspace, provider, issue, bool(held)),
-            None if self.starting else partial(self._start, f"{verb} {target}", work),
         )
 
     def _queue_rows(self, room: int) -> list[Row]:
@@ -1585,6 +1623,15 @@ class Screen:
             self._fold(named[0])
         elif kind == "earlier" and EARLIER in self.folded:
             self._fold(EARLIER)
+        elif kind == "menu" and named[0] in self.menus:
+            self._toggle(named[0])
+        elif kind == "start":
+            menu = "Investigate" if named[2] else "Check"
+            self._toggle(menu)
+            self.views[-1].selected, self.views[-1].pinned = ("menu", menu), True
+
+    def _toggle(self, menu: str) -> None:
+        self.menus ^= {menu}
 
     def _fold(self, repo: str) -> None:
         """Folds what is open or opens what is folded, and keeps that for the next start."""
@@ -1714,12 +1761,13 @@ def loop(window, screen: Screen, results: queue.SimpleQueue) -> None:
                 return
 
 
-def run() -> int:
+def run(debug: bool = False) -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(NO_TERMINAL, file=sys.stderr)
         return 2
     results: queue.SimpleQueue = queue.SimpleQueue()
-    screen = Screen(background(results), partial(os.write, sys.stdout.fileno()), folds=folds_path())
+    terminal = partial(os.write, sys.stdout.fileno())
+    screen = Screen(background(results), terminal, folds=folds_path(), debug=debug)
     try:
         curses.wrapper(loop, screen, results)
     except KeyboardInterrupt:

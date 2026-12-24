@@ -9,6 +9,7 @@ import select
 import signal
 import socket
 import struct
+import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -380,12 +381,8 @@ def ended(connection):
 
 
 @pytest.fixture
-def proven(pool, boot, operator):
-    """A verified readiness check of the claude-code route, which a private assignment needs."""
-    far = Provider()
-    prove(operator, far)
-    for end in far.ends:
-        end.close()
+def ready(pool, boot, operator):
+    """All a private assignment needs beside its approval: the pool, this boot and the operator."""
 
 
 class Guest:
@@ -482,7 +479,7 @@ def release_the_hold(route, monkeypatch):
     ],
 )
 def test_losing_eligibility_cuts_the_detached_channel_and_stops_the_guest_once(
-    proven, operator, provider, monkeypatch, cause, reason
+    ready, operator, provider, monkeypatch, cause, reason
 ):
     now, release = [scoped()], None
     grant, guest = interactive.review(lambda: now[0]), Guest()
@@ -513,7 +510,7 @@ def test_losing_eligibility_cuts_the_detached_channel_and_stops_the_guest_once(
 @pytest.mark.spec("Transient collection failure")
 @pytest.mark.parametrize("reason", ["collector-failed", "collector-timeout"])
 def test_a_missed_refresh_never_extends_the_running_window(
-    proven, operator, provider, monkeypatch, reason
+    ready, operator, provider, monkeypatch, reason
 ):
     clock = Clock(monkeypatch)
     with interactive.supervise(
@@ -532,7 +529,7 @@ def test_a_missed_refresh_never_extends_the_running_window(
 
 @SPENDING
 def test_a_drain_leaves_the_admitted_assignment_running_and_a_loss_keeps_what_it_completed(
-    proven, operator, provider
+    ready, operator, provider
 ):
     grant, guest = interactive.review(scoped), Guest()
     with interactive.supervise(grant, stop=guest.stop, dial=provider.dial) as held:
@@ -555,7 +552,7 @@ def test_a_drain_leaves_the_admitted_assignment_running_and_a_loss_keeps_what_it
 @ELIGIBILITY
 @pytest.mark.parametrize("cause", [reach_the_reserve, age_the_reading], ids=["reading", "deadline"])
 def test_a_reused_connection_is_blocked_without_any_further_client_event(
-    proven, operator, provider, monkeypatch, cause
+    ready, operator, provider, monkeypatch, cause
 ):
     far_end, guest = StandIn(), Guest()
     grant = interactive.review(scoped)
@@ -578,7 +575,7 @@ def test_a_reused_connection_is_blocked_without_any_further_client_event(
 
 
 @SPENDING
-def test_a_failed_or_uncertain_transmission_is_never_resent_or_relaunched(proven, operator):
+def test_a_failed_or_uncertain_transmission_is_never_resent_or_relaunched(ready, operator):
     dialled, guest = [], Guest(failure=OSError("synthetic: the shutdown did not answer"))
 
     def dial(destination):
@@ -617,7 +614,7 @@ def test_a_failed_or_uncertain_transmission_is_never_resent_or_relaunched(proven
 @SPENDING
 @SETTLEMENT
 def test_a_proven_non_start_is_released_and_may_be_approved_and_run_again(
-    proven, operator, provider
+    ready, operator, provider
 ):
     guest = Guest()
 
@@ -769,7 +766,6 @@ class Terminal:
 def attended(pool, operator, prepared):  # noqa: F811
     """The assignment at its own terminal, ready to be launched against a stand-in machine."""
     opened = []
-    prove(operator, Provider())
 
     def launch(**machine_changes):
         signed_in = reported(login={**LOGIN, "email": "local"})  # the pool's mapped account
@@ -924,7 +920,7 @@ def lose_the_supervisor(step):
     ],
 )
 def test_a_restarted_supervisor_keeps_the_hold_until_it_is_reconciled_and_replays_nothing(
-    proven, operator, monkeypatch, step, settled
+    ready, operator, monkeypatch, step, settled
 ):
     lose_the_supervisor(step)
     reservation = held_id()
@@ -951,37 +947,34 @@ def test_a_restarted_supervisor_keeps_the_hold_until_it_is_reconciled_and_replay
         assert "assignment-already-started" in relaunch()
 
 
-def run_check(operator, provider, route="claude-code", *, spoil=()):
-    """One readiness check as its program runs it, against stand-ins; returns its reservation.
+@MAC
+@SETTLEMENT
+@pytest.mark.parametrize("left", ["stopped", "in-use", "not-removed"])
+def test_a_lost_guest_is_released_without_a_restart_once_nothing_runs_it(
+    ready,
+    operator,
+    machine,  # noqa: F811
+    left,
+):
+    lose_the_supervisor("guest-running")
+    disk = machine.root / "containers" / "triage-guest" / "rootfs.ext4"
+    disk.parent.mkdir(parents=True)
+    disk.touch()
+    (machine.root / "container.json").write_text("{}")
+    machine.configure(delete="fails" if left == "not-removed" else "works")
 
-    `spoil` names what did not happen: the hand-over to the guest, a connection to the provider
-    or the guest's proven end.
-    """
-    operator.answers(CLICK)
-    grant = interactive.review_check(route, SCOPE.model, SCOPE.effort)
-    with interactive.supervise(grant, stop=lambda: None, dial=provider.dial) as held:
-        held.starting("triage-guest")
-        if "dialled" not in spoil:
-            held.dial("api.anthropic.com:443").close()
-        if "handed" not in spoil:
-            held.require("local")
-        if "ended" not in spoil:
-            held.ended()
-    operator.answers(PHRASE)
-    return held.reservation_id
+    if left == "in-use":
+        with disk.open() as used, subprocess.Popen(["/bin/sleep", "30"], stdin=used) as vm:
+            said = reconciled(held_id())
+            vm.kill()
+        assert "delete" not in machine.calls()
+    else:
+        said = reconciled(held_id())
 
-
-def verify(operator, reservation, route="claude-code"):
-    operator.answers(CLICK)
-    try:
-        interactive.verify_check(reservation)
-    finally:
-        operator.answers(PHRASE)
-
-
-def prove(operator, provider, route="claude-code"):
-    """A verified readiness check of `route` for this installation, model and account."""
-    verify(operator, run_check(operator, provider, route), route)
+    if left == "stopped":
+        assert (said, states(ID)) == (("stopped", True), ["stopped"])
+    else:
+        assert "termination-unproven" in said and states(ID) == ["reserved"]
 
 
 def legacy_claims():
@@ -1019,7 +1012,6 @@ def test_a_readiness_check_sends_only_synthetic_inputs_and_leaves_the_pilot_alon
         held.dial("api.anthropic.com:443").close()
         held.require("local")
         held.ended()
-    verify(operator, held.reservation_id)
     assert (legacy_claims(), triage._approved) == (before, ["a one-shot approval"])
     assert admission.status()["slots_held"] == 0
     with pytest.raises(interactive.Refused, match="route-unknown"):
@@ -1035,131 +1027,14 @@ def mapped(account="local", **changes):
     return replace(scope, recipient={**scope.recipient, "account": account}, **changes)
 
 
-def nothing_checked(operator, provider, monkeypatch):
-    return scoped()
-
-
-def a_check_nobody_verified(operator, provider, monkeypatch):
-    run_check(operator, provider)
-    return scoped()
-
-
-def only_the_other_route_checked(operator, provider, monkeypatch):
-    prove(operator, provider, "pi-openai")
-    return scoped()
-
-
-def another_model(operator, provider, monkeypatch):
-    prove(operator, provider)
-    return mapped(model="claude-haiku-4-5")
-
-
-def another_effort(operator, provider, monkeypatch):
-    prove(operator, provider)
-    return mapped(effort="max")
-
-
-def another_account(operator, provider, monkeypatch):
-    prove(operator, provider)
-    remap_the_account("claude-code", monkeypatch)
-    return mapped("other")
-
-
-def a_newly_named_organization(operator, provider, monkeypatch):
-    prove(operator, provider)
-    observe(organization="Acme")  # a name with no id, which identifies no organization
-    return scoped()
-
-
-def another_installation(operator, provider, monkeypatch):
-    prove(operator, provider)
-    monkeypatch.setattr(managed_build, "unchanged", lambda: "another build")
-    return scoped()
-
-
-def a_newer_unverified_check(operator, provider, monkeypatch):
-    prove(operator, provider)
-    run_check(operator, provider)
-    return scoped()
+@VERIFICATION
+@pytest.mark.parametrize("route", PROVIDERS)
+def test_a_private_assignment_needs_no_readiness_check(pool, boot, operator, route):
+    assert attempt(route) == "started"
 
 
 @VERIFICATION
-@pytest.mark.parametrize(
-    "arrange",
-    [
-        nothing_checked,
-        a_check_nobody_verified,
-        only_the_other_route_checked,
-        another_model,
-        another_effort,
-        another_account,
-        a_newly_named_organization,
-        another_installation,
-        a_newer_unverified_check,
-    ],
-)
-def test_a_private_launch_without_a_matching_verified_conversation_sends_nothing(
-    pool, boot, operator, provider, monkeypatch, arrange
-):
-    scope = arrange(operator, provider, monkeypatch)
-    sent, grant = list(provider.asked), interactive.review(lambda: scope)
-
-    with pytest.raises(controls.ControlError, match="readiness-unverified"):
-        with interactive.supervise(grant, stop=lambda: None, dial=provider.dial) as held:
-            held.starting("triage-guest")
-            held.dial("api.anthropic.com:443").close()
-
-    assert (provider.asked, admission.status()["slots_held"]) == (sent, 0)
-    with pytest.raises(interactive.Refused, match="ended"):  # no evidence may be read on it either
-        grant.authorize(ID, "acme/app", APP)
-
-
-@VERIFICATION
-@pytest.mark.parametrize("spoil", ["handed", "dialled", "ended", "cancelled", "failed", "newer"])
-def test_a_check_that_did_not_show_its_conversation_cannot_be_verified(
-    pool, boot, operator, provider, spoil
-):
-    if spoil in ("handed", "dialled", "ended"):
-        reservation = run_check(operator, provider, spoil=(spoil,))
-    elif spoil == "newer":
-        reservation = run_check(operator, provider)
-        run_check(operator, provider, spoil=("handed",))
-    else:
-        operator.answers(CLICK)
-        grant = interactive.review_check("claude-code", SCOPE.model, SCOPE.effort)
-        with suppress(interactive.Refused):
-            with interactive.supervise(grant, stop=lambda: None, dial=provider.dial) as held:
-                held.starting("triage-guest")
-                held.dial("api.anthropic.com:443").close()
-                held.require("local")
-                held.ended()
-                if spoil == "failed":
-                    raise interactive.Refused("synthetic: the session broke")
-                held.cancel("SIGHUP")
-        reservation = held.reservation_id
-
-    with pytest.raises(interactive.Refused, match="check-unproven"):
-        verify(operator, reservation)
-
-
-@VERIFICATION
-def test_only_the_operators_answer_verifies_a_check(pool, boot, operator, provider):
-    reservation = run_check(operator, provider)
-    operator.answers("")
-
-    with pytest.raises(interactive.Refused, match="consent-unverified"):
-        interactive.verify_check(reservation)
-
-    operator.answers(PHRASE)
-    with pytest.raises(controls.ControlError, match="readiness-unverified"):
-        with interactive.supervise(
-            interactive.review(scoped), stop=lambda: None, dial=provider.dial
-        ):
-            pytest.fail("an unverified check let the private trial start")
-
-
-@VERIFICATION
-def test_a_guest_signed_in_to_another_account_is_handed_nothing(proven, operator, provider):
+def test_a_guest_signed_in_to_another_account_is_handed_nothing(ready, operator, provider):
     with interactive.supervise(
         interactive.review(scoped), stop=lambda: None, dial=provider.dial
     ) as held:
@@ -1175,7 +1050,6 @@ def test_another_organization_name_between_approval_and_launch_starts_nothing(
     pool, boot, operator, provider
 ):
     observe(organization="Acme")  # a name with no id, so the approved scope carries none
-    prove(operator, provider)
     sent, grant = list(provider.asked), interactive.review(scoped)
 
     observe(organization="Other")
@@ -1227,8 +1101,7 @@ def concurrently(*callers):
 
 
 @VERIFICATION
-def test_each_private_assignment_needs_only_its_own_approval(proven, operator, provider):
-    prove(operator, provider, "pi-openai")
+def test_each_private_assignment_needs_only_its_own_approval(ready, operator, provider):
     # Two callers of the same issue at once, each approved and proven for its own route.
     said = concurrently(*(partial(attempt, route) for route in PROVIDERS))
     assert all(one == "started" or "logical-attempt-held" in one for one in said), said
@@ -1241,7 +1114,7 @@ def test_each_private_assignment_needs_only_its_own_approval(proven, operator, p
 
 
 @VERIFICATION
-def test_concurrent_callers_of_one_approval_hand_over_once(proven, operator):
+def test_concurrent_callers_of_one_approval_hand_over_once(ready, operator):
     grant = interactive.review(scoped)
 
     def launch():
@@ -1259,7 +1132,7 @@ def test_concurrent_callers_of_one_approval_hand_over_once(proven, operator):
 
 
 @VERIFICATION
-def test_an_attempt_that_never_got_its_guest_can_be_approved_again(proven, operator):
+def test_an_attempt_that_never_got_its_guest_can_be_approved_again(ready, operator):
     grant = interactive.review(scoped)
     with pytest.raises(RuntimeError, match="no guest came up"):
         with interactive.supervise(grant, stop=lambda: None):
