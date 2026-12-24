@@ -18,6 +18,7 @@ import ssl
 import subprocess
 import sys
 import tarfile
+import termios
 import threading
 import time
 import uuid
@@ -245,6 +246,28 @@ def test_pi_does_not_draw_a_background_terminals_wide_footer_on_a_phone(tmp_path
         read_until(guest.stdout, b"guarded\n")
         guest.stdin.write(b"\nhello\0")
         assert int(read_until(guest.stdout, b"\n").strip()) == expected
+
+
+SIZED_CLIENT = """
+import os, sys
+print("ready", flush=True)
+for line in sys.stdin:
+    print("got", repr(line.strip()), "at", *reversed(os.get_terminal_size()), flush=True)
+"""
+
+
+@PI
+@pytest.mark.spec("Operate one investigation in Herdr")
+def test_pi_draws_for_the_window_its_conversation_is_opened_in(tmp_path):
+    signed_in(tmp_path)
+    with ended(guest_program(tmp_path, SIZED_CLIENT, "pi", size=(120, 200))) as guest:
+        read_until(guest.stdout, b"guarded\n")
+        guest.stdin.write(b"\nhello\0")
+        read_until(guest.stdout, b"ready")
+        guest.stdin.write(b"follow\x1b[8;38")  # the host's word of another size, in two reads
+        time.sleep(0.2)
+        guest.stdin.write(b";160t-up\r")
+        assert b"got 'follow-up' at 38 160" in read_until(guest.stdout, b" at 38 160")
 
 
 @PI
@@ -982,9 +1005,11 @@ class Provider:
 class Conversation:
     """The operator's side of one conversation in a real guest."""
 
-    def __init__(self, started, task):
+    def __init__(self, started, task, window=None):
         keys, self.keyboard = os.pipe()
-        self.screen, shown = os.pipe()
+        self.screen, shown = os.openpty() if window else os.pipe()
+        if window:
+            termios.tcsetwinsize(self.screen, window)
         self.control = interactive_channel.Control()
         self.shown, self.guests, self.journal, self.ended = bytearray(), [], [], None
         self.reader = threading.Thread(target=self.read, daemon=True)
@@ -1185,6 +1210,22 @@ def test_the_pinned_client_signs_in_remembers_a_follow_up_and_leaves_nothing_beh
     assert token() not in sent + second.text()
     assert sign_ins(login) == signed
     assert not installed.left()
+
+
+@live
+@pytest.mark.spec("Operate one investigation in Herdr")
+def test_the_pinned_client_draws_its_whole_conversation_for_the_window_it_is_opened_in(installed):
+    sign_in_at_a_terminal()
+    held = Conversation(installed.started, TASK, window=(120, 200))
+    held.expect("NOTED")
+    time.sleep(1)
+    held.shown.clear()
+
+    termios.tcsetwinsize(held.screen, (38, 160))
+
+    held.expect("ZEBRA", seconds=10)
+    held.expect("NOTED", seconds=10)
+    held.leave()
 
 
 @live

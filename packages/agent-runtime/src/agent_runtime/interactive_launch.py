@@ -71,7 +71,7 @@ def check(grant, *, terminal=(0, 1), timeout=interactive_guest.SESSION_SECONDS) 
             control,
             scope,
             CHECK_PROMPT,
-            terminal=guest_terminal.Ends(*terminal, keys),
+            terminal=guest_terminal.Ends(*terminal, keys=keys),
             timeout=timeout,
         )
         if status:

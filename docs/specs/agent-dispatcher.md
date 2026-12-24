@@ -764,6 +764,10 @@ Dispatcher SHALL let the codeowner open, stop and revisit their assignment witho
 - WHEN the codeowner opens a live job after leaving the view
 - THEN only its verified conversation can receive in-scope input without a second launch
 
+#### Scenario: the codeowner opens or resizes the conversation in a window of another size
+- WHEN the codeowner opens or resizes the conversation in a window of another size
+- THEN the agent draws its whole screen anew for that window
+
 #### Scenario: the codeowner chooses Stop on the live assignment
 - WHEN the codeowner chooses Stop on the live assignment
 - THEN the original supervised cancellation path runs instead of legacy release or a name-based action

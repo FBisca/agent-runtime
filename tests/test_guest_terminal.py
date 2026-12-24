@@ -1,5 +1,11 @@
 """What the operator's terminal lets into a guest's client, and what it shows of the client."""
 
+import os
+import select
+import termios
+import threading
+from types import SimpleNamespace
+
 import pytest
 from agent_runtime import guest_terminal
 
@@ -126,3 +132,60 @@ def test_the_screen_is_put_back_as_the_client_found_it():
     for undone in (b"\x1b[?1049l", b"\x1b[?25h", b"\x1b[0m", b"\x1b[r", b"\x1b>", b"\x1b[0 q"):
         assert undone in restored, undone
     assert b"2004" not in restored
+
+
+@pytest.mark.spec("Operate one investigation in Herdr")
+def test_the_guest_is_told_each_size_of_the_window_it_is_shown_in():
+    """The client was started for a terminal of 120 lines, before a viewer opened it."""
+    viewer, screen = os.openpty()
+    keyboard, typing = os.pipe()
+    received, stdin = os.pipe()
+    stdout, printing = os.pipe()
+    heard = bytearray()
+
+    def until(expected):
+        while expected not in heard:
+            assert select.select([received], [], [], 5)[0], bytes(heard)
+            heard.extend(os.read(received, 99))
+
+    termios.tcsetwinsize(viewer, (38, 160))
+    with os.fdopen(stdin, "wb", 0) as sending, os.fdopen(stdout, "rb", 0) as shown:
+        client = SimpleNamespace(stdin=sending, stdout=shown, args=[], wait=lambda _: 0)
+        joined = threading.Thread(
+            target=guest_terminal.converse,
+            args=(client, b"task\0", 20),
+            kwargs={
+                "terminal": guest_terminal.Ends(keyboard, screen, size=(120, 200)),
+                "stopped": lambda: False,
+            },
+        )
+        joined.start()
+        try:
+            until(b"\x1b[8;38;160t")
+            termios.tcsetwinsize(viewer, (50, 90))
+            until(b"\x1b[8;50;90t")
+            os.write(typing, b"\x1b[8;1;1thello\r")  # what is typed can claim no size
+            until(b"hello\r")
+        finally:
+            os.close(printing)  # the client ends
+            joined.join(10)
+    for descriptor in (viewer, screen, keyboard, typing, received):
+        os.close(descriptor)
+
+    assert heard == b"task\0\x1b[8;38;160t\x1b[8;50;90thello\r"
+
+
+@pytest.mark.spec("Operate one investigation in Herdr")
+@pytest.mark.parametrize(
+    ("sent", "found"),
+    [
+        (b"a\x1b[8;38;160tb\x1b[8;50;90tc", (b"abc", (50, 90), b"")),
+        (b"a\x1b[8;38;1", (b"a", None, b"\x1b[8;38;1")),
+        (b"a\x1b", (b"a", None, b"\x1b")),
+        (b"\x1b[B\x1b[200~8t\x1b[201~", (b"\x1b[B\x1b[200~8t\x1b[201~", None, b"")),
+        (b"\x1b[8;38t", (b"\x1b[8;38t", None, b"")),
+    ],
+    ids=["sizes", "cut-off", "only-begun", "keys", "no-size"],
+)
+def test_the_guest_takes_only_a_whole_size_out_of_what_is_typed(sent, found):
+    assert guest_terminal.sized(sent) == found

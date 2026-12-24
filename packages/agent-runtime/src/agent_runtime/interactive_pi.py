@@ -25,7 +25,6 @@ import os
 import stat
 import tarfile
 import time
-from contextlib import suppress
 from dataclasses import replace
 from functools import partial
 
@@ -178,7 +177,7 @@ def attach(device):
 
 def join(terminal):
     # Until the client ends or the host closes the keyboard.
-    typed = b""
+    typed, partial = b"", b""
     os.set_blocking(terminal, False)
     while True:
         sources = [terminal, 0] if len(typed) < 65536 else [terminal]
@@ -187,7 +186,10 @@ def join(terminal):
             data = os.read(0, 4096)
             if not data:
                 return
-            typed += data
+            keys, size, partial = sized(partial + data)
+            typed += keys
+            if size:  # the client is told by its terminal, and draws anew
+                fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
         if writable:
             try:
                 typed = typed[os.write(terminal, typed):]
@@ -422,7 +424,8 @@ def _volumes():
 
 def _program(*, attest=False, carry=False, size=(40, 120), reads=False):
     functions = "\n".join(
-        inspect.getsource(part) for part in (client_digest, unapproved, keep_sign_in, signed_in)
+        inspect.getsource(part)
+        for part in (client_digest, unapproved, keep_sign_in, signed_in, guest_terminal.sized)
     )
     settings = (
         "CLIENT, LOGIN, STATE, HOME, WORK = "
@@ -431,7 +434,7 @@ def _program(*, attest=False, carry=False, size=(40, 120), reads=False):
         % (READABLE, WRITABLE, SETTINGS)
         + "EXTENSION = %r\n" % (EXTENSION if reads else None)
     )
-    # A background terminal can be 200 columns wide. Its padded footer alone would
+    # A terminal no viewer has opened yet can be 200 columns wide. Its padded footer alone would
     # fill a phone screen after reflow. Leave the separate sign-in terminal alone.
     if attest:
         size = (size[0], min(size[1], 80))
@@ -541,9 +544,9 @@ def _launch(
             raise _refusal(reason)
         channel.require(login.get("email"))
 
-    size = (40, 120)
-    with suppress(OSError):
-        size = tuple(reversed(os.get_terminal_size(terminal.screen)))
+    opened = guest_terminal.window(terminal.screen)
+    size = opened or (40, 120)
+    terminal = terminal._replace(size=opened)
     investigating = control.reads is not None
     hosts = CONVERSATION_HOSTS + ((READS,) if investigating else ())
     with guest_releases.way_back(ROUTE), Reads(control.reads) as served:

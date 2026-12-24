@@ -16,6 +16,7 @@ import socket
 import ssl
 import subprocess
 import sys
+import termios
 import threading
 import time
 import uuid
@@ -451,15 +452,16 @@ def test_the_clients_output_reaches_the_screen_only_as_safe_presentation(prepare
 # A stand-in client: what it is given as a terminal, then one answer to each line typed there.
 AT_TERMINAL = r"""
 import fcntl, os, struct, sys, termios
-rows, columns = struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))[:2]
+size = lambda: struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, bytes(8)))[:2]
 own = os.open("/dev/tty", os.O_RDWR)
-print("terminal", os.isatty(0), os.isatty(1), os.isatty(2), rows, columns, flush=True)
+print("terminal", os.isatty(0), os.isatty(1), os.isatty(2), *size(), flush=True)
 for line in sys.stdin:
-    print("answered", line.strip(), flush=True)
+    print("answered", repr(line.strip()), "at", *size(), flush=True)
 """
 
 
 @ROUTE
+@pytest.mark.spec("Operate one investigation in Herdr")
 def test_the_client_converses_at_the_guests_own_terminal_until_its_input_closes(tmp_path):
     client = tmp_path / "client"
     client.write_text("#!%s\n%s" % (sys.executable, AT_TERMINAL))
@@ -497,9 +499,11 @@ def test_the_client_converses_at_the_guests_own_terminal_until_its_input_closes(
         guest.stdin.write(b"\n\0")  # the supervisor's byte, and no task
         assert until(b"terminal True True True 40 80"), bytes(shown)
         guest.stdin.write(b"first\r")
-        assert until(b"answered first"), bytes(shown)
-        guest.stdin.write(b"follow-up\r")
-        assert until(b"answered follow-up"), bytes(shown)
+        assert until(b"answered 'first' at 40 80"), bytes(shown)
+        guest.stdin.write(b"follow\x1b[8;38")  # the host's word of another size, in two reads
+        time.sleep(0.2)
+        guest.stdin.write(b";160t-up\r")
+        assert until(b"answered 'follow-up' at 38 160"), bytes(shown)
 
         guest.stdin.close()  # the operator's terminal is gone
 
@@ -935,6 +939,54 @@ def test_the_pinned_client_reads_and_proposes_through_the_two_tools_alone(real_g
     ]
     assert offered and all(names == sorted(tools) for names in offered), offered
     assert any("ITS-END" in said for said in model.conversations(MODEL)), "the read was cut short"
+
+
+@VM
+@BOOTS
+@RELEASE
+@UNHURRIED
+@pytest.mark.spec("Operate one investigation in Herdr")
+def test_the_pinned_client_draws_its_whole_conversation_for_the_window_it_is_opened_in(
+    real_guest, tmp_path
+):
+    viewer, screen = os.openpty()
+    termios.tcsetwinsize(viewer, (120, 200))
+    keys, keyboard = os.pipe()
+    seen, opened = bytearray(), []
+
+    def drawn(since):
+        return Screen.CONTROL.sub(b" ", bytes(seen[since:]))
+
+    def watch():
+        """A viewer that opens the conversation in a smaller window once it holds an answer."""
+        while chunk := os.read(viewer, 65536):
+            seen.extend(chunk)
+            if not opened and b"STORED-IT" in drawn(0):
+                time.sleep(1)
+                opened.append(len(seen))
+                termios.tcsetwinsize(viewer, (38, 160))
+                threading.Timer(4, os.write, (keyboard, b"\x03")).start()
+                threading.Timer(4.3, os.write, (keyboard, b"\x03")).start()
+
+    threading.Thread(target=watch, daemon=True).start()
+    try:
+        result = interactive_guest._launch(
+            "Remember the codeword quokka.",
+            model=MODEL,
+            effort="high",
+            control=interactive_channel.Control(),
+            terminal=guest_terminal.Ends(keys, screen),
+            timeout=80,
+            channel=unsupervised(),
+        )
+    finally:
+        time.sleep(0.5)
+        (tmp_path / "seen").write_bytes(seen)
+        (tmp_path / "opened").write_text(str(opened))
+
+    assert result.status == 0 and opened
+    again = drawn(opened[0])
+    assert b"quokka" in again and b"STORED-IT" in again, again[-1500:]
 
 
 @VM
