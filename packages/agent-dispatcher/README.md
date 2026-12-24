@@ -1008,6 +1008,11 @@ With `"source": "cli"`, refresh and the monitor use the same direct reads as
 and Codex CLI 0.177.3. Each gets 30 seconds; unsupported clients fail closed.
 Existing CLI mappings need **no reconfiguration**. Restart the monitor with
 the new build to switch readers. No source falls back to another.
+Codex reports the account before and after the read. Claude Code reports
+the account at initialization only; it provides no second independent account
+check for that session. Avoid switching sign-ins during a refresh.
+Reset instants are compared exactly. A changed reset, even by a fraction of
+a second, is not silently rounded to recover a daily allowance.
 
 Only the legacy OAuth account selector (explicit `oauth` or source omitted)
 still needs a separate CodexBar installation (`codexbar usage`, 30 seconds).

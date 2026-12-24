@@ -303,9 +303,11 @@ if claude:
         assert request["type"] == "control_request" and request["request"] == expected
         send({"type":"control_response","response":{"request_id":request["request_id"],
             "subtype":"success","response":result}})
+    org = {"empty":"", "padded":"Acme "}.get(mode, "private org")
     answer({"subtype":"initialize"}, {"account":{"email":email,"apiProvider":"firstParty",
-        "subscriptionType":"Claude Ultra" if mode!="team" else "Claude Team","organization":"private org"}})
-    weekly = {"utilization":30, "resets_at":"2026-12-22T20:00:00Z"}
+        "subscriptionType":"Claude Ultra" if mode!="team" else "Claude Team","organization":org}})
+    weekly = {"utilization":30, "resets_at":"2026-12-22T20:00:00+00:00"}
+    if mode=="fraction": weekly["resets_at"]="2026-12-22T20:00:00.123456+00:00"
     answer({"subtype":"get_usage","skip_behaviors":True},{"rate_limits_available":True,
         "rate_limits":{"seven_day":None if mode=="missing" else weekly,"five_hour":None}})
 else:
@@ -388,6 +390,51 @@ def test_a_weekly_only_read_does_not_depend_on_the_short_window(native, mode):
     assert row["attempt_reason"] == "ok"
     assert row["observation"]["weekly"]["used_percent"] == 30
     assert "short" not in row["observation"]
+
+
+@pytest.mark.spec("Explicit quota sources and windows")
+@pytest.mark.parametrize("route", ["claude-code", "pi-openai"])
+def test_a_native_refresh_keeps_the_existing_cli_daily_spend(native, route, monkeypatch):
+    managed_controls.configure_quota(
+        {route: {"reserve_percent": 30, "daily_limit_percent": 15, "timezone": "Europe/Madrid"}}
+    )
+    config = managed_controls.sampling_routes()[route]
+    previous = {
+        "provider": config["provider"],
+        "account": config["account"],
+        "source": "cli",
+        "observed_at": NOW,
+        "weekly": {"used_percent": 15, "window_minutes": 10080, "resets_at": 1797969600.0},
+    }
+    managed_controls.publish_observation(route, previous, started_at=NOW)
+    for elapsed in (10, 20):
+        monkeypatch.setattr(managed_controls.time, "time", lambda: NOW + elapsed)
+        assert next(quota.refresh(route))["attempt_reason"] == "ok"
+        ledger = managed_controls.operator_request("status")["providers"][route]["quota"]
+        assert ledger["reason"] == "daily-limit-reached"
+        assert ledger["daily_used_percent"] == 15
+    if route == "claude-code":
+        # A different instant, even a fraction later, is not proof of the same window.
+        native.write_text("fraction")
+        monkeypatch.setattr(managed_controls.time, "time", lambda: NOW + 30)
+        row = next(quota.refresh(route))
+        assert row["observation"]["weekly"]["resets_at"] == 1797969600.123456
+        ledger = managed_controls.operator_request("status")["providers"][route]["quota"]
+        assert ledger["state"] == "unknown" and not ledger["available"]
+
+
+@pytest.mark.spec("Subscription sampling")
+@pytest.mark.parametrize("mode", ["empty", "padded"])
+def test_an_unusable_organization_does_not_discard_the_weekly_reading(native, mode):
+    route = "claude-code"
+    managed_controls.configure_quota(
+        {route: {"reserve_percent": 30, "daily_limit_percent": 15, "timezone": "Europe/Madrid"}}
+    )
+    native.write_text(mode)
+    assert next(quota.refresh(route))["attempt_reason"] == "ok"
+    assert managed_controls.organization_evidence(route) == (
+        {"name": None, "id": None} if mode == "empty" else None
+    )
 
 
 @pytest.mark.spec("Subscription sampling")

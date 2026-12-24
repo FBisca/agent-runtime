@@ -217,14 +217,16 @@ def collect(provider: str, config: dict | None = None) -> tuple[dict | None, str
         sample = {"provider": provider, "source": "cli", "observed_at": observed, **windows}
         if config:
             sample["account"] = email
-            if organization is not None:
+            if organization not in (None, ""):
                 if (
-                    not isinstance(organization, str)
-                    or not 0 < len(organization) <= 320
-                    or organization.strip() != organization
+                    isinstance(organization, str)
+                    and len(organization) <= 320
+                    and organization.strip() == organization
                 ):
-                    raise Refused("invalid-response")
-                sample["organization"] = organization
+                    sample["organization"] = organization
+                else:
+                    # Preserve the conflict, not a malformed or unbounded name.
+                    sample["organizations_disagree"] = True
         return sample, "ok"
     except Refused as error:
         return None, str(error)
