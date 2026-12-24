@@ -82,6 +82,7 @@ jobs:
             fi
           done
           "$RUNNER_TEMP/dispatcher-only/bin/agent-dispatcher" --help > /dev/null
+          "$RUNNER_TEMP/dispatcher-only/bin/agent-quota" --help > /dev/null
 
   shellcheck:
     runs-on: ubuntu-latest

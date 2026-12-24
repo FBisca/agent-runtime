@@ -10,6 +10,7 @@ agent-orchestrator = { workspace = true }
 
 [project.scripts]
 agent-dispatcher = "agent_dispatcher.cli:main"
+agent-quota = "agent_dispatcher.native_quota:main"
 
 [build-system]
 requires = ["hatchling"]

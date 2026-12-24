@@ -177,14 +177,15 @@ def test_the_guest_holds_a_conversation_with_only_its_chatgpt_sign_in(tmp_path, 
     before = (login / "auth.json").read_text()
 
     with ended(guest_program(tmp_path, FAKE_CLIENT, "pi", "--no-tools")) as guest:
-        reported = read_until(guest.stdout, b"\n").decode()
+        # The report and guarded marker can arrive together in one pipe read.
+        reported = guest.stdout.readline().decode()
         assert reported.startswith("report "), reported
         assert json.loads(reported.removeprefix("report ")) == {
             "email": ACCOUNT,
             "plan": "plus",
             "expires": LONG_LIVED,
         }
-        read_until(guest.stdout, b"guarded\n")
+        assert guest.stdout.readline() == b"guarded\n"
         guest.stdin.write(("\n%s\0" % task).encode())
         started = read_until(guest.stdout, b'"accountId": "%s"}}' % ACCOUNT_ID.encode()).decode()
         arguments, seen = (

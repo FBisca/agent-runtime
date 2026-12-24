@@ -45,7 +45,11 @@ The collector SHALL publish a bounded independent observation for each explicitl
 - WHEN a failing collector includes private fields in its response
 - THEN only allowlisted observation fields and bounded reasons reach storage or output
 
-#### Scenario: two CodexBar releases are installed
+#### Scenario: inspect both active personal subscriptions without publishing
+- WHEN the operator runs `agent-quota` with either or both clients signed in
+- THEN one JSON object reports each native client's observed windows or bounded failure without identifiers, prompts or Dispatcher state changes
+
+#### Scenario: two CodexBar releases are installed for the legacy OAuth source
 - WHEN `~/.local/bin` holds a `codexbar` and the caller's PATH names another one first
 - THEN a refresh runs the one in `~/.local/bin`, as the background monitor does
 
@@ -305,6 +309,10 @@ The dispatcher SHALL honor the operator's per-route source and required window s
 #### Scenario: an operator selects CLI and weekly only for a matching Claude or Codex account
 - WHEN an operator selects CLI and weekly only for a matching Claude or Codex account
 - THEN refresh publishes the verified weekly balance without inventing a short window or enabling work
+
+#### Scenario: the CLI route is upgraded from CodexBar to direct client reads
+- WHEN the same CLI mapping is refreshed using Claude Code usage controls or Codex account rate limits
+- THEN the selected personal account's windows are matched by kind or duration, not position, without CodexBar fallback or a new daily opening
 
 #### Scenario: the CLI reports a different account or the required window is absent
 - WHEN the CLI reports a different account or the required window is absent

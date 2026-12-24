@@ -36,7 +36,7 @@ hc run --name dispatcher agent-dispatcher tui
   `command -v agent-dispatcher` names that one.
 - `start` needs the [quota routes](#local-subscription-observations) configured.
   Every refresh, from its job, the panel or the terminal screen, looks for
-  `codexbar` in `~/.local/bin` before Homebrew: link the release you use there.
+  the provider clients in `~/.local/bin` before Homebrew.
 - A running [terminal screen](#terminal-screen) keeps the old build: quit it with
   `q` before you start the new one.
 
@@ -300,8 +300,8 @@ day's readings agree. Preview, status, quota rules and general work don't depend
 on it. The identity is kept in the private control store and status never prints
 it.
 
-**No collector reports an id**: `quota refresh` records only the name CodexBar
-gives, when it gives one, so on every installed build the organization stays
+**No collector reports an id**: `quota refresh` records only the name a client
+gives, when it gives one, so the organization stays
 unverified and only the assumption below can let an attempt through.
 
 ### Single-subscription assumption
@@ -955,7 +955,15 @@ before removing it.
 
 ## Local subscription observations
 
-Sampling is explicit and operator-only. From a plain terminal outside an agent
+Run `agent-quota` for one read-only JSON object keyed by route under `providers`,
+or `agent-quota --provider pi-openai` for just Codex. The other route is
+`claude-code`. It reads the **active personal sign-ins**, not the Dispatcher
+mappings. A reading isn't proof that Pi uses that account. It never publishes,
+prints account details, changes limits or requests a model response. Each available
+window gives `used_percent`, `window_minutes` and `resets_at` (Unix seconds).
+Exit 2 means at least one requested client failed; check each route's `reason`.
+
+Publication is explicit and operator-only. From a plain terminal outside an agent
 session, write a local JSON policy and configure it with an absolute file path:
 
 ```json
@@ -963,11 +971,15 @@ session, write a local JSON policy and configure it with an absolute file path:
   "routes": {
     "claude-code": {
       "provider": "claude",
+      "source": "cli",
+      "windows": ["weekly"],
       "account": "operator@example.invalid",
       "max_age_seconds": 120
     },
     "pi-openai": {
       "provider": "codex",
+      "source": "cli",
+      "windows": ["weekly"],
       "account": "operator@example.invalid",
       "max_age_seconds": 120
     }
@@ -990,11 +1002,21 @@ agent-dispatcher quota refresh --provider all --json
 agent-dispatcher status --json
 ```
 
-Install CodexBar separately. Each refresh runs an independent `codexbar usage`
-command, using OAuth with an account selector by default (30 seconds). There is no
-implicit fallback. With explicit `"source": "cli"` the command queries the active
-provider CLI instead (60 seconds), without treating an email as a token-account
-label. Returned account and provider must match the configured identity. With
+With `"source": "cli"`, refresh and the monitor use the same direct reads as
+`agent-quota`: Claude Code's `get_usage` and Codex app-server's
+`account/rateLimits/read` over standard I/O. Tested with Claude Code 2.1.358
+and Codex CLI 0.177.3. Each gets 30 seconds; unsupported clients fail closed.
+Existing CLI mappings need **no reconfiguration**. Restart the monitor with
+the new build to switch readers. No source falls back to another.
+Codex reports the account before and after the read. Claude Code reports
+the account at initialization only; it provides no second independent account
+check for that session. Avoid switching sign-ins during a refresh.
+Reset instants are compared exactly. A changed reset, even by a fraction of
+a second, is not silently rounded to recover a daily allowance.
+
+Only the legacy OAuth account selector (explicit `oauth` or source omitted)
+still needs a separate CodexBar installation (`codexbar usage`, 30 seconds).
+Returned account and provider must match the configured identity. With
 `all`, each route is committed and printed as it completes, even while the other
 route is stalled. JSON refresh output is one sanitized object per completed
 route. Its `attempt_reason` describes that invocation's read/publication outcome;
@@ -1040,7 +1062,7 @@ For a weekly-only subscription, a route inside `routes` can look like:
 }
 ```
 
-CodexBar 0.87.0 reports the CLI sources as `claude` and `codex-cli`.
+Codex may report its week first. Duration, not position, identifies the window.
 With no `windows` setting both `short` (300 minutes) and `weekly` (10080 minutes)
 are required. Select either or both explicitly. A missing selected window or
 reset time invalidates the reading. Reserves apply to the selected windows
