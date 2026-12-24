@@ -638,11 +638,6 @@ def test_a_proven_non_start_is_released_and_may_be_approved_and_run_again(
             held.dial("api.anthropic.com:443")
     assert (held.lost, held.unsettled, guest.times) == ("", "", 1)
     assert provider.asked == []
-    assert states(ID) == ["never-started", "never-started"]
-    # The second was launched, so it was the private trial, which no proof of non-start returns.
-    with pytest.raises(interactive.Refused, match="trial-spent"):
-        with interactive.supervise(interactive.review(scoped), stop=guest.stop, dial=provider.dial):
-            pytest.fail("a second private trial started")
 
 
 ISSUE = {"host": "github.com", "repository": SCOPE.repository, "number": SCOPE.number}
@@ -1182,7 +1177,7 @@ def test_another_organization_name_between_approval_and_launch_starts_nothing(
     assert (provider.asked, admission.status()["slots_held"]) == (sent, 0)
 
 
-def claim_the_trial(route, assignment="first"):
+def attempt(route, assignment="first"):
     """One caller's whole private attempt at its own assignment: "started", or why not."""
     scope = replace(scoped(route), assignment_id=f"triage-{route}-{assignment}")
     try:
@@ -1222,31 +1217,43 @@ def concurrently(*callers):
 
 
 @VERIFICATION
-@pytest.mark.parametrize("later", ["cross-provider", "restarted"])
-def test_the_one_private_trial_is_claimed_once_and_stays_spent(proven, operator, provider, later):
+def test_each_private_assignment_needs_only_its_own_approval(proven, operator, provider):
     prove(operator, provider, "pi-openai")
     # Two callers of the same issue at once, each approved and proven for its own route.
-    said = concurrently(*(partial(claim_the_trial, route) for route in PROVIDERS))
+    said = concurrently(*(partial(attempt, route) for route in PROVIDERS))
+    assert all(one == "started" or "logical-attempt-held" in one for one in said), said
+    assert "started" in said
 
-    assert said.count("started") == 1, said
-    assert admission.status()["slots_held"] == 0
-    # Its guest has ended and its capacity is free; nothing gives the trial back.
-    route = "pi-openai" if later == "cross-provider" else "claude-code"
-    if later == "restarted":
-        (again,) = concurrently(partial(claim_the_trial, route, "later"))
-    else:
-        again = claim_the_trial(route, "later")
-    assert "trial-spent" in again, again
+    for route in PROVIDERS:
+        assert attempt(route, "later") == "started"
+        assert "assignment-already-started" in attempt(route, "later")
     assert admission.status()["slots_held"] == 0
 
 
 @VERIFICATION
-def test_a_trial_that_never_got_its_guest_can_be_approved_again(proven, operator):
+def test_concurrent_callers_of_one_approval_hand_over_once(proven, operator):
+    grant = interactive.review(scoped)
+
+    def launch():
+        try:
+            with interactive.supervise(grant, stop=lambda: None, dial=Provider().dial) as held:
+                held.starting("triage-guest")
+                held.require("local")
+                held.ended()
+            return "started"
+        except controls.ControlError as error:
+            return str(error)
+
+    said = concurrently(launch, launch, launch)
+    assert said.count("started") == 1, said
+
+
+@VERIFICATION
+def test_an_attempt_that_never_got_its_guest_can_be_approved_again(proven, operator):
     grant = interactive.review(scoped)
     with pytest.raises(RuntimeError, match="no guest came up"):
         with interactive.supervise(grant, stop=lambda: None):
             raise RuntimeError("no guest came up")
     assert states(ID) == ["never-started"]
 
-    assert claim_the_trial("claude-code", "later") == "started"
-    prove(operator, Provider())  # a readiness check is no private trial and may still run
+    assert attempt("claude-code", "later") == "started"

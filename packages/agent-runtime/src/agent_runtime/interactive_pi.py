@@ -540,19 +540,19 @@ def _refusal(reason):
 def _unproven(login, timeout, channel):
     """Why the guest's `login` is not shown to be the sampled subscription, or None.
 
-    `channel.budgeted_organization` gives the organization evidence of a day with no opening
-    reading, which only a check on the test budget has; it is held to the same proof as an opened
-    day's. `channel.personal` says the operator confirmed the account as a personal subscription,
+    `channel.passed_organization` gives the organization evidence where the operator set the
+    spending limits aside, and with them the need for a standing reading; it is held to the same
+    proof. `channel.personal` says the operator confirmed the account as a personal subscription,
     which stands in for a plan the login leaves out, never for one it gives.
     """
     sampled = controls.sampling_routes().get(ROUTE)
     status = managed_samples.provider_status().get(ROUTE)
-    billed = controls.organization_evidence(ROUTE)
+    # A failed read can hide a changed account.
+    read = status and status["available"] and status["last_read_reason"] == "ok"
+    billed = controls.organization_evidence(ROUTE) if read else None
     if billed is None:
-        billed = channel.budgeted_organization()
-    if not (sampled and status and status["available"] and billed is not None):
-        return "subscription-unsampled"
-    if status["last_read_reason"] != "ok":  # a failed read can hide a changed account
+        billed = channel.passed_organization()
+    if not sampled or billed is None:
         return "subscription-unsampled"
     if not (isinstance(login, dict) and managed_samples.number(login.get("expires"))):
         return "login-unverified"
@@ -627,7 +627,7 @@ def _launch(
     `task` is the client's first prompt, `control` the supervisor's hold, `timeout` the longest the
     assignment may live. `channel` is the supervised one (interactive_triage.Supervised) and has no
     default: every connection goes through its `dial`, the VM is recorded by its `starting` before
-    it is asked for and by its `ended` once it exited, its `budgeted_organization` and `personal` are
+    it is asked for and by its `ended` once it exited, its `passed_organization` and `personal` are
     what _unproven asks of it, and its `require(email)`, given the account the guest's own sign-in
     names, withholds the task by raising.
 

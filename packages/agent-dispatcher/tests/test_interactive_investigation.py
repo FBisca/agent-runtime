@@ -274,12 +274,11 @@ def settled(condition, seconds=15):
 
 @MAC
 @pytest.mark.spec("Pi handoff parity")
-def test_private_conflict_refuses_before_using_the_trial(world, guest):
+def test_a_private_conflict_refuses_before_anything_is_handed_over(world, guest):
     guest.installation.configure(report=json.dumps({**REPORT, "plan": "team"}))
     run = world.investigate()
     assert run.child.report(seconds=30) == 2
     assert b"plan-mismatched" in run.child.shown
-    assert rows("interactive_trial") == []
     assert guest.installation.received() == b""
 
 
@@ -336,9 +335,8 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
         "gaps": [{"source": "code", "repository": APP, "reason": "source-omitted"}],
         "complete": False,
     }
-    # Verified shutdown: the reservation is released, the trial spent and the guest gone.
+    # Verified shutdown: the reservation is released and the guest gone.
     assert states(run.assignment) == ["stopped"]
-    assert len(rows("interactive_trial")) == 1
     assert not (guest.root / "container.json").exists()
     task = (guest.root / "received").read_text()
     assert task.startswith(interactive_result.TASK) and f"{APP}#7" in task
@@ -361,7 +359,6 @@ def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
 
     run = world.investigate("--ssh")
     run.child.until(b"cancels it)")
-    assert rows("interactive_trial") == []
     from agent_dispatcher import overview
 
     status = overview.dispatcher_status()
@@ -386,7 +383,6 @@ def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
 
     assert run.child.report(seconds=15) == 0, run.child.shown
     assert world.kept(run.assignment)["issue"] == {"repository": APP, "number": 7}
-    assert len(rows("interactive_trial")) == 1
     (final,) = overview.dispatcher_status()["interactive_jobs"]
     assert final["phase"] == "completed" and final["result"] and not final.get("request")
     assert world.operator.shown() == dialogs, "no dialog was opened"
@@ -529,7 +525,6 @@ def test_a_session_that_ended_is_served_nothing_and_keeps_no_proposal(world, gue
 def test_a_changed_queue_selection_opens_nothing(world, guest, capsys):
     assert cli.main(["triage-interactive", "--investigate", "--issue", "acme/app#8"]) == 2
     assert "candidate changed" in capsys.readouterr().err
-    assert rows("interactive_trial") == []
 
 
 @MAC
@@ -546,7 +541,7 @@ def test_an_unverified_route_gives_an_approved_assignment_no_guest(
     assert status == 2, run.child.shown
     assert b"readiness-unverified" in run.child.shown
     assert prepared.received() == b"" and "create" not in prepared.calls()
-    assert admission.status()["slots_held"] == 0 and rows("interactive_trial") == []
+    assert admission.status()["slots_held"] == 0
 
 
 # The pinned release in a real disposable VM from here on: no network interface, test-only volumes,

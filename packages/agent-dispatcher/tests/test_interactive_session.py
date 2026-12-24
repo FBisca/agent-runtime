@@ -116,7 +116,7 @@ def test_the_check_opens_its_verified_child_which_holds_the_synthetic_session(
     assert guest.received() == f"{prompt}\0{follow_up}\r\x03".encode()
     assert states(assignment) == ["stopped"]
     assert [row[-1] for row in rows("interactive_check")] == ["verified"]
-    assert rows("interactive_trial") == [] and rows("pilot") == []
+    assert rows("pilot") == []
 
 
 @MAC

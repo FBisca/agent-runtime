@@ -130,7 +130,7 @@ def investigate(
         if status:
             raise interactive.Refused(
                 "Interactive triage denied: client-failed; the client exited %d. Nothing is resent "
-                "or relaunched, and the one private trial is spent." % status
+                "or relaunched; another attempt needs a new approval." % status
             )
     return _settled(held)
 

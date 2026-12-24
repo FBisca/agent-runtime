@@ -2,7 +2,7 @@
 
 Only the two pilot commands and triage-interactive can start anything, and only where the operator
 has prepared their guest. An interactive investigation also needs a verified readiness check of its
-route and the operator's approval, and there is one private trial.
+route, unless the operator runs past it, and always their approval.
 """
 
 import argparse

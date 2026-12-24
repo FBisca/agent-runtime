@@ -25,7 +25,7 @@ BOUNDARY = pytest.mark.spec("Inactive live triage boundary")
 SPENDING = pytest.mark.spec("Supervised interactive assignment spending")
 PRIVATE = b"triage acme/app#7 with PRIVATE-EVIDENCE"
 # What a launch takes from its supervised channel besides `starting`.
-SUPERVISED = ("dial", "ended", "require", "budgeted_organization", "personal")
+SUPERVISED = ("dial", "ended", "require", "passed_organization", "personal")
 
 
 def approve(operator, route="pi-openai", model=MODEL):  # noqa: F811

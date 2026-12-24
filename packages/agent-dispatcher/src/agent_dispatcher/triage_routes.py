@@ -6,7 +6,7 @@ Resolving a route only reads quota evidence: it reserves nothing and starts no c
 
 import json
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from pathlib import Path
 
 from . import controls
@@ -125,14 +125,15 @@ def resolve(
     tier: str,
     override: str | None,
     closed: Mapping[str, str | None] | None = None,
-    excepted: Callable[[str], object] = lambda _: None,
+    *,
+    anyway: bool = False,
 ) -> dict:
     """The one route a new assignment of this tier would use now, with what it was chosen from.
 
     An override is for this call alone and is never replaced: the route it names is used or
-    refused. `closed` gives, by provider, why this caller cannot launch a route now, and `excepted`
-    says whether the runtime would still launch one its quota refuses, which ranks last. Raises
-    PreviewError when there is no route, and ControlError when the runtime
+    refused. `closed` gives, by provider, why this caller cannot launch a route now. With `anyway` an
+    override is used though a limit holds it, for a caller whose review asks the operator to run
+    past that limit. Raises PreviewError when there is no route, and ControlError when the runtime
     cannot say.
     """
     routes = [approved_route(tier, override)] if override is not None else default_routes(tier)
@@ -142,7 +143,7 @@ def resolve(
         provider = providers.get(route["provider"])
         reason = (closed or {}).get(route["provider"])
         limit = ("route-closed", reason) if reason else limit_on(provider)
-        if limit and not reason and excepted(route["provider"]):
+        if limit and not reason and anyway and override is not None and provider:
             eligible.append({**route, "headroom": 0.0})  # nothing shows that any is left
         elif limit is None:
             eligible.append({**route, "headroom": provider["quota"]["headroom"]})
@@ -158,7 +159,15 @@ def resolve(
             if override is not None
             else f"no eligible {tier} triage route"
         )
-        raise Refused(f"{refused}: {limits} — nothing was started and no other route is tried")
+        named = (
+            " To run past a limit this once, name the route with --route and approve it in your "
+            "own terminal."
+            if anyway and override is None
+            else ""
+        )
+        raise Refused(
+            f"{refused}: {limits} — nothing was started and no other route is tried.{named}"
+        )
     # Most headroom first; the provider's name breaks a tie, the same way every time.
     eligible.sort(key=lambda route: (-route["headroom"], route["provider"]))
     chosen = eligible[0]

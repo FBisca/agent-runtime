@@ -157,23 +157,19 @@ def migrate(db: sqlite3.Connection) -> None:
         "(day TEXT PRIMARY KEY, reservation_id TEXT NOT NULL)"
     )
     # The interactive routes' own proof and claim, apart from the pilot's so that neither borrows
-    # or spends the other's. `seq` ranks each route's readiness checks; the one row of
-    # interactive_trial is the private trial, spent for good. Additive, like the tables above.
+    # or spends the other's. `seq` ranks each route's readiness checks. Additive, like the tables
+    # above.
     db.execute(
         "CREATE TABLE IF NOT EXISTS interactive_check (seq INTEGER PRIMARY KEY, "
         "reservation_id TEXT NOT NULL UNIQUE, route TEXT NOT NULL, binding TEXT NOT NULL, "
         "state TEXT NOT NULL CHECK(state IN ('claimed','succeeded','verified')))"
     )
+    # The limits the operator set aside for one assignment, as its review named them. Additive, like
+    # the tables above. A pool can also hold interactive_trial, interactive_budget and
+    # interactive_exception, which this replaced: they stay as they are and nothing reads them.
     db.execute(
-        "CREATE TABLE IF NOT EXISTS interactive_trial "
-        "(singleton INTEGER PRIMARY KEY CHECK(singleton=1), reservation_id TEXT NOT NULL)"
-    )
-    # Each session of the interactive Pi check's test budget, kept for good. Additive, like the
-    # tables above. A pool can also hold interactive_exception, the row of the dated exception this
-    # replaced: it stays as it is and nothing reads it.
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS interactive_budget "
-        "(session INTEGER PRIMARY KEY CHECK(session IN (1,2)), reservation_id TEXT NOT NULL UNIQUE)"
+        "CREATE TABLE IF NOT EXISTS interactive_override "
+        "(assignment_id TEXT PRIMARY KEY, limits TEXT NOT NULL)"
     )
     db.execute(
         "CREATE TABLE IF NOT EXISTS interactive_jobs (assignment_id TEXT PRIMARY KEY, "

@@ -18,6 +18,10 @@ from .managed_samples import (
     provider_status_at,
 )
 
+# The kinds of limit an operator can set aside for one interactive assignment, see held_by.
+SPENDING, PAUSE, CAPACITY = "spending", "pause", "capacity"
+HELD_ATTEMPT = "logical-attempt-held; reconcile the original reservation, never launch a duplicate."
+
 
 class AdmissionError(ControlError):
     """The current managed request cannot obtain permission to spend."""
@@ -62,51 +66,57 @@ def subscription_of(db, route):
     return {key: config.get(key) for key in ("provider", "account")}
 
 
-def require_evidence(db, route, recipient, *, since=None, running=False):
+def held_by(db, route, issue):
+    """The limits that hold a new interactive assignment now: what each kind reads as, or {}.
+
+    These are the operator's own rules for automatic work, so the operator can set each kind aside
+    for one assignment, named in the review they answer. `passed` below holds the kinds they did.
+    Whose account is spent, and by whom it is billed, is not among them: that is refused here.
+    """
+    provider = _spendable(db, route)
+    quota = provider.get("quota", {})
+    spending = [] if quota.get("available") else [quota.get("reason", "route-disabled")]
+    if provider.get("last_read_reason") not in ("ok", None):
+        spending.append("latest-read-failed (%s)" % provider["last_read_reason"])
+    if _exhausted(provider):
+        spending.append("allowance-exhausted")
+    mode = operator_intent(db)
+    slots = _slots_held(db, issue_identity(issue), "triage", "proposal:new", "")
+    found = {
+        SPENDING: ", ".join(dict.fromkeys(spending)),
+        PAUSE: "" if mode == "running" else "operator-" + mode,
+        CAPACITY: slots.partition(";")[0],
+    }
+    return {kind: reason for kind, reason in found.items() if reason}
+
+
+def require_evidence(db, route, recipient, *, since=None, running=False, passed=()):
     """The route's evidence while it is fresh, eligible and the approved recipient's, or a refusal.
 
-    One interactive assignment is held to this before its launch and for as long as it runs, with
-    no exception to any rule. `since` is when the reading it launched on was taken: every identity
-    read from then on has to agree.
+    One interactive assignment is held to this before its launch and for as long as it runs.
+    `since` is when the reading it launched on was taken: every identity read from then on has to
+    agree. Where the operator passed the spending limits, only the identity is left to hold.
     """
-    return _matching(
-        db, route, recipient, eligible_provider(db, route), since=since, running=running
-    )
-
-
-def read_stands(provider, running):
-    """Only transport failures after handoff can use an otherwise eligible, unexpired sample."""
-    reason = provider["last_read_reason"]
-    return reason == "ok" or (running and reason in ("collector-failed", "collector-timeout"))
-
-
-def _matching(db, route, recipient, provider, *, since=None, running=False):
-    """`provider`, already decided to have quota, while the rest of require_evidence holds for it.
-
-    Apart from the quota decision for Pi's synthetic test budget (interactive_budget) alone.
-    """
-    observation = provider["observation"]
+    provider = _spendable(db, route) if SPENDING in passed else eligible_provider(db, route)
     # A failed latest read can hide a changed account, however fresh the earlier reading is.
-    if not read_stands(provider, running):
-        raise AdmissionError(
-            "Managed launch denied: latest-read-failed (%s); refresh the route's quota and review "
-            "the assignment again once it succeeds." % provider["last_read_reason"]
-        )
+    if SPENDING not in passed and not read_stands(provider, running):
+        raise _unread(provider)
     approved = {key: recipient.get(key) for key in ("provider", "account")}
     if subscription_of(db, route) != approved:
         raise AdmissionError(
             "Managed launch denied: subscription-mismatched; %s no longer spends the approved "
             "account. Restore its mapping or review the assignment again." % route
         )
-    # Where no reserve holds a spent window, spending past it is billed outside the subscription.
-    if any(observation.get(name, {}).get("used_percent", 0) >= 100 for name in ("short", "weekly")):
+    if SPENDING in passed:
+        return provider
+    if _exhausted(provider):
         raise AdmissionError(
             "Managed launch denied: allowance-exhausted; wait for the window to reset, then refresh "
             "the route's quota."
         )
     if (
         billed_organization_at(db, route) != recipient.get("organization")
-        or organizations_since(db, route, since or observation["observed_at"]) is None
+        or organizations_since(db, route, since or provider["observation"]["observed_at"]) is None
     ):
         raise AdmissionError(
             "Managed launch denied: organization-mismatched; the quota readings no longer name the "
@@ -115,10 +125,39 @@ def _matching(db, route, recipient, provider, *, since=None, running=False):
     return provider
 
 
-def require_launch(db, route, recipient):
+def _spendable(db, route):
+    """The route's evidence, however little there is, unless it read another account."""
+    provider = provider_status_at(db, controls.time.time()).get(route, {})
+    if provider.get("last_read_reason") == "identity-mismatch":
+        raise _unread(provider)
+    return provider
+
+
+def _unread(provider):
+    return AdmissionError(
+        "Managed launch denied: latest-read-failed (%s); refresh the route's quota and review "
+        "the assignment again once it succeeds." % provider["last_read_reason"]
+    )
+
+
+def read_stands(provider, running):
+    """Only transport failures after handoff can use an otherwise eligible, unexpired sample."""
+    reason = provider.get("last_read_reason")
+    return reason == "ok" or (running and reason in ("collector-failed", "collector-timeout"))
+
+
+def _exhausted(provider):
+    """Whether a window is spent: with no reserve, more is billed outside the subscription."""
+    observation = provider.get("observation") or {}
+    windows = [observation.get(name, {}) for name in ("short", "weekly")]
+    return any(window.get("used_percent", 0) >= 100 for window in windows)
+
+
+def require_launch(db, route, recipient, passed=()):
     """What a new interactive assignment needs now; returns the evidence it would launch on."""
-    require_running(db)
-    return require_evidence(db, route, recipient)
+    if PAUSE not in passed:
+        require_running(db)
+    return require_evidence(db, route, recipient, passed=passed)
 
 
 def require_running(db):
@@ -151,29 +190,19 @@ def holds(db, reservation_id):
     return db.execute(query, (reservation_id,)).fetchone() is not None
 
 
-def admit_assignment(*, issue, assignment_id, route, recipient, fingerprint):
+def admit_assignment(*, issue, assignment_id, route, recipient, fingerprint, passing=None):
     """Reserve shared capacity for one approved interactive assignment, or refuse.
 
     It takes the triage step's slot, so that no two triage attempts of an issue run at once,
     whichever provider or interface asked. The caller's last check before the launch is its own.
+    `passing(db)` gives the kinds of held_by() the operator set aside for this assignment.
     """
-    return _admit(
-        require_launch,
-        issue=issue,
-        assignment_id=assignment_id,
-        route=route,
-        recipient=recipient,
-        fingerprint=fingerprint,
-    )
-
-
-def _admit(require, *, issue, assignment_id, route, recipient, fingerprint):
-    """admit_assignment on what `require(db, route, recipient)` allows, for the reason _matching has."""
     issue = issue_identity(issue)
     require_identity(assignment_id, fingerprint)
     permit = {"assignment_id": assignment_id, "worker_id": uuid.uuid4().hex}
     with controls.control_database(write=True) as db:
-        require(db, route, recipient)
+        passed = passing(db) if passing else ()
+        require_launch(db, route, recipient, passed)
         # One launch per assignment, across processes and restarts: only proof that nothing
         # started lets the same one be asked for again.
         query = "SELECT 1 FROM reservations WHERE assignment_id=? AND state<>'never-started'"
@@ -191,25 +220,19 @@ def _admit(require, *, issue, assignment_id, route, recipient, fingerprint):
             route=route,
             fingerprint=fingerprint,
             subscription=json.dumps(subscription_of(db, route), sort_keys=True),
+            beyond=CAPACITY in passed,
             **permit,
         )
     return {"reservation_id": reservation, **permit}
 
 
-def claim_slots(  # noqa: PLR0913
-    db, *, issue, step, attempt, owner, route, fingerprint, assignment_id, worker_id, subscription
-):
-    """Take the shared issue and worker slots inside the caller's write transaction.
-
-    This grants no permission to spend: the caller has already decided that.
-    """
+def _slots_held(db, issue, step, attempt, worker_id):
+    """Which shared slot is taken and what to do about it, or ""."""
     active = db.execute(
         "SELECT host,repository,number FROM reservations WHERE state='reserved' LIMIT 1"
     ).fetchone()
     if active and tuple(issue.values()) != tuple(active):
-        raise AdmissionError(
-            "Managed launch denied: issue-slot-held; wait for authoritative completion of the active issue."
-        )
+        return "issue-slot-held; wait for authoritative completion of the active issue."
     # The final component is the attempt generation, not a second authority to
     # run the same assignment. Keep full identities for replay and history.
     logical = attempt.rpartition(":")[0] or attempt
@@ -218,26 +241,43 @@ def claim_slots(  # noqa: PLR0913
         "AND step=? AND state='reserved'",
         (*issue.values(), step),
     ).fetchall()
-    if (
-        any((row[0].rpartition(":")[0] or row[0]) == logical for row in concurrent)
-        or db.execute(
-            "SELECT 1 FROM reservations WHERE host=? AND repository=? AND number=? AND step=? AND attempt=?",
-            (*issue.values(), step, attempt),
-        ).fetchone()
-    ):
-        raise AdmissionError(
-            "Managed launch denied: logical-attempt-held; reconcile the original reservation, never launch a duplicate."
-        )
-    if (
-        db.execute(
-            "SELECT COUNT(DISTINCT worker_id) FROM reservations WHERE state='reserved' AND worker_id<>?",
-            (worker_id,),
-        ).fetchone()[0]
-        >= 2
-    ):
-        raise AdmissionError(
-            "Managed launch denied: worker-slots-held; wait for authoritative worker completion."
-        )
+    if any((row[0].rpartition(":")[0] or row[0]) == logical for row in concurrent):
+        return HELD_ATTEMPT
+    workers = db.execute(
+        "SELECT COUNT(DISTINCT worker_id) FROM reservations WHERE state='reserved' AND worker_id<>?",
+        (worker_id,),
+    ).fetchone()[0]
+    if workers >= 2:
+        return "worker-slots-held; wait for authoritative worker completion."
+    return ""
+
+
+def claim_slots(  # noqa: PLR0913
+    db,
+    *,
+    issue,
+    step,
+    attempt,
+    owner,
+    route,
+    fingerprint,
+    assignment_id,
+    worker_id,
+    subscription,
+    beyond=False,
+):
+    """Take the shared issue and worker slots inside the caller's write transaction.
+
+    This grants no permission to spend: the caller has already decided that. `beyond` takes them
+    however many are held, which only the operator's own answer allows.
+    """
+    replayed = db.execute(
+        "SELECT 1 FROM reservations WHERE host=? AND repository=? AND number=? AND step=? AND attempt=?",
+        (*issue.values(), step, attempt),
+    ).fetchone()
+    held = "" if beyond else _slots_held(db, issue, step, attempt, worker_id)
+    if held or replayed:
+        raise AdmissionError("Managed launch denied: " + (held or HELD_ATTEMPT))
     reservation = uuid.uuid4().hex
     db.execute(
         "INSERT INTO reservations VALUES (?,?,?,?,?,?,?,?,?,?,?,'reserved',?,?)",

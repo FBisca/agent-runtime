@@ -102,11 +102,15 @@ def _asked(args) -> dict:
     return {"ssh": lambda line: print(line, flush=True)} if args.ssh else {}
 
 
-def _route(args, launcher, excepted=lambda _: None) -> dict:
-    """The eligible route among those that can be launched now, for the operator alone."""
+def _route(args, launcher) -> dict:
+    """The eligible route among those that can be launched now, for the operator alone.
+
+    A route they name is opened though a limit holds it: its review in their own terminal names the
+    limit and asks whether to run anyway.
+    """
     controls.runtime_boundary().require_operator()
     closed = {name: launcher.unavailable(name) for name in PROVIDERS}
-    return triage_routes.resolve(args.difficulty, args.route, closed, excepted)
+    return triage_routes.resolve(args.difficulty, args.route, closed, anyway=args.ssh)
 
 
 def _open(route: dict, job: dict, *extra: str) -> dict:
@@ -127,9 +131,7 @@ def _open(route: dict, job: dict, *extra: str) -> dict:
 def _open_check(args, launcher) -> None:
     """Open the readiness check's child, only where its route can be launched now."""
     interactive = controls.interactive_boundary()
-    # The runtime's test budget is a readiness check's alone, and approved in the child.
-    offered = getattr(interactive, "budget_offered", lambda _: None)
-    route = _route(args, launcher, offered)
+    route = _route(args, launcher)
     job = {
         "assignment_id": interactive.check_id(),
         "repository": interactive.CHECK_REPOSITORY,
@@ -255,7 +257,7 @@ def _investigate(args, launcher, refusals) -> None:
     if not kept:
         last = f" Its last offer was refused: {refused[-1]}" if refused else ""
         raise controls.ControlError(
-            f"no proposal was kept: the session ended without an accepted one.{last} The one "
-            "private trial is spent; triage the issue by hand on GitHub."
+            f"no proposal was kept: the session ended without an accepted one.{last} "
+            "Investigate the issue again with a new approval, or triage it by hand on GitHub."
         )
     print(reopen[0].upper() + reopen[1:], flush=True)
