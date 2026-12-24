@@ -254,8 +254,7 @@ def _investigate(args, launcher, refusals) -> None:
         try:
             # Stands until the run applies it: one that ends any other way leaves it to the operator.
             waits = issue_update.outcome_of("held", "the run ended before it was applied")
-            if not kept:
-                interactive_result.note_update(args.attend, waits)
+            interactive_result.note_update(args.attend, waits)
             interactive_result.retain(
                 args.attend,
                 offered,

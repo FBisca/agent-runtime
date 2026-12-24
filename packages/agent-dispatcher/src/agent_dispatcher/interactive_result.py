@@ -190,7 +190,8 @@ def said_of(noted: dict | None) -> str:
         return f"Updated on GitHub: {changed}."
     if noted["state"] == "left":
         before = f" Changed on GitHub before that: {changed}." if changed else ""
-        return f"You left the issue as it is.{before}"
+        doubt = f" It is not known whether an earlier try reached GitHub: {why}." if why else ""
+        return f"You left the issue as it is.{before}{doubt}"
     if noted["state"] == "unknown":
         before = f" Changed before that: {changed}." if changed else ""
         return (

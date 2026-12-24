@@ -221,13 +221,20 @@ def test_the_operators_word_reaches_no_closed_issue(github):
             "## Next step\n\nOld\n\n**Owner:** Sam\n",
             "## Next step\n\nNew.\n\n**Owner:** Sam\n",
         ),
+        ("**Next step:**\n**Owner:** Sam", "**Next step:** New.\n**Owner:** Sam"),
+        ("## Next step\n\n## Notes\nB", "## Next step\n\nNew.\n\n## Notes\nB"),
+        (
+            "## Next step\n\n<!-- one line -->\n",
+            "## Next step\n\nNew.\n\n<!-- one line -->\n",
+        ),
         ("A --> B", "A --> B\n\n## Next step\n\nNew.\n"),
         ("Close `<!--` here", "Close `<!--` here\n\n## Next step\n\nNew.\n"),
     ],
     ids=[
         *("empty", "section", "subsection", "inline", "crlf", "marker", "quoted", "with-code"),
         *("template-comment", "nested-fence", "inline-labels", "inline-heading", "inline-marker"),
-        *("indented-heading", "rule", "label-after", "arrow", "comment-in-code"),
+        *("indented-heading", "rule", "label-after", "unfilled-label"),
+        *("unfilled-heading", "unfilled-hint", "arrow", "comment-in-code"),
     ],
 )
 def test_only_the_next_step_of_the_text_changes(body, expected):
@@ -245,10 +252,20 @@ def test_only_the_next_step_of_the_text_changes(body, expected):
         "<details>\n\n## Next step\nOld\n\n</details>\n\nB",
         "**Next step:** old <b>\nbold</b>",
         "## Next step\nOld <!-- hidden\n## Notes\n-->",
+        "## Next step\n\nOld\n\nNotes\n---\n\nImportant",
+        "**Next step:** old\n---\nB",
+        "1. a\n\n   ## Next step\n   old\n\n2. b",
+        "See [spec][1]\n\n## Next step\n\nOld\n\n[1]: https://example.com",
+        "See[^a]\n\n## Next step\n\nOld\n\n[^a]: A note.",
+        "## Next step\n\n<!-- hint -->\n\nOld step",
+        "## Next step\n\n**Decision needed:** old",
+        "**Next step:**\n\nOld step",
     ],
     ids=[
         *("two", "open-code", "shorter-close", "open-comment"),
         *("underlined-heading", "details", "inline-html", "comment-inside"),
+        *("dashed-heading", "inline-is-a-heading", "in-a-list", "link-target", "footnote"),
+        *("step-after-hint", "step-is-a-label", "step-in-next-paragraph"),
     ],
 )
 def test_a_text_whose_next_step_cannot_be_told_is_held(github, body):
@@ -269,6 +286,8 @@ def test_a_text_whose_next_step_cannot_be_told_is_held(github, body):
         ("&#64;someone", "&amp;#64;someone"),
         ("~~~ hide", r"\~~~ hide"),
         ("# Loud", r"\# Loud"),
+        ("1. ~~~ hide", r"1\. ~~~ hide"),
+        ("Compare a --> b.", "Compare a --&gt; b."),
         ("[a]: https://example.com", r"\[a]: https://example.com"),
         ("See ![x](https://example.com/?q=1)", r"See !\[x](https://example.com/?q=1)"),
         ("## Next step: Plan it.", "Plan it."),
@@ -288,6 +307,12 @@ def test_the_agents_words_notify_nobody_and_change_no_other_text(github, step, w
     # Applied again, it changes nothing.
     applied(next_step=step)
     assert made.issue["body"] == after
+
+
+def test_a_step_that_would_not_read_as_one_is_held(github, monkeypatch):
+    made = github()
+    monkeypatch.setattr(issue_update, "_plain", lambda _step: "## Next step")
+    assert (applied()["state"], made.writes) == ("held", [])
 
 
 def test_a_step_that_says_nothing_is_held(github):
@@ -318,9 +343,10 @@ def test_an_issue_is_not_given_a_second_status(github, word):
     assert (done["state"], made.writes) == ("held", []) and "status:building" in done["reason"]
 
 
-def test_a_public_issue_waits_for_the_operator(github):
+@pytest.mark.parametrize("private", [False, None], ids=["public", "not-said"])
+def test_a_public_issue_waits_for_the_operator(github, private):
     made = github()
-    made.private = False
+    made.private = private
     done = applied()
     assert (done["state"], made.writes) == ("held", []) and "public" in done["reason"]
     assert issue_update.apply(HERE, proposal(), None)["state"] == "updated"

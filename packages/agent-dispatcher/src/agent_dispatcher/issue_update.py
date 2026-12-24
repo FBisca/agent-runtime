@@ -23,9 +23,11 @@ HEADING = re.compile(r"^ {0,3}(#{1,6})[ \t]+next step:?[ \t]*\r?$", re.MULTILINE
 INLINE = re.compile(r"^\*\*next step(?::\*\*|\*\*:?)", re.MULTILINE | re.IGNORECASE)
 # A line that starts something else than the Next step it follows: a marker, a rule or a label.
 OTHER = r"<!--|([-*_])[ \t]*(?:\1[ \t]*){2,}\r?$|\*\*[^*\n]+(?::\*\*|\*\*:)"
-# What a replaced text may not hold, because its other half could stand outside: a tag, a comment,
-# or a line that turns the one above it into a heading.
-ENTANGLED = re.compile(r"<[A-Za-z/!?]|-->|\S[^\n]*\n {0,3}(?:=+|-+)[ \t]*\r?$", re.MULTILINE)
+# What a replaced text may not hold, because something outside it could depend on it: a tag, a
+# comment, or what a link or a footnote elsewhere points to.
+ENTANGLED = re.compile(r"<[A-Za-z/!?]|-->|^ {0,3}\[[^\]\n]+\]:", re.MULTILINE)
+# A line that turns the one above it into a heading.
+UNDERLINED = re.compile(r"\S[^\n]*\n {0,3}(?:=+|-+)[ \t]*\r?$", re.MULTILINE)
 
 
 class Held(PreviewError):
@@ -40,7 +42,8 @@ def settle(root: Path, assignment: str, *, leave: bool = False) -> str:
         if not noted or noted["state"] not in interactive_result.WAITS:
             raise PreviewError("nothing waits for you here: the proposal was settled")
         if leave:
-            outcome = {**noted, "state": "left", "reason": ""}
+            doubt = noted["reason"] if noted["state"] == "unknown" else ""
+            outcome = {**noted, "state": "left", "reason": doubt}
             interactive_result.note_update(assignment, outcome)
         else:
             _write(root, assignment, None, noted)
@@ -62,7 +65,7 @@ def _write(root: Path, assignment: str, approved: dict | None, noted: dict) -> N
     interactive_result.note_update(assignment, cut)
     done = apply_from(root, kept, approved)
     state = done["state"]
-    if noted["state"] == "unknown" and state != "updated":
+    if noted["state"] == "unknown" and state == "held":
         state = "unknown"
     added = list(dict.fromkeys([*noted["added"], *done["added"]]))
     stepped = noted["next_step"] or done["next_step"]
@@ -197,11 +200,13 @@ def _plain(step: str) -> str:
     parts = re.split(r"(`[^`]*`)", step) if plain else [step]
     escaped = "".join(part if plain and at % 2 else _escaped(part) for at, part in enumerate(parts))
     block = r"#|~~~|=|\||>|[-+*_](?=[-+*_\s]*$|\s)|\[(?=[^\]]*\]:)"
+    escaped = re.sub(r"^(\d+)(?=[.)](?:\s|$))", r"\1\\", escaped)
     return re.sub(rf"^(?={block})", r"\\", escaped)
 
 
 def _escaped(text: str) -> str:
     text = re.sub(r"[\\`]", r"\\\g<0>", text).replace("&", "&amp;").replace("<", "&lt;")
+    text = text.replace("-->", "--&gt;")
     # An unseen character parts the @ from the name; a picture would be fetched by its reader.
     return text.replace("@", "@&#8203;").replace("![", r"!\[")
 
@@ -234,6 +239,27 @@ def _seen(body: str) -> str:
     return seen
 
 
+def _require_text(seen: str, found: re.Match, stop: int) -> None:
+    """Refuse a Next step, the one `found` opens, that is not plainly the text up to `stop`."""
+    start, inline = found.end(), found.re is INLINE
+    # The line it stops at may be the underline of a heading.
+    after = seen.find("\n", stop + 1)
+    ended = len(seen) if after < 0 else after
+    if (
+        found[0].startswith(" ")  # it may stand inside a list
+        or ENTANGLED.search(seen, start, stop)
+        or UNDERLINED.search(seen, found.start() if inline else start, ended)
+    ):
+        raise Held("the issue's Next step holds more than text; change it on GitHub")
+    if not seen[start:stop].strip():
+        rest = re.sub(r"<!--.*?-->", "", seen[stop:], flags=re.DOTALL).lstrip()
+        label = r"|\*\*[^*\n]+(?::\*\*|\*\*:)" if inline else ""
+        if rest and not re.match(
+            rf"#{{1,6}}\s|([-*_])[ \t]*(?:\1[ \t]*){{2,}}\r?(?:\n|$){label}", rest
+        ):
+            raise Held("it can't be told where the issue's Next step ends; change it on GitHub")
+
+
 def with_next_step(body: str, step: str) -> str:
     """The issue's text with this Next step in place of its own, or after everything else."""
     seen = _seen(body)
@@ -252,8 +278,7 @@ def with_next_step(body: str, step: str) -> str:
     )
     end = ends.search(seen, start)
     stop = end.start() if end else len(body)
-    if ENTANGLED.search(seen, start, stop):
-        raise Held("the issue's Next step holds more than text; change it on GitHub")
+    _require_text(seen, (headings or inline)[0], stop)
     if inline:
         # A line's own ending stays with what follows it.
         kept = body[stop - 1 :] if end and body[stop - 1] == "\r" else body[stop:]

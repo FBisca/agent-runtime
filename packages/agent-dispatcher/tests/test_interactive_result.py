@@ -292,6 +292,16 @@ def test_what_was_settled_is_not_settled_again(operator, tmp_path, monkeypatch, 
 
 
 @pytest.mark.spec("Issue update after triage")
+def test_leaving_an_issue_keeps_the_doubt_about_an_earlier_try(operator, tmp_path):
+    interactive_result.note_update(ASSIGNMENT, {**HELD, "state": "unknown", "reason": "offline"})
+    said = issue_update.settle(tmp_path, ASSIGNMENT, leave=True)
+    assert said == (
+        "You left the issue as it is. It is not known whether an earlier try reached GitHub: "
+        "offline."
+    )
+
+
+@pytest.mark.spec("Issue update after triage")
 def test_a_second_press_does_not_meet_the_first(operator, tmp_path, monkeypatch):
     interactive_result.note_update(ASSIGNMENT, HELD)
 
@@ -324,8 +334,13 @@ def test_a_second_press_does_not_meet_the_first(operator, tmp_path, monkeypatch)
         ),
         ({**HELD, "state": "unknown"}, HELD, {**HELD, "state": "unknown"}),
         ({**HELD, "state": "unknown"}, UPDATED, UPDATED),
+        # Read back since: what the issue says is known again.
+        ({**HELD, "state": "unknown"}, {**HELD, "state": "failed"}, {**HELD, "state": "failed"}),
     ],
-    ids=["partly-then-held", "partly-then-done", "unknown-then-held", "unknown-then-done"],
+    ids=[
+        *("partly-then-held", "partly-then-done", "unknown-then-held", "unknown-then-done"),
+        "unknown-then-read",
+    ],
 )
 def test_a_later_try_forgets_nothing_the_first_one_did(
     operator, tmp_path, monkeypatch, first, then, kept_note
