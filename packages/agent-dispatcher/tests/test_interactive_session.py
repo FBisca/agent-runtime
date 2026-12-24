@@ -204,7 +204,9 @@ def agent_investigates(monkeypatch):
 
 @MAC
 @pytest.mark.spec("Start and review in Dispatcher")
+@pytest.mark.parametrize("accept", [False, True])
 def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
+    accept,
     guest,
     hc,
     operator,  # noqa: F811
@@ -212,8 +214,11 @@ def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
     monkeypatch,
     capsys,
 ):
+    import termios
+
     from agent_dispatcher import overview, tui
 
+    guest.configure(reply="converses", report=json.dumps(REPORT))
     assert cli.main(["triage-interactive", "--check"]) == 0, capsys.readouterr().err
     (run,) = [call for call in hc.calls() if call[0] == "run"]
     program = run[run.index("--parent") + 2 :]
@@ -231,6 +236,11 @@ def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
         monkeypatch.setattr(tui, "read_queue", lambda: {"queue": None, "way_out": "offline"})
 
         def screen():
+            if accept:
+                mode = termios.tcgetattr(0)
+                mode[0] &= ~termios.ICRNL
+                mode[1] &= ~termios.OPOST
+                termios.tcsetattr(0, termios.TCSANOW, mode)
             sys.stdin = open(0, closefd=False)
             return installed(["tui"])()
 
@@ -240,14 +250,23 @@ def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
             phone.type(b"\r")
             phone.until(b"[y/N]")
             assert b"press Enter" in phone.shown and b"Ctrl+C" in phone.shown
-            phone.type(b"\r")
-            phone.until(b"Not approved")
+            phone.type(b"y\r" if accept else b"\r")
+            phone.until(b"Approved." if accept else b"Not approved")
             phone.type(b"q")
             assert phone.report() == 0
         finally:
             phone.discard()
-        assert child.report() == 2
-        assert rows("reservations") == [] and not operator.shown()
+        if accept:
+            child.until(interactive_launch.CHECK_PROMPT.encode())
+            child.shown = b""
+            child.type(b"\x03")
+            child.until(b"follow-up-unsent")
+            assert child.report() == 2
+            assert rows("interactive_check")[0][-1] != "verified"
+        else:
+            assert child.report() == 2
+            assert rows("reservations") == []
+        assert not operator.shown()
     finally:
         child.discard()
 

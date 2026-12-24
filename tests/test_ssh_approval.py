@@ -3,6 +3,7 @@
 import os
 import signal
 import socket
+import termios
 import threading
 import time
 
@@ -125,6 +126,34 @@ def test_the_operator_reads_the_question_and_y_answers_it_once(session):
     assert sockets() == []
     with pytest.raises(controls.ControlError, match="nothing-pending"):
         ssh_approval.approve()
+
+
+@pytest.mark.parametrize(("keys", "approved"), [(b"y\r", True), (b"\r", False), (b"\x03", False)])
+def test_review_handles_return_and_restores_a_terminal_without_newline_translation(
+    session, keys, approved
+):
+    question = asking()
+
+    def review():
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        mode = termios.tcgetattr(0)
+        mode[0] &= ~termios.ICRNL
+        mode[1] &= ~termios.OPOST
+        termios.tcsetattr(0, termios.TCSANOW, mode)
+        before = termios.tcgetattr(0)
+        answer = ssh_approval.approve()
+        return answer, termios.tcgetattr(0) == before
+
+    phone = Terminal(review)
+    try:
+        phone.until(b"[y/N]")
+        assert b"acme/app#7\r\nModel: synthetic" in phone.shown
+        phone.type(keys)
+        answer, restored = phone.report()
+        assert restored and ("Approved." if approved else "Not approved") in answer
+        assert question.result() is approved
+    finally:
+        phone.discard()
 
 
 def answered(typed=b"y\n", code=None, before=lambda: None):
