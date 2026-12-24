@@ -68,8 +68,9 @@ def _as_typed(keyboard: int):
 
 
 def last_line(said: bytes) -> str:
-    """The reason a program gave; what precedes it is a warning or the system's."""
-    lines = said.decode(errors="replace").strip().splitlines()
+    """The reason a program gave: a warning or the system's comes before it, hc's hint after."""
+    said_lines = said.decode(errors="replace").strip().splitlines()
+    lines = [line for line in said_lines if not line.startswith("hint:")]
     return lines[-1].strip() if lines else ""
 
 

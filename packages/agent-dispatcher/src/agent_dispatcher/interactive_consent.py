@@ -43,6 +43,8 @@ def reads_as(read: tuple) -> dict:
         "thread": hashlib.sha256(json.dumps(said).encode()).hexdigest(),
         # Outside the digest, so that a review can say the discussion was not read to its end.
         "gaps": [gap.reason for gap in gaps],
+        # A mention elsewhere moves the date too, so it counts only for what could not be read.
+        "updated_at": stamp.updated_at if gaps else None,
     }
 
 

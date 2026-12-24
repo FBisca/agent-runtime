@@ -79,7 +79,10 @@ def test_an_incomplete_discussion_is_named_in_the_approved_scope(
     assert "\nNot read in full: the issue's discussion (read-failed)\n" in operator.shown()[-1]
 
 
-@pytest.mark.parametrize("change", ["comment-edited", "paused", "repository-added", "account"])
+@pytest.mark.parametrize(
+    "change",
+    ["comment-edited", "relabelled", "unreadable", "paused", "repository-added", "account"],
+)
 def test_a_change_at_its_source_stops_a_running_assignment(
     investigation, subscription, operator, monkeypatch, change
 ):
@@ -88,6 +91,10 @@ def test_a_change_at_its_source_stops_a_running_assignment(
     grant.authorize(ID)
     if change == "comment-edited":
         investigation.answers[COMMENTS] = [[{"body": "PRIVATE-COMMENT, edited"}]]
+    elif change == "relabelled":  # and still eligible
+        investigation.selected["labels"] = [{"name": "training"}]
+    elif change == "unreadable":
+        investigation.answers[COMMENTS] = [None]
     elif change == "paused":
         investigation.selected["labels"] = [{"name": "needs-decision"}]
     elif change == "repository-added":
@@ -100,6 +107,20 @@ def test_a_change_at_its_source_stops_a_running_assignment(
     with pytest.raises(interactive_triage.Refused, match="void"):
         grant.authorize(ID)
     assert ISSUE in investigation.requests()
+
+
+def test_a_discussion_not_read_to_its_end_is_watched_by_its_date(
+    investigation, subscription, operator
+):
+    """What is added past the part that was read shows nowhere else."""
+    investigation.answers[COMMENTS] = [None]
+    grant = review(investigation)
+    grant.claim(ID)
+    grant.authorize(ID)
+    investigation.selected["updated_at"] = "2026-12-25T00:00:00Z"
+    investigation.publish()
+    with pytest.raises(interactive_triage.Refused, match="issue changed"):
+        grant.authorize(ID)
 
 
 @pytest.fixture

@@ -121,7 +121,8 @@ class Scope:
     assignment_id: str
     repository: str
     number: int
-    # What the issue read as: its state, labels and a digest of its thread.
+    # What the issue read as: its state, labels, a digest of its thread and what of it
+    # could not be read, with its last update only then.
     issue: dict
     provider: str
     model: str
