@@ -155,6 +155,43 @@ def test_nothing_is_sent_unless_the_channel_accepts_the_guest_at_the_handoff(
 
 
 @MAC
+@SPENDING
+def test_a_guest_the_pool_has_no_start_record_of_reaches_no_provider(
+    guest,
+    operator,  # noqa: F811
+    stand_in,  # noqa: F811
+    monkeypatch,  # noqa: F811
+):
+    launch = interactive_pi._launch
+
+    def unrecorded(*args, channel, **kwargs):
+        held = {name: getattr(channel, name) for name in ("dial", "ended", "require")}
+        channel = SimpleNamespace(starting=lambda name: None, **held)
+        return launch(*args, channel=channel, **kwargs)
+
+    monkeypatch.setattr(interactive_pi, "_launch", unrecorded)
+    grant = approve(operator)
+
+    reservation, said = run(grant, b"\r\x03")
+
+    assert stand_in.asked == [] and stand_in.received == [], said
+
+
+@MAC
+@SPENDING
+def test_a_launched_check_whose_guest_is_not_proven_gone_stays_held(guest, operator):  # noqa: F811
+    guest.configure(report=json.dumps(REPORT), vm="survives")
+    grant = approve(operator)
+
+    reservation, said = run(grant, b"\r\x03")
+
+    assert reservation is None and "termination-unproven" in said, said
+    # Never released as never started: the guest was asked for and nothing shows it exited.
+    assert states(grant.approved()["assignment_id"]) == ["reserved"]
+    assert admission.status()["slots_held"] == 1
+
+
+@MAC
 @VERIFICATION
 def test_a_check_that_never_sent_its_follow_up_proves_nothing(guest, operator):  # noqa: F811
     grant = approve(operator)
