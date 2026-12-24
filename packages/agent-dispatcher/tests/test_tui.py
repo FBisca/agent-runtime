@@ -3,6 +3,7 @@
 import itertools
 import json
 import subprocess
+import threading
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -1504,7 +1505,7 @@ def offering(world, monkeypatch, *, triage=PICKED):
         opened(CHOSEN)
 
     monkeypatch.setattr(tui, "start_agent", started)
-    monkeypatch.setattr(tui, "answer_choice", lambda start: world.chosen.append(start) or "")
+    monkeypatch.setattr(tui, "answer_choice", lambda start, over: world.chosen.append(start) or "")
 
 
 def ready(**providers):
@@ -1923,7 +1924,7 @@ def test_choosing_an_agent_for_an_issue_approves_that_run_and_says_so_first(
     world.overview = answer(dispatcher=ready())
     screen = world.screen(menu="Investigate")
     said = " ".join(" ".join(text(screen)).split())
-    assert "Choosing one approves it" in said and "Anthropic" in said and "OpenAI" in said
+    assert "Choosing one approves it" in said and "Anthropic (Claude) or OpenAI (Pi)" in said
     assert "personal ChatGPT" in said
 
     select(screen, f"↳ {agent}")
@@ -1948,9 +1949,8 @@ def test_a_run_past_a_limit_and_a_check_still_ask_in_their_review(world, monkeyp
     assert len(world.ran) == 2 and world.chosen == []
 
 
-@pytest.mark.spec("Start and review in Dispatcher")
-@pytest.mark.parametrize("left", ["its limits need your Review", ValueError("not taken")])
-def test_a_chosen_run_needs_nobody_unless_its_choice_could_not_answer(world, monkeypatch, left):
+def choosing(world, monkeypatch):
+    """A screen on which Claude was just chosen, and the job that answers for that choice."""
     offering(world, monkeypatch)
     world.overview = answer(dispatcher=ready())
     screen = world.screen(menu="Investigate")
@@ -1958,19 +1958,104 @@ def test_a_chosen_run_needs_nobody_unless_its_choice_could_not_answer(world, mon
     screen.press("enter")
     work, done = world.jobs.pop(0)
     done(work(), None)
-    answering = next(job for job in world.jobs if getattr(job[0], "args", None) == (start_of(),))
+    answering = next(
+        job for job in world.jobs if getattr(job[0], "func", None) is tui.answer_choice
+    )
     world.jobs.remove(answering)
+    return screen, answering
 
+
+def waiting_for_approval():
     waits = {**open_job(CHOSEN, "approval"), "request": "aaa123"}
-    refreshed(screen, world, triage(waits, needs=[("approval", waits)]))
-    assert not [line for line in text(screen) if "Review" in line or "Needs you" in line]
-    assert BLOCKED not in world.written
+    return triage(waits, needs=[("approval", waits)])
+
+
+def asks(screen):
+    return [line for line in text(screen) if "Review" in line or "Needs you" in line]
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
+@pytest.mark.parametrize("left", ["its limits need your Review", ValueError("not taken")])
+def test_a_choice_that_could_not_answer_leaves_the_review_and_says_why(world, monkeypatch, left):
+    screen, (_, done) = choosing(world, monkeypatch)
+    refreshed(screen, world, waiting_for_approval())
+    assert not asks(screen) and BLOCKED not in world.written
 
     failed = isinstance(left, Exception)
-    answering[1](None if failed else left, left if failed else None)
+    done(None if failed else left, left if failed else None)
     world.settle()
-    assert str(left) in " ".join(text(screen))
+    screen.press("down")
+    said = " ".join(" ".join(text(screen)).split())
+    assert str(left) in said and "starts by itself" not in said, "the next key does not hide it"
     assert shown(screen, "↳ Review")
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
+def test_an_approved_choice_never_asks_again_while_its_status_lags(world, monkeypatch):
+    screen, (_, done) = choosing(world, monkeypatch)
+    world.overview = waiting_for_approval()
+    done("", None)
+    world.settle()
+    assert not asks(screen) and BLOCKED not in world.written
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
+@pytest.mark.parametrize("ends", ["the run is over", "Dispatcher closes"])
+def test_a_choice_stops_waiting_with_its_run_and_with_dispatcher(world, monkeypatch, ends):
+    screen, (work, _) = choosing(world, monkeypatch)
+    refreshed(screen, world, triage(open_job(CHOSEN, "collecting")))
+    _, over = work.args
+    assert not over.is_set()
+    if ends == "Dispatcher closes":
+        screen.close()
+    else:
+        refreshed(screen, world, triage(open_job(CHOSEN, "failed", None)))
+    assert over.is_set()
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
+@pytest.mark.parametrize("leaves", [None, KeyboardInterrupt, tui.curses.error("no such terminal")])
+def test_leaving_the_screen_ends_every_choice_first(monkeypatch, leaves):
+    over = threading.Event()
+
+    def wrapper(loop, screen, results):
+        screen.chosen[CHOSEN] = over
+        if leaves:
+            raise leaves
+
+    monkeypatch.setattr(tui.curses, "wrapper", wrapper)
+    monkeypatch.setattr(tui.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(tui.sys, "stdout", SimpleNamespace(isatty=lambda: True, fileno=lambda: 1))
+    tui.run()
+    assert over.is_set()
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
+def test_a_choice_that_is_over_answers_nothing_even_when_its_run_asks(monkeypatch):
+    over = threading.Event()
+
+    def status():
+        over.set()  # Dispatcher is closed just as the request is read
+        return {
+            "interactive_jobs": [
+                {"assignment_id": CHOSEN, "phase": "approval", "request": "aaa123"}
+            ]
+        }
+
+    monkeypatch.setattr(interactive_triage.jobs, "status", status)
+    monkeypatch.setattr(ssh_approval, "answer", lambda *question: pytest.fail("it answered"))
+    assert tui.answer_choice(start_of(), over) == ""
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
+def test_the_menu_says_a_choice_approves_only_for_agents_it_does_approve(world, monkeypatch):
+    offering(world, monkeypatch)
+    world.overview = answer(dispatcher=ready(pi_openai=STALE))
+    said = " ".join(" ".join(text(world.screen(menu="Investigate"))).split())
+    assert "go to Anthropic (Claude)." in said and "OpenAI (Pi)" not in said
+
+    world.overview = answer(dispatcher=ready(pi_openai=STALE, claude_code=STALE))
+    assert "Choosing" not in " ".join(text(world.screen(menu="Investigate")))
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
@@ -1989,9 +2074,9 @@ def test_the_choice_answers_once_its_own_run_asks(monkeypatch, taken):
         return {"interactive_jobs": [other, *([{"assignment_id": CHOSEN, **mine}] if mine else [])]}
 
     monkeypatch.setattr(interactive_triage.jobs, "status", status)
-    monkeypatch.setattr(tui.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(tui, "ANSWER_SECONDS", 0)
     monkeypatch.setattr(ssh_approval, "answer", lambda *question: asked.append(question) or taken)
-    said = tui.answer_choice(start_of())
+    said = tui.answer_choice(start_of(), threading.Event())
     assert asked == [("aaa123", start_of())]
     assert ("Review" in said) is not taken
 
@@ -2001,7 +2086,7 @@ def test_the_choice_answers_once_its_own_run_asks(monkeypatch, taken):
 def test_a_choice_whose_run_no_longer_asks_answers_nothing(monkeypatch, phase):
     jobs = {"interactive_jobs": [{"assignment_id": CHOSEN, "phase": phase, "request": None}]}
     monkeypatch.setattr(interactive_triage.jobs, "status", lambda: jobs)
-    assert tui.answer_choice(start_of()) == ""
+    assert tui.answer_choice(start_of(), threading.Event()) == ""
 
 
 @pytest.mark.spec("Start and review in Dispatcher")

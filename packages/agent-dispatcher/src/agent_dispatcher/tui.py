@@ -496,19 +496,23 @@ def start_agent(provider: str, workspace: str, issue: str | None, opened=None) -
     return "opened; choose Review when ready"
 
 
-def answer_choice(start: dict) -> str:
-    """Approve the run the operator chose once it asks; what is left for them to do, or ""."""
+def answer_choice(start: dict, over: threading.Event) -> str:
+    """Approve the run the operator chose once it asks; what is left for them to do, or "".
+
+    Nothing is approved once `over` is set: the run ended, or the operator left Dispatcher.
+    """
     jobs = controls.interactive_boundary().jobs
-    while True:
+    while not over.is_set():
         listed = jobs.status().get("interactive_jobs", ())
         job = next((job for job in listed if job["assignment_id"] == start["assignment"]), None)
-        if job and job["phase"] == "approval" and job["request"]:
+        if job and job["phase"] == "approval" and job["request"] and not over.is_set():
             if controls.ssh_boundary().answer(job["request"], start):
                 return ""
             return "A limit holds this run now, so it needs your Review."
         if job and job["phase"] not in BEFORE_APPROVAL:
             return ""
-        time.sleep(ANSWER_SECONDS)
+        over.wait(ANSWER_SECONDS)
+    return ""
 
 
 def update_client(provider: str, version: str) -> str:
@@ -525,12 +529,12 @@ def update_client(provider: str, version: str) -> str:
     return "installed"
 
 
-def consequence(installed) -> str:
+def consequence(offered: list[str]) -> str:
     """What choosing one of these agents for an issue approves, said before it is chosen."""
-    to = " or ".join(f"{COMPANIES[provider]} ({AGENTS[provider]})" for provider in installed)
-    personal = " Pi must use your personal ChatGPT plan." if "pi-openai" in installed else ""
+    to = " or ".join(f"{COMPANIES[provider]} ({AGENTS[provider]})" for provider in offered)
+    personal = " Pi must use your personal ChatGPT plan." if "pi-openai" in offered else ""
     return (
-        f"Choosing one approves it: this issue, related issues and your repositories’ code go to "
+        f"Choosing {'one' if len(offered) > 1 else AGENTS[offered[0]]} approves it: this issue, related issues and your repositories’ code go to "
         f"{to}.{personal}"
     )
 
@@ -803,8 +807,8 @@ class Screen:
         # When each run that is over began and ended, by assignment: read once, it cannot change.
         self.times: dict[str, tuple | None] = {}
         self.outcomes: list[dict] = []
-        # The runs chosen here whose approval is on its way.
-        self.chosen: set[str] = set()
+        # The runs chosen here, whose approval is on its way or given, and what ends the wait.
+        self.chosen: dict[str, threading.Event] = {}
         self.notice = ""
         self.reported: str | None = None
         # A start in flight: its command, then the first overview asked for after it, which lists
@@ -859,10 +863,14 @@ class Screen:
             self.refresh()
 
     def _spared(self, answer: dict) -> dict:
-        """The answer without the approvals that a choice made here is about to give."""
+        """The answer without the approvals that a choice made here gives: what was read before
+        one was given, or before its run went on, still lists it as waiting."""
         if not self.chosen:
             return answer
         status = dict(answer["dispatcher"])
+        for job in status.get("interactive_jobs", ()):
+            if job["assignment_id"] in self.chosen and job["phase"] not in overview.RUNNING_PHASES:
+                self.chosen[job["assignment_id"]].set()
         status["interactive_jobs"] = [
             {**job, "phase": "collecting", "request": None}
             if job["assignment_id"] in self.chosen and job["phase"] == "approval"
@@ -1008,21 +1016,34 @@ class Screen:
 
         def opened():
             if found:
-                self._answer({"assignment": found[0], "issue": issue, "provider": provider})
+                start = {"assignment": found[0], "issue": issue, "provider": provider}
+                self._answer(label, start)
 
         self._start(label, work, opened)
 
-    def _answer(self, start: dict) -> None:
-        self.chosen.add(start["assignment"])
+    def _answer(self, label: str, start: dict) -> None:
+        over = self.chosen[start["assignment"]] = threading.Event()
 
         def done(left, error):
-            self.chosen.discard(start["assignment"])
-            if said := str(error or left or ""):
-                self.notice = said
+            if error or left:
+                # Its Review is what is left, so it is shown again.
+                del self.chosen[start["assignment"]]
+                said = f"{label}: {left or str(error) or type(error).__name__}"
+                self.outcomes = [old for old in self.outcomes if old["label"] != label]
+                self.outcomes.append(
+                    {"label": label, "text": said, "failed": True, "running": False}
+                )
             self.refresh()
 
-        # Not kept: a Dispatcher that is closed approves nothing more, and the run's Review waits.
-        self.start(partial(answer_choice, start), done)
+        self.start(partial(answer_choice, start, over), done)
+
+    def close(self) -> None:
+        """The operator left: no choice approves anything more, and its run waits for a review.
+
+        A command that is still finishing can keep the process alive after this.
+        """
+        for over in self.chosen.values():
+            over.set()
 
     def _start(self, label: str, work, then=lambda: None) -> None:
         """One press starts one assignment, however often it is pressed until its job is listed.
@@ -1281,8 +1302,11 @@ class Screen:
         parts = (f"{'▾' if opened else '▸'} ", "work"), (menu, "head")
         line = phrase(room, *parts, right=target, tail="dim")
         rows = [Row(line, ("menu", menu), partial(self._toggle, menu), enters=not opened)]
-        if opened and issue:
-            rows += wrapped(room, consequence(installed), "dim", "  ")
+        status = self._status() or {}
+        busy = {job["route"] for job in overview.triage_jobs(status, overview.RUNNING_PHASES)}
+        plain = [name for name in installed if name not in busy and not limits_on(status, name)]
+        if opened and issue and plain:
+            rows += wrapped(room, consequence(plain), "dim", "  ")
         for provider in installed if opened else ():
             rows += self._agent_rows(room, menu, target, workspace, provider, issue)
         return rows
@@ -1857,8 +1881,11 @@ def run(debug: bool = False) -> int:
     terminal = partial(os.write, sys.stdout.fileno())
     screen = Screen(background(results), terminal, folds=folds_path(), debug=debug)
     try:
-        with triage_terminal.undisturbed():
-            curses.wrapper(loop, screen, results)
+        try:
+            with triage_terminal.undisturbed():
+                curses.wrapper(loop, screen, results)
+        finally:
+            screen.close()
     except KeyboardInterrupt:
         pass
     except curses.error as error:

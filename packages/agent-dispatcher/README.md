@@ -819,7 +819,8 @@ and returns, printing the assignment id. In that child:
 
 1. Choosing the agent in Dispatcher is your approval of that one run: Dispatcher says
    first what is sent and to whom, and the run starts by itself once its evidence
-   is collected. What was approved is printed in the run's own terminal. It asks for a
+   is collected. What was approved is printed in the run's own terminal, with the
+   account and any part of the discussion that could not be read. It asks for a
    **Review** instead when a limit holds it, when it was started by this command, or
    when Dispatcher was closed before the run asked.
    A **Review**, or `agent-dispatcher approve`, names the model, account,
