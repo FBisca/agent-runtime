@@ -4,6 +4,7 @@ Source is read only from that commit's blobs, never from the working tree, so un
 uncommitted edits and the targets of links are out of reach.
 """
 
+import contextlib
 import os
 import re
 import subprocess
@@ -31,6 +32,7 @@ NAMED_LIMIT = 20
 EXCERPT_LIMIT = 10
 EXCERPT_CHARS = 4_000
 CONTEXT_LINES = 5
+FETCH_SECONDS = 120
 
 URL = re.compile(r"\b\w+://\S+")
 PATH_TOKEN = re.compile(r"[\w.~+@/-]+")
@@ -75,7 +77,7 @@ class Entry:
     size: int
 
 
-def git(checkout: Path, *args: str, stdin: bytes | None = None) -> bytes:
+def git(checkout: Path, *args: str, stdin: bytes | None = None, seconds: int = 30) -> bytes:
     """Read the object store as committed: no replacement objects and no fetch of missing ones."""
     try:
         result = subprocess.run(
@@ -83,8 +85,8 @@ def git(checkout: Path, *args: str, stdin: bytes | None = None) -> bytes:
             cwd=checkout,
             input=stdin,
             capture_output=True,
-            timeout=30,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+            timeout=seconds,
+            env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_TERMINAL_PROMPT": "0"},
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise PreviewError("git read unavailable — check git and retry") from error
@@ -109,6 +111,30 @@ def published_revision(checkout: Path, repository: str) -> str | None:
     if not isinstance(url, str) or url.casefold() != origin.casefold():
         return None
     return revision
+
+
+def obtain(checkout: Path, repository: str, revision: str) -> None:
+    """Have the published revision's objects here, fetching them if needed, or refuse.
+
+    Only objects are added: no branch, tracking ref, FETCH_HEAD or file of the checkout changes.
+    """
+    for attempt in ("held", "fetched"):
+        try:
+            git(checkout, "cat-file", "-e", f"{revision}^{{commit}}")
+            return
+        except PreviewError as error:
+            if attempt == "fetched":
+                raise PreviewError(
+                    f"{repository} is published at {revision[:12]}, which could not be fetched, so "
+                    "it cannot be approved — run git fetch in that checkout and review again"
+                ) from error
+        quiet = ("--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
+        with contextlib.suppress(PreviewError):  # the second look says whether it arrived
+            git(
+                checkout,
+                *("fetch", *quiet, "--no-auto-maintenance", "--refmap=", "origin", revision),
+                seconds=FETCH_SECONDS,
+            )
 
 
 def tree(checkout: Path, revision: str) -> list[Entry]:

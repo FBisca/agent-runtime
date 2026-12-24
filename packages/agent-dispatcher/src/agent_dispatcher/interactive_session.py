@@ -241,11 +241,7 @@ def _investigate(args, launcher, refusals) -> None:
         jobs.retained(args.attend)
         return {"accepted": True}
 
-    names = ", ".join(name for name, _ in scope["revisions"])
-    task = (
-        f"{interactive_result.TASK}\nThe issue is {scope['repository']}#{scope['number']}. "
-        f"Repositories you may read: {names}."
-    )
+    task = interactive_consent.task(root, scope)
     reopen = f"the proposal is kept: agent-dispatcher triage-result {args.attend}"
     jobs.phase(args.attend, "investigating")
     print(SESSION if args.ssh else INSTRUCTIONS, flush=True)

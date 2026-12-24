@@ -317,7 +317,7 @@ def test_a_revision_with_an_unreadable_file_is_recorded_as_unavailable(github, t
     assert code.gaps == (Gap("code", REPOSITORY, "revision-unavailable"),)
 
 
-@pytest.mark.spec("Restricted source evidence")
+@pytest.mark.spec("Search coverage")
 def test_large_files_do_not_crowd_relevant_source_out_of_the_search(github, tmp_path, monkeypatch):
     git(tmp_path, "init", "-q", "-b", "main")
     git(tmp_path, "remote", "add", "origin", "https://github.com/acme/app.git")
@@ -334,7 +334,7 @@ def test_large_files_do_not_crowd_relevant_source_out_of_the_search(github, tmp_
     assert code.gaps == (Gap("code", REPOSITORY, "bound-reached"),)
 
 
-@pytest.mark.spec("Restricted source evidence")
+@pytest.mark.spec("Search coverage")
 def test_a_file_the_thread_names_is_read_before_smaller_ones(checkout, github, monkeypatch):
     monkeypatch.setattr(triage_sources, "TOTAL_BYTES", len(SOURCE))
     code = collect(checkout, "`drop_last_row` fails in src/export.py.")
