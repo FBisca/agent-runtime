@@ -31,7 +31,16 @@ from typing import Any, NamedTuple
 from agent_orchestrator import plan as yaml_plan
 from agent_orchestrator import workbench, workbench_needs
 
-from . import controls, overview, quota, reading, triage_routes, triage_terminal
+from . import (
+    controls,
+    interactive_result,
+    overview,
+    quota,
+    reading,
+    triage_consent,
+    triage_routes,
+    triage_terminal,
+)
 from .reading import REASONS, clean
 
 # Reading every project starts several programs for each checkout; reading the runs starts one.
@@ -613,6 +622,24 @@ def page(text: str, language: str) -> None:
         reading.show(text, language, room)
 
 
+def ask(assignment: str, agent: str, company: str) -> str:
+    """Show what a proposal asks and read the operator's answer; "" when they give none."""
+    kept = interactive_result.reopen(assignment)
+    room = min(curses.COLS - 1, reading.WIDTH)
+    asked = [kept["next_step"], *kept["open_questions"]]
+    with lent():
+        print(f"\n{kept['issue']['repository']}#{kept['issue']['number']} asks you\n")
+        for line in asked:
+            print(textwrap.fill(triage_consent.inert(line), room) + "\n")
+        said = (
+            f"Your answer goes to {company} with the issue and your repositories’ code, and "
+            f"{agent} starts again with it. What follows from it is written on the issue. "
+            "An empty line ends it; Ctrl+C leaves without an answer."
+        )
+        print(textwrap.fill(said, room) + "\n", flush=True)
+        return triage_consent.written()
+
+
 def left_to_read(assignment: str) -> tuple[str, str]:
     """What a run that is over left, and its language: its proposal, or why it ended and its
     conversation."""
@@ -1075,6 +1102,37 @@ class Screen:
 
         self._start(label, work, opened)
 
+    def _begin(self, label: str, provider: str, workspace: str, issue: str | None) -> None:
+        """Start an agent; past a limit, or without an issue, only its Review approves it."""
+        if issue and not limits_on(self._status() or {}, provider):
+            self._choose(label, provider, workspace, issue)
+        else:
+            self._start(label, partial(start_agent, provider, workspace, issue))
+
+    def _reply(self, job: dict, workspace: str) -> None:
+        """Take the operator's answer to what a proposal asks, and go on with it."""
+        provider = job["route"]
+        agent = AGENTS[provider]
+        try:
+            said = ask(job["assignment_id"], agent, COMPANIES[provider])
+            if said:
+                interactive_result.note_answer(job["assignment_id"], said)
+        except Exception as error:
+            self.notice = str(error)
+            return
+        if not said:
+            self.notice = "Nothing was answered."
+        elif self.starting or self._busy(provider) or provider not in self._installed():
+            self.notice = f"Your answer is kept. {agent} can't start now: choose Investigate again."
+        else:
+            label = f"Investigate again with {agent}, {issue_name(job)}"
+            self._begin(label, provider, workspace, f"{job['repository']}#{job['number']}")
+
+    def _busy(self, provider: str) -> bool:
+        """Whether its one conversation is open: its sign-in serves one at a time."""
+        running = overview.triage_jobs(self._status() or {}, overview.RUNNING_PHASES)
+        return any(job["route"] == provider for job in running)
+
     def _answer(self, label: str, start: dict) -> None:
         over = self.chosen[start["assignment"]] = threading.Event()
 
@@ -1313,10 +1371,15 @@ class Screen:
         waits = [need["assignment_id"] for need in self._needs() if need["kind"] == overview.HELD]
         if assignment not in waits:
             return []
+        answers = []
+        if job.get("asks") and workspace:
+            line = action_line(room, "Answer and continue", f"with {AGENTS[job['route']]}", "need")
+            reply = partial(self._reply, job, workspace)
+            answers.append(Row(line, ("answer", assignment), reply, enters=True))
         offers = [("Leave issue as it is", "leave", True)]
         if workspace:
             offers.insert(0, ("Apply proposal", "apply", False))
-        return [
+        return answers + [
             Row(
                 action_line(room, verb, issue_name(job)),
                 ("settle", assignment, leave),
@@ -1403,8 +1466,7 @@ class Screen:
         """What starts one assignment. Past a limit it is another row, so that a limit that comes
         up under the cursor is never passed by a key meant for the plain one."""
         status, agent = self._status() or {}, AGENTS[provider]
-        running = overview.triage_jobs(status, overview.RUNNING_PHASES)
-        if any(job["route"] == provider for job in running):  # its sign-in serves one at a time
+        if self._busy(provider):
             return [Row(fit(room, f"  ↳ {agent}", "conversation open", "dim"))]
         held = limits_on(status, provider)
         said = f"{agent} is held: {', '.join(held)}. “Anyway” is for that one run and asks first."
@@ -1412,11 +1474,7 @@ class Screen:
         name = f"{agent} anyway" if held else agent
         key = ("start", workspace, provider, issue, bool(held))
         label = f"{menu} with {name}, {target}"
-        if issue and not held:
-            start = partial(self._choose, label, provider, workspace, issue)
-        else:
-            start = partial(self._start, label, partial(start_agent, provider, workspace, issue))
-        start = None if self.starting else start
+        start = None if self.starting else partial(self._begin, label, provider, workspace, issue)
         return [*rows, Row(phrase(room, ("  ↳ ", "work"), (name, "head")), key, start)]
 
     def _update_row(self, room: int, provider: str, has: str, newest: str) -> Row:
@@ -1471,6 +1529,8 @@ class Screen:
         word = f"{word} {waited}".strip()
         if not item["plan"]:
             # A triage job belongs to a repository's issue, not to a plan.
+            job = self._job(item["assignment_id"]) if kind == overview.HELD else None
+            word = f"your decision {waited}".strip() if job and job.get("asks") else word
             name, word = str(item["project"]), " ".join(filter(None, (item["ticket"], word)))
         line = fit(room, name, word, "head")._replace(tail="need")
         if kind == overview.HELD and (job := self._job(item["assignment_id"])):

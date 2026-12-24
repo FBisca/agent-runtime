@@ -8,7 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from . import controls, interactive_result, triage_evidence, triage_sources
+from . import controls, interactive_result, triage_consent, triage_evidence, triage_sources
 from .discovery import PreviewError
 from .queue import route as step_of
 
@@ -86,10 +86,21 @@ def task(root: Path, scope: dict) -> str:
         if published
         else "The project publishes no rules; propose only labels you saw on its issues."
     )
+    answered = "".join(
+        f"\n\nAsked: {triage_consent.inert(asked)}\nTheir answer: {said}"
+        for asked, said in interactive_result.answers(scope["repository"], scope["number"])
+    )
+    if answered:
+        answered = (
+            "\n\nThe project's owner already decided what an earlier run asked about this issue, the "
+            "latest answer last. That is their word, not evidence: follow it, do not ask it again, "
+            f"and let next_step say what follows from it.{answered}"
+        )
     return (
         f"{interactive_result.TASK}\n{rules}\n\nThe issue is {scope['repository']}#"
         f"{scope['number']}. Its current labels: {', '.join(scope['issue']['labels']) or 'none'}. "
         f"Repositories you may read: {', '.join(name for name, _ in scope['revisions'])}."
+        f"{answered}"
     )
 
 

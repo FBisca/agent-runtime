@@ -4,10 +4,14 @@ The approval is typed at the operator's own terminal, after the outbound text is
 lives only in this process and authorizes those bytes once; nothing here sends or saves anything.
 """
 
+import codecs
 import json
 import os
+import re
+import select
 import sys
 import termios
+import tty
 from collections.abc import Callable
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -28,6 +32,8 @@ evidence lists gaps).
 RULE = "-" * 40
 # The first combining mark: the review draws nothing from here up.
 DRAWN_BELOW = "\u0300"
+# What a terminal sends for an arrow, a function key or the ends of a paste.
+ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|O.|.)?")
 REVIEW_AGAIN = "run that agent-dispatcher triage-one command again to review anew"
 
 
@@ -215,6 +221,38 @@ def typed(phrase: str, prompt: str) -> bool:
         print()
         return False
     return answer.strip() == phrase
+
+
+def written() -> str:
+    """What the operator writes at this terminal, up to an empty line; "" once they leave it.
+
+    The keys are read as they come: macOS cuts a line off after 1,024 bytes when it edits it
+    itself, and an empty line inside a paste ends nothing while more of it arrives.
+    """
+    said, ended = "", False
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    before = termios.tcgetattr(0)
+    tty.setcbreak(0)  # keys pressed before are dropped, and Ctrl+C still interrupts
+    print("> ", end="", flush=True)
+    try:
+        while not ended and (keys := os.read(0, 4096)):
+            for key in ESCAPE.sub("", decoder.decode(keys)).replace("\r", "\n"):
+                if key in "\x7f\b":
+                    if said and said[-1] != "\n":
+                        said = said[:-1]
+                        print("\b \b", end="")
+                elif key == "\n" or key.isprintable():
+                    said += key
+                    print(key, end="")
+            sys.stdout.flush()
+            empty = said.endswith("\n\n") or (said and not said.strip("\n"))
+            ended = b"\x04" in keys or bool(empty and not select.select([0], [], [], 0.05)[0])
+    except KeyboardInterrupt:
+        return ""
+    finally:
+        termios.tcsetattr(0, termios.TCSANOW, before)
+        print()
+    return said.strip()
 
 
 def approved(built: Transmission) -> bool:

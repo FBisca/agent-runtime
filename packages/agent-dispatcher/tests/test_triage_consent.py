@@ -1,11 +1,14 @@
 """One operator's approval of one transmission, at a synthetic terminal, GitHub and subscription."""
 
+import fcntl
 import json
 import os
 import pty
 import select
+import signal
 import subprocess
 import sys
+import termios
 import time
 from pathlib import Path
 
@@ -366,3 +369,60 @@ def test_an_approval_at_the_terminal_is_refused_once_the_issue_changes(investiga
     assert "evidence changed after the review" in screen
     assert "approved and unchanged" not in screen
     assert investigation.requests().count(OPEN_ISSUES) == 1, "no substitute is selected"
+
+
+LONG = "long " * 600 + "end"
+WRITTEN = {
+    "a-line": (b"Keep it.\n\n", "Keep it."),
+    "lines": (b"One.\nTwo.\n\n", "One.\nTwo."),
+    "a-paste": (b"One.\n\nTwo, pasted\n\n", "One.\n\nTwo, pasted"),
+    "a-marked-paste": (b"\x1b[200~One.\r\rTwo\x1b[201~\r\r", "One.\n\nTwo"),
+    "an-open-paste": (b"One.\n\nTwo, unfinished", "One.\n\nTwo, unfinished"),
+    # Its empty line ends what arrives first: this terminal is written 512 bytes at a time.
+    "a-paste-in-parts": (b"x" * 510 + b"\n\nTwo\n\n", "x" * 510 + "\n\nTwo"),
+    "a-long-line": (f"{LONG}\n\n".encode(), LONG),
+    "corrected": ("Não, à noitf\x7fe.\x1b[D\n\n".encode(), "Não, à noite."),
+    "nothing": (b"\n", ""),
+    "ctrl-c": (b"Half\n\x03", ""),
+    "ctrl-d": (b"Half\n\x04", "Half"),
+}
+
+
+@pytest.mark.spec("Answer to a held decision")
+@pytest.mark.parametrize(("keys", "said"), WRITTEN.values(), ids=WRITTEN)
+def test_what_the_operator_writes_is_read_whole(keys, said):
+    def own_terminal():
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        signal.signal(signal.SIGINT, signal.SIG_DFL)  # a shell's background job ignores it
+
+    keyboard, own = pty.openpty()
+    code = (
+        "import sys; from agent_dispatcher import triage_consent; "
+        "said = triage_consent.written(); print('SAID' + ascii(said) + 'END', flush=True); "
+        "sys.stdin.read()"  # until all of it is read: a closed terminal drops what it showed
+    )
+    child = subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdin=own,
+        stdout=own,
+        stderr=own,
+        start_new_session=True,
+        preexec_fn=own_terminal,
+    )
+    os.close(own)
+    shown, left = b"", keys
+    try:
+        while b"END" not in shown:
+            ready, _, _ = select.select([keyboard], [], [], 0.2)
+            if ready:
+                shown += os.read(keyboard, 4096)
+            if b"> " in shown and left:
+                left = left[os.write(keyboard, left[:512]) :]
+            elif not ready and keys.endswith(b"unfinished") and not left:
+                assert b"SAID" not in shown, "a pause in a paste is no end"
+                left, keys = b"\n\n", b""
+    finally:
+        child.kill()
+        child.wait()
+        os.close(keyboard)
+    assert shown.decode().partition("SAID")[2].partition("END")[0] == ascii(said), shown

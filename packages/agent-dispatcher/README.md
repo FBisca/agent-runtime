@@ -877,6 +877,11 @@ and returns, printing the assignment id. In that child:
 5. A proposal that was not applied stands under **Needs you** as **proposal waits**. Open it
    for the reason, then choose **Apply proposal**, which applies it to the issue as it is now,
    or **Leave issue as it is**.
+6. One that needs your decision says **your decision** there. Choose **Answer and continue**,
+   read what it asks and type your answer; an empty line ends it. The same agent then
+   investigates the issue again with it. The answer stays on this Mac and goes to that agent:
+   Dispatcher doesn't post it, but what follows from it is written as the Next step. If that run
+   ends without a proposal, the question waits again and your answer still reaches the next run.
 
 The tools' requests leave the guest over its one relay, for a name this Mac
 answers itself and never dials. Nothing the terminal shows or you type there is

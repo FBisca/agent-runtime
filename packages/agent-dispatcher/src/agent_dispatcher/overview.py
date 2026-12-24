@@ -318,6 +318,7 @@ def dispatcher_status() -> dict:
         for job in status.get("interactive_jobs", ()):
             if job.get("result"):
                 job["update"] = interactive_result.update_of(job["assignment_id"])
+                job["asks"] = interactive_result.asks(job["assignment_id"])
         return status
     except Exception as error:
         return {
@@ -420,13 +421,15 @@ def held_slots(status: dict, live: dict) -> list[dict]:
 
 def triage_needs(status: dict) -> list[dict]:
     """One item for each job that waits on a decision or cannot go on, named by its assignment,
-    and one for each issue whose latest proposal waits for the operator."""
+    and one for each issue whose latest proposal waits for the operator and that no run is
+    looking into again."""
     found = [(TRIAGE_NEEDS[job["phase"]], job) for job in triage_jobs(status, tuple(TRIAGE_NEEDS))]
     latest: dict = {}
     for job in status.get("interactive_jobs", ()):  # the newest comes first
         if job.get("result"):
             latest.setdefault((job["repository"], job["number"]), job)
-    found += [(HELD, job) for job in latest.values() if is_held(job)]
+    again = {(job["repository"], job["number"]) for job in triage_jobs(status, RUNNING_PHASES)}
+    found += [(HELD, job) for of, job in latest.items() if of not in again and is_held(job)]
     return [
         {
             **need(kind, job["repository"], ticket=f"#{job['number']}"),

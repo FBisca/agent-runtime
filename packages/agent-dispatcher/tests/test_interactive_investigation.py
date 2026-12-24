@@ -453,6 +453,10 @@ def test_the_host_updates_the_issue_once_the_guest_is_gone(world, guest, monkeyp
     if decide:
         assert (noted["state"], sent) == ("held", [])
         assert b"Not applied: it needs your decision" in run.child.shown
+        [job] = [
+            each for each in overview.dispatcher_status()["interactive_jobs"] if each["result"]
+        ]
+        assert job["asks"], "so Dispatcher offers to answer it"
     else:
         assert noted["state"] == "updated", noted
         issue = f"repos/{APP}/issues/7"
@@ -476,6 +480,11 @@ def test_a_run_that_breaks_after_its_proposal_leaves_it_to_the_operator(world, g
     assert [need["kind"] for need in overview.triage_needs({"interactive_jobs": [job]})] == [
         overview.HELD
     ]
+    # While another run of the issue goes on, nobody has to settle what that one replaces.
+    again = {**job, "assignment_id": "again", "phase": "investigating", "result": 0}
+    other = {**again, "number": 8}
+    assert overview.triage_needs({"interactive_jobs": [again, job]}) == []
+    assert len(overview.triage_needs({"interactive_jobs": [other, job]})) == 1
 
 
 @MAC

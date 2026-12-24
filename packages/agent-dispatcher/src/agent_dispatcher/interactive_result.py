@@ -14,11 +14,14 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import triage, triage_consent, triage_routes
+from . import triage, triage_consent, triage_evidence, triage_routes
 from .discovery import PreviewError
 
 QUESTION_LIMIT = 10
 HANDOFF_CHARS = 500
+ANSWER_CHARS = 4_000
+# How many of an issue's answers a new run is given, the latest ones.
+ANSWERS = 5
 # Beyond the one-shot reply's fields: what the conversation leaves for a person to take up.
 ADDED = {"open_questions", "handoff"}
 # Lower case, because this Mac's filesystem would give two cases of an id the same record.
@@ -154,17 +157,60 @@ def settling(assignment: str):
 
 def note_update(assignment: str, outcome: dict) -> None:
     """Keep what became of this assignment's proposal on GitHub."""
-    path = _path(assignment).with_suffix(".update.json")
+    remedy = "what was changed on GitHub ({}); check the issue there"
+    _note(_path(assignment).with_suffix(".update.json"), outcome, remedy)
+
+
+def note_answer(assignment: str, said: str) -> None:
+    """Keep what the operator answered to this assignment's proposal, over an earlier answer.
+
+    It is typed into the next run's terminal, so it may hold only text and line breaks.
+    """
+    if not said.strip():
+        raise Unavailable("the answer is empty, so nothing was kept")
+    if len(said) > ANSWER_CHARS:
+        raise Unavailable(f"the answer is over {ANSWER_CHARS} characters, so nothing was kept")
+    if not all(character.isprintable() or character == "\n" for character in said):
+        raise Unavailable("the answer holds control characters, so nothing was kept")
+    if triage_evidence.SENSITIVE_TEXT.search(said):
+        raise Unavailable("the answer may hold a secret, so nothing was kept")
+    path = _path(assignment).with_suffix(".answer.json")
+    _note(path, {"answer": said}, "your answer ({}); nothing was started")
+
+
+def asks(assignment: str) -> bool:
+    """Whether this assignment's proposal asks the operator for a decision."""
+    try:
+        return "needs-decision" in reopen(assignment)["labels"]
+    except Unavailable:
+        return False
+
+
+def answers(repository: str, number: int) -> list[tuple[str, str]]:
+    """What the operator was asked about this issue and answered, the latest last."""
+    found = []
+    for note in _path("any").parent.glob("*.answer.json"):
+        try:
+            said, at = triage.parsed(note.read_bytes()), note.stat().st_mtime
+            kept = reopen(note.name.removesuffix(".answer.json"))
+        except (Unavailable, OSError):
+            continue
+        issue = (kept["issue"]["repository"].casefold(), kept["issue"]["number"])
+        if _shaped(said, {"answer": str}) and issue == (repository.casefold(), number):
+            found.append((at, kept["next_step"], said["answer"]))
+    return [(asked, said) for _, asked, said in sorted(found)][-ANSWERS:]
+
+
+def _note(path: Path, value: dict, what: str) -> None:
+    """Write `value` beside a record, in place of what was there; `what` names it if that fails."""
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-            stream.write(json.dumps(outcome).encode())
+            stream.write(json.dumps(value).encode())
         os.replace(stream.name, path)
     except OSError as error:
-        raise Unavailable(
-            f"cannot note in {path.parent} what was changed on GitHub ({error.strerror}); check "
-            "the issue there"
-        ) from error
+        said = what.format(error.strerror)
+        raise Unavailable(f"cannot note in {path.parent} {said}") from error
 
 
 def update_of(assignment: str) -> dict | None:
