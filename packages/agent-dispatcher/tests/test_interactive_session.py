@@ -171,6 +171,33 @@ def test_a_check_that_cannot_run_opens_no_child_and_asks_for_no_approval(
 
 
 @MAC
+@pytest.mark.spec("Connected interactive investigation")
+@pytest.mark.parametrize(
+    "offered",
+    [("", "acme/app#7", "child-unverified"), ("t3", "acme/app", "--issue takes")],
+    ids=["unnamed-terminal", "no-issue-number"],
+)
+def test_an_investigation_is_attended_only_at_a_named_terminal_for_one_issue(
+    guest,
+    hc,
+    operator,  # noqa: F811
+    monkeypatch,
+    capsys,
+    offered,
+):
+    terminal, issue, reason = offered
+    monkeypatch.setenv("HC_TERMINAL_ID", terminal)
+    argv = ["triage-interactive", "--attend", "triage-unattended", "--issue", issue]
+
+    assert cli.main([*argv, "--route", "pi-openai/openai-codex/gpt-6.1-sol@high"]) == 2
+
+    out, err = capsys.readouterr()
+    assert reason in err and out == "", err
+    assert operator.shown() == []
+    assert rows("reservations") == []
+
+
+@MAC
 @BOUNDARY
 def test_only_the_operator_prepares_pi_and_signs_its_guest_in(
     machine,  # noqa: F811

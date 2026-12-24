@@ -250,11 +250,11 @@ class StandInGuest:
     def __init__(self, installation):
         self.installation, self.root = installation, installation.root
 
-    def __call__(self, moves):
+    def __call__(self, moves, **mode):
         (self.root / "client.py").write_text(CLIENT % NODE)
         (self.root / "client.mjs").write_text(MOVES)
         (self.root / "moves.json").write_text(json.dumps(moves))
-        self.installation.configure(reply="script", report=json.dumps(REPORT))
+        self.installation.configure(reply="script", report=json.dumps(REPORT), **mode)
 
 
 def answers(root):
@@ -366,6 +366,20 @@ def test_nothing_out_of_scope_is_served_and_no_imitation_completes_it(world, gue
     assert [answer.get("evidence") for answer in served] == [[], [], [], []]
     assert offered["accepted"] is False and "unknown-evidence" in offered["refused"]
     assert "no result is retained" in world.kept(run.assignment)
+    assert states(run.assignment) == ["stopped"]
+
+
+@MAC
+@NEEDS_NODE
+def test_a_client_that_fails_after_its_proposal_is_reported_beside_it(world, guest):
+    guest([read("issue", repository=APP, number=7), propose()], status=1)
+
+    run = world.investigate()
+    status = run.child.report(seconds=30)
+
+    assert status == 2, run.child.shown
+    kept = f"the proposal is kept: agent-dispatcher triage-result {run.assignment}"
+    assert kept.encode() in run.child.shown and b"client-failed" in run.child.shown
     assert states(run.assignment) == ["stopped"]
 
 

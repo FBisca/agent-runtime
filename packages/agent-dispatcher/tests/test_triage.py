@@ -852,8 +852,8 @@ def test_the_private_command_makes_one_attempt_only_after_a_verified_check(
     assert cli.main(["triage-one", "--pilot"]) == 2
     assert "pilot-spent" in capsys.readouterr().err
     assert keyboard.asked == [], "no approval is asked for a second attempt"
-    assert cli.main(["triage-interactive"]) == 2, "nor is there one by the interactive command"
-    assert "private interactive triage is not available" in capsys.readouterr().err
+    assert cli.main(["triage-interactive"]) == 2, "nor does the bare interactive command start one"
+    assert "starts only with --investigate" in capsys.readouterr().err
     assert machine.calls().count("create") == 2, "the check and the one private attempt"
     assert list(states().values()) == ["stopped", "stopped"]
 

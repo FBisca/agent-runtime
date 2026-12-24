@@ -2,6 +2,8 @@
 
 import json
 import os
+import threading
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +11,7 @@ from agent_runtime import interactive_launch, interactive_pi
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
+from agent_runtime import triage_containment as containment
 from test_interactive_pi import MODEL, REPORT, Watching, prepared, sampled  # noqa: F401
 from test_interactive_triage import operator, states  # noqa: F401
 from test_pilot_guest import stand_in  # noqa: F401
@@ -45,14 +48,14 @@ def private_grant(operator):  # noqa: F811
     return interactive.review(lambda: scope)
 
 
-def run(grant, typed):
-    """The check at a terminal of its own where `typed` is all that is ever typed."""
+def run(grant, typed, launch=interactive_launch.check):
+    """A launch at a terminal of its own where `typed` is all that is ever typed."""
     keys, keyboard = os.pipe()
     os.write(keyboard, typed)
     os.close(keyboard)
     screen, shown = os.pipe()
     try:
-        return interactive_launch.check(grant, terminal=(keys, shown), timeout=10), ""
+        return launch(grant, terminal=(keys, shown), timeout=10), ""
     except controls.ControlError as error:
         return None, str(error)
     finally:
@@ -92,10 +95,14 @@ def test_a_check_gives_pi_only_the_fixed_prompt_and_follow_up_on_its_supervised_
 @MAC
 @BOUNDARY
 @VERIFICATION
-@pytest.mark.parametrize("offered", ["private-grant", "closed-claude-route"])
-def test_nothing_but_a_readiness_grant_of_pi_is_launched(guest, operator, offered):  # noqa: F811
+@pytest.mark.parametrize("offered", ["private-grant", "check-grant", "closed-claude-route"])
+def test_a_launcher_takes_only_its_own_kind_of_grant_of_pi(guest, operator, offered):  # noqa: F811
+    launch = interactive_launch.check
     if offered == "private-grant":
         grant, reason = private_grant(operator), "not-a-readiness-check"
+    elif offered == "check-grant":  # a synthetic approval cannot carry a private task
+        grant, reason = approve(operator), "not-an-assignment"
+        launch = partial(interactive_launch.investigate, task=PRIVATE.decode(), serve=dict)
     else:
         controls.configure_sampling(
             {"claude-code": {"provider": "claude", "account": "local", "max_age_seconds": 60}}
@@ -103,7 +110,7 @@ def test_nothing_but_a_readiness_grant_of_pi_is_launched(guest, operator, offere
         grant = approve(operator, "claude-code", "claude-sonnet-5-6")
         reason = "clearance-pending"
 
-    reservation, said = run(grant, b"\r\x03")
+    reservation, said = run(grant, b"\r\x03", launch)
 
     assert reservation is None and reason in said, said
     assert states(grant.approved()["assignment_id"]) == []
@@ -193,16 +200,62 @@ def test_a_launched_check_whose_guest_is_not_proven_gone_stays_held(guest, opera
 
 @MAC
 @VERIFICATION
-def test_a_check_that_never_sent_its_follow_up_proves_nothing(guest, operator):  # noqa: F811
+@pytest.mark.parametrize(
+    ("typed", "status", "reason"),
+    [(b"\x03", 0, "follow-up-unsent"), (b"\r\x03", 1, "check-failed")],
+    ids=["no-follow-up", "client-failed"],
+)
+def test_a_check_that_did_not_finish_properly_proves_nothing(
+    guest,
+    operator,  # noqa: F811
+    typed,
+    status,
+    reason,
+):
+    guest.configure(report=json.dumps(REPORT), status=status)
     grant = approve(operator)
 
-    reservation, said = run(grant, b"\x03")
+    reservation, said = run(grant, typed)
 
-    assert reservation is None and "follow-up-unsent" in said, said
+    assert reservation is None and reason in said, said
     (held,) = admission_ids(grant)
     operator.answers("verified pi-openai")
     with pytest.raises(interactive.Refused, match="check-unproven"):
         interactive.verify_check(held)
+
+
+@MAC
+@pytest.mark.spec("Connected interactive investigation")
+def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatch):  # noqa: F811
+    reservation, _ = run(approve(operator), b"\r\x03")
+    operator.answers("verified pi-openai")
+    interactive.verify_check(reservation)
+    stopped, asked, answered = threading.Event(), [], []
+
+    class Signalling(interactive_pi.Control):
+        def stop(self, reason):
+            super().stop(reason)
+            stopped.set()
+
+    def serve(request):
+        """The operator pauses while this is being read, and the supervisor ends the session."""
+        asked.append(request)
+        controls.operator_request("pause")
+        assert stopped.wait(15)
+        return {"evidence": ["read before the end"]}
+
+    def asking_twice(task, *, control, **kwargs):
+        answered.extend(control.reads(number) for number in (1, 2))
+        raise containment.ContainmentError(control.reason)
+
+    monkeypatch.setattr(interactive_pi, "Control", Signalling)
+    monkeypatch.setattr(interactive_pi, "_launch", asking_twice)
+    launch = partial(interactive_launch.investigate, task=PRIVATE.decode(), serve=serve)
+
+    reservation, said = run(private_grant(operator), b"", launch)
+
+    assert reservation is None and "operator-paused" in said, said
+    assert (asked, answered) == ([1], [None, None])
 
 
 def admission_ids(grant):

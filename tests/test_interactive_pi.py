@@ -200,6 +200,31 @@ def test_the_guest_holds_a_conversation_with_only_its_chatgpt_sign_in(tmp_path, 
 
 
 @pytest.mark.spec("Connected interactive investigation")
+def test_an_investigations_host_answers_only_a_whole_bounded_request_while_it_holds_it():
+    asked = []
+
+    def answer(request):
+        asked.append(request)
+        return {}
+
+    def said(reads, request):
+        with reads.connect() as connection, suppress(OSError):  # a refused one is cut short
+            connection.sendall(request)
+            connection.shutdown(socket.SHUT_WR)
+            with connection.makefile("rb") as answered:
+                return answered.read()
+        return b""
+
+    with interactive_pi._Reads(answer) as reads:
+        assert said(reads, b"{}\n") == b"{}\n"
+        assert said(reads, b"[]") == b""  # cut off before its end
+        assert said(reads, b'"%s"\n' % (b"x" * interactive_pi.REQUEST_BYTES)) == b""
+
+    assert said(reads, b"{}\n") == b""
+    assert asked == [{}]
+
+
+@pytest.mark.spec("Connected interactive investigation")
 @pytest.mark.parametrize("reads", [True, False], ids=["investigation", "check"])
 def test_only_an_investigations_guest_holds_the_extension_its_command_names(tmp_path, reads):
     signed_in(tmp_path)
