@@ -616,7 +616,7 @@ def _eligible_subscription(db, account, reviewed=None):
     if reviewed is None and provider["quota"]["daily_used_percent"] is None:
         raise admission.AdmissionError(
             "Managed triage denied: daily-allowance-unproven; configure daily_limit_percent for "
-            "claude-code and publish local-midnight evidence before retrying."
+            "claude-code and refresh its weekly reading before retrying."
         )
     # With no reserve configured nothing else holds a spent window, and spending past it is billed
     # outside the subscription.

@@ -125,6 +125,10 @@ def migrate(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS billing (route TEXT PRIMARY KEY, organization TEXT, "
         "since REAL NOT NULL, latest REAL NOT NULL)"
     )
+    # Only the time of a discarded sample survives removal of both mapping and policy.
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS sampling_reset (route TEXT PRIMARY KEY, observed_at REAL NOT NULL)"
+    )
     # Every name and id a route's readings gave, and when last. Additive, like billing.
     db.execute(
         "CREATE TABLE IF NOT EXISTS organization_seen (route TEXT NOT NULL, field TEXT NOT NULL, "

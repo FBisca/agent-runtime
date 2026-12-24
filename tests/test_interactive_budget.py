@@ -63,11 +63,13 @@ def read(at, weekly=40, short=10, account=ACCOUNT, organization=None, organizati
 
 
 def open_late(max_age=300):
-    """A day whose first reading is the one taken now, so that nothing shows how it opened."""
+    """A missing opening after a policy change, not a clean first-ever observation."""
     controls.configure_sampling({})  # nothing read before this survives
     controls.configure_sampling(
         {"pi-openai": {"provider": "codex", "account": ACCOUNT, "max_age_seconds": max_age}}
     )
+    controls.configure_quota({"pi-openai": {"reserve_percent": 30}})
+    read(time.time() - 1)
     limits()
     read(time.time())
 

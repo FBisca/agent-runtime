@@ -304,16 +304,28 @@ def test_a_fresh_pre_midnight_reading_charges_the_entire_crossing_interval(
 
 
 @pytest.mark.spec("Uncertain consumption")
-@pytest.mark.parametrize("binding_change", ["new-account", "remove-and-readd"])
+@pytest.mark.parametrize(
+    "binding_change",
+    ["new-account", "remove-and-readd", "disputed", "limit-after-rebind", "policy-removed"],
+)
 def test_rebinding_sampling_cannot_reuse_an_old_daily_baseline(quota_pool, binding_change):
     controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
     publish(quota_pool, instant("2026-03-08T00:00:00"), 20)
     config = controls.sampling_routes()
+    if binding_change == "disputed":
+        publish(quota_pool, instant("2026-03-08T00:00:00"), 25)
+    if binding_change == "policy-removed":
+        controls.configure_quota({})
     if binding_change == "new-account":
         config["pi-openai"]["account"] = "replacement@example.invalid"
+    elif binding_change in ("limit-after-rebind", "policy-removed"):
+        config["pi-openai"]["max_age_seconds"] = 300
     else:
         controls.configure_sampling({})
     controls.configure_sampling(config)
+    if binding_change in ("limit-after-rebind", "policy-removed"):
+        limit = 10 if binding_change == "limit-after-rebind" else 15
+        controls.configure_quota({"pi-openai": {"daily_limit_percent": limit, "timezone": "UTC"}})
     at = instant("2026-03-08T12:00:00")
     quota_pool[0] = at
     controls.publish_observation(
@@ -431,14 +443,28 @@ def test_routes_without_valid_opted_in_rules_are_disabled(quota_pool, route, pol
     assert quota["available"] is False
 
 
+@pytest.mark.spec("All-use daily allowance")
 @pytest.mark.spec("Uncertain consumption")
-def test_a_daily_limit_without_an_opening_observation_is_unknown(quota_pool):
-    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
-    publish(quota_pool, instant("2026-03-08T12:00:00"), 20)
-    quota = decision()
-    assert quota.get("state") == "unknown", "a first midday reading cannot assume zero daily spend"
-    assert quota["daily_used_percent"] is None
-    assert quota["available"] is False
+@pytest.mark.parametrize("route", PROVIDERS)
+def test_the_first_reading_can_open_the_day_at_nine_pm(quota_pool, route):
+    zone = "Europe/Madrid"
+    at = instant("2026-03-08T21:00:00", zone)
+    identity = {"provider": PROVIDERS[route]}
+    controls.configure_sampling(
+        {route: {**identity, "account": "operator@example.invalid", "max_age_seconds": 120}}
+    )
+    policy = {route: {"daily_limit_percent": 15, "timezone": zone, "reserve_percent": 30}}
+    controls.configure_quota(policy)
+    assert decision(route)["state"] == "unknown"
+    publish(quota_pool, at - 5, 10, identity={**identity, "account": "someone-else"})
+    assert decision(route)["daily_used_percent"] is None
+    publish(quota_pool, at, 40, identity=identity)
+    assert decision(route)["state"] == "eligible"
+    assert decision(route)["daily_used_percent"] == 0
+    controls.configure_quota(policy)
+    publish(quota_pool, at + 60, 55, identity=identity)
+    assert decision(route)["daily_used_percent"] == 15
+    assert decision(route)["reason"] == "daily-limit-reached"
 
 
 WEEK = 7 * 86400
@@ -483,6 +509,27 @@ def test_a_conflicting_identity_withdraws_rollover_even_after_acceptance(quota_p
     assert decision()["state"] == "unknown", "a later conflict must withdraw rollover permission"
     publish(quota_pool, reset + 110, 4, reset=reset + WEEK, identity=ORGANIZATION)
     assert not decision()["available"], "another good reading cannot repair a disputed day"
+
+
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.spec("Uncertain consumption")
+def test_an_upgrade_counts_from_the_retained_reading_and_keeps_the_reserve(quota_pool):
+    controls.configure_quota(
+        {"pi-openai": {"daily_limit_percent": 15, "reserve_percent": 30, "timezone": "UTC"}}
+    )
+    publish(quota_pool, today("09:00:00"), 60)
+    # A pre-upgrade publisher kept only the latest reading after missing midnight.
+    old = stored_history()
+    old.update(baseline=None, baseline_at=None)
+    with controls.control_database(write=True) as db:
+        db.execute("UPDATE quota SET history=? WHERE route='pi-openai'", (json.dumps(old),))
+    assert decision()["available"] is False
+    publish(quota_pool, today("09:03:00"), 63)
+    assert decision()["daily_used_percent"] == 3
+    assert decision()["available"] is True
+    publish(quota_pool, today("09:06:00"), 70)
+    assert decision()["daily_used_percent"] == 10
+    assert decision()["reason"] == "weekly-reserve-reached"
 
 
 def stored_history():
@@ -546,6 +593,10 @@ def test_a_bracketed_weekly_rollover_charges_the_whole_old_window_since_the_open
 def test_an_unproven_weekly_rollover_stays_unknown(quota_pool, problem):
     controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
     reset = today("12:00:00")
+    # A policy change after sampling still invalidates the opening. A late start alone does not.
+    if problem == "no-opening":
+        publish(quota_pool, today("00:30:00"), 89, reset=reset)
+        controls.configure_quota({"pi-openai": {"daily_limit_percent": 14, "timezone": "UTC"}})
     opened = today("01:00:00" if problem == "no-opening" else "00:00:00")
     publish(quota_pool, opened, 90, reset=reset, identity=ORGANIZATION)
     if problem == "lost-before-the-reset":

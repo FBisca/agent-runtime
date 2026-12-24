@@ -101,8 +101,17 @@ def configure_sampling(routes: dict, *, version: int = 1) -> dict:
     with controls.control_database(write=True) as db:
         for route in ROUTES:
             config = json.dumps(configured[route], sort_keys=True) if route in configured else None
-            previous = db.execute("SELECT config FROM sampling WHERE route=?", (route,)).fetchone()
+            previous = db.execute(
+                "SELECT config,sample FROM sampling WHERE route=?", (route,)
+            ).fetchone()
             if previous is None or previous[0] != config:
+                if previous and previous[1]:
+                    # Replacing both configuration rows must not create another first reading.
+                    db.execute(
+                        "INSERT INTO sampling_reset VALUES (?,?) ON CONFLICT(route) DO UPDATE SET "
+                        "observed_at=max(observed_at,excluded.observed_at)",
+                        (route, decode_state(previous[1])["observed_at"]),
+                    )
                 db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
                 db.execute("DELETE FROM billing WHERE route=?", (route,))
                 db.execute("DELETE FROM organization_seen WHERE route=?", (route,))
@@ -415,7 +424,7 @@ def accept_observation(db, route: str, sample: dict, previous: dict | None, conf
     if previous is None or sample["observed_at"] > previous["observed_at"]:
         from .managed_quota import record_observation
 
-        record_observation(db, route, sample, config)
+        record_observation(db, route, sample, config, previous)
         db.execute(
             "UPDATE sampling SET sample=?, conflict_at=NULL WHERE route=?",
             (json.dumps(sample), route),

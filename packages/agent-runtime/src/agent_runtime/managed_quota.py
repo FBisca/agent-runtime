@@ -85,7 +85,7 @@ def checked_policy(route: str, policy) -> dict:
     return rules
 
 
-def record_observation(db, route: str, sample: dict, sampling: dict) -> None:
+def record_observation(db, route: str, sample: dict, sampling: dict, prior: dict | None) -> None:
     """Update the day ledger atomically with a newly accepted observation."""
     row = db.execute("SELECT config,history FROM quota WHERE route=?", (route,)).fetchone()
     if row is None:
@@ -94,27 +94,7 @@ def record_observation(db, route: str, sample: dict, sampling: dict) -> None:
     if "daily_limit_percent" not in policy or "weekly" not in sample:
         return
     local = datetime.fromtimestamp(sample["observed_at"], ZoneInfo(policy["timezone"]))
-    date = local.date().isoformat()
-    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    history: dict = decode_state(row[1]) if row[1] else {}
-    if history.get("date") != date:
-        previous = history.get("latest")
-        history = {"date": date, "baseline": None, "baseline_at": None}
-        if sample["observed_at"] == midnight:
-            history.update(baseline=sample["weekly"]["used_percent"], baseline_at=midnight)
-        # No age limit: in one window use only grows, so charging the whole gap to today is an
-        # upper bound however long nothing was read.
-        elif previous and (
-            previous["observed_at"] < midnight
-            and previous["weekly"]["resets_at"] == sample["weekly"]["resets_at"]
-            and previous["weekly"]["used_percent"] <= sample["weekly"]["used_percent"]
-            and organizations_since(db, route, previous["observed_at"]) is not None
-        ):
-            history.update(
-                baseline=previous["weekly"]["used_percent"],
-                baseline_at=previous["observed_at"],
-                carried=True,
-            )
+    history = _opening(db, route, local, decode_state(row[1]) if row[1] else {}, sample, prior)
     previous = history.get("latest")
     opened = history.get("baseline_at")
     if previous and opened is not None and rolled_over(previous, sample, sampling):
@@ -132,6 +112,58 @@ def record_observation(db, route: str, sample: dict, sampling: dict) -> None:
         history.update(baseline=None, baseline_at=None, reason="daily-discontinuity")
     history["latest"] = sample
     db.execute("UPDATE quota SET history=? WHERE route=?", (json.dumps(history), route))
+
+
+def _opening(db, route, local, history, sample, prior) -> dict:
+    """Return the day's ledger. An invalidated ledger is not a new subscription."""
+    date = local.date().isoformat()
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+    if history.get("date") != date:
+        first = (
+            not history
+            and prior is None
+            and not db.execute(
+                "SELECT 1 FROM sampling_reset WHERE route=? AND observed_at>=?", (route, midnight)
+            ).fetchone()
+        )
+        previous = history.get("latest")
+        history = {"date": date, "baseline": None, "baseline_at": None}
+        if sample["observed_at"] == midnight or (
+            first and organizations_since(db, route, midnight) is not None
+        ):
+            history.update(
+                baseline=sample["weekly"]["used_percent"], baseline_at=sample["observed_at"]
+            )
+        # No age limit: in one window use only grows, so charging the whole gap to today is an
+        # upper bound however long nothing was read.
+        elif previous and (
+            previous["observed_at"] < midnight
+            and previous["weekly"]["resets_at"] == sample["weekly"]["resets_at"]
+            and previous["weekly"]["used_percent"] <= sample["weekly"]["used_percent"]
+            and organizations_since(db, route, previous["observed_at"]) is not None
+        ):
+            history.update(
+                baseline=previous["weekly"]["used_percent"],
+                baseline_at=previous["observed_at"],
+                carried=True,
+            )
+        else:
+            # Distinguish withheld openings from a legacy monitor's unmarked, unopened day.
+            history["reason"] = "daily-baseline-missing"
+    elif history.get("baseline") is None and not history.get("reason"):
+        # Older publishers retained only the newest weekly reading. Anchor once, before
+        # comparing the new reading, so a decrease or unproven reset still invalidates it.
+        if (
+            prior
+            and history.get("latest") == prior
+            and organizations_since(db, route, midnight) is not None
+        ):
+            history.update(
+                baseline=prior["weekly"]["used_percent"], baseline_at=prior["observed_at"]
+            )
+        else:
+            history["reason"] = "daily-baseline-missing"
+    return history
 
 
 def rolled_over(previous: dict, sample: dict, sampling: dict) -> bool:
@@ -176,7 +208,7 @@ def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> d
         "reason": "daily-baseline-missing",
         "daily_used_percent": None,
         "headroom": None,
-        "remedy": "Publish trustworthy local-midnight evidence before using a daily allowance.",
+        "remedy": "Refresh the mapped weekly reading. A disputed opening cannot be replaced during the day.",
     }
     if policy.get("disabled_reason") or not policy:
         result.update(
