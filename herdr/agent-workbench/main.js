@@ -137,7 +137,7 @@ export default class AgentWorkbench extends View {
         setShared(FOLDED, folded.includes(repo) ? folded.filter((other) => other !== repo) : [...folded, repo]);
         cx.notify();
       };
-      const shown = { onPlan, onUnread, onProject, folded, unreadOpen: this.unreadOpen };
+      const shown = { onPlan, onOpen, onUnread, onProject, folded, unreadOpen: this.unreadOpen };
       return root.child(dispatcher()).child(body().child(homeScreen(homeView(overview, live), shown, t)));
     }
     const plan = state.plan;

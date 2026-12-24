@@ -666,7 +666,16 @@ class AgentsTests(WorkbenchFixture):
         by_slug = self.by_slug(self.listing())
         self.assertEqual(
             by_slug["bench"]["agents"],
-            [{"name": "bench-t1", "role": "worker", "ticket": "T1", "address": "term-1"}],
+            [
+                {
+                    "name": "bench-t1",
+                    "role": "worker",
+                    "ticket": "T1",
+                    "address": "term-1",
+                    "step": "build",
+                    "since": None,
+                }
+            ],
         )
         self.assertEqual(
             by_slug["bench"]["awaiting_merge"],
