@@ -79,7 +79,7 @@ def test_an_incomplete_discussion_is_named_in_the_approved_scope(
     assert "\nNot read in full: the issue's discussion (read-failed)\n" in operator.shown()[-1]
 
 
-@pytest.mark.parametrize("change", ["comment-edited", "paused", "revision-moved", "account"])
+@pytest.mark.parametrize("change", ["comment-edited", "paused", "account"])
 def test_a_change_at_its_source_stops_a_running_assignment(
     investigation, subscription, operator, change
 ):
@@ -90,10 +90,6 @@ def test_a_change_at_its_source_stops_a_running_assignment(
         investigation.answers[COMMENTS] = [[{"body": "PRIVATE-COMMENT, edited"}]]
     elif change == "paused":
         investigation.selected["labels"] = [{"name": "needs-decision"}]
-    elif change == "revision-moved":
-        moved = "2" * 40
-        url = f"https://api.github.com/repos/acme/app/commits/{moved}"
-        investigation.answers[HEAD] = [{"sha": moved, "url": url}]
     else:
         subscription("other@example.invalid")
     investigation.publish()
@@ -220,14 +216,28 @@ def test_only_the_review_fetches_and_never_at_the_operators_terminal(
     assert ran == [(True, "never")], "ssh could ask at the terminal of the assignment"
     grant.claim(ID)
 
-    # A newer revision ends the approval; nothing of it is fetched for that.
+    # A newer revision is not what was approved: the run keeps its own and fetches nothing.
     moved = "f" * 40
     url = f"https://api.github.com/repos/acme/app/commits/{moved}"
     investigation.answers[HEAD] = [{"sha": moved, "url": url}]
     investigation.publish()
-    with pytest.raises(interactive_triage.Refused, match="revisions changed"):
-        grant.authorize(ID)
+    approved = dict(grant.approved()["revisions"])["acme/app"]
+    grant.authorize(ID, "acme/app", approved)
+    with pytest.raises(interactive_triage.Refused, match="outside-scope"):
+        grant.authorize(ID, "acme/app", moved)
     assert len(ran) == 1
+
+
+@pytest.mark.spec("Assignment scope consent")
+def test_activity_that_changes_nothing_of_the_issue_leaves_the_assignment_running(
+    investigation, subscription, operator
+):
+    """A merge elsewhere that mentions the issue moves its date alone."""
+    grant = review(investigation)
+    grant.claim(ID)
+    investigation.selected["updated_at"] = "2030-01-01T00:00:00Z"
+    investigation.publish()
+    grant.authorize(ID)
 
 
 @pytest.mark.spec("Project rules in triage")

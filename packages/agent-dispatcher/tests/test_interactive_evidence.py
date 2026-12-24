@@ -204,7 +204,6 @@ def test_nothing_forbidden_reaches_the_conversation(investigation, conversation)
         ("withheld", ("thread", "sensitive-content")),
         ("incomplete", ("thread", "read-failed")),
         ("stale-related-issue", ("duplicates", "stale")),
-        ("stale-revision", ("assignment", "stale")),
         ("reopened-search-row", ("duplicates", "stale")),
         ("retitled-search-row", ("duplicates", "stale")),
     ],
@@ -228,9 +227,6 @@ def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
     reader.serve(read("issue", number=7))
     if shortfall == "stale-related-issue":
         investigation.answers[RELATED] = [issue(3, body="Reopened: not fixed.")]
-        investigation.publish()
-    elif shortfall == "stale-revision":
-        move(investigation, "2" * 40)
         investigation.publish()
     elif searched:
         changed = (
@@ -269,9 +265,21 @@ def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
     if shortfall == "withheld":
         with pytest.raises(triage.Refused, match="unknown-evidence"):
             offer("thread", ["The whole discussion"])
-    if shortfall == "stale-revision":
-        with pytest.raises(interactive_triage.Refused, match="void"):
-            reader.serve(read("source", path="src/export.py", first_line=1))
+
+
+@pytest.mark.spec("Read-only interactive investigation")
+def test_a_merge_during_the_investigation_leaves_it_on_the_approved_revision(
+    investigation, conversation
+):
+    approved = investigation.revision
+    reader = conversation()
+    move(investigation, "2" * 40)
+    investigation.publish()
+
+    answer = reader.serve(read("source", path="src/export.py", first_line=1))
+
+    assert f"@{approved}:" in answer["evidence"][0]["id"]
+    assert not [found for found in reader.served()["gaps"] if found["reason"] == "stale"]
 
 
 @pytest.mark.parametrize("search", [True, False])
@@ -291,9 +299,9 @@ def test_a_reverted_change_does_not_hide_stale_evidence(investigation, conversat
     assert gap("duplicates", "stale") in reader.served()["gaps"]
 
 
-def test_a_source_that_moves_during_a_read_is_not_handed_over(investigation, conversation):
+def test_an_issue_that_changes_during_a_read_is_not_handed_over(investigation, conversation):
     reader = conversation()
-    move(investigation, "2" * 40)
+    investigation.answers[COMMENTS] = [[{"body": "edited meanwhile"}]]
     investigation.publish()
     with pytest.raises(interactive_triage.Refused, match="void"):
         reader.serve(read("issue", number=7))

@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import os
 import subprocess
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -1894,3 +1895,26 @@ def test_stop_names_the_assignment_it_stops(world, monkeypatch):
     screen.press("enter")
     world.settle()
     assert world.ran == ["selected"]
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_only_the_screen_writes_on_the_terminal_until_it_is_lent(monkeypatch, capfd):
+    def drawing(loop, screen, results):
+        os.write(2, b"noise of a helper\n")
+        with tui.lent():
+            os.write(2, b"said while lent\n")
+        os.write(2, b"noise again\n")
+        raise tui.curses.error("no such terminal")
+
+    for name in ("def_prog_mode", "endwin", "reset_prog_mode", "flushinp"):
+        monkeypatch.setattr(tui.curses, name, lambda: None)
+    monkeypatch.setattr(tui.curses, "wrapper", drawing)
+    monkeypatch.setattr(tui.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(tui.sys, "stdout", SimpleNamespace(isatty=lambda: True, fileno=lambda: 1))
+    monkeypatch.setattr(tui.sys, "stderr", os.fdopen(os.dup(2), "w", buffering=1))
+
+    assert tui.run() == 2
+
+    out, said = capfd.readouterr()
+    assert "noise" not in out + said
+    assert "said while lent" in out and "no such terminal" in said

@@ -1,7 +1,8 @@
 """What one interactive triage assignment's approval covers, read from trusted sources.
 
 The runtime reads it again, through here, before the assignment starts and before each later
-transmission. The route is the one resolved before the review and is never resolved again.
+transmission. The route and the revisions are the ones resolved for the review and are never
+resolved again: a commit does not change, and what is merged later is simply not read.
 """
 
 import hashlib
@@ -40,7 +41,8 @@ def _issue(checkout: Path, repository: str, number: int) -> dict:
     }
 
 
-def _revisions(repositories: dict, *, obtain: bool) -> tuple[tuple[str, str], ...]:
+def _revisions(repositories: dict) -> tuple[tuple[str, str], ...]:
+    """Each repository's published revision now, held in its checkout."""
     found = []
     for name, checkout in sorted(repositories.values(), key=lambda row: row[0].casefold()):
         revision = triage_sources.published_revision(checkout, name)
@@ -49,8 +51,7 @@ def _revisions(repositories: dict, *, obtain: bool) -> tuple[tuple[str, str], ..
                 f"the published revision of {name} could not be confirmed, so it cannot be "
                 "approved — check that gh can read that repository and review again"
             )
-        if obtain:
-            triage_sources.obtain(checkout, name, revision)
+        triage_sources.obtain(checkout, name, revision)
         found.append((name, revision))
     return tuple(found)
 
@@ -96,20 +97,24 @@ def review(root: Path, assignment_id: str, repository: str, number: int, route: 
     review(): `ssh`, or nothing for its dialog.
     """
     runtime = controls.interactive_boundary()
-    reviewed = False
+    revisions: tuple[tuple[str, str], ...] = ()
+    issue: dict = {}
 
     def scope():
-        nonlocal reviewed
+        nonlocal revisions, issue
         repositories = triage_evidence.configured_repositories(root)
         name, checkout = triage_evidence.selected_repository(repositories, repository)
-        # Only what is put to the operator is fetched; a later revision ends the approval instead.
-        revisions = _revisions(repositories, obtain=not reviewed)
-        reviewed = True
+        revisions = revisions or _revisions(repositories)
+        found = _issue(checkout, name, number)
+        # A mention elsewhere moves the date of an issue that still reads the same.
+        issue = issue or found
+        if {**found, "updated_at": issue["updated_at"]} != issue:
+            issue = found
         return runtime.Scope(
             assignment_id=assignment_id,
             repository=name,
             number=number,
-            issue=_issue(checkout, name, number),
+            issue=issue,
             provider=route["provider"],
             model=route["model"],
             effort=route["effort"],

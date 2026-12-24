@@ -824,7 +824,9 @@ and returns, printing the assignment id. In that child:
    that lacks files of it is refused, with the command that completes it.
 2. The agent investigates without asking you anything. It has two tools and no other:
    - `triage_read` reads the approved issue, related issues and committed source
-     at the approved revisions, each answer cited and with its omissions named.
+     at the approved revisions, each answer cited and with its omissions named. What
+     is merged meanwhile is not read and does not end the run; a change to the
+     issue's text, comments, labels or state does.
    - `triage_propose` hands in the proposal, which is checked against what was
      read before it is kept.
    It starts from the rules the workspace repository publishes in `AGENTS.md` and

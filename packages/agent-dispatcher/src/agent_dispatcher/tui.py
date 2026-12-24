@@ -561,11 +561,32 @@ def lent():
     """The controlling terminal is another program's until this ends; curses then has it back."""
     curses.def_prog_mode()
     curses.endwin()
+    drawing = os.dup(2)
+    os.dup2(sys.stdout.fileno(), 2)
     try:
         yield
     finally:
+        os.dup2(drawing, 2)
+        os.close(drawing)
         curses.reset_prog_mode()
         curses.flushinp()
+
+
+@contextlib.contextmanager
+def undisturbed():
+    """Nothing but curses writes on the terminal until this ends.
+
+    macOS can print a line of its own on the standard error of every helper this process starts,
+    before the helper's own output is caught.
+    """
+    terminal, nowhere = os.dup(2), os.open(os.devnull, os.O_WRONLY)
+    os.dup2(nowhere, 2)
+    try:
+        yield
+    finally:
+        os.dup2(terminal, 2)
+        os.close(terminal)
+        os.close(nowhere)
 
 
 def page(text: str, language: str) -> None:
@@ -1769,7 +1790,8 @@ def run(debug: bool = False) -> int:
     terminal = partial(os.write, sys.stdout.fileno())
     screen = Screen(background(results), terminal, folds=folds_path(), debug=debug)
     try:
-        curses.wrapper(loop, screen, results)
+        with undisturbed():
+            curses.wrapper(loop, screen, results)
     except KeyboardInterrupt:
         pass
     except curses.error as error:
