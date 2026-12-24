@@ -1035,7 +1035,7 @@ coverage gap. No result says that an issue is fixed.
 After configuring the routes below, run `agent-dispatcher start` from a plain
 terminal to install one LaunchAgent for the logged-in user. It runs the bounded
 `quota refresh --provider all` command on load, at login and every 180 seconds
-while awake, and once more at once when a route could not be read. Repeating start does not add another job. Stop any previous
+while awake, and at once again for a route that could not be read. Repeating start does not add another job. Stop any previous
 foreground polling loop first. Quota collection can invoke the provider CLI
 when a route explicitly selects it. No issue work, dispatch activation or
 operator intent changes are part of start or stop.

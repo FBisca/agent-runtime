@@ -1073,6 +1073,77 @@ def test_only_the_runs_are_read_between_two_readings_of_every_project(world, mon
     assert read == ["all"], "with no run there is nothing to read in between"
 
 
+def following(world, monkeypatch, *states):
+    """A screen that follows a run; each reading of the runs alone gives the next of `states`."""
+    left = list(states)
+
+    def runs_now(last):
+        found = left.pop(0) if left else last["dispatcher"]
+        if isinstance(found, Exception):
+            raise found
+        return {**last, "dispatcher": found}
+
+    monkeypatch.setattr(overview, "overview", world.answer_overview)
+    monkeypatch.setattr(overview, "runs_now", runs_now)
+    world.overview = answer(dispatcher=under_way())
+    screen = world.screen()
+    screen.tick(0)
+    return screen
+
+
+def under_way(phase="investigating"):
+    return {**status(), "interactive_jobs": [job("a", phase)]}
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_a_status_that_could_not_be_read_is_read_again_as_soon_as_a_run_would_be(
+    world, monkeypatch
+):
+    unread = {"error": "locked", "way_out": "wait"}
+    screen = following(world, monkeypatch, unread, under_way("approval"))
+    for second in (3, 6):
+        screen.tick(second)
+        world.settle()
+    assert screen.answer["dispatcher"] == under_way("approval")
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_a_start_whose_run_was_not_seen_yet_is_looked_for_without_waiting(world, monkeypatch):
+    screen = following(world, monkeypatch, under_way())
+    screen.answer, screen.starting = answer(), "listing"
+    screen.tick(3)
+    world.settle()
+    assert screen.starting is None
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_projects_that_could_not_be_read_are_said_to_be_old_until_they_are(world, monkeypatch):
+    screen = following(world, monkeypatch, RuntimeError("late"))
+    world.overview = RuntimeError("no projects")
+    screen.tick(60)
+    world.settle()
+    for second in (63, 66):  # one reading of the runs fails, and the next does not
+        screen.tick(second)
+        world.settle()
+        assert screen.failure
+    world.overview = answer(dispatcher=under_way())
+    screen.tick(120)
+    world.settle()
+    assert screen.failure is None
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_one_reading_is_under_way_at_a_time_and_a_due_one_follows_it(world, monkeypatch):
+    """A late reading of the runs would otherwise put the projects of an older one back."""
+    screen = following(world, monkeypatch)
+    screen.tick(3)
+    for second in (6, 60, 63):
+        screen.tick(second)
+    assert len(world.jobs) == 1 and screen.again
+    world.settle()
+    assert not (screen.loading or screen.again)
+
+
 @pytest.mark.spec("TUI actions")
 def test_a_refresh_never_moves_an_action_to_another_row(world):
     def slots(*names):

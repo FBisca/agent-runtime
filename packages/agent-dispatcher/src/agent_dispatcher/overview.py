@@ -377,32 +377,36 @@ def run_needs(status: dict, live: dict | None) -> list[dict]:
     return held + triage_needs(status)
 
 
+def listed_terminals(errors: list) -> tuple[list | None, dict | None]:
+    """hc's live rows and each address's status, or None for both and why among `errors`."""
+    try:
+        terminals = live_terminals()
+        return terminals, {row["address"]: row.get("status") for row in terminals}
+    except (ValueError, KeyError) as error:
+        errors.append(failed(None, error))
+        return None, None
+
+
 def runs_now(last: dict) -> dict:
     """`last`, an earlier overview, with the dispatcher's status and its runs read anew.
 
     It starts one program where the whole overview starts several for each checkout, so a run can
     be followed closely without slowing it down."""
-    try:
-        terminals = live_terminals()
-    except ValueError:
-        terminals = None
-    live = None if terminals is None else {row["address"]: row.get("status") for row in terminals}
+    # Only the listing's own error names no checkout.
+    errors = [error for error in last["errors"] if error["checkout"] is not None]
+    terminals, live = listed_terminals(errors)
     status = with_children(dispatcher_status(), terminals)
     kinds = ("held_slot", *TRIAGE_NEEDS.values())
     others = [need for need in last["needs_you"] if need["kind"] not in kinds]
-    return {**last, "dispatcher": status, "needs_you": others + run_needs(status, live)}
+    needs = others + run_needs(status, live)
+    return {**last, "dispatcher": status, "needs_you": needs, "errors": errors}
 
 
 def overview() -> dict:
     errors: list = []
-    live, folders, terminals = None, [], []
-    try:
-        terminals = live_terminals()
-        live = {row["address"]: row.get("status") for row in terminals}
-        folders = [row["cwd"] for row in terminals if row.get("cwd")]
-    except (ValueError, KeyError) as error:
-        errors.append(failed(None, error))
-    status = with_children(dispatcher_status(), terminals if live is not None else None)
+    terminals, live = listed_terminals(errors)
+    folders = [row["cwd"] for row in terminals or () if row.get("cwd")]
+    status = with_children(dispatcher_status(), terminals)
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
         repos = repositories(folders + driven(errors), pool, errors)

@@ -331,7 +331,7 @@ The dispatcher SHALL let the local operator start and stop one persistent macOS 
 
 #### Scenario: the monitor cannot read a route
 - WHEN the monitor cannot read a route
-- THEN it reads the routes once more at once instead of leaving them to the next interval
+- THEN it reads that route once more at once, and leaves alone one that was read
 
 #### Scenario: the operator stops the monitor
 - WHEN the operator stops the monitor

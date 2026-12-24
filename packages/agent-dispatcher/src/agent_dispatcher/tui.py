@@ -795,6 +795,8 @@ class Screen:
         # When every project, and the runs alone, are read next; None until the first tick.
         self.due: float | None = None
         self.runs_due = 0.0
+        # Whether the reading under way is of every project, and whether the last such one failed.
+        self.whole = self.outdated = False
         self.queue: dict | None = None
         self.queue_failure: str | None = None
         self.queue_loading = False
@@ -847,6 +849,7 @@ class Screen:
 
     def _read(self, overviewed) -> None:
         self.loading, self.listing = True, self.starting == "listing"
+        self.whole = overviewed is overview.overview
         self.start(overviewed, self._loaded)
 
     def tick(self, now: float) -> None:
@@ -860,15 +863,25 @@ class Screen:
         elif now >= self.runs_due and not self.loading:
             self.runs_due = now + RUNS_SECONDS
             last = self.answer
-            if last and overview.triage_jobs(last["dispatcher"], overview.RUNNING_PHASES):
+            if last and self._followed(last["dispatcher"]):
                 self._read(partial(overview.runs_now, last))
+
+    def _followed(self, status: dict) -> bool:
+        """Whether a run is under way, or may be: one was just started, or the last try to read
+        them failed."""
+        running = overview.triage_jobs(status, overview.RUNNING_PHASES)
+        return bool(running) or self.starting == "listing" or "error" in status
 
     def _loaded(self, answer, error) -> None:
         self.loading = False
         if error:
             self.failure = str(error) or type(error).__name__
+            self.outdated = self.outdated or self.whole
         else:
-            self.answer, self.failure = self._spared(answer), None
+            self.answer = self._spared(answer)
+            # Reading the runs does not make projects that could not be read any newer.
+            self.outdated = self.outdated and not self.whole
+            self.failure = self.failure if self.outdated else None
             if self.listing and "error" not in answer["dispatcher"]:
                 self.starting = None
             self._report()
