@@ -260,6 +260,25 @@ def route_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def places_command(args: argparse.Namespace) -> int:
+    from . import place_check, places, run_place
+
+    try:
+        if args.check:
+            said = place_check.check(args.check)
+            print(json.dumps(said) if args.json else place_check.render(said))
+            return 0 if place_check.held(said) else 1
+        if args.prepare:
+            print(f"The sandbox is installed: {run_place.prepare()}")
+            return 0
+        said = places.report()
+    except PreviewError as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+    print(json.dumps(said) if args.json else places.render(said))
+    return 0
+
+
 def overview_command(_args: argparse.Namespace) -> int:
     from . import overview  # loads the orchestrator, which no other command needs
 
@@ -316,6 +335,7 @@ PARSED_COMMANDS = {
     "triage-result": result_command,
     "triage-stop": stop_command,
     "overview": overview_command,
+    "places": places_command,
     "queue": queue_command,
     "quota": quota_command,
     "reconcile": reconcile_command,
@@ -433,6 +453,19 @@ def command_parser() -> argparse.ArgumentParser:
         help="approve and try one attempt on a fixed synthetic example",
     )
     triage.add_argument("--json", action="store_true", help="print the report as JSON")
+    where = commands.add_parser(
+        "places",
+        help="show where each step runs and what its sandbox opens",
+        allow_abbrev=False,
+    )
+    where.add_argument("--json", action="store_true", help="print it as JSON")
+    mode = where.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--check",
+        metavar="REPOSITORY",
+        help="let Claude and Pi try to leave its sandbox, with made-up secrets and no login",
+    )
+    mode.add_argument("--prepare", action="store_true", help="install the pinned sandbox")
     route = commands.add_parser(
         "triage-route",
         help="preview which model would investigate, without reserving or spending",

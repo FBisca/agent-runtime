@@ -197,6 +197,68 @@ per provider and replaces that tier's built-in routes:
 
 The preview ignores the operator's pause and drain, which admission enforces.
 
+## Where each step runs
+
+Each step has one place. `~/.config/agent-dispatcher/places.yaml` (under
+`XDG_CONFIG_HOME` when set) says which, outside every repository:
+
+```yaml
+steps:
+  triage: container
+  planning: sandbox
+  building: sandbox
+
+sandbox:
+  my-web-app:
+    tools: [node, pnpm]
+    sites: [registry.npmjs.org]
+    local_ports: true
+  my-mobile-app:
+    copies: [~/developer/flutter, ~/.pub-cache]
+    local_ports: true    # its test runner talks to itself over one
+```
+
+- **Triage** runs in its container and needs no line here.
+- **Planning and building** run on this Mac, in a sandbox that closes the home
+  folder. A repository there may read the folders its `tools` were installed in
+  and its `folders`, writes to a copy of its own of each of its `copies`, and
+  reaches only its `sites`. `local_ports` opens every local port of this Mac, not
+  only the ones its tests start.
+- A folder that holds logins, or the home folder itself, is refused.
+- Name a repository as `owner/name` where two share a name.
+
+`agent-dispatcher places` shows what the file means on this Mac. A missing or
+wrong value stops the step and names itself; no step moves elsewhere by itself.
+A step may name this machine, as in `building: sandbox on mac`. Another machine
+is refused until Dispatcher can start work there. Nothing starts planning or
+building yet.
+
+```sh
+agent-dispatcher places --prepare             # once per release: install the sandbox
+agent-dispatcher places --check my-web-app    # prove it, for Claude and for Pi
+```
+
+Each run gets a home folder of its own for its commands, so no tool finds your
+settings or caches, and its own copy of each of its `copies` (macOS shares the
+disk space until something changes). The agent itself runs outside the sandbox,
+with its login; its commands run inside, and its file tools follow the same
+folders. Agents it starts through agent-runtime get the same place. In the work
+folder it cannot change what this Mac would obey later: the agents' settings,
+Git's configuration and hooks, and a worktree's link to its repository.
+
+The Check starts the real Claude and Pi with a stand-in for the model, so it uses
+no login and spends nothing. With made-up secrets they try to read a login, write
+elsewhere, reach another site and start a program outside; then to work, commit
+and start the tools. It fails when one door is open, and says what it cannot
+prove.
+
+- A setting of yours or of the repository's that opens more folders, or changes
+  the sandbox, stops the start: Claude would add it to the run's own.
+- Your plugins are off in a run, but for agent-runtime's and, for Pi, the
+  permission system and Ollama's models.
+- Dart cannot download packages in the sandbox: it checks certificates through a
+  service of macOS that data could leave by. It uses its copy of `~/.pub-cache`.
+
 ## Private review of a pilot transmission
 
 ```sh

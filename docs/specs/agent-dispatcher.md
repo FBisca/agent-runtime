@@ -980,3 +980,30 @@ Dispatcher SHALL show the team of a run under that run, and take the operator's 
 #### Scenario: S3
 - WHEN the operator answers it
 - THEN the answer is kept for that agent, and nothing is started
+
+### Requirement: A place for every step
+Each step SHALL run only in the place that the operator's own file, outside every repository, gives it.
+
+#### Scenario: S1
+- WHEN planning or building has no place in that file, or its repository has no sandbox
+- THEN the step does not start, and the refusal names the line to add
+
+#### Scenario: S2
+- WHEN any value of the file is unknown, malformed, or opens the home folder or a login
+- THEN no planning or building starts, and the refusal names that value
+
+#### Scenario: S3
+- WHEN the file gives a step a place it was not built for, or a machine that Dispatcher cannot start work on
+- THEN the step is refused and does not run anywhere else instead
+
+#### Scenario: S4
+- WHEN triage has no place in the file
+- THEN it runs in its container, as it does without a file
+
+#### Scenario: S5
+- WHEN a run's place is opened
+- THEN its commands get a home, temporary files and copies that are the run's alone, the operator's name for commits and no other Git setting, and the sandbox release this Dispatcher was tested with; without that release nothing opens, and the refusal names the command that installs it
+
+#### Scenario: S6
+- WHEN the operator checks a repository's sandbox
+- THEN the real Claude and Pi try with made-up secrets, no login and no spending to leave it and to work in it, one open door fails the Check, a call that never ran proves nothing, and what cannot be proven is said
