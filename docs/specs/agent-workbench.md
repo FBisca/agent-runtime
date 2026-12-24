@@ -49,8 +49,12 @@ The overview SHALL report what it could read when a part of it fails.
 The overview SHALL carry a `needs_you` list of only what is stuck until the operator acts, each item naming its project.
 
 #### Scenario: what only the operator can do
-- WHEN a ticket of an active plan is the operator's own step
-- THEN `needs_you` holds an item with its project, plan and ticket
+- WHEN a ticket of an active plan is the operator's own step, neither the lead nor any worker of the plan is working, and the plan last moved two minutes ago
+- THEN `needs_you` holds an item with its project, plan and ticket, and the time since the plan last moved
+
+#### Scenario: the plan moves on without the operator
+- WHEN a ticket of an active plan is the operator's own step while its lead or a worker is working, or the plan moved in the last two minutes
+- THEN `needs_you` holds no item for it
 
 #### Scenario: the lead did not act
 - WHEN an unanswered decision or a stopped driver is two minutes old and the lead's terminal is not working or is closed
@@ -97,6 +101,10 @@ A driven plan SHALL show on the terminal screen and in the panel what its lead d
 #### Scenario: something waits
 - WHEN `needs_you` holds an item of the plan
 - THEN the line says what is open
+
+#### Scenario: a step of the operator's that holds nothing up yet
+- WHEN a ticket is the operator's own step and `needs_you` holds no item of the plan
+- THEN the line counts it as a step for them
 
 #### Scenario: a row for each live worker
 - WHEN a worker or reviewer of the plan has a live terminal

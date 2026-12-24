@@ -1132,6 +1132,9 @@ class Screen:
         lead = lead_parts(plan, now)
         # The rows below name the agents; with no lead to speak of, their count is what the line says.
         words = [NEEDS.get(kind, (kind, kind))[1] if kind else "" if lead else agents_word(plan)]
+        yours = ((plan.get("tickets") or {}).get("by_state") or {}).get("needs you", 0)
+        if yours and not kind:
+            words.append(f"{yours} step{'s' * (yours > 1)} for you")
         words += [f"{merges} to merge"] if merges else []
         said = " · ".join(filter(None, words))
         rest = [(" · " if lead else "", "dim"), (said, "dim")] if said else []

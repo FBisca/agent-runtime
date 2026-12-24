@@ -427,10 +427,42 @@ def test_a_decision_or_a_stopped_driver_needs_you_once_the_lead_stopped_acting(
 
 
 @pytest.mark.spec("Overview needs you")
-def test_the_operators_own_step_needs_you_at_once_and_is_one_item_with_its_question(machine, shown):
+@pytest.mark.parametrize(
+    ("moved", "terminals", "needed"),
+    [
+        (600, {"live": ["lead"], "resting": ["builder"]}, False),
+        (600, {"live": ["builder"], "resting": ["lead"]}, False),
+        (30, {"resting": ["lead", "builder"]}, False),
+        (600, {"resting": ["lead", "builder"]}, True),
+        (600, {}, True),
+    ],
+)
+def test_the_operators_own_step_needs_you_once_nothing_else_in_the_plan_moves(
+    machine, shown, moved, terminals, needed
+):
     repo = machine.repository("app")
     machine.plan(repo, "alpha")
-    since = ago(5)
+    since = ago(moved)
+    machine.ledger(
+        repo,
+        "alpha",
+        state="RUNNING",
+        statuses={"T1": "needs you: send the examples"},
+        agents={"alpha-t2": {"role": "worker", "unit": "t2", "address": "builder"}},
+        events=[{**started(os.getpid()), "at": since}],
+    )
+    machine.amend(repo, "alpha", lead_terminal="lead")
+    machine.open(repo, **terminals)
+
+    expected = [item("needs_you", "alpha", ticket="T1", since=since)]
+    assert shown()["needs_you"] == (expected if needed else [])
+
+
+@pytest.mark.spec("Overview needs you")
+def test_a_step_of_the_operators_with_a_question_open_is_one_item(machine, shown):
+    repo = machine.repository("app")
+    machine.plan(repo, "alpha")
+    since = ago(600)
     machine.ledger(
         repo,
         "alpha",
@@ -439,8 +471,7 @@ def test_the_operators_own_step_needs_you_at_once_and_is_one_item_with_its_quest
         tasks={"t1": asking(since, "t1")},
         events=[started(os.getpid())],
     )
-    machine.amend(repo, "alpha", lead_terminal="lead")
-    machine.open(repo, live=["lead"])
+    machine.open(repo)
 
     assert shown()["needs_you"] == [item("needs_you", "alpha", ticket="T1", since=since)]
 

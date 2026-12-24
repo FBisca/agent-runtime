@@ -81,10 +81,11 @@ its time since it was last started. `●` is working, `◇` waits for its next s
 
 A project you fold stays folded the next time you start the screen.
 
-**Needs you** lists only what the lead won't take care of: a step that is yours or
-a held slot at once, and a decision or a stopped driver once it is two minutes old
-and the lead isn't working. A pull request to merge and a plan file that doesn't
-load show on the plan's own row instead.
+**Needs you** lists only what is stuck without you: a held slot at once, a decision
+or a stopped driver once it is two minutes old and the lead isn't working, and a
+step that is yours once nothing else in its plan has moved for two minutes. Until
+then the plan's line counts it, as in `1 step for you`. A pull request to merge and
+a plan file that doesn't load show on the plan's own row instead.
 
 | Key | Does |
 |---|---|

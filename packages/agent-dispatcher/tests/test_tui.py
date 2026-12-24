@@ -725,6 +725,26 @@ def test_a_driven_plan_says_what_its_lead_does_and_its_total_time(world, lead, n
 
 
 @pytest.mark.spec("Plan running line")
+def test_a_step_of_the_operators_that_holds_nothing_up_is_only_counted_on_the_plans_line(world):
+    moving = driven("plan-a", 21, "working")
+    moving["tickets"]["by_state"]["needs you"] = 1
+    world.overview = answer(projects=[("alpha", [moving])])
+    screen = world.screen()
+
+    assert shown(screen, "lead working").endswith(" lead working · 1 step for you  21m")
+    assert not [line for line in text(screen) if "Needs you" in line]
+
+    moving["tickets"]["by_state"]["needs you"] = 2
+    world.overview = answer(
+        projects=[("alpha", [moving])],
+        needs=[need("needs_you", "alpha", "plan-a", ticket="T1", since=ago(6))],
+    )
+    screen.refresh()
+    world.settle()
+    assert shown(screen, "lead working").endswith(" lead working · asks you  21m")
+
+
+@pytest.mark.spec("Plan running line")
 def test_each_live_worker_has_a_row_under_the_lead_with_what_it_does_and_its_time(world):
     agents = [
         agent("one", "t1", step="fix", state="done", since=ago(5)),

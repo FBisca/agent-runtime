@@ -252,9 +252,14 @@ def stuck(shown: dict, items: list) -> list[tuple]:
     are one question."""
     asked = {item["ticket"] for item in items if item["kind"] == "needs_you"}
     since = {row["ticket"]: row["since"] for row in shown["asking"]}
-    # A driver logs as it goes, so a gone one stopped when its plan last moved.
+    # A driver logs as it goes, so a gone one stopped when its plan last moved, and a step of the
+    # operator's holds the plan up from then at the earliest.
     return [
-        (kind, ticket, shown["last_activity"] if kind == "driver_gone" else since.get(ticket))
+        (
+            kind,
+            ticket,
+            since.get(ticket, None if kind == "lead_pending" else shown["last_activity"]),
+        )
         for kind, ticket in ((item["kind"], item["ticket"]) for item in items)
         if kind in STUCK and not (kind == "lead_pending" and ticket in asked)
     ]
@@ -275,13 +280,19 @@ def overdue(since: str | None, now: datetime) -> bool:
 
 
 def for_operator(shown: dict, items: list, live: dict | None, now: datetime) -> list[tuple]:
-    """The items the lead will not take care of, with the lead's state written on the plan."""
+    """The items that hold the plan up, with the lead's state written on the plan.
+
+    A working lead takes care of its own, and a step of the operator's can wait while a worker of
+    the plan still has work."""
     lead = shown["lead"]
     state = lead_state(lead, live)
+    building = any(agent["status"] == "working" for agent in shown["agents"])
     held = [
         item
         for item in items
-        if item[0] not in LEADS or (state != "working" and overdue(item[2], now))
+        if state != "working"
+        and overdue(item[2], now)
+        and not (item[0] == "needs_you" and building)
     ]
     if state == "idle" and any(item[0] in LEADS for item in held):
         state = "stopped"
