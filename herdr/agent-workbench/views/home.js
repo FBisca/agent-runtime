@@ -47,7 +47,24 @@ function planLine(repo, plan, onPlan, t) {
         .child(plan.error.message))));
 }
 
-function plansSection(projects, { onPlan, onProject, folded }, t) {
+// A row of its own and not part of the plan's, whose click opens the plan. A press focuses the worker's terminal.
+function workerLine(id, worker, onOpen, t) {
+  const colour = colorOf(worker.tone, t);
+  return h_flex().id(id).mx(4).pl(35).pr(8).py(2).gap(6).items_center().rounded(7).text_size(12).cursor_pointer()
+    .hover((s) => s.bg(t.hover)).on_click((_e, cx) => onOpen(worker.open, cx))
+    .child(h_flex().w(10).flex_none().justify_center()
+      .child(worker.glyph ? div().text_color(colour).child(worker.glyph) : dot(colour)))
+    .child(div().flex_none().text_color(t.muted).child(worker.does))
+    .child(div().flex_1().min_w(0).truncate().text_color(colour).child(worker.word ?? ""))
+    .child(div().flex_none().text_color(t.dim).child(worker.time));
+}
+
+const planLines = (repo, plan, { onPlan, onOpen }, t) => [
+  planLine(repo, plan, onPlan, t),
+  ...plan.workers.map((worker) => workerLine(`plan-${repo}-${plan.path}-${worker.name}`, worker, onOpen, t)),
+];
+
+function plansSection(projects, { onPlan, onOpen, onProject, folded }, t) {
   const count = projects.reduce((total, project) => total + project.plans.length, 0);
   return v_flex().id("plans").pb(8)
     .child(heading("Plans", count, t))
@@ -61,7 +78,7 @@ function plansSection(projects, { onPlan, onProject, folded }, t) {
         .child(closed ? "▸" : "▾")
         .child(div().flex_1().min_w(0).truncate().child(project.name))
         .when(closed, (el) => el.child(div().flex_none().child(String(project.plans.length))));
-      return closed ? [name] : [name, ...project.plans.map((plan) => planLine(project.repo, plan, onPlan, t))];
+      return closed ? [name] : [name, ...project.plans.flatMap((plan) => planLines(project.repo, plan, { onPlan, onOpen }, t))];
     }));
 }
 

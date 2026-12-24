@@ -44,8 +44,16 @@ def status(*holds, intent="running"):
     }
 
 
-def agent(name, address, *, live=True, state="working"):
-    return {"name": name, "address": address, "live": live, "status": state, "ticket": "T1"}
+def agent(name, address, *, live=True, state="working", ticket="T1", step="build", since=None):
+    return {
+        "name": name,
+        "address": address,
+        "live": live,
+        "status": state,
+        "ticket": ticket,
+        "step": step,
+        "since": since,
+    }
 
 
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc).timestamp()
@@ -669,8 +677,8 @@ def test_the_lead_grid_turns_clockwise_one_dot_a_step():
 @pytest.mark.parametrize(
     ("lead", "needs", "line", "moves"),
     [
-        ("working", None, " lead working · 2 agents  21m", True),
-        ("idle", None, "  ◇  lead idle · 2 agents  21m", False),
+        ("working", None, " lead working  21m", True),
+        ("idle", None, "  ◇  lead idle  21m", False),
         ("stopped", "lead_pending", "  ◇  lead stopped · decision open  21m", False),
         ("gone", "driver_gone", "  ✕  lead gone · driver stopped  21m", False),
         (None, None, "  2 agents  21m", False),
@@ -689,6 +697,52 @@ def test_a_driven_plan_says_what_its_lead_does_and_its_total_time(world, lead, n
     assert lines[at + 1].endswith(line), lines
     world.now += tui.STEP_SECONDS
     assert (text(screen) != lines) is moves
+
+
+@pytest.mark.spec("Plan running line")
+def test_each_live_worker_has_a_row_under_the_lead_with_what_it_does_and_its_time(world):
+    agents = [
+        agent("one", "t1", step="fix", state="done", since=ago(5)),
+        agent("two", "t2", step="review", since=ago(1)),
+        agent("three", "t3", ticket="T2", state="blocked", since=ago(64)),
+        agent("gone", "t4", ticket="T3", live=False, since=ago(9)),
+        agent("four", "t5", ticket="T4", state=None),
+    ]
+    world.overview = answer(
+        projects=[("alpha", [driven("plan-a", 90, "idle", agents=agents), plan("next")])]
+    )
+
+    lines = text(world.screen())
+
+    at = next(index for index, line in enumerate(lines) if "lead idle" in line)
+    assert lines[at + 1 : at + 5] == [
+        "  ├ ◇ T1 fix  waiting  5m",
+        "  ├ ● T1 review  1m",
+        "  ├ ! T2 build  blocked  1h 04m",
+        "  └ ● T4 build",
+    ]
+    assert "next" in lines[at + 5], lines
+
+
+@pytest.mark.spec("Plan running line")
+@pytest.mark.spec("TUI navigation")
+def test_right_opens_a_worker_from_the_plans_and_left_goes_to_its_plan(world):
+    agents = [agent("one", "t1"), agent("two", "t2", ticket="T2")]
+    world.overview = answer(projects=[("alpha", [driven("plan-a", 9, agents=agents)])])
+    world.output = "the second worker's last line"
+    screen = world.screen()
+    select(screen, "T2 build")
+
+    screen.press("right")
+    world.settle()
+
+    assert shown(screen, "the second worker's last line")
+    screen.press("left")
+    assert "T2 build" in selected(screen)[0]
+    screen.press("left")
+    assert "plan-a" in selected(screen)[0]
+    screen.press("left")
+    assert "alpha" in selected(screen)[0]
 
 
 @pytest.mark.spec("Plan running line")

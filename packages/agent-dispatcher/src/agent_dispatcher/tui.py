@@ -65,6 +65,13 @@ LEADS = {
     "stopped": ("◇", "lead stopped", "need"),
     "gone": ("✕", "lead gone", "bad"),
 }
+# How a live worker's state reads: its mark, its word and their style. One at work needs no word.
+WORKERS = {
+    "working": ("●", "", "next"),
+    "blocked": ("!", "blocked", "need"),
+    "done": ("◇", "waiting", "dim"),
+    "idle": ("◇", "waiting", "dim"),
+}
 # How a triage job's phase reads: its mark, its words and their style.
 JOB_LOOKS = {
     "preparing": ("●", "preparing", "work"),
@@ -1056,7 +1063,8 @@ class Screen:
         if driven(plan):
             style = "need" if needs else "next"
             line = phrase(room, ("● ", style), (plan["slug"], "head"), right=count)
-            return [Row(line, *named), Row(self._running_line(room, plan, needs))]
+            rows = [Row(line, *named), Row(self._running_line(room, plan, needs))]
+            return rows + self._worker_rows(room, key, plan)
         mark, style = "○", ""
         if plan.get("error"):
             mark, style = "✕", "bad"
@@ -1064,6 +1072,22 @@ class Screen:
             mark, style = "!", "need"
         state = f"{plan_word(plan)} {count}".strip()
         return [Row(fit(room, f"{mark} {plan['slug']}", state, style), *named)]
+
+    def _worker_rows(self, room: int, key: tuple, plan: dict) -> list[Row]:
+        """The plan's live workers, each on a branch under its lead."""
+        rows, workers = [], live_agents(plan)
+        for left, worker in zip(range(len(workers) - 1, -1, -1), workers):
+            name, address = worker["name"], worker["address"]
+            mark, word, style = WORKERS.get(worker["status"], ("●", "", "dim"))
+            branch = (f"  {'├' if left else '└'} ", "dim")
+            does = f"{worker['ticket']} {worker['step']}"
+            said = [(f"  {word}", style)] if word else []
+            taken = lasted(worker["since"], self.clock())
+            line = phrase(room, branch, (f"{mark} ", style), (does, ""), *said, right=taken)
+            view = View("worker", (name, address), top=None)
+            opened = partial(self._open, view)
+            rows.append(Row(line._replace(tail="dim"), ("agent", *key, name), opened, enters=True))
+        return rows
 
     def _needs_of(self, project: str, plan: dict) -> list[dict]:
         return [
@@ -1076,10 +1100,11 @@ class Screen:
         now = self.clock()
         kind = needs[0]["kind"] if needs else None
         merges = len(plan.get("awaiting_merge") or ())
-        words = [NEEDS.get(kind, (kind, kind))[1]] if kind else [agents_word(plan)]
+        lead = lead_parts(plan, now)
+        # The rows below name the agents; with no lead to speak of, their count is what the line says.
+        words = [NEEDS.get(kind, (kind, kind))[1] if kind else "" if lead else agents_word(plan)]
         words += [f"{merges} to merge"] if merges else []
         said = " · ".join(filter(None, words))
-        lead = lead_parts(plan, now)
         rest = [(" · " if lead else "", "dim"), (said, "dim")] if said else []
         return phrase(room, ("  ", ""), *lead, *rest, right=lasted(plan["started_at"], now))
 
@@ -1325,10 +1350,13 @@ class Screen:
         return None
 
     def _leave(self) -> None:
-        """Left on the main screen: from a plan to its project, and an open project folds."""
+        """Left on the main screen: from a worker to its plan, from a plan to its project, and an
+        open project folds."""
         row = self._selected_row()
         kind, *named = row.key if row and row.key else (None,)
-        if kind == "plan":
+        if kind == "agent":
+            self.views[-1].selected, self.views[-1].pinned = ("plan", *named[:2]), True
+        elif kind == "plan":
             self.views[-1].selected, self.views[-1].pinned = ("project", named[0]), True
         elif kind == "project":
             self.folded.add(named[0])
