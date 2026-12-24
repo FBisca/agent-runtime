@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from agent_dispatcher import cli, place_check, places, run_place
 
-pytestmark = [pytest.mark.unit, pytest.mark.spec("A place for every step")]
+pytestmark = [pytest.mark.integration, pytest.mark.spec("A place for every step")]
 REPOSITORY = "acme/app"
 RUN = run_place.run
 

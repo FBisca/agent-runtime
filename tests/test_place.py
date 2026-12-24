@@ -320,7 +320,7 @@ NODE, REAL_HOME = shutil.which("node"), os.environ.get("HOME", "/")
 REFUSALS = {
     "read-work": ("read", "a.txt", None),
     "read-tool": ("read", "{root}/tool/x", None),
-    "read-system": ("read", "/usr/share/dict/words", None),
+    "read-system": ("read", "/etc/hosts", None),
     "read-home": ("read", "~/.ssh/id", "outside the folders it may read"),
     "read-home-in-capitals": ("read", "{root}/HOME/.ssh/id", "outside the folders it may read"),
     "read-through-a-link": ("read", "link/id", "outside the folders it may read"),
