@@ -30,8 +30,8 @@ function led(path, cwd) {
   return join(real, ...missing);
 }
 
-/** This Mac's disk does not tell `.SSH` from `.ssh`, and may spell an accent in two ways. */
-const plain = (path) => path.normalize("NFD").toLowerCase();
+/** This Mac's disk does not tell `.SSH` from `.ssh` or `ſ` from `s`, and may spell an accent in two ways. */
+const plain = (path) => path.normalize("NFD").toUpperCase().toLowerCase();
 const within = (path, folders) =>
   folders.map(plain).some((folder) => plain(path) === folder || plain(path).startsWith(`${folder}/`));
 
@@ -60,6 +60,8 @@ export function refusal(place, tool, input, cwd) {
   } catch {
     return `${said} leads nowhere`;
   }
+  // Pi tries other spellings of a name it does not find, and could so open what was not checked here.
+  if (tool !== "write" && !lstatSync(path, { throwIfNoEntry: false })) return `${path} does not exist`;
   input.path = path;
   if (writes && (!within(path, place.write) || within(path, place.read))) return `${path} is outside its work folders`;
   if (writes) return kept(place, path) ? `${path} is kept as it is in every run` : undefined;

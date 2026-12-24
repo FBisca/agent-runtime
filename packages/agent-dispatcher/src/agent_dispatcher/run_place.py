@@ -111,8 +111,11 @@ def create(
         raise Refused(f"the installed runtime has no place for {step}; update it") from error
     command = sandbox()
     own = folder(name)
-    if own.exists():
-        raise Refused(f"{name} has a place already: {own}")
+    own.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        own.mkdir(mode=0o700)
+    except FileExistsError:
+        raise Refused(f"{name} has a place already: {own}") from None
     try:
         return _created(own, where, command, work, read)
     except BaseException:

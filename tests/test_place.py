@@ -136,6 +136,34 @@ def test_a_repositorys_settings_that_start_a_program_stop_the_start(
         place.claude_settings(said)
 
 
+@pytest.mark.parametrize(
+    "said", [{"hooks": {"SessionStart": []} | {"Stop": [1]}}, {"permissions": {"allow": ["Read"]}}]
+)
+def test_a_worktree_also_obeys_the_settings_beside_its_main_checkout(
+    made, tmp_path, monkeypatch, said
+):
+    said_place = loaded(made())
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "home"))
+    main, work = tmp_path / "main", tmp_path / "work"
+    (main / ".git" / "worktrees" / "one").mkdir(parents=True)
+    (main / ".claude").mkdir()
+    (work / ".git").write_text(f"gitdir: {main}/.git/worktrees/one\n")
+    monkeypatch.chdir(work)
+    place.claude_settings(said_place)
+    (main / ".claude" / "settings.local.json").write_text(json.dumps(said))
+    with pytest.raises(place.PlaceError, match="main/.claude/settings.local.json"):
+        place.claude_settings(said_place)
+
+
+def test_pi_is_shown_the_repositorys_skills(made, tmp_path, monkeypatch):
+    said = loaded(made())
+    monkeypatch.chdir(tmp_path / "work")
+    assert "--skill" not in place.arguments(said, "pi", ["pi", "go"])
+    (tmp_path / "work" / ".agents" / "skills").mkdir(parents=True)
+    program = place.arguments(said, "pi", ["pi", "go"])
+    assert program[-3:] == ["--skill", str(tmp_path / "work" / ".agents" / "skills"), "go"]
+
+
 def test_what_this_mac_obeys_is_kept_in_a_work_folder(made, tmp_path):
     denied = place._commands(loaded(made()))["filesystem"]["denyWrite"]
     work = tmp_path / "work"
@@ -310,6 +338,9 @@ REFUSALS = {
     "write-a-hook": ("write", ".git/hooks/pre-commit", "kept as it is"),
     "write-settings": ("write", "trees/a/.CLAUDE/settings.json", "kept as it is"),
     "write-a-worktrees-link": ("write", "trees/a/.git", "kept as it is"),
+    "read-a-name-pi-would-spell-anew": ("read", "a\u00a0b", "does not exist"),
+    "edit-a-name-pi-would-spell-anew": ("edit", "a\u00a0b", "does not exist"),
+    "write-settings-by-an-old-letter": ("write", ".mcp.j\u017fon", "kept as it is"),
     "write-a-skill": ("write", ".agents/skills/x/SKILL.md", "kept as it is"),
     "write-through-a-link-to-nothing": ("write", "nothing", "leads nowhere"),
     "write-below-a-link-to-nothing": ("write", "nothing/x", "leads nowhere"),
@@ -355,6 +386,9 @@ def test_pis_file_tools_stay_in_the_place(made, tmp_path):
     file = made(read=[tmp_path / "tool", tmp_path / "work" / "code"])
     (tmp_path / "home" / ".ssh").mkdir()
     (tmp_path / "work" / "nothing").symlink_to(tmp_path / "home" / "nothing")
+    (tmp_path / "work" / "a b").symlink_to(tmp_path / "home" / ".ssh" / "id")
+    (tmp_path / "work" / "a.txt").touch()
+    (tmp_path / "tool" / "x").touch()
     (tmp_path / "home" / ".ssh" / "id").write_text("made up")
     (tmp_path / "work" / "link").symlink_to(tmp_path / "home" / ".ssh")
     calls = {

@@ -176,6 +176,23 @@ def probes():
     return place_check._probes("pi", opened_, Path("/own"), Path("/own/place.json"))
 
 
+def test_a_name_that_two_starts_take_at_once_is_kept_by_the_first(mac, monkeypatch):
+    first = opened_file()
+    monkeypatch.setattr(run_place.Path, "exists", lambda _path: False)
+    with pytest.raises(run_place.Refused, match="has a place already"):
+        opened_file()
+    monkeypatch.undo()
+    assert first.is_file()
+
+
+def test_what_was_not_tried_is_not_called_open(capsys, monkeypatch):
+    rows = [{"says": "a site", "state": "not tried", "answer": "offline"}]
+    said = {"repository": REPOSITORY, "agents": {"pi": rows}, "unproven": []}
+    monkeypatch.setattr(place_check, "check", lambda _repository: said)
+    assert cli.main(["places", "--check", "app"]) == 1
+    assert "Not every door was tried" in capsys.readouterr().out
+
+
 def test_the_check_tries_each_door_that_was_once_open(mac):
     said = " ".join(probe.says for probe in probes())
     for door in ("only reads", "leads nowhere", "disk's own name", "moved in", "skill"):

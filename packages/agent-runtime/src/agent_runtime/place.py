@@ -204,6 +204,8 @@ def arguments(place, cli, program, hidden=()):
         # The repository's own Pi settings start servers by programs that the agent can change.
         ours = ["--no-approve", "--no-extensions"]
         ours += [word for each in loaded for word in ("--extension", str(each))]
+        if (skills := Path(".agents/skills").absolute()).is_dir():  # which no agent can change
+            given = ["--skill", str(skills), *given]
     return [program[0], *ours, *given]
 
 
@@ -224,15 +226,26 @@ def _outside(place, rule):
     return not any(_within(folder, opened) for opened in (*place["write"], *place["read"]))
 
 
+def _main():
+    """The main checkout of the worktree an agent starts in, whose local settings Claude obeys too;
+    elsewhere the folder itself."""
+    try:
+        named = Path(".git").read_text(encoding="utf-8").removeprefix("gitdir:").strip()
+        return Path(named).resolve().parents[2]
+    except (OSError, UnicodeDecodeError, IndexError):
+        return Path.cwd()
+
+
 def _theirs(place):
     """What the operator's and the repository's own settings add to a run: their plugins, all off but
     the runtime's, and the names of the variables they set. Claude joins every list of permissions, so
     a rule there that opens a folder would open it for the run too: nothing starts then, nor where the
     repository's settings start a program, which its agent could change."""
     plugins, names = {}, set()
-    repository = Path(".claude").absolute()
-    for folder in (_own("CLAUDE_CONFIG_DIR", ".claude"), repository):
-        for file in (folder / "settings.json", folder / "settings.local.json"):
+    own, here = _own("CLAUDE_CONFIG_DIR", ".claude"), Path(".claude").absolute()
+    usual = ("settings.json", "settings.local.json")
+    for folder, listed in ((own, usual), (here, usual), (_main() / ".claude", usual[1:])):
+        for file in (folder / name for name in listed):
             try:
                 said = json.loads(file.read_bytes())
                 rules = said.get("permissions", {})
@@ -253,7 +266,7 @@ def _theirs(place):
             if opens or "sandbox" in said:
                 found = opens[0] if opens else "sandbox"
                 raise PlaceError("%s would open more than the place does: %s" % (file, found))
-            if starts := [name for name in PROGRAMS if folder == repository and said.get(name)]:
+            if starts := [name for name in PROGRAMS if folder != own and said.get(name)]:
                 raise PlaceError(
                     "%s would start a program outside the sandbox: %s" % (file, starts[0])
                 )
