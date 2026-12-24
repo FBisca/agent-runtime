@@ -23,7 +23,14 @@ from types import SimpleNamespace
 
 import interactive_agents
 import pytest
-from agent_dispatcher import cli, interactive_evidence, interactive_result, triage
+from agent_dispatcher import (
+    cli,
+    interactive_evidence,
+    interactive_result,
+    issue_update,
+    overview,
+    triage,
+)
 from agent_runtime import interactive_channel
 from agent_runtime import managed_controls as controls
 from interactive_agents import agent  # noqa: F401
@@ -412,6 +419,63 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
         allowed = "mcp__triage__triage_read,mcp__triage__triage_propose"
         assert command[command.index("--allowedTools") + 1] == allowed
         assert {"--strict-mcp-config", "--disable-slash-commands"} <= set(command)
+
+
+@MAC
+@pytest.mark.spec("Issue update after triage")
+@pytest.mark.parametrize("decide", [False, True], ids=["applied", "held-for-a-decision"])
+def test_the_host_updates_the_issue_once_the_guest_is_gone(world, guest, monkeypatch, decide):
+    # The command runs in a process of its own: what it sends is kept in a file.
+    investigation, log = world.investigation, guest.root / "sent"
+    log.touch()
+    names = [{"name": name} for name in ("bug", "status:ready-to-plan", "needs-decision")]
+    investigation.answers[f"repos/{APP}/labels?per_page=100&page=1"] = [names]
+    investigation.answers[f"repos/{APP}"] = [{"private": True}]
+    investigation.publish()
+
+    def send(_checkout, method, endpoint, payload):
+        assert not (guest.root / "container.json").exists(), "the guest is still there"
+        log.write_text(f"{log.read_text()}{method} {endpoint}\n")
+        if "labels" in payload:
+            payload = {"labels": [{"name": name} for name in payload["labels"]]}
+        investigation.selected.update(payload)
+        investigation.publish()
+
+    monkeypatch.setattr(issue_update, "send", send)
+    labels = ["bug", "needs-decision" if decide else "status:ready-to-plan"]
+    guest([read("issue", repository=APP, number=7), propose(labels=labels)])
+
+    run = world.investigate()
+
+    assert run.child.report(seconds=30) == 0, run.child.shown
+    noted, sent = interactive_result.update_of(run.assignment), log.read_text().splitlines()
+    assert noted is not None
+    if decide:
+        assert (noted["state"], sent) == ("held", [])
+        assert b"Not applied: it needs your decision" in run.child.shown
+    else:
+        assert noted["state"] == "updated", noted
+        issue = f"repos/{APP}/issues/7"
+        assert sent == [f"PATCH {issue}", f"POST {issue}/labels"]
+        assert b"Updated on GitHub" in run.child.shown
+
+
+@MAC
+@pytest.mark.spec("Issue update after triage")
+def test_a_run_that_breaks_after_its_proposal_leaves_it_to_the_operator(world, guest, monkeypatch):
+    sent = guest.root / "sent"
+    monkeypatch.setattr(issue_update, "send", lambda *_asked: sent.touch())
+    guest([read("issue", repository=APP, number=7), propose()], status=1)
+
+    run = world.investigate()
+
+    assert run.child.report(seconds=30) == 2, run.child.shown
+    [job] = [each for each in overview.dispatcher_status()["interactive_jobs"] if each["result"]]
+    assert (job["phase"], job["update"]["state"]) == ("failed", "held")
+    assert "before it was applied" in job["update"]["reason"] and not sent.exists()
+    assert [need["kind"] for need in overview.triage_needs({"interactive_jobs": [job]})] == [
+        overview.HELD
+    ]
 
 
 @MAC

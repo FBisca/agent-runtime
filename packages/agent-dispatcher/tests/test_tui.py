@@ -1456,6 +1456,78 @@ def test_a_terminal_that_is_not_the_runs_shows_nothing_and_the_proposal_stays(
     assert world.paged == [("# kept", "markdown")]
 
 
+HELD = {"state": "held", "reason": "it needs your decision", "added": [], "next_step": False}
+
+
+@pytest.mark.spec("Issue update after triage")
+@pytest.mark.parametrize(
+    ("verb", "leave"), [("Apply proposal", False), ("Leave issue as it is", True)]
+)
+def test_a_held_proposal_is_settled_from_what_needs_you(world, monkeypatch, verb, leave):
+    kept, terminal = over("kept", "completed", result=1)
+    hc(monkeypatch, terminal, "words")
+    settled = []
+    monkeypatch.setattr(
+        tui, "settle_result", lambda *asked, **how: settled.append((asked, how)) or "done"
+    )
+    held = {**kept, "update": HELD}
+    world.overview = answer(
+        needs=[
+            {**need("triage_held", "acme/app", ticket="#7"), "assignment_id": kept["assignment_id"]}
+        ],
+        dispatcher={**status(), "interactive_jobs": [held]},
+    )
+    offering(world, monkeypatch)
+    screen = world.screen()
+    assert run_rows(screen) == ["✓ app #7 · Claude  not applied 30m"]
+
+    select(screen, "acme/app")
+    screen.press("enter")
+    world.settle()
+    assert "it needs your decision" in " ".join(text(screen))
+    select(screen, f"↳ {verb}")
+    screen.press("enter")
+    world.settle()
+
+    assert settled == [(("/plans", "kept"), {"leave": leave})]
+
+
+@pytest.mark.spec("Issue update after triage")
+@pytest.mark.parametrize("asked", [True, False], ids=["no-queue-yet", "a-later-run-replaced-it"])
+def test_what_cannot_be_applied_now_is_not_offered(world, monkeypatch, asked):
+    kept, terminal = over("kept", "completed", result=1)
+    hc(monkeypatch, terminal, "words")
+    needs = [{**need("triage_held", "acme/app", ticket="#7"), "assignment_id": "kept"}]
+    jobs = {**status(), "interactive_jobs": [{**kept, "update": HELD}]}
+    world.overview = answer(needs=needs if asked else [], dispatcher=jobs)
+    if not asked:
+        offering(world, monkeypatch)
+    screen = world.screen()
+    select(screen, "app #7 · Claude")
+    screen.press("enter")
+    world.settle()
+    said = " ".join(text(screen))
+    assert "Apply proposal" not in said and "it needs your decision" in said
+    assert ("Leave issue as it is" in said) == asked
+    assert ("once the triage queue is read" in said) == asked
+
+
+@pytest.mark.spec("Issue update after triage")
+def test_an_applied_proposal_says_so_and_offers_nothing_to_settle(world, monkeypatch):
+    kept, terminal = over("kept", "completed", result=1)
+    hc(monkeypatch, terminal, "words")
+    done = {"state": "updated", "reason": "", "added": ["bug"], "next_step": True}
+    world.overview = triage({**kept, "update": done})
+    offering(world, monkeypatch)
+    screen = world.screen()
+    assert run_rows(screen) == ["✓ app #7 · Claude  updated 30m"]
+    select(screen, "app #7 · Claude")
+    screen.press("enter")
+    world.settle()
+    said = " ".join(text(screen))
+    assert "added bug" in said and "Apply proposal" not in said and "Leave issue" not in said
+
+
 @pytest.mark.spec("Triage runs")
 @pytest.mark.parametrize(
     ("left", "read"),
@@ -1604,6 +1676,15 @@ def test_a_triage_event_that_recurs_alerts_only_once(world):
         refreshed(screen, world, current)
 
     assert world.written == [BLOCKED, WORKING, BLOCKED]
+
+    # A proposal that waits is an event of its own, and alerts once too.
+    world.written.clear()
+    waits = {**need("triage_held", "acme/app", ticket="#7"), "assignment_id": "a"}
+    kept = {**job("a", "completed"), "result": 1, "update": HELD}
+    held = answer(needs=[waits], dispatcher={**status(), "interactive_jobs": [kept]})
+    for current in (resumed, held, unread, held, resumed, held):
+        refreshed(screen, world, current)
+    assert world.written == [WORKING, BLOCKED, WORKING, IDLE]
 
     # What else needs the operator still alerts.
     world.written.clear()
@@ -2058,6 +2139,7 @@ def test_choosing_an_agent_for_an_issue_approves_that_run_and_says_so_first(
     screen = world.screen(menu="Investigate")
     said = " ".join(" ".join(text(screen)).split())
     assert "Choosing one approves it" in said and "Anthropic (Claude) or OpenAI (Pi)" in said
+    assert "then adds labels and a Next step to the issue" in said
     assert "personal ChatGPT" in said
 
     select(screen, f"↳ {agent}")

@@ -359,6 +359,19 @@ test("the triage runs have a header, a row for each and one line for those witho
   assert.equal(mount().text("part-triage"), null);
 });
 
+// spec: Issue update after triage
+test("a proposal's row says what became of it on GitHub", () => {
+  const states = ["updated", "left", "held", "failed", "unknown", undefined];
+  const jobs = states.map((state, at) => ({
+    ...job(`run-${at}`, "completed", at), result: 1, ended_at: null, update: state ? { state } : null,
+  }));
+  // Its run is still going, so nothing waits yet.
+  jobs.push({ ...job("now", "investigating", 9), result: 1, update: { state: "held" } });
+  const section = mount({ dispatcher: status({ interactive_jobs: jobs }) });
+  assert.deepEqual(jobs.map(({ assignment_id: id }) => section.text(`job-${id}`).split("Claude ")[1].trim()),
+    ["updated", "left as it was", "not applied", "not applied", "not applied", "proposal", "proposal"]);
+});
+
 // spec: Triage runs
 test("a run that is over opens to be read in a terminal of its own", async () => {
   const jobs = [{ ...job("kept", "completed"), result: 1 }, job("bad", "failed")];

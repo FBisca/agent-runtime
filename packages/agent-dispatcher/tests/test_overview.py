@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import yaml
-from agent_dispatcher import cli, controls, overview, triage_terminal
+from agent_dispatcher import cli, controls, interactive_result, overview, triage_terminal
 from agent_orchestrator import plan_layout
 from agent_orchestrator.driver.state import repo_key
 
@@ -733,6 +733,45 @@ def test_of_the_triage_jobs_only_an_approval_or_a_blocker_needs_you(machine, sho
         {**item("triage_approval", None, ticket="#4", project="acme/app"), "assignment_id": "asks"},
         {**item("triage_blocked", None, ticket="#5", project="acme/app"), "assignment_id": "stuck"},
     ]
+
+
+@pytest.mark.spec("Issue update after triage")
+def test_a_proposal_held_for_the_operator_is_a_need_until_it_is_settled(
+    machine, shown, monkeypatch
+):
+    noted = {
+        "new": {"state": "held", "reason": "it needs your decision"},
+        "old": {"state": "held", "reason": "the issue changed"},  # a later run of the same issue
+        "done": {"state": "updated", "reason": ""},
+        "part": {"state": "failed", "reason": "offline"},
+        "cut": {"state": "unknown", "reason": "offline"},
+        "now": {"state": "held", "reason": "the run ended"},  # its run is still going
+        "before": None,  # kept by a build that updated nothing
+    }
+    jobs = [job("new", "completed", 7), job("old", "completed", 7), job("done", "completed", 8)]
+    jobs += [job("part", "failed", 9), job("cut", "cancelled", 11)]
+    jobs += [job("now", "investigating", 12), job("before", "completed", 10)]
+    status = {**IDLE, "interactive_jobs": [{**each, "result": 1} for each in jobs]}
+    monkeypatch.setattr(controls, "request", lambda _action: status)
+    monkeypatch.setattr(interactive_result, "update_of", noted.get)
+    machine.open()
+
+    answer = shown()
+
+    asked = [("triage_held", name) for name in ("new", "part", "cut")]
+    assert [(each["kind"], each["assignment_id"]) for each in answer["needs_you"]] == asked
+    # Reading the runs alone neither lists one twice nor keeps one that was settled.
+    again = overview.runs_now(answer)["needs_you"]
+    assert [(each["kind"], each["assignment_id"]) for each in again] == asked
+    noted["new"] = {"state": "left", "reason": ""}
+    assert [each["assignment_id"] for each in overview.runs_now(answer)["needs_you"]] == [
+        "part",
+        "cut",
+    ]
+    noted["new"] = {"state": "held", "reason": "it needs your decision"}
+    assert [each["update"] for each in answer["dispatcher"]["interactive_jobs"]] == list(
+        noted.values()
+    )
 
 
 @pytest.mark.spec("Machine overview")

@@ -5,10 +5,12 @@ was given and never followed. Only the checked fields are kept, one record per a
 history stays in the Herdr terminal the record names; nothing of the transcript is copied here.
 """
 
+import fcntl
 import json
 import os
 import re
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import triage, triage_consent, triage_routes
@@ -38,6 +40,11 @@ RECORD = {
     "handoff": (str, type(None)),
 }
 
+# What is noted, beside the record, of its proposal on GitHub. It is written anew by a later try.
+UPDATE = {"state": str, "reason": str, "added": [str], "next_step": bool}
+# The states in which it still waits for the operator's word.
+WAITS = ("held", "failed", "unknown")
+
 # What the conversation is asked to end with: the check below accepts no other shape.
 TASK = """\
 Triage the GitHub issue named below. Read it, related issues and the approved source with
@@ -51,6 +58,12 @@ list of strings: every label the issue should have), "next_step" (one line), "ci
 "open_questions" (a list of one-line questions, empty when there are none) and "handoff" (one line
 saying who should reproduce, investigate or decide what, or null). A reply in the conversation is
 not a proposal.
+
+Once you are done, the host adds your labels to the issue and writes your next_step into it, where
+everyone who can see the issue reads it: write it for them, and quote nothing private from another
+repository. Propose "needs-decision" only for a choice that no rule, decision or source settles and
+that belongs to the project's owner; next_step then says the choice and what you recommend. The
+host writes nothing in that case and asks them.
 """
 
 
@@ -116,7 +129,79 @@ def render(result: dict) -> str:
         *(f"Revision: {name}@{revision}" for name, revision in result["revisions"].items()),
         f"Conversation: Herdr terminal {result['terminal']}",
     ]
-    return "\n".join([triage.render(result), *map(triage_consent.inert, lines)])
+    said = triage.render(result, became(result["assignment"]))
+    return "\n".join([said, *map(triage_consent.inert, lines)])
+
+
+@contextmanager
+def settling(assignment: str):
+    """What is noted of this assignment's proposal, while nothing else can apply or settle it."""
+    path = _path(assignment).with_suffix(".lock")
+    try:
+        stream = open(path, "w", opener=lambda name, flags: os.open(name, flags, 0o600))
+    except OSError as error:
+        raise Unavailable(f"cannot write in {path.parent}; check its permissions") from error
+    with stream:
+        try:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise Unavailable("this proposal is already being settled") from error
+        yield update_of(assignment)
+
+
+def note_update(assignment: str, outcome: dict) -> None:
+    """Keep what became of this assignment's proposal on GitHub."""
+    path = _path(assignment).with_suffix(".update.json")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+            stream.write(json.dumps(outcome).encode())
+        os.replace(stream.name, path)
+    except OSError as error:
+        raise Unavailable(
+            f"cannot note in {path.parent} what was changed on GitHub ({error.strerror}); check "
+            "the issue there"
+        ) from error
+
+
+def update_of(assignment: str) -> dict | None:
+    """What was noted of this assignment's proposal on GitHub; None when nothing readable was."""
+    try:
+        noted = triage.parsed(_path(assignment).with_suffix(".update.json").read_bytes())
+    except OSError:
+        return None
+    return noted if _shaped(noted, UPDATE) else None
+
+
+def became(assignment: str) -> str:
+    """What became of this assignment's proposal on GitHub, in one line."""
+    return said_of(update_of(assignment))
+
+
+def said_of(noted: dict | None) -> str:
+    if noted is None:
+        return triage.UNPUBLISHED
+    did = [f"added {', '.join(noted['added'])}"] if noted["added"] else []
+    did += ["wrote the Next step"] if noted["next_step"] else []
+    changed, why = "; ".join(did), noted["reason"]
+    if noted["state"] == "updated":
+        if not changed:
+            return "The issue already says this."
+        return f"Updated on GitHub: {changed}."
+    if noted["state"] == "left":
+        before = f" Changed on GitHub before that: {changed}." if changed else ""
+        doubt = f" It is not known whether an earlier try reached GitHub: {why}." if why else ""
+        return f"You left the issue as it is.{before}{doubt}"
+    if noted["state"] == "unknown":
+        before = f" Changed before that: {changed}." if changed else ""
+        return (
+            f"It is not known whether this was applied: {why}. Check the issue on GitHub.{before}"
+        )
+    if noted["state"] == "held" and not changed:
+        return f"Not applied: {why}. Nothing was changed on GitHub."
+    if changed:
+        return f"Not fully applied: {why}. Changed on GitHub: {changed}."
+    return f"Not applied: {why}. Check the issue on GitHub."
 
 
 def _shaped(value, shape) -> bool:

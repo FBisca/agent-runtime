@@ -39,6 +39,11 @@ LEAD_SECONDS = 120
 WORKING_PHASES = ("preparing", "collecting", "investigating")
 RUNNING_PHASES = (*WORKING_PHASES, "approval")
 TRIAGE_NEEDS = {"approval": "triage_approval", "blocked": "triage_blocked"}
+# A proposal that was not applied to its issue, or not wholly, and what each need of a run is called.
+HELD = "triage_held"
+RUN_NEEDS = (*TRIAGE_NEEDS.values(), HELD)
+# The phases of a run that ended by itself or was stopped, with nothing left to settle.
+ENDED = ("completed", "failed", "cancelled")
 # While in these a job accounts for its own slot. An outcome is published once its supervisor has
 # settled, so a slot held past one is a shutdown nobody has proven.
 SLOT_PHASES = (*WORKING_PHASES, *TRIAGE_NEEDS)
@@ -306,8 +311,14 @@ def names(repos) -> dict[Path, str]:
 
 
 def dispatcher_status() -> dict:
+    from . import interactive_result  # which imports modules that import this one
+
     try:
-        return controls.request("status")
+        status = controls.request("status")
+        for job in status.get("interactive_jobs", ()):
+            if job.get("result"):
+                job["update"] = interactive_result.update_of(job["assignment_id"])
+        return status
     except Exception as error:
         return {
             "error": str(error),
@@ -408,14 +419,29 @@ def held_slots(status: dict, live: dict) -> list[dict]:
 
 
 def triage_needs(status: dict) -> list[dict]:
-    """One item for each job that waits on a decision or cannot go on, named by its assignment."""
+    """One item for each job that waits on a decision or cannot go on, named by its assignment,
+    and one for each issue whose latest proposal waits for the operator."""
+    found = [(TRIAGE_NEEDS[job["phase"]], job) for job in triage_jobs(status, tuple(TRIAGE_NEEDS))]
+    latest: dict = {}
+    for job in status.get("interactive_jobs", ()):  # the newest comes first
+        if job.get("result"):
+            latest.setdefault((job["repository"], job["number"]), job)
+    found += [(HELD, job) for job in latest.values() if is_held(job)]
     return [
         {
-            **need(TRIAGE_NEEDS[job["phase"]], job["repository"], ticket=f"#{job['number']}"),
+            **need(kind, job["repository"], ticket=f"#{job['number']}"),
             "assignment_id": job["assignment_id"],
         }
-        for job in triage_jobs(status, tuple(TRIAGE_NEEDS))
+        for kind, job in found
     ]
+
+
+def is_held(job: dict) -> bool:
+    """Whether the run is over and its proposal still waits for the operator's word."""
+    from . import interactive_result  # which imports modules that import this one
+
+    state = (job.get("update") or {}).get("state")
+    return job["phase"] in ENDED and state in interactive_result.WAITS
 
 
 def run_needs(status: dict, live: dict | None) -> list[dict]:
@@ -444,7 +470,7 @@ def runs_now(last: dict) -> dict:
     errors = [error for error in last["errors"] if error["checkout"] is not None]
     terminals, live = listed_terminals(errors)
     status = with_times(with_children(dispatcher_status(), terminals), last["dispatcher"])
-    kinds = ("held_slot", *TRIAGE_NEEDS.values())
+    kinds = ("held_slot", *RUN_NEEDS)
     others = [need for need in last["needs_you"] if need["kind"] not in kinds]
     needs = others + run_needs(status, live)
     return {**last, "dispatcher": status, "needs_you": needs, "errors": errors}

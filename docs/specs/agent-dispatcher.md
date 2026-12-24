@@ -455,7 +455,7 @@ Dispatcher SHALL require a one-use operator decision, given in a review or by ch
 
 #### Scenario: the operator reviews a pending assignment
 - WHEN the operator reviews a pending assignment
-- THEN the review shows that exact scope, shared history exposure, possible native retries and spending between observations
+- THEN the review shows that exact scope, what is then written to the issue, shared history exposure, possible native retries and spending between observations
 
 #### Scenario: the operator accepts the displayed assignment
 - WHEN the operator accepts the displayed assignment
@@ -511,7 +511,7 @@ Both interactive routes SHALL use the normal spending policy with no hard-cap cl
 - THEN the supervisor continues checking independently of client activity and blocks that connection when a limit that was not overridden no longer holds
 
 ### Requirement: Interactive triage result
-The dispatcher SHALL finish without routine questions by making a validated, local, read-only recommendation available through Dispatcher.
+The dispatcher SHALL finish without routine questions by making a validated recommendation available through Dispatcher.
 
 #### Scenario: the issue needs reproduction, deeper investigation or a product decision
 - WHEN the issue needs reproduction, deeper investigation or a product decision
@@ -524,6 +524,25 @@ The dispatcher SHALL finish without routine questions by making a validated, loc
 #### Scenario: a valid proposal completes and the guest is destroyed
 - WHEN a valid proposal completes and the guest is destroyed
 - THEN the operator can reopen the scoped structured result and retained Herdr history without keeping a guest or a separate transcript store
+
+### Requirement: Issue update after triage
+Dispatcher SHALL apply a completed proposal to the investigated issue by adding its labels and writing its Next step, and change nothing else on GitHub.
+
+#### Scenario: the issue still reads as it did when the run was approved
+- WHEN the guest is gone and the issue still reads as it did when the run was approved
+- THEN the host adds the labels, writes the Next step and calls the issue updated only after reading them back
+
+#### Scenario: the proposal needs the operator or the issue changed
+- WHEN the proposal needs a decision, a status or type that is the operator's to give, or the issue changed
+- THEN nothing is written and the reason is kept with the proposal
+
+#### Scenario: a run or an update is cut off after the proposal is kept
+- WHEN the run ends or the update is cut off after the proposal is kept
+- THEN the proposal waits for the operator, who is told whether it is known what reached GitHub
+
+#### Scenario: the operator applies a held proposal
+- WHEN the operator applies a held proposal
+- THEN it is applied to the open issue as it reads now, without creating a label or publishing what may be a secret
 
 ### Requirement: Herdr triage visibility
 The existing Dispatcher panel and terminal UI SHALL identify a live triage conversation by its verified HC child without changing legacy addressless holds.

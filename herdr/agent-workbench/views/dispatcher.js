@@ -43,6 +43,11 @@ const PHASES = {
 const RUNNING = new Set(["preparing", "collecting", "investigating", "approval"]);
 // The phases of a run that ended by itself or was stopped, with nothing left to settle.
 const ENDED = new Set(["completed", "failed", "cancelled"]);
+// What became of a proposal on GitHub, as [word, tone]; one that nothing is noted of is a "proposal".
+const WAITS = ["not applied", "blocked"];
+const UPDATES = {
+  updated: ["updated", "done"], left: ["left as it was", "muted"], held: WAITS, failed: WAITS, unknown: WAITS,
+};
 const issueName = ({ repository, number }) => `${repository.split("/").pop()} #${number}`;
 
 /** The percentage of the week left, or null: only a reading the dispatcher itself trusts is shown, and never as 0. */
@@ -108,11 +113,13 @@ const withoutProposal = (job) => ENDED.has(job.phase) && !job.result;
 function jobRow(job, press, t) {
   const [glyph, phase, tone] = PHASES[job.phase] ?? ["·", job.phase, "muted"];
   const colour = colorOf(tone, t);
+  const update = ENDED.has(job.phase) ? UPDATES[job.update?.state] : undefined;
+  const [word, wordTone] = update ?? [job.result ? "proposal" : phase, tone];
   return pressable(`job-${job.assignment_id}`, press, t)
     .child(mark(glyph).text_color(colour))
     .child(div().flex_1().min_w(0).truncate().text_color(withoutProposal(job) ? t.dim : t.foreground)
       .child(`${issueName(job)} · ${ROUTES[job.route] ?? job.route}`))
-    .child(div().flex_none().text_size(12).text_color(colour).child(job.result ? "proposal" : phase))
+    .child(div().flex_none().text_size(12).text_color(colorOf(wordTone, t)).child(word))
     // The times stand in a column of their own.
     .when(!RUNNING.has(job.phase), (el) => el.child(h_flex().w(52).flex_none().justify_end().text_size(12).text_color(t.dim)
       .child(job.ended_at ? spelled(Date.now() - job.ended_at * 1000) : "")));

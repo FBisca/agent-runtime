@@ -354,11 +354,15 @@ def _attempt(
     return proposal(result.status, result.reply, model, remedy), permit["reservation_id"]
 
 
-def render(result: dict) -> str:
-    """A proposal as the operator reads it; what the worker wrote is drawn as inert text."""
+UNPUBLISHED = "Proposal only. Nothing was published."
+
+
+def render(result: dict, said: str = UNPUBLISHED) -> str:
+    """A proposal as the operator reads it; what the worker wrote is drawn as inert text. `said`
+    is what became of it on GitHub."""
     issue = result["issue"]
     lines = [
-        "Proposal only. Nothing was published.",
+        said,
         f"Issue: {issue['repository']}#{issue['number']}",
         f"Labels: {', '.join(result['labels']) or 'none'}",
         f"Next step: {result['next_step']}",

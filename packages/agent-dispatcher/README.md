@@ -721,8 +721,8 @@ verified. Commands launch two conversations: the
 A private investigation starts only with `--investigate`, on Claude's or Pi's
 route, after your approval of that one assignment. Both routes work the same way,
 and neither is ever a fallback for the other. `triage-interactive` without a step refuses before it reads
-GitHub or quota, claims anything or sends anything. Nothing here schedules work
-or writes to GitHub. The one-shot pilot and the previews are unchanged.
+GitHub or quota, claims anything or sends anything. Nothing here schedules work.
+The one-shot pilot and the previews are unchanged.
 
 | Command | What it does |
 |---|---|
@@ -736,6 +736,32 @@ or writes to GitHub. The one-shot pilot and the previews are unchanged.
 | `triage-stop ASSIGNMENT` | asks that assignment's supervisor to stop the guest |
 | `triage-result ASSIGNMENT [--json]` | reopens a kept proposal as inert text |
 | `triage-result ASSIGNMENT --read` | opens it in the reader; without a proposal, why the run ended and its conversation |
+
+### What it changes on GitHub
+
+Once the guest is gone, Dispatcher applies the kept proposal to the issue you started:
+it **adds the labels** and **writes “Next step”**, then reads the issue again to check
+both. It never removes a label, closes the issue or edits anything else, and the agent
+itself cannot write to GitHub.
+
+It writes nothing, and says why with the proposal, when:
+
+- the issue changed after the run started, or while it was being updated
+- the proposal needs your decision (`needs-decision`)
+- it proposes a status that isn’t triage’s to give, such as `status:ready-to-build`
+- it would give the issue a second type or status, or a label the repository doesn’t have
+- the issue’s repository is public, because the agent may have read private code
+- the text may hold a secret, or the issue’s own “Next step” can’t be told apart or holds
+  more than plain text
+- the run ended before the proposal could be applied
+
+The agent’s Next step is written as plain text: it mentions nobody and loads no picture. Any
+other label the repository has is added without asking, including one that starts an
+automation of yours.
+
+**Apply proposal** settles what waits for your word, but can’t create a label, publish what
+may be a secret, reopen a closed issue or give an issue two statuses. If a change to GitHub is
+cut off or can’t be checked, Dispatcher says that it doesn’t know, and applying again is safe.
 
 ### Interactive readiness check
 
@@ -821,7 +847,8 @@ It takes the issue `triage-one` would pick, opens a child terminal named for it
 and returns, printing the assignment id. In that child:
 
 1. Choosing the agent in Dispatcher is your approval of that one run: Dispatcher says
-   first what is sent and to whom, and the run starts by itself once its evidence
+   first what is sent, to whom and [what it then changes on GitHub](#what-it-changes-on-github),
+   and the run starts by itself once its evidence
    is collected. What was approved is printed in the run's own terminal, with the
    account and any part of the discussion that could not be read. It asks for a
    **Review** instead when a limit holds it, when it was started by this command, or
@@ -844,6 +871,9 @@ and returns, printing the assignment id. In that child:
    slot. An uncertain shutdown keeps the reservation. After shutdown open
    the run under **Triage runs** and choose **Read proposal**, or reopen it with the printed id:
    `agent-dispatcher triage-result <assignment>`.
+5. A proposal that was not applied stands under **Needs you** as **proposal waits**. Open it
+   for the reason, then choose **Apply proposal**, which applies it to the issue as it is now,
+   or **Leave issue as it is**.
 
 The tools' requests leave the guest over its one relay, for a name this Mac
 answers itself and never dials. Nothing the terminal shows or you type there is
