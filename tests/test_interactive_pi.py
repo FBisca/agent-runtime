@@ -105,7 +105,7 @@ for line in sys.stdin:
 """
 
 
-def guest_program(tmp_path, source, *command, carry=False, attest=True):
+def guest_program(tmp_path, source, *command, carry=False, attest=True, reads=False):
     """The guest's own first program on this host, running `source` as its client.
 
     Only the confinement, which needs the guest's Linux, and the guest's directories are stood in.
@@ -113,7 +113,8 @@ def guest_program(tmp_path, source, *command, carry=False, attest=True):
     client = tmp_path / "pi"
     client.write_text("#!%s\n%s" % (sys.executable, source))
     client.chmod(0o755)
-    head, call = interactive_pi._program(attest=attest, carry=carry).rsplit("converse(", 1)
+    program = interactive_pi._program(attest=attest, carry=carry, reads=reads)
+    head, call = program.rsplit("converse(", 1)
     stubs = (
         "restrict = lambda *_: %r\n"
         "given, refused = lambda: [], lambda found: None\n"
@@ -196,6 +197,47 @@ def test_the_guest_holds_a_conversation_with_only_its_chatgpt_sign_in(tmp_path, 
 
     # A conversation writes nothing back.
     assert (login / "auth.json").read_text() == before
+
+
+@pytest.mark.spec("Connected interactive investigation")
+def test_an_investigations_host_answers_only_a_whole_bounded_request_while_it_holds_it():
+    asked = []
+
+    def answer(request):
+        asked.append(request)
+        return {}
+
+    def said(reads, request):
+        with reads.connect() as connection, suppress(OSError):  # a refused one is cut short
+            connection.sendall(request)
+            connection.shutdown(socket.SHUT_WR)
+            with connection.makefile("rb") as answered:
+                return answered.read()
+        return b""
+
+    with interactive_pi._Reads(answer) as reads:
+        assert said(reads, b"{}\n") == b"{}\n"
+        assert said(reads, b"[]") == b""  # cut off before its end
+        assert said(reads, b'"%s"\n' % (b"x" * interactive_pi.REQUEST_BYTES)) == b""
+
+    assert said(reads, b"{}\n") == b""
+    assert asked == [{}]
+
+
+@pytest.mark.spec("Connected interactive investigation")
+@pytest.mark.parametrize("reads", [True, False], ids=["investigation", "check"])
+def test_only_an_investigations_guest_holds_the_extension_its_command_names(tmp_path, reads):
+    signed_in(tmp_path)
+    command = interactive_pi.command(MODEL, reads=reads)
+
+    with ended(guest_program(tmp_path, FAKE_CLIENT, "pi", reads=reads)) as guest:
+        read_until(guest.stdout, b"guarded\n")
+        written = tmp_path / "state" / Path(interactive_pi.EXTENSION_FILE).name
+
+        assert (interactive_pi.EXTENSION_FILE in command) is reads
+        assert written.exists() is reads
+        if reads:
+            assert written.read_text() == interactive_pi.EXTENSION
 
 
 # A client that leaves the sign-in it was asked for, and other credentials beside it.
@@ -333,6 +375,8 @@ DESTINATIONS = (
     "auth.openai.com:443",
     "api.openai.com:443",
     "api.anthropic.com:443",
+    # The host's own channel for an assignment's reads; a readiness check is given none.
+    "reads.triage.invalid:443",
 )
 
 
@@ -427,6 +471,7 @@ def test_the_prepared_guest_gets_pi_its_task_and_follow_up_and_one_openai_connec
         "auth.openai.com:443": "403",
         "api.openai.com:443": "403",
         "api.anthropic.com:443": "403",
+        "reads.triage.invalid:443": "403",
     }
 
 
@@ -680,6 +725,7 @@ def test_sign_in_is_the_clients_own_device_code_in_a_guest_that_reaches_only_sig
             "auth.openai.com:443": "200",
             "api.openai.com:443": "403",
             "api.anthropic.com:443": "403",
+            "reads.triage.invalid:443": "403",
         }
     ]
 
@@ -774,6 +820,7 @@ class Provider:
         self.trust = Path(public).read_text()
         self.asked, self.requests, self.other, self.hold = [], [], [], False
         self.holding, self.dropped = threading.Event(), threading.Event()
+        self.zstd = shutil.which("zstd")  # a test may narrow PATH once the client is asking
         provider = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -819,7 +866,11 @@ class Provider:
                     return self.send(404)
                 if self.headers.get("content-encoding") == "zstd":
                     sent = subprocess.run(
-                        ["zstd", "-dc"], input=sent, capture_output=True, check=True, timeout=10
+                        [provider.zstd, "-dc"],
+                        input=sent,
+                        capture_output=True,
+                        check=True,
+                        timeout=10,
                     ).stdout
                 body = json.loads(sent)
                 headers = {name.lower(): value for name, value in self.headers.items()}
@@ -827,7 +878,7 @@ class Provider:
                 self.answer(body)
 
             def answer(self, body):
-                data = reply(recalled(body))
+                data = provider.respond(body)
                 self.send_response(200)
                 self.send_header("content-type", "text/event-stream")
                 if not provider.hold:
@@ -853,6 +904,10 @@ class Provider:
             self.server.socket, server_side=True, do_handshake_on_connect=False
         )
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
+
+    def respond(self, body):
+        """The streamed reply to one model request."""
+        return reply(recalled(body))
 
     def dial(self, destination):
         self.asked.append(destination)

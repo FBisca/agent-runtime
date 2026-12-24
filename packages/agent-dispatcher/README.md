@@ -608,22 +608,24 @@ wrote, so both guests are joined to it through one filter
 
 The dispatcher's job row opens a conversation only while `hc` lists that job's
 own child, `<provider>-<repository>-<issue>-<suffix>`, at the address its launch
-verified. The [synthetic readiness check](#interactive-readiness-check) is the
-only conversation a command launches.
+verified. Commands launch two conversations: the
+[synthetic readiness check](#interactive-readiness-check) and the
+[private investigation](#private-investigation).
 
 ## Interactive triage commands
 
-**The private interactive workflow is not operational.** No command starts a
-conversation about an issue: `agent-dispatcher triage-interactive`, with or
-without `--route` or `--difficulty`, refuses before it reads GitHub or quota,
-claims anything or sends anything. Nothing here schedules work or writes to
-GitHub. The one-shot pilot and the previews are unchanged.
+A private investigation starts only with `--investigate`, on Pi's route, after a
+verified readiness check and your approval of that one assignment, and **there is
+one private trial**. `triage-interactive` without a step refuses before it reads
+GitHub or quota, claims anything or sends anything. Nothing here schedules work
+or writes to GitHub. The one-shot pilot and the previews are unchanged.
 
 | Command | What it does |
 |---|---|
 | `triage-interactive --prepare-pi ARCHIVE` | installs the pinned Pi release in its guest |
 | `triage-interactive --sign-in-pi` | signs that guest's Pi in, at your own terminal |
 | `triage-interactive --check` | runs one synthetic readiness conversation |
+| `triage-interactive --investigate` | investigates the queue's triage pick, once approved |
 | `triage-result ASSIGNMENT [--json]` | reopens a kept proposal as inert text |
 
 ### Interactive readiness check
@@ -650,19 +652,48 @@ issue, and neither uses nor unlocks the one-shot pilot. It can be verified only
 if the guest showed the approved account at the handoff, the follow-up was sent,
 the client ended by itself and the guest is proven gone.
 
-### What private interactive triage still needs
+### Private investigation
 
-`triage-result` reads `$XDG_STATE_HOME/agent-dispatcher/triage-results/<id>.json`
-and refuses a missing or malformed record. **Nothing installed writes one.**
-Before a private trial can be offered:
+Run it in the checkout whose queue you triage, from a terminal that `hc run`
+opened, on your logged-in Mac desktop:
 
-- **Evidence in:** the guest has no channel to read the approved issue and source
-  through; `interactive_evidence.Reader` is host-side only.
-- **Proposal out:** nothing hands the conversation's final reply to
-  `interactive_result.retain`. The terminal's screen is not read for it.
+```sh
+agent-dispatcher triage-interactive --investigate [--difficulty simple] [--route <provider/model@effort>]
+```
+
+It takes the issue `triage-one` would pick, opens a child terminal named for it
+and returns, printing the assignment id. In that child:
+
+1. Approve the assignment in the dialog. It names the model, account,
+   organization, issue and repository revisions, and any part of the issue's
+   discussion that could not be read.
+2. Pi investigates without asking you anything. It has two tools and no other:
+   - `triage_read` reads the approved issue, related issues and committed source
+     at the approved revisions, each answer cited and with its omissions named.
+   - `triage_propose` hands in the proposal, which is checked against what was
+     read before it is kept.
+3. You may type context or redirect it. Once a proposal is kept the session ends
+   by itself; Ctrl+C twice ends it without one.
+4. After the guest is gone, reopen it with the printed id:
+   `agent-dispatcher triage-result <assignment>`.
+
+The tools' requests leave the guest over its one relay, for a name this Mac
+answers itself and never dials. Nothing the terminal shows or you type there is
+read as a request or a proposal. A change to anything approved, a lost
+eligibility or an ended session serves nothing more; a proposal already kept
+stays.
+
+The trial is claimed as the guest launches and is spent however it ends. Without a
+verified check of the same installation, model, effort and account, the approval
+starts no guest.
+
+### What is not there yet
+
 - **Views:** no command publishes a running assignment as an interactive job, so
   the panel and TUI show one only as its held slot.
 - **Claude:** its route stays closed until an independent review clears it.
+- **Live proof:** the investigation was shown with the real Pi client in an
+  offline guest against a local stand-in. No real model has used its two tools.
 
 ### Releasing a held attempt
 
@@ -708,19 +739,22 @@ AGENT_RUNTIME_LIVE_VM=1 AGENT_RUNTIME_INTERACTIVE_CLIENT=/path/to/claude \
 ## Interactive Pi guest
 
 `agent_runtime.interactive_pi` holds Pi's own terminal interface in a guest of
-its own, for the interactive triage route. Only the
-[synthetic readiness check](#interactive-readiness-check) launches a
-conversation in it. It is the pilot's confinement with a separate client, separate volumes and
-a separate sign-in:
+its own, for the interactive triage route. The
+[synthetic readiness check](#interactive-readiness-check) and the
+[private investigation](#private-investigation) launch conversations in it. It is
+the pilot's confinement with a separate client, separate volumes and a separate
+sign-in:
 
 - **The client**, Pi 1.11.0 for `linux-arm64`, installed from the publisher's
   release archive on a read-only volume (`agent-runtime-interactive-pi-client`)
-  and checked file by file inside every guest. It runs with no tool, extension,
-  MCP server, skill, context file or saved session.
+  and checked file by file inside every guest. It runs with no built-in tool,
+  inherited extension, MCP server, skill, context file or saved session. A check
+  has no tool at all; an investigation has the two of the one extension the guest
+  writes for itself.
 - **The sign-in** (`agent-runtime-interactive-pi-login`): only Pi's ChatGPT OAuth
   credential. No API key, no other provider and nothing from your Mac.
-- **A conversation** reaches `chatgpt.com:443` and nothing else, with the sign-in
-  mounted read-only. So `/login` in the terminal cannot change account, and an
+- **A conversation** reaches `chatgpt.com:443` and nothing else on the network,
+  with the sign-in mounted read-only. So `/login` in the terminal cannot change account, and an
   expiring sign-in is not renewed there: sign in again instead.
 - **Before the task is sent**, the guest's sign-in must show the account your
   `pi-openai` sampling mapping names, on a personal Plus or Pro plan, with
@@ -763,7 +797,8 @@ The tests that run the real client are opt-in and need the archive and `zstd`:
 
 ```sh
 AGENT_RUNTIME_LIVE_VM=1 AGENT_RUNTIME_PI_CLIENT=<pi-linux-arm64.tar.gz> \
-  uv run pytest tests/test_interactive_pi.py
+  uv run pytest tests/test_interactive_pi.py \
+  packages/agent-dispatcher/tests/test_interactive_investigation.py
 ```
 
 ## Issue evidence collector

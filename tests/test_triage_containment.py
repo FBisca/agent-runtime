@@ -154,6 +154,9 @@ elif args[0] == "start":
                         break
                     os.write(1, b"heard " + data + b"\n")
             mode["reply"] = ""
+        elif mode["reply"] == "script":  # a client the test wrote, on the guest's own streams
+            subprocess.run([sys.executable, path("client.py")])
+            mode["reply"] = ""
         else:
             open(path("received"), "wb").write(sys.stdin.buffer.read())
         if mode["reply"] == "flood":  # far past the bound, and the stream never ends
@@ -169,6 +172,7 @@ elif args[0] == "start":
     if mode["vm"] == "ends":
         end_vm()
         vm.wait()
+    sys.exit(mode["status"])  # the client's own, as the attach client relays it
 elif args[0] == "kill":
     if mode["vm"] != "survives":
         end_vm()
@@ -215,6 +219,7 @@ class Machine:
             "lookup": "works",
             "reply": "reply",
             "report": None,
+            "status": 0,
             "environment": ["PATH=/usr/bin", "LANG=C.UTF-8"],
         }
         (self.root / "mode.json").write_text(json.dumps({**mode, **changes}))

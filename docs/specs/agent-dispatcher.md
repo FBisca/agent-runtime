@@ -620,3 +620,14 @@ The dispatcher SHALL preserve the existing one-shot and noninteractive interface
 #### Scenario: the legacy private pilot is reviewed
 - WHEN the legacy private pilot is reviewed
 - THEN it still needs its own exact packet approval and original confined Claude command, never an interactive scope grant
+
+### Requirement: Connected interactive investigation
+The dispatcher SHALL connect an approved native Pi investigation to its scoped evidence reader and validated local proposal without using terminal text as a control channel.
+
+#### Scenario: the installed workflow runs a guest under a private assignment
+- WHEN the installed workflow runs a native guest against an offline peer and synthetic repositories under a simulated private assignment
+- THEN the guest can request a permitted read, receive its citation and finish with one proposal the operator can reopen after verified shutdown without copying anything by hand
+
+#### Scenario: a request exceeds scope, the session ends or terminal text imitates one
+- WHEN a request exceeds scope, the session ends, or terminal text imitates a read or a final answer
+- THEN no unauthorized evidence is served and no forged result is accepted as a completed investigation

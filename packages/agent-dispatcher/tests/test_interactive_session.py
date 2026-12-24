@@ -134,6 +134,11 @@ def agent_session(monkeypatch):
     return CHECK, "Agent sessions"
 
 
+def agent_investigates(monkeypatch):
+    agent_session(monkeypatch)
+    return ["triage-interactive", "--investigate"], "Agent sessions"
+
+
 def agent_attends(monkeypatch):
     agent_session(monkeypatch)
     child = ["triage-interactive", "--attend", interactive.check_id()]
@@ -143,7 +148,8 @@ def agent_attends(monkeypatch):
 @MAC
 @BOUNDARY
 @pytest.mark.parametrize(
-    "arrange", [closed_claude_route, unprepared_pi_guest, agent_session, agent_attends]
+    "arrange",
+    [closed_claude_route, unprepared_pi_guest, agent_session, agent_investigates, agent_attends],
 )
 def test_a_check_that_cannot_run_opens_no_child_and_asks_for_no_approval(
     guest,
@@ -160,6 +166,33 @@ def test_a_check_that_cannot_run_opens_no_child_and_asks_for_no_approval(
     out, err = capsys.readouterr()
     assert reason in err and out == "", err
     assert [call for call in hc.calls() if call[0] == "run"] == []
+    assert operator.shown() == []
+    assert rows("reservations") == []
+
+
+@MAC
+@pytest.mark.spec("Connected interactive investigation")
+@pytest.mark.parametrize(
+    "offered",
+    [("", "acme/app#7", "child-unverified"), ("t3", "acme/app", "--issue takes")],
+    ids=["unnamed-terminal", "no-issue-number"],
+)
+def test_an_investigation_is_attended_only_at_a_named_terminal_for_one_issue(
+    guest,
+    hc,
+    operator,  # noqa: F811
+    monkeypatch,
+    capsys,
+    offered,
+):
+    terminal, issue, reason = offered
+    monkeypatch.setenv("HC_TERMINAL_ID", terminal)
+    argv = ["triage-interactive", "--attend", "triage-unattended", "--issue", issue]
+
+    assert cli.main([*argv, "--route", "pi-openai/openai-codex/gpt-6.1-sol@high"]) == 2
+
+    out, err = capsys.readouterr()
+    assert reason in err and out == "", err
     assert operator.shown() == []
     assert rows("reservations") == []
 
