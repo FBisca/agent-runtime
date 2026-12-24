@@ -62,24 +62,32 @@ def subscription_of(db, route):
     return {key: config.get(key) for key in ("provider", "account")}
 
 
-def require_evidence(db, route, recipient, *, since=None):
+def require_evidence(db, route, recipient, *, since=None, running=False):
     """The route's evidence while it is fresh, eligible and the approved recipient's, or a refusal.
 
     One interactive assignment is held to this before its launch and for as long as it runs, with
     no exception to any rule. `since` is when the reading it launched on was taken: every identity
     read from then on has to agree.
     """
-    return _matching(db, route, recipient, eligible_provider(db, route), since=since)
+    return _matching(
+        db, route, recipient, eligible_provider(db, route), since=since, running=running
+    )
 
 
-def _matching(db, route, recipient, provider, *, since=None):
+def read_stands(provider, running):
+    """Only transport failures after handoff can use an otherwise eligible, unexpired sample."""
+    reason = provider["last_read_reason"]
+    return reason == "ok" or (running and reason in ("collector-failed", "collector-timeout"))
+
+
+def _matching(db, route, recipient, provider, *, since=None, running=False):
     """`provider`, already decided to have quota, while the rest of require_evidence holds for it.
 
     Apart from the quota decision for Pi's synthetic test budget (interactive_budget) alone.
     """
     observation = provider["observation"]
     # A failed latest read can hide a changed account, however fresh the earlier reading is.
-    if provider["last_read_reason"] != "ok":
+    if not read_stands(provider, running):
         raise AdmissionError(
             "Managed launch denied: latest-read-failed (%s); refresh the route's quota and review "
             "the assignment again once it succeeds." % provider["last_read_reason"]

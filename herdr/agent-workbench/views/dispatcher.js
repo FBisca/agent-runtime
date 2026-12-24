@@ -174,6 +174,33 @@ export default class DispatcherSection extends View {
     this.input.open(openTerminal(job.address));
   }
 
+  // Approval needs a real foreground terminal, never a button that supplies an answer.
+  console(workspace, cx) {
+    cx.spawn(async (cx) => {
+      try {
+        const { code, stdout, stderr } = await this.input.run("hc",
+          ["run", "--bg", "--json", "--no-notify", "--cwd", workspace, COMMAND, "tui"], { timeout: TIMEOUT_MS });
+        if (code !== 0) throw new Error(stderr || "could not open Dispatcher");
+        const { address } = JSON.parse(stdout);
+        if (!address) throw new Error("Dispatcher address missing");
+        this.input.open(openTerminal(address));
+      } catch (error) {
+        this.announce({ text: String(error), failed: true }, cx);
+      }
+    });
+  }
+
+  jobActions(job, t) {
+    const id = job.assignment_id;
+    const actions = [];
+    if (job.phase === "investigating" && job.held && !job.cancelled) {
+      actions.push({ id: `stop-${id}`, label: "Stop", args: ["triage-stop", id] });
+    }
+    if (job.result) actions.push({ id: `result-${id}`, label: "Read proposal", args: ["triage-result", id] });
+    return actions.map((action) => button(action.id, action.label,
+      (_event, cx) => this.act({ ...action, shows: true }, cx), t));
+  }
+
   renderState(status, t) {
     const halted = HALTED.has(status.operator_intent);
     const slots = status.slots_held ? ` · ${status.slots_held} held` : "";
@@ -190,7 +217,9 @@ export default class DispatcherSection extends View {
     const onRelease = (reservation, cx) => this.release(reservation, cx);
     return [
       ...Object.entries(status.providers ?? {}).map(([route, provider]) => quotaRow(route, provider, t)),
-      ...(status.interactive_jobs ?? []).map((job) => jobRow(job, (assignment, cx) => this.open(assignment, cx), t)),
+      ...(status.interactive_jobs ?? []).flatMap((job) => [
+        jobRow(job, (assignment, cx) => this.open(assignment, cx), t), ...this.jobActions(job, t),
+      ]),
       ...slotsOf(status).map((hold) => slotRow(hold, onRelease, t)),
       h_flex().id("dispatcher-actions").gap(6).flex_wrap().children(actions.map((action) =>
         button(action.id, action.label, (_event, cx) => this.act(action, cx), t))),
@@ -206,6 +235,8 @@ export default class DispatcherSection extends View {
         .child(div().flex_1().text_color(t.muted).child("Dispatcher"))
         .when(Boolean(status && !status.error), (el) => el.child(this.renderState(status, t))))
       .children(this.renderStatus(status, t))
+      .when(Boolean(queue?.queue?.workspace), (el) => el.child(button("triage-console", "Start or review in Dispatcher",
+        (_event, cx) => this.console(queue.queue.workspace, cx), t)))
       .when(this.outcomes.length > 0, (el) => el.child(v_flex().id("dispatcher-outcome")
         .children(this.outcomes.flatMap(({ text, failed }) =>
           text.split("\n").map((line) => note(line, t, failed ? t.blocked : t.dim))))))

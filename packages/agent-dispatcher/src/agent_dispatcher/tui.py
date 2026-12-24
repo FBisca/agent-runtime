@@ -417,9 +417,10 @@ def ticket_rows(room: int, tickets: list, now: float) -> list[Row]:
     return rows
 
 
-def run_command(argv: list[str], timeout: float) -> str:
+def run_command(argv: list[str], timeout: float, *, cwd=None) -> str:
     result = subprocess.run(
         argv,
+        cwd=cwd,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
@@ -431,6 +432,59 @@ def run_command(argv: list[str], timeout: float) -> str:
         said = (result.stderr or result.stdout).strip().splitlines()
         raise ValueError(said[-1] if said else f"exit {result.returncode}")
     return result.stdout
+
+
+def start_pi(workspace: str, issue: str | None) -> str:
+    step = ["--investigate", "--issue", issue] if issue else ["--check"]
+    run_command(
+        [
+            sys.executable,
+            "-P",
+            "-m",
+            "agent_dispatcher.cli",
+            "triage-interactive",
+            *step,
+            "--route",
+            "pi-openai/openai-codex/gpt-6.1-sol@high",
+        ],
+        120,
+        cwd=workspace,
+    )
+    return "opened; choose Review when ready"
+
+
+def stop_job(assignment: str) -> str:
+    return controls.stop_job(assignment)
+
+
+def read_result(assignment: str) -> str:
+    from . import interactive_result
+
+    return interactive_result.render(interactive_result.reopen(assignment))
+
+
+def foreground(action: str, target: str, child: str = "") -> str:
+    """Lend the controlling terminal to approval or HC; neither reads from curses."""
+    if action == "attach":
+        listed = json.loads(run_command(["hc", "get", target, "--json"], 15))
+        if (listed.get("address"), listed.get("name"), listed.get("state")) != (
+            target,
+            child,
+            "live",
+        ):
+            raise ValueError("That conversation is no longer there.")
+    curses.def_prog_mode()
+    curses.endwin()
+    try:
+        if action == "approve":
+            return controls.ssh_boundary().approve(target)
+        print("Ctrl+\\ detaches without stopping.", flush=True)
+        if subprocess.run(["hc", "attach", target]).returncode:
+            raise ValueError("Could not attach; refresh Dispatcher.")
+        return "back in Dispatcher"
+    finally:
+        curses.reset_prog_mode()
+        curses.flushinp()
 
 
 def read_queue() -> dict:
@@ -624,7 +678,9 @@ class Screen:
         """The read an opened screen needs of its own."""
         if view.loading:
             return
-        if view.kind == "worker":
+        if view.kind == "result":
+            work = partial(read_result, view.target[1])
+        elif view.kind == "worker":
             work = partial(read_output, view.target[1])
         elif view.kind == "job" and (job := self._job(view.target[1])) and job.get("address"):
             work = partial(read_child, job["address"], job["child"])
@@ -730,7 +786,7 @@ class Screen:
     def _rows(self, view: View, room: int) -> list[Row]:
         if view.kind == "plan":
             return self._plan_rows(view, room)
-        if view.kind == "worker":
+        if view.kind in ("worker", "result"):
             return self._output_rows(view, room)
         if view.kind == "job":
             return self._job_rows(view, room)
@@ -771,7 +827,9 @@ class Screen:
         # Every hold carries the same reason when the terminal records cannot be read.
         unread = {hold["address_error"] for hold in self._holds() if "address_error" in hold}
         rows += [row for reason in sorted(unread) for row in wrapped(room, reason, "need")]
-        rows += [self._job_row(room, job) for job in status.get("interactive_jobs", ())]
+        for job in status.get("interactive_jobs", ()):
+            rows.append(self._job_row(room, job))
+            rows.extend(self._actions(room, job))
         # A running job's slot is its row above: releasing it is no substitute for a shutdown.
         jobs = overview.triage_jobs(status, overview.RUNNING_PHASES)
         running = {job["assignment_id"] for job in jobs}
@@ -786,10 +844,48 @@ class Screen:
                 rows.append(Row(line))
         return rows
 
+    def _foreground(self, *args) -> None:
+        try:
+            self.notice = foreground(*args) or ""
+        except Exception as error:
+            self.notice = str(error)
+        self.refresh()
+
+    def _actions(self, room, job):
+        assignment = job["assignment_id"]
+        if request := job.get("request"):
+            yield Row(
+                fit(room, "  Review", "Enter", "need"),
+                ("approve", assignment, request),
+                partial(self._foreground, "approve", request),
+            )
+        if job["phase"] == "investigating" and not job.get("cancelled"):
+            if job.get("address"):
+                target = ("attach", job["address"], job["child"])
+                yield Row(
+                    fit(room, "  Open conversation", "Ctrl+\\ back"),
+                    (*target, assignment),
+                    partial(self._foreground, *target),
+                    enters=True,
+                )
+            yield Row(
+                fit(room, "  Stop", "Enter"),
+                ("stop", assignment),
+                partial(self._act, "stop", partial(stop_job, assignment)),
+            )
+        if job.get("result"):
+            view = View("result", (job_name(job), assignment))
+            yield Row(
+                fit(room, "  Read proposal", "→"),
+                ("result", assignment),
+                partial(self._open, view),
+                enters=True,
+            )
+
     def _job_row(self, room: int, job: dict) -> Row:
         """A job opens only the address the overview verified as its own child."""
         line = job_line(room, job)
-        if not job.get("address"):
+        if job.get("request") or not job.get("address"):
             return Row(line)
         view = View("job", (job_name(job), job["assignment_id"]), top=None)
         key = ("job", job["assignment_id"])
@@ -825,6 +921,23 @@ class Screen:
             rows.append(Row(line._replace(tail="next")))
         else:
             rows.append(Row(Line("no next issue", style="dim")))
+        if (workspace := found.get("workspace")) and not self.queue_failure:
+            choices = [("Check Pi", None)]
+            if candidate := found.get("triage"):
+                choices.append(
+                    (
+                        f"Investigate {issue_name(candidate)}",
+                        f"{candidate['repository']}#{candidate['number']}",
+                    )
+                )
+            for label, issue in choices:
+                rows.append(
+                    Row(
+                        fit(room, label, "Enter"),
+                        ("start", workspace, issue),
+                        partial(self._act, label, partial(start_pi, workspace, issue)),
+                    )
+                )
         counts = (f"{count} {step_word(step)}" for step, count in found["by_step"].items())
         return rows + wrapped(room, " · ".join(counts), "dim")
 
@@ -1088,6 +1201,7 @@ class Screen:
             "main": ("↑↓ move", "→ open", "← fold", "g refresh", "q quit"),
             "plan": ("↑↓ move", "→ worker", "← back", "q quit"),
             "worker": ("↑↓ scroll", "← back", "q quit"),
+            "result": ("↑↓ scroll", "← back", "q quit"),
             "job": ("↑↓ scroll", "← back", "q quit"),
             "unread": ("↑↓ scroll", "← back", "q quit"),
             "triage": ("↑↓ scroll", "g again", "← back", "q quit"),
@@ -1280,7 +1394,8 @@ def loop(window, screen: Screen, results: queue.SimpleQueue) -> None:
             done, result, error = results.get()
             done(result, error)
         if time.monotonic() >= due:
-            due = time.monotonic() + REFRESH_SECONDS
+            active = overview.triage_jobs(screen._status() or {}, overview.RUNNING_PHASES)
+            due = time.monotonic() + (3 if active else REFRESH_SECONDS)
             screen.refresh()
         draw(window, screen, styles)
         key = window.getch()

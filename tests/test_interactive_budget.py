@@ -421,7 +421,22 @@ def test_a_change_before_the_hand_over_counts_nothing_and_opens_no_connection(
     assert provider.asked == [] and counted() == 0
 
 
-@pytest.mark.parametrize("change,refusal", CHANGES.values(), ids=CHANGES)
+@pytest.mark.spec("Transient collection failure")
+def test_a_budgeted_session_survives_a_missed_read_and_recovers(day, clock, provider):  # noqa: F811
+    def after(held):
+        failed("collector-failed")(clock)
+        held.dial("chatgpt.com:443").close()
+        later(weekly=55)(clock)
+
+    hold(approve(), provider, after=after)
+    assert counted() == 1
+
+
+@pytest.mark.parametrize(
+    "change,refusal",
+    {**CHANGES, "failed-read": (failed("identity-mismatch"), "latest read failed")}.values(),
+    ids=CHANGES,
+)
 def test_a_change_while_it_runs_cuts_the_channel_and_stays_counted(
     day,
     clock,

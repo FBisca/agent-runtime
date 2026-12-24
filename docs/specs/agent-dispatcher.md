@@ -443,42 +443,19 @@ The interactive Pi route SHALL require its own qualified native Pi client and ve
 - THEN the Pi route stays unavailable without switching to Claude
 
 ### Requirement: Assignment scope consent
-The dispatcher SHALL require a trusted one-use decision covering the selected agent, issue, provider account, model, effort, allowed repository revisions and conversation exposure before interactive transmission.
+Dispatcher SHALL require a one-use operator decision for the displayed issue, agent, account, model, effort, repositories, revisions and conversation exposure before private transmission.
 
-#### Scenario: the operator approves the displayed scope through a channel other HC clients cannot drive
-- WHEN the operator approves the displayed scope through a channel other HC clients cannot drive
-- THEN only the approved assignment can investigate inside that scope without per-file approval until it ends, with shared history visibility, possible client retries and spending between observations disclosed first
+#### Scenario: the operator reviews a pending assignment
+- WHEN the operator reviews a pending assignment
+- THEN the review shows that exact scope, shared history exposure, possible native retries and spending between observations
 
-#### Scenario: an approval or decision is supplied another way
-- WHEN a second HC client types approval or supplies a decision through an agent, flag, configuration or issue text
-- THEN no private assignment is authorized
+#### Scenario: the operator accepts the displayed assignment
+- WHEN the operator accepts the displayed assignment
+- THEN only that assignment can investigate the approved scope without further per-read prompts
 
-#### Scenario: a grant is reused or its scope changes
-- WHEN a grant is reused or its selected issue, eligibility, scope, revision, build or recipient changes, including while a session is running
-- THEN the grant cannot authorize further transmission or a replacement assignment
-
-### Requirement: SSH approval
-The dispatcher SHALL let the operator answer the approval of an interactive assignment, and the verification of a readiness check, from their own SSH session in place of the desktop dialog, only when they ask for it with `--ssh`.
-
-#### Scenario: a check or an investigation is started for SSH
-- WHEN the operator starts a check or an investigation with `--ssh`
-- THEN the child terminal says what to run before it waits, at the approval and again at a check's verification, and opens no dialog
-
-#### Scenario: the operator answers y in a plain SSH session
-- WHEN the operator runs `agent-dispatcher approve` in the foreground of a plain SSH session from another machine and answers y after the text is shown
-- THEN exactly the assignment or verification shown is approved, once, under the same checks as in the dialog
-
-#### Scenario: the question is declined, left or cancelled
-- WHEN the answer is anything else, no answer comes in 300 seconds or the asking terminal cancels
-- THEN nothing is approved, each side says so and the socket is gone
-
-#### Scenario: something other than the operator's SSH session answers
-- WHEN the answering process is not this user's, is in the background, has no terminal, runs under an agent, in an HC terminal or a multiplexer, or in a session opened from this Mac itself, or any of that cannot be read
-- THEN it is shown nothing of the assignment, approves nothing and the question stays open for the operator
-
-#### Scenario: an approval is supplied without the terminal
-- WHEN approval is offered through standard input, an argument, the environment or a reply to another question
-- THEN nothing is approved
+#### Scenario: the grant is reused or its issue, eligibility, scope, revision, build or recipient changes
+- WHEN the grant is reused or its issue, eligibility, scope, revision, build or recipient changes
+- THEN the grant authorizes no further transmission
 
 ### Requirement: Read-only interactive investigation
 The dispatcher SHALL expose only bounded attributable reads of the approved issue, related issues and permitted committed source through host-controlled operations.
@@ -496,19 +473,19 @@ The dispatcher SHALL expose only bounded attributable reads of the approved issu
 - THEN the proposal cannot present the missing check as verified
 
 ### Requirement: Supervised interactive assignment spending
-The runtime SHALL check the approved account, quota and shared controls before launching either native client and supervise eligibility for the lifetime of the held assignment without intercepting credentials.
+The runtime SHALL enforce shared capacity, operator intent, account and quota through the original assignment's lifetime without intercepting credentials.
 
-#### Scenario: two providers contend for capacity
-- WHEN two providers contend for the last managed capacity or the same issue
+#### Scenario: two providers contend for the last capacity or the same issue
+- WHEN two providers contend for the last capacity or the same issue
 - THEN only the winning assignment acquires capacity under the shared one-issue and two-worker limits
 
-#### Scenario: eligibility is lost during an active assignment
-- WHEN the supervisor detects pause, disallowed drain, stale or failed evidence, identity drift, monitoring loss or insufficient quota during an active assignment, including while detached
-- THEN the supervisor cuts off existing and new provider connections and initiates verified shutdown without switching routes or discarding a completed result
+#### Scenario: an active or detached assignment loses eligibility through pause, disallowed drain, stale or contradictory evidence, identity drift, monitoring loss or insufficient quota
+- WHEN an active or detached assignment loses eligibility through pause, disallowed drain, stale or contradictory evidence, identity drift, monitoring loss or insufficient quota
+- THEN the supervisor cuts off current and new connections for verified shutdown without fallback or loss of a retained proposal
 
-#### Scenario: a transmission fails or its delivery is uncertain
-- WHEN a transmission fails or its delivery is uncertain
-- THEN neither dispatcher nor supervisor resends or relaunches the assignment; infrastructure retry requires proven non-start and internal native retries are not independently controlled
+#### Scenario: transmission fails or delivery is uncertain
+- WHEN transmission fails or delivery is uncertain
+- THEN neither Dispatcher nor the supervisor replays the assignment even though native retries remain possible
 
 ### Requirement: Interactive assignment eligibility
 Both interactive routes SHALL use the normal unchanged spending policy with no hard-cap claim and no exception but **Synthetic test budget**.
@@ -522,39 +499,19 @@ Both interactive routes SHALL use the normal unchanged spending policy with no h
 - THEN the supervisor continues checking independently of client activity and blocks that connection when the next observation or freshness deadline invalidates eligibility
 
 ### Requirement: Synthetic test budget
-The runtime SHALL let the operator use at most two sessions, never renewed, of the synthetic interactive readiness check of the Pi route while a missing daily baseline is all that its quota refuses for under a Europe/Madrid daily limit of at most 15 points and a reserve of at least 30 percent.
+The runtime SHALL preserve the existing two nonrenewing synthetic Pi sessions solely for a missing daily baseline under the Madrid policy of at most 15 daily points and at least 30 percent reserve.
 
-#### Scenario: the check is asked for while only the baseline is missing
-- WHEN the check is asked for while only the daily baseline is missing, with a successful reading of the current day at most 300 seconds old and no reading of the day naming an organization
-- THEN the approval dialog names the account, the sessions left, the unknown spend and the personal subscription to confirm, and one click on Approve starts the fixed synthetic check
+#### Scenario: only a missing daily baseline blocks the fixed Pi check with a successful personal reading today at most 300 seconds old and no organization evidence
+- WHEN only a missing daily baseline blocks the fixed Pi check with a successful personal reading today at most 300 seconds old and no organization evidence
+- THEN terminal review discloses the account, personal subscription confirmation, unknown spend and remaining sessions
 
-#### Scenario: the dialog is not approved or an agent asks
-- WHEN the dialog is cancelled or left unanswered, or an agent asks
-- THEN nothing starts and no session is counted
+#### Scenario: a check reaches the last eligible handoff after operator approval and guest identity checks
+- WHEN a check reaches the last eligible handoff after operator approval and guest identity checks
+- THEN the shared count increases exactly once immediately before possible transmission, never for a refusal before handoff
 
-#### Scenario: anything but the missing baseline refuses
-- WHEN another route or timezone, a looser limit or reserve, a reached reserve, the reading's age or result, the account, organization evidence, operator intent or capacity refuses
-- THEN nothing starts and no session is counted
-
-#### Scenario: the guest is about to be able to send
-- WHEN the guest has shown the approved account and everything still holds at the hand-over
-- THEN the session is counted in the same step as that last look, before the guest is given a prompt or a connection, and stays counted however the check ends
-
-#### Scenario: something refuses before the hand-over
-- WHEN a condition, the guest or its sign-in refuses before the hand-over
-- THEN the guest is given nothing, no session is counted and only the operator can run the check again
-
-#### Scenario: the budget is used up or no longer needed
-- WHEN two sessions were counted or a check of the Pi route was verified
-- THEN no process, build, restart or later day starts another check on the budget
-
-#### Scenario: a private assignment would use the budget
-- WHEN a private assignment would use the budget
-- THEN it is refused as without it
-
-#### Scenario: the operator verifies its successful check
-- WHEN the operator clicks Approve in the trusted dialog to attest that its follow-up was answered correctly
-- THEN it is readiness proof like any other, while the private trial still needs a proven daily allowance and its own approval
+#### Scenario: two sessions were counted or a Pi check was verified
+- WHEN two sessions were counted or a Pi check was verified
+- THEN the budget stays closed across builds, restarts and later days
 
 ### Requirement: Interactive triage result
 The dispatcher SHALL finish without routine questions by making a validated, local, read-only recommendation available through Dispatcher.
@@ -650,23 +607,19 @@ The runtime SHALL account for the original guest and channel through proven term
 - THEN the interrupted job retains its hold until reconciled without resuming or replaying the conversation
 
 ### Requirement: Separate interactive verification
-The installed interactive path SHALL require current route-specific verification and a separate single-use private assignment claim without borrowing or spending legacy pilot proof.
+The installed interactive path SHALL require matching provider-specific verification and a separate single-use private claim without borrowing or spending legacy pilot proof.
 
-#### Scenario: an operator authorizes an interactive readiness check
-- WHEN an operator authorizes an interactive readiness check
-- THEN only synthetic inputs can reach that provider and legacy readiness and private claims stay unchanged
+#### Scenario: the operator completes a synthetic conversation
+- WHEN the operator completes a synthetic conversation
+- THEN only an explicit attestation of the correct follow-up after proven shutdown can verify that check for that installation, route, model, account and restrictions
 
-#### Scenario: the guest of an approved Pi check reports its sign-in
-- WHEN the guest of an approved Pi check reports the approved account in another letter case, or names no plan
-- THEN the check goes on, while another account, a plan that is not personal and an expiring sign-in are each refused by a reason of their own that repeats nothing of the sign-in, and a private assignment still needs the exact account and a named personal plan
+#### Scenario: the requested private assignment lacks matching current verification, ordinary eligibility, guest restrictions or live consent
+- WHEN the requested private assignment lacks matching current verification, ordinary eligibility, guest restrictions or live consent
+- THEN the guest receives no private evidence
 
-#### Scenario: a private launch lacks a required fact
-- WHEN a private launch lacks a verified synthetic conversation on the chosen route on this installation, matching selected model and account proof, effective guest restrictions, ordinary quota or live scope consent
-- THEN no private bytes reach either receiver
-
-#### Scenario: callers contend for the one interactive private trial
-- WHEN concurrent, cross-provider or restarted callers try to claim the one interactive private trial
-- THEN at most one claim succeeds before transmission, spent even after a later failure
+#### Scenario: concurrent, cross-provider or restarted callers contend for the one private trial
+- WHEN concurrent, cross-provider or restarted callers contend for the one private trial
+- THEN at most one handoff obtains the irreversible claim before possible transmission
 
 ### Requirement: Legacy triage separation
 The dispatcher SHALL preserve the existing one-shot and noninteractive interfaces under their original authority.
@@ -693,3 +646,108 @@ The dispatcher SHALL connect an approved native Pi investigation to its scoped e
 #### Scenario: a request exceeds scope, the session ends or terminal text imitates one
 - WHEN a request exceeds scope, the session ends, or terminal text imitates a read or a final answer
 - THEN no unauthorized evidence is served and no forged result is accepted as a completed investigation
+
+### Requirement: Operator terminal approval
+Dispatcher SHALL use the same explicit terminal review for checks, verification and private assignments in Herdr, a local shell and SSH by default.
+
+#### Scenario: the operator answers a displayed request in Dispatcher or via agent-dispatcher approve in any of those ordinary foreground terminals
+- WHEN the operator answers a displayed request in Dispatcher or via agent-dispatcher approve in any of those ordinary foreground terminals
+- THEN one affirmative choice applies only to the displayed request without a desktop popup, special SSH mode or typed phrase
+
+#### Scenario: an agent process, background or unverified caller, redirected input, guest conversation, flag, configuration or issue text supplies an answer
+- WHEN an agent process, background or unverified caller, redirected input, guest conversation, flag, configuration or issue text supplies an answer
+- THEN the answer grants no authority
+
+#### Scenario: the operator declines, cancels or leaves the request unanswered for the existing 300 seconds
+- WHEN the operator declines, cancels or leaves the request unanswered for the existing 300 seconds
+- THEN the request closes without a reusable decision
+
+### Requirement: Pi handoff parity
+The Pi check and private handoff SHALL judge the same guest evidence by the same personal subscription rule before spending either attempt.
+
+#### Scenario: the mapped account matches apart from ASCII email case with a recognized personal plan or a missing plan explicitly confirmed for this attempt
+- WHEN the mapped account matches apart from ASCII email case with a recognized personal plan or a missing plan explicitly confirmed for this attempt
+- THEN the same identity evidence passes both paths without carrying consent between attempts
+
+#### Scenario: the account is absent or conflicting, the sign-in expires too soon, billing conflicts or a missing plan lacks confirmation
+- WHEN the account is absent or conflicting, the sign-in expires too soon, billing conflicts or a missing plan lacks confirmation
+- THEN the refusal names the failed condition without exposing login data or consuming the private trial
+
+#### Scenario: a private guest definitively fails before the final authorized handoff
+- WHEN a private guest definitively fails before the final authorized handoff
+- THEN the private trial remains available only through a new operator decision
+
+### Requirement: Transient collection failure
+Only an already running interactive assignment SHALL tolerate a temporary collection failure within the original freshness deadline of matching eligible evidence.
+
+#### Scenario: the newest collection failed before launch or before the first handoff
+- WHEN the newest collection failed before launch or before the first handoff
+- THEN the attempt cannot start transmitting even if an earlier reading remains fresh
+
+#### Scenario: a collection fails without conflicting evidence during an eligible conversation
+- WHEN a collection fails without conflicting evidence during an eligible conversation
+- THEN the same conversation remains usable on the last valid reading only until its original expiry or earlier loss of eligibility
+
+#### Scenario: a later successful matching observation arrives before expiry
+- WHEN a later successful matching observation arrives before expiry
+- THEN supervision evaluates the new reading without restarting the conversation
+
+### Requirement: Live Dispatcher assignment feed
+The installed Dispatcher SHALL supply its existing Herdr panel and terminal UI with the actual assignment's phase and verified child identity.
+
+#### Scenario: a real launch from Dispatcher or another managed shell reaches operator review
+- WHEN a real launch from Dispatcher or another managed shell reaches operator review
+- THEN the existing Dispatcher lists one pending assignment for the actual child instead of a generic releasable hold
+
+#### Scenario: the approved job begins collecting or investigating
+- WHEN the approved job begins collecting or investigating
+- THEN its row shows working with the selected provider and issue rather than Needs you
+
+#### Scenario: a job finishes, is blocked, fails or is cancelled
+- WHEN a job finishes, is blocked, fails or is cancelled
+- THEN the same row reports the observed outcome without treating an uncertain shutdown as a released slot
+
+### Requirement: Start and review in Dispatcher
+Dispatcher SHALL let the operator start and review the fixed check or the eligible queue candidate inside the existing Herdr interface.
+
+#### Scenario: the codeowner starts the synthetic check from Dispatcher
+- WHEN the codeowner starts the synthetic check from Dispatcher
+- THEN its in-app review identifies the fixed Enter follow-up and how to finish rather than inviting free typing
+
+#### Scenario: the codeowner selects Investigate for the displayed eligible issue
+- WHEN the codeowner selects Investigate for the displayed eligible issue
+- THEN Dispatcher presents that issue's pending scope for approval in place before any private handoff
+
+#### Scenario: the candidate or request is no longer the one displayed
+- WHEN the candidate or request is no longer the one displayed
+- THEN the action cannot silently target another assignment
+
+### Requirement: Operate one investigation in Herdr
+Dispatcher SHALL let the codeowner open, stop and revisit their assignment without terminal IDs or manual reconciliation.
+
+#### Scenario: the codeowner opens a live job after leaving the view
+- WHEN the codeowner opens a live job after leaving the view
+- THEN only its verified conversation can receive in-scope input without a second launch
+
+#### Scenario: the codeowner chooses Stop on the live assignment
+- WHEN the codeowner chooses Stop on the live assignment
+- THEN the original supervised cancellation path runs instead of legacy release or a name-based action
+
+#### Scenario: the codeowner opens a completed job after guest shutdown
+- WHEN the codeowner opens a completed job after guest shutdown
+- THEN Dispatcher shows the retained recommendation with citations, next step and any gaps without launching another guest
+
+### Requirement: Attended Pi delivery
+The codeowner SHALL assess the installed workflow on one separately approved read-only issue after verifying the final Pi build.
+
+#### Scenario: the codeowner exercises the final installed check in Herdr on their phone under ordinary eligibility
+- WHEN the codeowner exercises the final installed check in Herdr on their phone under ordinary eligibility
+- THEN they can verify the actual native follow-up after cleanup without leaving Herdr
+
+#### Scenario: the codeowner separately approves one eligible private issue on that build
+- WHEN the codeowner separately approves one eligible private issue on that build
+- THEN they can return to a useful recommendation grounded in cited evidence without answering routine questions
+
+#### Scenario: the codeowner checks the completed trial
+- WHEN the codeowner checks the completed trial
+- THEN the recorded outcome confirms no GitHub mutation, running guest or remaining reservation for that assignment

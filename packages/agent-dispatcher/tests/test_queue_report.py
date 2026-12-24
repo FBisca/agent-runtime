@@ -142,6 +142,7 @@ def expected_queue(root):
                 "step": "release-verification",
                 "reason": "verify",
             },
+            "triage": {"repository": "acme/app", "number": 1},
             "by_step": {
                 "triage": 1,
                 "release-verification": 1,

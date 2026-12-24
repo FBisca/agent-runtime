@@ -171,6 +171,12 @@ def migrate(db: sqlite3.Connection) -> None:
         "CREATE TABLE IF NOT EXISTS interactive_budget "
         "(session INTEGER PRIMARY KEY CHECK(session IN (1,2)), reservation_id TEXT NOT NULL UNIQUE)"
     )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS interactive_jobs (assignment_id TEXT PRIMARY KEY, "
+        "repository TEXT NOT NULL, number INTEGER NOT NULL, route TEXT NOT NULL, "
+        "child TEXT NOT NULL, address TEXT, phase TEXT NOT NULL, request TEXT, "
+        "result INTEGER DEFAULT 0, cancelled INTEGER DEFAULT 0)"
+    )
     db.execute("PRAGMA user_version=6")
 
 
@@ -291,6 +297,7 @@ def require_operator() -> None:
 
 def operator_request(action: str, *, version: int = API_VERSION) -> dict:
     """Read status or change local operator intent; never start work."""
+    from . import interactive_jobs
     from .managed_admission import status as admission_status
     from .managed_samples import provider_status
 
@@ -322,5 +329,6 @@ def operator_request(action: str, *, version: int = API_VERSION) -> dict:
         "blocked_reason": "operator-paused" if intent == "paused" else "pool-disabled",
         "remedy": "Live dispatch is unavailable; use agent-dispatcher run-once --dry-run.",
         **admission_status(),
+        **interactive_jobs.status(),
         "providers": provider_status(),
     }

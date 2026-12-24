@@ -325,6 +325,14 @@ def with_children(status: dict, terminals: list) -> dict:
     jobs = []
     for job in status["interactive_jobs"]:
         child, address = triage_terminal.child_name(job), job.get("address")
+        if (
+            address
+            and job["phase"] in RUNNING_PHASES
+            and listed.get(address) != child
+            and "held" in job
+        ):
+            # Losing the terminal proves neither successful completion nor guest shutdown.
+            job = {**job, "phase": "blocked" if job["held"] else "failed", "request": None}
         if job["phase"] not in RUNNING_PHASES or listed.get(address) != child:
             child = address = None
         jobs.append({**job, "address": address, "child": child})

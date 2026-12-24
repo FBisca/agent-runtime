@@ -1209,3 +1209,54 @@ def test_a_failed_overview_keeps_the_reported_state_and_a_change_is_reported(wor
         world.settle()
 
     assert world.written == [BLOCKED, IDLE]
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
+def test_start_review_and_attach_are_bound_to_the_displayed_choice(world, monkeypatch):
+    picked = {"repository": "acme/app", "number": 7}
+    world.queue = {"queue": {"workspace": "/plans", "next": None, "triage": picked, "by_step": {}}}
+    monkeypatch.setattr(tui, "start_pi", lambda *args: world.ran.append(args))
+    monkeypatch.setattr(tui, "foreground", lambda *args: world.ran.append(args))
+    screen = world.screen()
+    for name in ("Check Pi", "Investigate app #7"):
+        select(screen, name)
+        screen.press("enter")
+        world.settle()
+    assert world.ran == [("/plans", None), ("/plans", "acme/app#7")]
+    job_now = open_job()
+    pending = dict(job_now, phase="approval", request="aaa123")
+    refreshed(screen, world, triage(pending))
+    screen = world.screen()
+    select(screen, "Review")
+    refreshed(screen, world, triage(dict(pending, request="bbb234")))
+    screen.press("enter")
+    assert len(world.ran) == 2
+    screen = world.screen()
+    select(screen, "Review")
+    screen.press("enter")
+    assert world.ran[-1] == ("approve", "bbb234")
+    refreshed(screen, world, triage(job_now))
+    screen = world.screen()
+    select(screen, "Open conversation")
+    screen.press("enter")
+    assert world.ran[-1] == ("attach", "t9", job_now["child"])
+
+
+@pytest.mark.spec("Operate one investigation in Herdr")
+@pytest.mark.spec("Attended Pi delivery")
+def test_stop_by_assignment_and_read_the_saved_proposal_after_shutdown(world, monkeypatch):
+    monkeypatch.setattr(tui, "stop_job", lambda assignment: world.ran.append(assignment))
+    monkeypatch.setattr(tui, "read_result", lambda assignment: f"{assignment}: src/file.py:8")
+    world.overview = triage(open_job("selected"))
+    screen = world.screen()
+    select(screen, "Stop")
+    screen.press("enter")
+    world.settle()
+    assert world.ran == ["selected"]
+    world.overview = triage(dict(job("selected", "completed"), result=True))
+    screen = world.screen()
+    select(screen, "Read proposal")
+    screen.press("enter")
+    world.settle()
+    assert shown(screen, "selected: src/file.py:8")
+    assert world.ran == ["selected"] and not world.read

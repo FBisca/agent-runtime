@@ -25,7 +25,7 @@ VERIFICATION = pytest.mark.spec("Separate interactive verification")
 BOUNDARY = pytest.mark.spec("Inactive live triage boundary")
 VISIBILITY = pytest.mark.spec("Herdr triage visibility")
 REQUIRE_OPERATOR = controls.require_operator
-CHECK = ["triage-interactive", "--check"]
+CHECK = ["triage-interactive", "--check", "--desktop"]
 
 
 @pytest.fixture
@@ -120,7 +120,7 @@ def test_the_check_opens_its_verified_child_which_holds_the_synthetic_session(
 
 
 @MAC
-@pytest.mark.spec("SSH approval")
+@pytest.mark.spec("Operator terminal approval")
 def test_a_check_started_for_ssh_is_approved_and_verified_from_the_phone(
     guest,
     hc,
@@ -128,7 +128,7 @@ def test_a_check_started_for_ssh_is_approved_and_verified_from_the_phone(
     session,  # noqa: F811
     capsys,
 ):
-    assert cli.main([*CHECK, "--ssh"]) == 0, capsys.readouterr().err
+    assert cli.main(["triage-interactive", "--check"]) == 0, capsys.readouterr().err
     assert "agent-dispatcher approve" in capsys.readouterr().out
     (run,) = [call for call in hc.calls() if call[0] == "run"]
     program = run[run.index("--parent") + 2 :]
@@ -163,7 +163,7 @@ def test_a_check_started_for_ssh_is_approved_and_verified_from_the_phone(
     assert operator.shown() == [], "no dialog was opened"
 
 
-@pytest.mark.spec("SSH approval")
+@pytest.mark.spec("Operator terminal approval")
 @pytest.mark.parametrize(
     "argv,reason",
     [
@@ -200,6 +200,56 @@ def agent_session(monkeypatch):
 def agent_investigates(monkeypatch):
     agent_session(monkeypatch)
     return ["triage-interactive", "--investigate"], "Agent sessions"
+
+
+@MAC
+@pytest.mark.spec("Start and review in Dispatcher")
+def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
+    guest,
+    hc,
+    operator,  # noqa: F811
+    session,  # noqa: F811
+    monkeypatch,
+    capsys,
+):
+    from agent_dispatcher import overview, tui
+
+    assert cli.main(["triage-interactive", "--check"]) == 0, capsys.readouterr().err
+    (run,) = [call for call in hc.calls() if call[0] == "run"]
+    program = run[run.index("--parent") + 2 :]
+    child = Terminal(installed(program[4:]))
+    try:
+        child.until(b"cancels it)")
+        monkeypatch.setenv("TERM", "xterm-256color")
+        monkeypatch.setenv("LINES", "38")
+        monkeypatch.setenv("COLUMNS", "60")
+        monkeypatch.setattr(
+            overview,
+            "live_terminals",
+            lambda: [{"address": "t9", "name": run[run.index("--name") + 1]}],
+        )
+        monkeypatch.setattr(tui, "read_queue", lambda: {"queue": None, "way_out": "offline"})
+
+        def screen():
+            sys.stdin = open(0, closefd=False)
+            return installed(["tui"])()
+
+        phone = Terminal(screen)
+        try:
+            phone.until(b"Review")
+            phone.type(b"\r")
+            phone.until(b"[y/N]")
+            assert b"press Enter" in phone.shown and b"Ctrl+C" in phone.shown
+            phone.type(b"\r")
+            phone.until(b"Not approved")
+            phone.type(b"q")
+            assert phone.report() == 0
+        finally:
+            phone.discard()
+        assert child.report() == 2
+        assert rows("reservations") == [] and not operator.shown()
+    finally:
+        child.discard()
 
 
 def agent_attends(monkeypatch):

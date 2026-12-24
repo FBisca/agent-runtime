@@ -23,10 +23,12 @@ def report(cwd: Path) -> dict:
         return {"queue": None, "way_out": way_out(refusals)}
     proposal = preview(snapshot(workspace_checkouts(workspace)))
     counts = Counter(row["step"] for row in proposal["rows"])
+    triage = next((row for row in proposal["rows"] if row["step"] == "triage"), None)
     return {
         "queue": {
             "workspace": str(workspace),
             "next": proposal["first_candidate"],
+            "triage": {k: triage[k] for k in ("repository", "number")} if triage else None,
             "by_step": dict(sorted(counts.items())),
         },
         "way_out": None,

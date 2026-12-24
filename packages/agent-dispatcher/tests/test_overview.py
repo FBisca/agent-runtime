@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import yaml
-from agent_dispatcher import cli, controls, triage_terminal
+from agent_dispatcher import cli, controls, overview, triage_terminal
 from agent_orchestrator import plan_layout
 from agent_orchestrator.driver.state import repo_key
 
@@ -544,6 +544,13 @@ def job(assignment, phase, number=7):
         "route": "claude-code",
         "phase": phase,
     }
+
+
+@pytest.mark.spec("Herdr triage visibility")
+def test_a_lost_supervisor_never_looks_like_work_or_a_pending_decision():
+    lost = {**job("gone", "approval"), "address": "t99", "request": "123abc", "held": 1}
+    (shown,) = overview.with_children({"interactive_jobs": [lost]}, [])["interactive_jobs"]
+    assert shown["phase"] == "blocked" and shown["held"] and not shown.get("request")
 
 
 @pytest.mark.spec("Herdr triage visibility")

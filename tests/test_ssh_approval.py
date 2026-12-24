@@ -1,5 +1,4 @@
-"""One question answered from the operator's SSH session, over the real socket, processes and
-terminals. Only the sshd above the answering terminal and its login record are stand-ins."""
+"""Terminal approvals over the real socket and PTYs with a controlled ancestry."""
 
 import os
 import signal
@@ -25,9 +24,8 @@ from test_interactive_triage import (
 from test_triage_containment import MAC
 
 pytest_plugins = ["test_managed_admission"]
-pytestmark = [pytest.mark.integration, pytest.mark.spec("SSH approval"), MAC]
+pytestmark = [pytest.mark.integration, pytest.mark.spec("Operator terminal approval"), MAC]
 
-PHONE = "100.64.0.9"
 TEXT = "Issue: acme/app#7\nModel: synthetic"
 MONITOR = 2_000_000  # a pid no process has
 
@@ -78,20 +76,15 @@ def state(tmp_path, monkeypatch):
 
 
 class Session:
-    """The process table and login record of an SSH session this test process stands for."""
+    """The process table of an operator terminal this test process stands for."""
 
     def __init__(self, monkeypatch):
-        self.table, self.peer, self.origin = {}, {}, PHONE
+        self.table, self.peer = {}, {}
         self.real = ssh_approval._process
         shell = self.real(os.getpid())
-        self.table[os.getpid()] = shell._replace(
-            parent=MONITOR, tty="??", program="/usr/libexec/sshd-session", args="sshd-session: me"
-        )
-        self.table[MONITOR] = shell._replace(
-            parent=1, uid=0, tty="??", program="/usr/libexec/sshd-session", args="sshd-session: me"
-        )
+        self.table[os.getpid()] = shell._replace(parent=MONITOR, tty="??", args="sshd-session: me")
+        self.table[MONITOR] = shell._replace(parent=1, uid=0, tty="??", args="sshd-session: me")
         monkeypatch.setattr(ssh_approval, "_process", self.process)
-        monkeypatch.setattr(ssh_approval, "_origin", lambda _tty: self.origin)
 
     def process(self, pid):
         return self.table[pid] if pid in self.table else self.real(pid)._replace(**self.peer)
@@ -194,19 +187,8 @@ def above(**changes):
     return change
 
 
-def monitor(**changes):
-    def change(session):
-        session.table[MONITOR] = session.table[MONITOR]._replace(**changes)
-
-    return change
-
-
 def answering(**changes):
     return lambda session: session.peer.update(changes)
-
-
-def opened_from(address):
-    return lambda session: setattr(session, "origin", address)
 
 
 @pytest.mark.parametrize(
@@ -216,29 +198,11 @@ def opened_from(address):
         (answering(foreground=0), "foreground"),
         (answering(tty="??"), "foreground"),
         (above(args="claude"), "under an agent"),
-        (above(program="/Users/me/.local/bin/herdr-core"), "sshd did not open"),
-        (above(program="/tmp/sshd-session"), "sshd did not open"),
-        (monitor(uid=501), "own sshd"),
-        (monitor(program="/tmp/sshd"), "own sshd"),
-        (lambda session: session.table.update({MONITOR: None}), "sshd did not open"),
-        (opened_from("127.0.0.1"), "another machine"),
-        (opened_from(None), "another machine"),
+        (lambda session: session.table.update({MONITOR: None}), "ancestors"),
     ],
-    ids=[
-        "other-user",
-        "background",
-        "no-terminal",
-        "agent",
-        "hc-terminal",
-        "sshd-by-title-only",
-        "sshd-of-this-user",
-        "false-monitor",
-        "unreadable-ancestor",
-        "from-this-mac",
-        "no-login-record",
-    ],
+    ids=["other-user", "background", "no-terminal", "agent", "unreadable-ancestor"],
 )
-def test_anything_but_the_operators_ssh_session_is_shown_nothing(session, arrange, reason):
+def test_an_unproven_operator_is_shown_nothing(session, arrange, reason):
     question = asking()
     table = dict(session.table)
     arrange(session)
@@ -249,19 +213,17 @@ def test_anything_but_the_operators_ssh_session_is_shown_nothing(session, arrang
     finally:
         stranger.discard()
 
-    session.table, session.peer, session.origin = table, {}, PHONE
+    session.table, session.peer = table, {}
     assert "Approved" in answered(), "the question stayed open for the operator"
     assert question.result() is True
 
 
-def test_a_terminal_sshd_did_not_open_is_refused_on_the_systems_own_word():
-    question = asking(seconds=2)
-    stranger = approver()
-    try:
-        assert "sshd did not open" in stranger.report()
-    finally:
-        stranger.discard()
-    assert "nobody answered" in str(question.result())
+@pytest.mark.parametrize("parent", ["herdr-core", "Ghostty", "sshd-session"])
+def test_any_regular_foreground_terminal_can_approve(session, parent):
+    above(args=parent)(session)
+    question = asking()
+    assert "Approved" in answered()
+    assert question.result() is True
 
 
 def test_a_session_that_stops_being_the_operators_cannot_complete_an_answer(session):
@@ -269,13 +231,13 @@ def test_a_session_that_stops_being_the_operators_cannot_complete_an_answer(sess
     phone = approver()
     try:
         phone.until(b"[y/N]")
-        session.origin = "127.0.0.1"
+        session.peer.update(foreground=0)
         phone.type(b"y\n")
         assert "not taken" in phone.report()
     finally:
         phone.discard()
 
-    session.origin = PHONE
+    session.peer.clear()
     answered(b"n\n")
     assert question.result() is False
 
@@ -376,16 +338,6 @@ def test_of_several_questions_only_the_named_one_is_answered(session):
     for code in (codes[0], third.said[0].split("(request ")[1][:6]):
         answered(b"n\n", code=code)
     assert first.result() is False and third.result() is False
-
-
-def test_only_a_login_record_of_another_machine_counts(monkeypatch):
-    record = "me  ttys003  Dec 24 08:00 (203.0.113.9)\nme  ttys004  Dec 24 08:01 \n"
-    monkeypatch.setattr(ssh_approval, "_output", lambda *_: record)
-    assert ssh_approval._origin("ttys003") == "203.0.113.9"
-    assert ssh_approval._origin("ttys004") is None and ssh_approval._origin("ttys00") is None
-    assert ssh_approval._is_elsewhere("203.0.113.9")
-    for own in ("127.0.0.1", "::1", "0.0.0.0", "localhost", "", None):
-        assert not ssh_approval._is_elsewhere(own), own
 
 
 @pytest.mark.usefixtures("pool", "boot")

@@ -272,6 +272,15 @@ def approve_command(args: argparse.Namespace) -> int:
     return interactive_session.approve(args)
 
 
+def stop_command(args: argparse.Namespace) -> int:
+    try:
+        print(controls.stop_job(args.assignment))
+    except controls.ControlError as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+    return 0
+
+
 def result_command(args: argparse.Namespace) -> int:
     from . import interactive_result  # which imports modules that import this one
 
@@ -288,6 +297,7 @@ PARSED_COMMANDS = {
     "approve": approve_command,
     "triage-interactive": interactive_command,
     "triage-result": result_command,
+    "triage-stop": stop_command,
     "overview": overview_command,
     "queue": queue_command,
     "quota": quota_command,
@@ -326,19 +336,23 @@ def _interactive_parsers(commands) -> None:
         "--difficulty", choices=tuple(triage_routes.APPROVED), default=triage_routes.DEFAULT_TIER
     )
     interactive.add_argument("--route", metavar="PROVIDER/MODEL@EFFORT")
-    interactive.add_argument(
-        "--ssh",
-        action="store_true",
-        help="approve and verify with `approve` in your own SSH session, not in a Mac dialog",
+    approval = interactive.add_mutually_exclusive_group()
+    approval.add_argument("--ssh", action="store_true", help=argparse.SUPPRESS)
+    approval.add_argument(
+        "--desktop", action="store_true", help="use a Mac dialog instead of terminal approval"
     )
     approve = commands.add_parser(
         "approve",
-        help="read and answer, in a plain SSH session, the approval that --ssh waits for",
+        help="review a pending decision in Herdr, a local shell or SSH",
         allow_abbrev=False,
     )
     approve.add_argument(
         "request", nargs="?", help="which one, when several wait: the request its terminal shows"
     )
+    stop = commands.add_parser(
+        "triage-stop", help="ask the assignment's supervisor to stop its guest", allow_abbrev=False
+    )
+    stop.add_argument("assignment")
     result = commands.add_parser(
         "triage-result",
         help="reopen the proposal an interactive assignment kept",

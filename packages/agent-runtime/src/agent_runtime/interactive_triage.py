@@ -1,21 +1,19 @@
 """One interactive triage assignment: the operator's approval of its scope and its supervised channel.
 
-The operator answers in a macOS dialog this module opens itself. HC clients drive terminals, not
-the window server, so nothing typed at a terminal stands for the answer, and no argument,
-environment variable, configuration or issue text is read for one. A caller that passes `ssh` has the
-same question asked in the operator's own SSH session instead (ssh_approval). The approval lives only
-in the process that asked for it.
+The CLI asks in the operator's foreground terminal by default (ssh_approval), with the
+macOS dialog still available by request. No argument, environment variable, configuration,
+guest input or issue text supplies an answer. The approval lives only in the asking process.
 
 The scope is read again from its sources before the assignment starts and before each later
 transmission. The first reading that is not exactly the approved one, on the approved build, voids
 the approval for good.
 
 review_check() approves a readiness check, whose whole scope is synthetic and built here. Any
-other assignment is private: the pool allows one, claimed as it launches, and only on a route whose
+other assignment is private: the pool allows one, claimed at handoff, and only on a route whose
 newest readiness check the operator verified on this installation, model, effort and account. The
 one-shot pilot's proof and claim are its own, and neither counts for the other.
 
-Two checks of Pi's route, ever, may be approved past a missing daily baseline, in a dialog that says
+Two checks of Pi's route, ever, may be approved past a missing daily baseline, in a review that says
 so: interactive_budget holds their rules. No private assignment is ever offered one.
 
 supervise() takes the approved assignment through the shared managed pool and holds the only
@@ -42,6 +40,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 
 from . import interactive_budget as budget
+from . import interactive_jobs as jobs
 from . import managed_admission as admission
 from . import managed_build, managed_triage, pilot_guest, ssh_approval
 from . import managed_controls as controls
@@ -90,9 +89,9 @@ def _dialog(field: str, answer: str) -> str:
 DIALOG = _dialog('default answer "" ', "text")
 CLICK_DIALOG = _dialog("", "button")
 CLICKED = "Approve"
-# The last line of either review when it is read over SSH, where y is the whole answer.
+# The last line of either review when it is read at the terminal, where y is the whole answer.
 SSH_ANSWER = "Answer y to approve this once; any other answer refuses it."
-# Told what the operator has to run to answer over SSH, before that is waited for.
+# Told what the operator has to run to answer at the terminal, before that is waited for.
 Announce = Callable[[str], None]
 # The native client of each managed route and who it sends to.
 AGENTS = {"claude-code": ("Claude Code", "Anthropic"), "pi-openai": ("Pi", "OpenAI")}
@@ -157,6 +156,7 @@ def disclosure(scope: Scope, answer: str = "") -> str:
             f"Account: {_inert(scope.recipient['account'])}, organization "
             f"{_inert(organization or 'unverified')}",
             f"Issue: {_inert(scope.repository)}#{scope.number}",
+            *(_personal_confirmation() if scope.provider == budget.ROUTE else ()),
             *(f"Source: {_inert(name)}@{_inert(revision)}" for name, revision in scope.revisions),
             *(
                 f"Not read in full: the issue's discussion ({_inert(reason)})"
@@ -444,7 +444,7 @@ def _require_same_name(db, route, named):
 
 
 def _approves(scope: Scope, left: int | None, *, synthetic, ssh: Announce | None) -> bool:
-    """Whether the operator approves this scope, in the dialog or over SSH."""
+    """Whether the operator approves this scope, in the dialog or at the terminal."""
     if ssh:
         text = (
             _check_disclosure(scope, left, SSH_ANSWER)
@@ -452,7 +452,9 @@ def _approves(scope: Scope, left: int | None, *, synthetic, ssh: Announce | None
             else disclosure(scope, SSH_ANSWER)
         )
         subject = "the approval of this assignment"
-        return ssh_approval.ask(subject, text, ssh, seconds=APPROVAL_SECONDS)
+        return ssh_approval.ask(
+            subject, text, ssh, seconds=APPROVAL_SECONDS, assignment=scope.assignment_id
+        )
     if synthetic:
         return _answer(_check_disclosure(scope, left), CLICK_DIALOG) == CLICKED
     return _answer(disclosure(scope)) == _phrase(scope)
@@ -518,7 +520,7 @@ def verify_check(reservation_id: str, *, ssh: Announce | None = None) -> None:
 
     Only the newest check of a route can be vouched for, and only once its guest was shown the
     approved account, reached the provider and is proven ended. The answer is taken as an approval
-    is: in the dialog, or with `ssh` in the operator's own SSH session.
+    is: in the dialog, or with `ssh` in the operator's foreground terminal.
     """
     try:
         controls.require_operator()
@@ -529,6 +531,9 @@ def verify_check(reservation_id: str, *, ssh: Announce | None = None) -> None:
         ) from error
     with controls.control_database(write=True) as db:
         route = _verifiable(db, reservation_id)
+        assignment = db.execute(
+            "SELECT assignment_id FROM reservations WHERE id=?", (reservation_id,)
+        ).fetchone()[0]
     by, otherwise = ("answering y", "answer n") if ssh else ("clicking Approve", "click Cancel")
     text = "\n".join(
         (
@@ -541,7 +546,9 @@ def verify_check(reservation_id: str, *, ssh: Announce | None = None) -> None:
     )
     if ssh:
         subject = "the verification of this readiness check"
-        attested = ssh_approval.ask(subject, text, ssh, seconds=APPROVAL_SECONDS)
+        attested = ssh_approval.ask(
+            subject, text, ssh, seconds=APPROVAL_SECONDS, assignment=assignment
+        )
     else:
         attested = _answer(text, CLICK_DIALOG) == CLICKED
     if not attested:
@@ -601,8 +608,8 @@ class Supervised:
         self._assignment, self._route = scope["assignment_id"], scope["provider"]
         self._recipient, self._dial = scope["recipient"], dial
         self._named = grant._named
-        # Whether the operator confirmed a personal subscription, as the dialog of Pi's check asks.
-        self.personal = _is_pi_check(grant)
+        # Whether the operator confirmed a personal subscription, as both Pi reviews ask.
+        self.personal = self._route == budget.ROUTE
         self._lock, self._over, self._connections = threading.Lock(), threading.Event(), []
         self._stopper = threading.Thread(target=self._shut_down, args=(stop,))
         # Until when the last reading of each kind stands; the claim has just read the scope.
@@ -641,10 +648,10 @@ class Supervised:
                 "Interactive triage denied: guest-unrecorded; the pool has no guest of this "
                 "assignment on record. Run it with this channel's starting and ended."
             )
-        if _on_budget(self._grant) and not self.handed:
+        if not self.handed and (not self._grant.synthetic or _on_budget(self._grant)):
             raise ConnectionRefusedError(
-                "Interactive triage denied: not-handed-over; a check on the test budget is given no "
-                "connection before its session is counted. Call this channel's require first."
+                "Interactive triage denied: not-handed-over; no connection before the "
+                "authorized handoff. Call this channel's require first."
             )
         self._read("eligibility", self._eligibility, CHECK_SECONDS + LAPSE_SECONDS)
         if self._over.is_set():
@@ -680,11 +687,16 @@ class Supervised:
                 "account than the approved one, so nothing is handed to it. Sign the guest in to "
                 "the approved account and " + REVIEW_AGAIN + "."
             )
-        if _on_budget(self._grant) and not self.handed:
+        if not self.handed and (not self._grant.synthetic or _on_budget(self._grant)):
             # One transaction, so that nothing changes between the last look and the count.
             with controls.control_database(write=True) as db:
                 self._eligible_until(db)
-                budget.count(db, self._reservation)
+                self.require_open()
+                if self._grant.synthetic:
+                    budget.count(db, self._reservation)
+                else:
+                    _require_trial(db, self._route, _binding(self._grant))
+                    db.execute("INSERT INTO interactive_trial VALUES (1,?)", (self._reservation,))
         self.handed = True
 
     def budgeted_organization(self):
@@ -734,6 +746,7 @@ class Supervised:
 
     def _eligible_until(self, db) -> float:
         """When what the pool shows now stops standing, or a refusal."""
+        jobs.require_active(db, self._assignment)
         if not admission.holds(db, self._reservation):
             raise Refused("reservation-settled; the assignment no longer holds its capacity")
         # A drain leaves the admitted issue's work running; a pause does not leave this one.
@@ -741,7 +754,7 @@ class Supervised:
         if intent not in ("running", "draining"):
             raise Refused("operator-%s" % intent)
         provider = _rules(self._grant).require_evidence(
-            db, self._route, self._recipient, since=self._since
+            db, self._route, self._recipient, since=self._since, running=self.handed
         )
         _require_same_name(db, self._route, self._named)
         return admission.evidence_until(db, self._route, provider)
@@ -853,6 +866,7 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
         readings = []
 
         def check(db, *_):  # the last one before the launch, inside the transaction that records it
+            jobs.require_active(db, assignment)
             provider = _rules(grant).require_launch(db, route, recipient)
             _require_same_name(db, route, grant._named)
             readings.append(provider["observation"]["observed_at"])
@@ -863,7 +877,7 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
                     (permit["reservation_id"], route, _binding(grant)),
                 )
             else:
-                _claim_trial(db, route, _binding(grant), permit["reservation_id"])
+                _require_trial(db, route, _binding(grant))
             # Recorded with the launch, so that a supervisor lost from here on leaves what proves it.
             db.execute(
                 "INSERT INTO containment (reservation_id,state) VALUES (?,'unstarted')",
@@ -900,12 +914,8 @@ def supervise(grant: Grant, *, stop: Callable[[], object], dial=pilot_guest.dial
                     )
 
 
-def _claim_trial(db, route, binding, reservation_id):
-    """Spend the pool's one private trial on this launch, for good, or refuse.
-
-    Inside the transaction that records the launch, so that no other caller, route or restart
-    gets it, and nothing that happens afterwards returns it.
-    """
+def _require_trial(db, route, binding):
+    """Check at launch and again inside the transaction that spends the trial at handoff."""
     if db.execute("SELECT 1 FROM interactive_trial").fetchone():
         raise Refused(
             "Interactive triage denied: trial-spent; the one private trial was already claimed and "
@@ -919,7 +929,6 @@ def _claim_trial(db, route, binding, reservation_id):
             "route is not a verified one of this installation, model, effort and account. Run a "
             "readiness check of the route and verify it first."
         )
-    db.execute("INSERT INTO interactive_trial VALUES (1,?)", (reservation_id,))
 
 
 def _binding(grant: Grant) -> str:

@@ -329,3 +329,18 @@ test("a running job opens only its verified address, for as long as its own chil
   assert.equal(section.opened.length, 1);
   assert.deepEqual(section.buttons(), ["Release", "Pause", "Drain", "Refresh quota"]);
 });
+
+// spec: Operate one investigation in Herdr
+test("the panel opens Dispatcher for review and targets Stop and Result by assignment", async () => {
+  const active = { ...job("a", "investigating"), address: "t9", child: "pi-test", held: 1 };
+  const done = { ...job("b", "completed"), result: 1 };
+  const section = mount({ dispatcher: status({ interactive_jobs: [active, done] }),
+    queue: { queue: { workspace: "/plans" } },
+    run: async () => ({ code: 0, stdout: '{"address":"t7"}', stderr: "" }) });
+  await section.press("triage-console");
+  assert.deepEqual(section.calls[0], ["hc", "run", "--bg", "--json", "--no-notify", "--cwd", "/plans", "agent-dispatcher", "tui"]);
+  assert.equal(section.opened.length, 1);
+  await section.press("stop-a");
+  await section.press("result-b");
+  assert.deepEqual(section.calls.slice(1), [["agent-dispatcher", "triage-stop", "a"], ["agent-dispatcher", "triage-result", "b"]]);
+});

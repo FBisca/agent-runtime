@@ -53,8 +53,10 @@ def require_launch(db, route, recipient):
     return require_evidence(db, route, recipient)
 
 
-def require_evidence(db, route, recipient, *, since=None):
-    return admission._matching(db, route, recipient, _eligible_provider(db), since=since)
+def require_evidence(db, route, recipient, *, since=None, running=False):
+    return admission._matching(
+        db, route, recipient, _eligible_provider(db, running), since=since, running=running
+    )
 
 
 def count(db, reservation_id):
@@ -98,9 +100,9 @@ def _require_left(db) -> int:
     )
 
 
-def _eligible_provider(db):
+def _eligible_provider(db, running=False):
     """Pi's evidence while the normal rules, or a missing baseline alone, allow it, or a refusal."""
-    return _standing(db) or admission.eligible_provider(db, ROUTE)
+    return _standing(db, running) or admission.eligible_provider(db, ROUTE)
 
 
 def _midnight():
@@ -120,7 +122,7 @@ def _unopened(db):
     return provider if missing else None
 
 
-def _standing(db):
+def _standing(db, running=False):
     """_unopened's provider, or a refusal where the budget needs more than it shows."""
     provider = _unopened(db)
     if provider is None:
@@ -138,7 +140,7 @@ def _standing(db):
             % (DAILY_LIMIT, ZONE, RESERVE)
         )
     refresh = "; run agent-dispatcher quota refresh --provider pi-openai"
-    if provider["last_read_reason"] != "ok":  # a failed read can hide a changed account
+    if not admission.read_stands(provider, running):  # a failed read can hide a changed account
         _refuse("the latest read failed (%s)%s" % (provider["last_read_reason"], refresh))
     if provider["observation"]["observed_at"] < _midnight():
         _refuse("there is no reading of today" + refresh)
