@@ -981,6 +981,56 @@ Dispatcher SHALL show the team of a run under that run, and take the operator's 
 - WHEN the operator answers it
 - THEN the answer is kept for that agent, and nothing is started
 
+### Requirement: A plan by a team of agents
+A run SHALL plan one issue without a person present and end with a whole plan that waits for the owner, or with why there is none.
+
+#### Scenario: S1
+- WHEN the operator starts a plan for an issue whose repository has a place for planning
+- THEN a lead agent works on copies of what is published, with the planning skill as it is published now, and the run records the revision of each
+
+#### Scenario: S2
+- WHEN the lead ends with a plan that is not whole
+- THEN the reason goes back to the same conversation, and after four attempts the run fails with it
+
+#### Scenario: S3
+- WHEN the plan is whole
+- THEN an agent that cannot write to it reads it, its concerns stand beside the plan, and the plan waits for the owner unapproved
+
+#### Scenario: S4
+- WHEN the lead finds no safe option
+- THEN its question waits for the owner, and the same conversation goes on with the answer
+
+#### Scenario: S5
+- WHEN planning has no place, another plan is being written, or nobody is at the terminal
+- THEN nothing starts
+
+#### Scenario: S6
+- WHEN the reviewer reads the plan
+- THEN it reads the very texts that were checked and are kept, whatever an agent writes afterwards
+
+#### Scenario: S7
+- WHEN a turn ends, takes too long, or the run is stopped
+- THEN every agent it started is ended, and the run says what happened
+
+### Requirement: Plans drawn in Dispatcher
+The screen SHALL show each plan a team writes with its team, its questions and its decisions, and offer what the operator can do with it.
+
+#### Scenario: S1
+- WHEN a plan is being written
+- THEN its row shows how far it is, each agent and what it does, and a question it asks stands under Needs you
+
+#### Scenario: S2
+- WHEN a plan is whole
+- THEN it waits under Needs you, where the operator reads it, its decisions and its concerns
+
+#### Scenario: S3
+- WHEN a triaged issue is opened and planning has a place
+- THEN the operator can have it planned with Claude or with Pi, one plan at a time
+
+#### Scenario: S4
+- WHEN a plan is no longer wanted
+- THEN the operator stops it while it goes on, and sets it aside once it is over
+
 ### Requirement: A place for every step
 Each step SHALL run only in the place that the operator's own file, outside every repository, gives it.
 
