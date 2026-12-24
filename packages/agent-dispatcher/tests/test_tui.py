@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
-from agent_dispatcher import cli, controls, overview, quota, triage_terminal, tui
+from agent_dispatcher import cli, controls, overview, quota, reading, triage_terminal, tui
 from agent_runtime import (
     guest_releases,
     interactive_launch,
@@ -1365,18 +1365,16 @@ def hc(monkeypatch, listed, said=""):
         return json.dumps(listed) if argv[1] == "get" else said
 
     monkeypatch.setattr(tui, "run_command", run_command)
+    monkeypatch.setattr(overview, "terminal_at", lambda address: ran.append("get") or listed)
     return ran
 
 
 def over(assignment, phase, *, minutes=30, **more):
-    """A run that is over, and what `hc` says of the terminal it had for four minutes."""
-    ended = {**job(assignment, phase), "ran_at": "t9", **more}
-    return ended, {
-        "name": triage_terminal.child_name(ended),
-        "state": "finished",
-        "created_ms": (NOW - 60 * minutes - 240) * 1000,
-        "finished_ms": (NOW - 60 * minutes) * 1000,
-    }
+    """A run that is over after four minutes, and what `hc` says of the terminal it had."""
+    until = NOW - 60 * minutes
+    times = {"began_at": until - 240, "ended_at": until}
+    ended = {**job(assignment, phase), "ran_at": "t9", **times, **more}
+    return ended, {"name": triage_terminal.child_name(ended), "state": "finished"}
 
 
 @pytest.mark.spec("Triage runs")
@@ -1439,7 +1437,8 @@ def test_a_run_without_a_proposal_says_why_it_ended(world, monkeypatch):
 def test_a_terminal_that_is_not_the_runs_shows_nothing_and_the_proposal_stays(
     world, monkeypatch, name
 ):
-    kept, terminal = over("kept", "completed", result=1)
+    unknown = {"began_at": None, "ended_at": None}
+    kept, terminal = over("kept", "completed", result=1, **unknown)
     ran = hc(monkeypatch, {**terminal, "name": name}, "someone else's words")
     monkeypatch.setattr(tui, "read_result", lambda assignment: f"# {assignment}")
     world.overview = triage(kept)
@@ -1455,6 +1454,41 @@ def test_a_terminal_that_is_not_the_runs_shows_nothing_and_the_proposal_stays(
     assert "no longer this run's" in said and "Read conversation" not in said
     screen.press("enter")
     assert world.paged == [("# kept", "markdown")]
+
+
+@pytest.mark.spec("Triage runs")
+@pytest.mark.parametrize(
+    ("left", "read"),
+    [
+        ("proposal", (0, "# kept", "markdown")),
+        (
+            "words",
+            (
+                0,
+                "Launch denied: no quota.\n\nReview?\nagent-dispatcher: Launch denied: no quota.",
+                "txt",
+            ),
+        ),
+        ("nothing", (2, "that terminal is no longer this run's, so nothing was read", "txt")),
+        ("running", (2, "This run is not over.", "txt")),
+        ("unlisted", (2, "No triage run is listed as kept.", "txt")),
+    ],
+)
+def test_a_run_opens_by_its_assignment_in_the_reader_alone(monkeypatch, left, read):
+    phase = {"proposal": "completed", "running": "investigating"}.get(left, "failed")
+    ended = {**job("kept", phase), "address": "t9", "result": int(left == "proposal")}
+    name = "a-replacement" if left == "nothing" else triage_terminal.child_name(ended)
+    hc(monkeypatch, {"name": name}, "Review?\nagent-dispatcher: Launch denied: no quota.")
+    listed = [] if left == "unlisted" else [ended]
+    monkeypatch.setattr(controls, "request", lambda _action: {"interactive_jobs": listed})
+    monkeypatch.setattr(tui, "read_result", lambda assignment: f"# {assignment}")
+    shown = []
+    monkeypatch.setattr(
+        reading, "show", lambda text, language, _room: shown.append((text, language))
+    )
+
+    code = cli.main(["triage-result", "kept", "--read"])
+    assert [(code, *each) for each in shown] == [read]
 
 
 @pytest.mark.spec("Text reader")

@@ -13,6 +13,7 @@ import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -562,32 +563,8 @@ def read_result(assignment: str) -> str:
     return reading.proposal(interactive_result.reopen(assignment))
 
 
-def its_terminal(job: dict) -> dict:
-    """What hc says of the terminal a run that is over had, while it is still that run's."""
-    listed = json.loads(run_command(["hc", "get", job["ran_at"], "--json"], 15))
-    if listed.get("name") != triage_terminal.child_name(job):
-        raise ValueError("that terminal is no longer this run's, so nothing was read")
-    return listed
-
-
-def read_times(jobs: list[dict]) -> dict[str, tuple | None]:
-    """When each run began and was over; None when nothing says so any more. One whose terminal is
-    still closing is left out, to be asked for again."""
-    found = {}
-    for job in jobs:
-        try:
-            listed = its_terminal(job)
-        except ValueError:
-            found[job["assignment_id"]] = None
-            continue
-        if listed.get("finished_ms"):
-            times = (listed["created_ms"] / 1000, listed["finished_ms"] / 1000)
-            found[job["assignment_id"]] = times
-    return found
-
-
 def read_conversation(job: dict) -> str:
-    its_terminal(job)
+    overview.its_terminal(job)
     return run_command(["hc", "read", job["ran_at"], "--lines", "5000"], 15)
 
 
@@ -612,15 +589,39 @@ def lent():
 def page(text: str, language: str) -> None:
     """Show text that no longer changes in the reader until the operator comes back."""
     room = min(curses.COLS - 1, reading.WIDTH)
-    shown = reading.folded(text, room, language).encode()
     with lent():
-        environment = {**os.environ, **reading.LESS_KEYS}
-        done = subprocess.run(
-            reading.viewer(language), input=shown, env=environment, stderr=subprocess.PIPE
-        )
-    if done.returncode:
-        why = triage_terminal.last_line(done.stderr) or f"exit {done.returncode}"
-        raise ValueError(f"the reader stopped: {why}")
+        reading.show(text, language, room)
+
+
+def left_to_read(assignment: str) -> tuple[str, str]:
+    """What a run that is over left, and its language: its proposal, or why it ended and its
+    conversation."""
+    # Read without the terminals, so only the run's own record says whether it is over.
+    status = overview.with_children(controls.request("status"), None)
+    jobs = status.get("interactive_jobs", ())
+    job = next((each for each in jobs if each["assignment_id"] == assignment), None)
+    if job is None:
+        raise ValueError(f"No triage run is listed as {assignment}.")
+    if job.get("result"):
+        return read_result(assignment), "markdown"
+    if job["phase"] in overview.RUNNING_PHASES:
+        raise ValueError("This run is not over.")
+    if not job["ran_at"]:
+        raise ValueError("No terminal is recorded for this run.")
+    said = read_conversation(job)
+    return "\n\n".join(filter(None, (why_over(said), said))), "txt"
+
+
+def read_run(assignment: str) -> int:
+    """Show what a run left in the reader alone. A refusal is shown there too: the terminal this has
+    may go away with it."""
+    code = 0
+    try:
+        text, language = left_to_read(assignment)
+    except Exception as error:
+        text, language, code = str(error) or type(error).__name__, "txt", 2
+    reading.show(text, language, min(shutil.get_terminal_size().columns - 1, reading.WIDTH))
+    return code
 
 
 def foreground(action: str, target: str, child: str = "") -> str:
@@ -811,8 +812,6 @@ class Screen:
         # The repositories whose plans the operator folded.
         self.folds = folds
         self.folded = read_folds(folds) if folds else set()
-        # When each run that is over began and ended, by assignment: read once, it cannot change.
-        self.times: dict[str, tuple | None] = {}
         self.outcomes: list[dict] = []
         # The runs chosen here, whose approval is on its way or given, and what ends the wait.
         self.chosen: dict[str, threading.Event] = {}
@@ -887,12 +886,6 @@ class Screen:
             self._report()
             if self.views[-1].kind == "job":
                 self._load(self.views[-1])
-            if new := [
-                job
-                for job in (self._status() or {}).get("interactive_jobs", ())
-                if job.get("ran_at") and job["assignment_id"] not in self.times
-            ]:
-                self.start(partial(read_times, new), self._timed)
         if self.again:
             self.again = False
             self.refresh()
@@ -919,9 +912,6 @@ class Screen:
             or need["assignment_id"] not in self.chosen
         ]
         return {**answer, "dispatcher": status, "needs_you": needs}
-
-    def _timed(self, times, error) -> None:
-        self.times.update(times or {})
 
     def _newest_read(self, versions, error) -> None:
         # One that was not read offers no update; what is installed works on.
@@ -1225,8 +1215,8 @@ class Screen:
 
     def _job_row(self, room: int, job: dict) -> Row:
         """A job opens only the address the overview verified as its own child."""
-        times = self.times.get(job["assignment_id"])
-        line = job_line(room, job, spelled(self.clock() - times[1]) if times else "")
+        over = job.get("ended_at")
+        line = job_line(room, job, spelled(self.clock() - over) if over else "")
         if job["phase"] not in overview.RUNNING_PHASES:
             view = View("run", (job_name(job), job["assignment_id"]))
             key = ("run", job["assignment_id"])
@@ -1250,10 +1240,10 @@ class Screen:
         if job is None:
             return wrapped(room, "This run is no longer listed.", "dim")
         mark, word, style = JOB_LOOKS.get(job["phase"], ("·", job["phase"], ""))
-        times = self.times.get(job["assignment_id"])
-        ago = f"{spelled(self.clock() - times[1])} ago" if times else ""
+        over = job.get("ended_at")
+        ago = f"{spelled(self.clock() - over)} ago" if over else ""
         title = phrase(inner, (f"{mark} {word}", f"{style} head"), right=ago, tail="dim")
-        rows = wrapped(inner, f"ran for {spelled(times[1] - times[0])}" if times else "", "dim")
+        rows = wrapped(inner, f"ran for {spelled(over - job['began_at'])}" if over else "", "dim")
         rows += past_limits(inner, job)
         why = wrapped(inner, why_over(view.data or "")) if not job.get("result") else []
         if view.failure or not job.get("ran_at"):

@@ -281,6 +281,10 @@ def stop_command(args: argparse.Namespace) -> int:
 
 
 def result_command(args: argparse.Namespace) -> int:
+    if args.read:
+        from . import tui
+
+        return tui.read_run(args.assignment)
     from . import interactive_result  # which imports modules that import this one
 
     try:
@@ -361,11 +365,17 @@ def _interactive_parsers(commands) -> None:
     stop.add_argument("assignment")
     result = commands.add_parser(
         "triage-result",
-        help="reopen the proposal an interactive assignment kept",
+        help="reopen the proposal an interactive assignment kept, or read what its run left",
         allow_abbrev=False,
     )
     result.add_argument("assignment", help="the assignment id the proposal was kept under")
-    result.add_argument("--json", action="store_true", help="print the record as JSON")
+    shape = result.add_mutually_exclusive_group()
+    shape.add_argument("--json", action="store_true", help="print the record as JSON")
+    shape.add_argument(
+        "--read",
+        action="store_true",
+        help="open it in the reader; without a proposal, why the run ended and its conversation",
+    )
 
 
 def command_parser() -> argparse.ArgumentParser:
