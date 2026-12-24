@@ -1,4 +1,4 @@
-"""Explicit independent CodexBar refreshes; never part of admission or preview."""
+"""Independent subscription refreshes; never part of admission or preview."""
 
 import json
 import os
@@ -17,7 +17,7 @@ MAX_RESPONSE_BYTES = 1024 * 1024
 
 
 def search_path() -> str:
-    """Where every refresh looks for CodexBar first, whoever starts it: the background monitor has no
+    """Where every refresh looks for clients first, whoever starts it: the background monitor has no
     shell PATH, and a panel's or a phone's may name another release before the operator's."""
     return os.pathsep.join(
         [
@@ -78,10 +78,7 @@ def parse_reply(raw: bytes, config: dict) -> tuple[dict | None, str]:
         ):
             return None, "identity-mismatch"
         source = config.get("source", "oauth")
-        if source == "cli" and row.get("source") not in (
-            "cli",
-            {"claude": "claude", "codex": "codex-cli"}[config["provider"]],
-        ):
+        if source != "oauth":
             return None, "invalid-response"
         sample = {
             "source": source,
@@ -124,7 +121,10 @@ def parse_reply(raw: bytes, config: dict) -> tuple[dict | None, str]:
 
 def collect(config: dict) -> tuple[dict | None, str]:
     source = config.get("source", "oauth")
-    selection = [] if source == "cli" else ["--account", config["account"]]
+    if source == "cli":
+        from . import native_quota
+
+        return native_quota.collect(config["provider"], config)
     codexbar = shutil.which("codexbar", path=search_path()) or "codexbar"
     try:
         reply = subprocess.run(
@@ -133,7 +133,8 @@ def collect(config: dict) -> tuple[dict | None, str]:
                 "usage",
                 "--provider",
                 config["provider"],
-                *selection,
+                "--account",
+                config["account"],
                 "--source",
                 source,
                 "--format",
@@ -141,7 +142,7 @@ def collect(config: dict) -> tuple[dict | None, str]:
                 "--json-only",
             ],
             capture_output=True,
-            timeout=60 if source == "cli" else COLLECTOR_TIMEOUT_SECONDS,
+            timeout=COLLECTOR_TIMEOUT_SECONDS,
             check=False,
         )
     except subprocess.TimeoutExpired:
