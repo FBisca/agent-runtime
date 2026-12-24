@@ -225,6 +225,8 @@ def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
     child = Terminal(installed(program[4:]))
     try:
         child.until(b"cancels it)")
+        # The plans come from the home's ledgers, and one that waits would take the first Enter.
+        monkeypatch.setenv("HOME", str(hc.root / "home"))
         monkeypatch.setenv("TERM", "xterm-256color")
         monkeypatch.setenv("LINES", "38")
         monkeypatch.setenv("COLUMNS", "60")
@@ -247,6 +249,7 @@ def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
         phone = Terminal(screen)
         try:
             phone.until(b"Review")
+            assert b"no active plans" in phone.shown, "it lists the plans of whoever runs this"
             phone.type(b"\r")
             phone.until(b"[y/N]")
             assert b"press Enter" in phone.shown and b"Ctrl+C" in phone.shown
