@@ -175,8 +175,9 @@ def attach(device):
         os.dup2(device, descriptor)
     os.close(device)
 
-def join(terminal):
-    # Until the client ends or the host closes the keyboard.
+def join(terminal, told):
+    # Until the client ends or the host closes the keyboard. With `told` the host names the
+    # window's sizes among the keys; at the sign-in every key is the operator's own.
     typed, partial = b"", b""
     os.set_blocking(terminal, False)
     while True:
@@ -186,7 +187,7 @@ def join(terminal):
             data = os.read(0, 4096)
             if not data:
                 return
-            keys, size, partial = sized(partial + data)
+            keys, size, partial = sized(partial + data) if told else (data, None, b"")
             typed += keys
             if size:  # the client is told by its terminal, and draws anew
                 fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
@@ -239,7 +240,7 @@ def converse(approved, attest, carry, rows, columns):
         # The child reads the host's answer and the task itself; nothing typed is read before it has.
         if child.readline() != b"attached\n":
             sys.exit(1)
-    join(terminal)
+    join(terminal, attest)
     with suppress(OSError):
         os.kill(worker, signal.SIGKILL)
     status = os.waitstatus_to_exitcode(os.waitpid(worker, 0)[1])
@@ -339,7 +340,7 @@ def command(model, effort=None, *, reads=False):
     tools = ("--no-tools",)
     if reads:
         tools = ("--tools", ",".join(TOOL_NAMES), "--extension", EXTENSION_FILE)
-    # The guest keeps its launch size. A smaller HC viewer clips fullscreen replies on attach.
+    # A scrolling transcript: what left the screen can still be read back in the viewer.
     chosen = ("pi", "--offline", "--no-session", "--tui-mode", "regular")
     chosen += (*tools, "--no-extensions", "--no-mcp")
     chosen += ("--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files")
@@ -434,10 +435,6 @@ def _program(*, attest=False, carry=False, size=(40, 120), reads=False):
         % (READABLE, WRITABLE, SETTINGS)
         + "EXTENSION = %r\n" % (EXTENSION if reads else None)
     )
-    # A terminal no viewer has opened yet can be 200 columns wide. Its padded footer alone would
-    # fill a phone screen after reflow. Leave the separate sign-in terminal alone.
-    if attest:
-        size = (size[0], min(size[1], 80))
     program = containment.GUARD_LIBRARY + pilot_guest.KEEPER + GUEST + settings + functions
     digest = guest_releases.installed(ROUTE).digest
     return program + "converse(%r, %r, %r, %d, %d)\n" % (digest, attest, carry, *size)
@@ -544,9 +541,7 @@ def _launch(
             raise _refusal(reason)
         channel.require(login.get("email"))
 
-    opened = guest_terminal.window(terminal.screen)
-    size = opened or (40, 120)
-    terminal = terminal._replace(size=opened)
+    size = guest_terminal.window(terminal.screen) or (40, 120)
     investigating = control.reads is not None
     hosts = CONVERSATION_HOSTS + ((READS,) if investigating else ())
     with guest_releases.way_back(ROUTE), Reads(control.reads) as served:

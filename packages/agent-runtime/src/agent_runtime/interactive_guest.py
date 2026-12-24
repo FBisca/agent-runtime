@@ -350,13 +350,8 @@ def _launch(
         raise ValueError("a task cannot hold a NUL byte")
     control.refuse_stopped()
     _require_prepared()
-    said, size = [], (ROWS, COLUMNS)
-    opened = guest_terminal.window(terminal.screen)
-    if opened:
-        # The client draws for the terminal it is joined to. One no viewer has opened yet can be 200
-        # columns wide, which a phone cannot show.
-        size = (opened[0], min(opened[1], 80))
-    terminal = terminal._replace(size=opened)
+    said = []
+    size = guest_terminal.window(terminal.screen) or (ROWS, COLUMNS)
     investigating = control.reads is not None
 
     def proven():

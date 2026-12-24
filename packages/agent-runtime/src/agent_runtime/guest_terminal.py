@@ -238,12 +238,21 @@ class Shown:
         return "\x1b[" + body + final
 
 
+# The size hc gives a terminal that no viewer has open, before one comes and after it left.
+UNWATCHED = (120, 200)
+
+
 def window(screen):
-    """(rows, columns) of the window this terminal is shown in now, or None when it has none."""
+    """(rows, columns) to draw for on this terminal now, or None when it has no size.
+
+    While nobody watches, it is drawn as wide as a phone can show it afterwards.
+    """
     try:
         columns, rows = os.get_terminal_size(screen)
     except OSError:
         return None
+    if (rows, columns) == UNWATCHED:
+        return rows, 80
     return (rows, columns) if rows and columns else None
 
 
@@ -256,9 +265,9 @@ def sized(data):
     """
     import re
 
-    begun = re.search(rb"\x1b(\[(8(;[0-9]{0,4}(;[0-9]{0,4})?)?)?)?\Z", data)
+    begun = re.search(rb"\x1b(\[(8(;[0-9]{0,5}(;[0-9]{0,5})?)?)?)?\Z", data)
     whole, partial = (data[: begun.start()], begun[0]) if begun else (data, b"")
-    named = rb"\x1b\[8;([0-9]{1,4});([0-9]{1,4})t"
+    named = rb"\x1b\[8;([0-9]{1,5});([0-9]{1,5})t"
     sizes = re.findall(named, whole)
     size = tuple(int(number) for number in sizes[-1]) if sizes else None
     return re.sub(named, b"", whole), size, partial
@@ -276,7 +285,6 @@ class Ends(NamedTuple):
     keyboard: int = 0
     screen: int = 1
     keys: Keys | None = None  # when the host takes less than Typed() does
-    size: tuple[int, int] | None = None  # window(screen) when the client's size was chosen
 
 
 def converse(client, data, timeout, *, terminal, stopped):
@@ -286,8 +294,8 @@ def converse(client, data, timeout, *, terminal, stopped):
     to prove that it did: an attach that hangs is not waited for.
 
     `data` is the host's own and goes to the guest as it is; only what is typed and what the client
-    prints is filtered. A window of another size than the terminal's `size` is told to the guest,
-    whose client would go on drawing for the old one. No read or write here waits on the other
+    prints is filtered. The guest is told each size of the window, as its client would go on drawing
+    for the one it was started with. No read or write here waits on the other
     side, so a terminal that is silent, detached or full cannot delay a stop.
     """
     deadline, ending = time.monotonic() + timeout, None
@@ -324,7 +332,7 @@ class _Joined:
         self.client, self.keyboard, self.screen = client, terminal.keyboard, terminal.screen
         self.typed, self.shown = bytearray(data), bytearray()
         self.typing, self.showing, self.ended = True, True, False
-        self.keys, self.display, self.size = terminal.keys or Typed(), Shown(), terminal.size
+        self.keys, self.display, self.size = terminal.keys or Typed(), Shown(), None
 
     def end(self):
         """Take no more from the operator and show them no more, while the guest finishes."""

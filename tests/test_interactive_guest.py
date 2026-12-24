@@ -404,7 +404,8 @@ def test_the_operators_follow_up_reaches_the_conversation_and_changes_no_permiss
     said, shown = joined(follow_up)
 
     assert said.startswith("released: "), said
-    assert (prepared.received(), shown) == (TASK.encode() + b"\0" + follow_up, b"reply")
+    received = TASK.encode() + b"\0" + b"\x1b[8;24;80t" + follow_up  # the window's size first
+    assert (prepared.received(), shown) == (received, b"reply")
     guest = prepared.guest_command()
     assert guest[guest.index("claude") :] == list(
         interactive_guest.command("claude-sonnet-5-6", "high")

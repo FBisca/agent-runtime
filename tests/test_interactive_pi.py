@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import select
 import shutil
 import socket
 import ssl
@@ -237,17 +238,6 @@ def test_an_investigations_host_answers_only_a_whole_bounded_request_while_it_ho
     assert asked == [{}]
 
 
-@PI
-@pytest.mark.parametrize(("opened", "expected"), [(200, 80), (42, 42)])
-def test_pi_does_not_draw_a_background_terminals_wide_footer_on_a_phone(tmp_path, opened, expected):
-    signed_in(tmp_path)
-    client = "import os; print(os.get_terminal_size().columns, flush=True)"
-    with ended(guest_program(tmp_path, client, "pi", size=(120, opened))) as guest:
-        read_until(guest.stdout, b"guarded\n")
-        guest.stdin.write(b"\nhello\0")
-        assert int(read_until(guest.stdout, b"\n").strip()) == expected
-
-
 SIZED_CLIENT = """
 import os, sys
 print("ready", flush=True)
@@ -291,6 +281,20 @@ def test_only_an_investigations_guest_holds_the_extension_its_command_names(tmp_
         assert written.exists() is reads
         if reads:
             assert written.read_text() == interactive_pi.EXTENSION
+
+
+@PI
+def test_a_key_of_the_operators_own_sign_in_is_not_held_back(tmp_path):
+    """Nothing filters it, so what looks like the start of a size is the Escape key."""
+    signed_in(tmp_path)
+    client = "import os, tty; tty.setraw(0); print('ready', flush=True); print(os.read(0, 9), flush=True)"
+    with ended(guest_program(tmp_path, client, "pi", attest=False, carry=True)) as guest:
+        read_until(guest.stdout, b"guarded\n")
+        guest.stdin.write(b"\n\0")
+        read_until(guest.stdout, b"ready")
+        guest.stdin.write(b"\x1b")
+        assert select.select([guest.stdout], [], [], 3)[0], "the key was held back"
+        assert rb"b'\x1b'" in read_until(guest.stdout, b"'")
 
 
 # A client that leaves the sign-in it was asked for, and other credentials beside it.
