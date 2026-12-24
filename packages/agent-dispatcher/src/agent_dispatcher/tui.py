@@ -248,12 +248,23 @@ def card(room: int, title: Line, *sections: list[Row], waiting: bool) -> list[Ro
     ]
 
 
-def keys_line(room: int, *hints: str) -> Line:
-    """`p pause` and the like in one row: the key stands out, what it does stays quiet."""
+def action_line(room: int, verb: str, target: str, style: str = "work") -> Line:
+    """Keep the verb and the end of the target (usually an issue number) on narrow screens."""
+    left = f"↳ {verb}"
+    space = room - cells(left) - 1
+    right = ending(target, space) if space > 0 else ""
+    return fit(room, left, right, "bad" if style == "bad" else "")._replace(
+        spans=((0, 2, style), (2, len(left), "head" if style == "work" else style)),
+        tail="dim",
+    )
+
+
+def keys_line(room: int, *hints: str, controls: bool = False) -> Line:
+    """Bracket command keys, leaving navigation hints plain."""
     parts = []
     for hint in hints:
         key, _, does = hint.partition(" ")
-        parts += [(key, "head"), (f" {does}  ", "dim")]
+        parts += [(f"[{key}]", "work head") if controls else (key, "head"), (f" {does}  ", "dim")]
     return phrase(room, *parts)
 
 
@@ -272,6 +283,8 @@ def step_word(step) -> str:
 def quota_line(room: int, route: str, provider: dict) -> Line:
     """The share of the week left, only from a reading the dispatcher itself trusts, never as 0."""
     name = ROUTES.get(route, route)
+    if (provider.get("quota") or {}).get("reason") == "sample-stale":
+        return fit(room, name, "reading expired", "need")
     weekly = (provider.get("observation") or {}).get("weekly") or {}
     used = weekly.get("used_percent") if provider.get("available") else None
     if used is None:
@@ -443,20 +456,23 @@ def run_command(argv: list[str], timeout: float, *, cwd=None) -> str:
 
 def start_pi(workspace: str, issue: str | None) -> str:
     step = ["--investigate", "--issue", issue] if issue else ["--check"]
-    run_command(
-        [
-            sys.executable,
-            "-P",
-            "-m",
-            "agent_dispatcher.cli",
-            "triage-interactive",
-            *step,
-            "--route",
-            "pi-openai/openai-codex/gpt-6.1-sol@high",
-        ],
-        120,
-        cwd=workspace,
-    )
+    command = [
+        sys.executable,
+        "-P",
+        "-m",
+        "agent_dispatcher.cli",
+        "triage-interactive",
+        *step,
+        "--route",
+        "pi-openai/openai-codex/gpt-6.1-sol@high",
+    ]
+    try:
+        run_command(command, 120, cwd=workspace)
+    except ValueError as error:
+        # The reading may expire between drawing the action and running it.
+        if "override is not eligible: pi-openai: sample-stale (" in str(error):
+            raise ValueError("Pi reading expired. [u] refresh quota. Nothing started.") from error
+        raise
     return "opened; choose Review when ready"
 
 
@@ -807,7 +823,8 @@ class Screen:
             self._title(inner),
             self._dispatcher_rows(inner),
             section(inner, "? Needs you", "need", need_rows, str(len(needs))),
-            section(inner, "→ Next", "next", self._queue_rows(inner)),
+            section(inner, "→ Next issue", "next", self._queue_rows(inner)),
+            section(inner, "Actions", "work", self._action_rows(inner), "Enter to run"),
             waiting=bool(needs),
         )
         if self.answer is None:
@@ -835,19 +852,15 @@ class Screen:
         rows += [row for reason in sorted(unread) for row in wrapped(room, reason, "need")]
         for job in status.get("interactive_jobs", ()):
             rows.append(self._job_row(room, job))
-            rows.extend(self._actions(room, job))
         # A running job's slot is its row above: releasing it is no substitute for a shutdown.
         jobs = overview.triage_jobs(status, overview.RUNNING_PHASES)
         running = {job["assignment_id"] for job in jobs}
         for hold in self._holds():
             if hold.get("assignment_id") in running:
                 continue
-            step = step_word(hold.get("step"))
-            line = fit(room, f"! {issue_name(hold)}", step, "need")
-            if hold.get("step") == "triage":
-                rows.append(self._release_row(room, line.left, f"{step} · release", hold))
-            else:
-                rows.append(Row(line))
+            rows.append(
+                Row(fit(room, f"! {issue_name(hold)}", step_word(hold.get("step")), "need"))
+            )
         return rows
 
     def _foreground(self, *args) -> None:
@@ -861,7 +874,7 @@ class Screen:
         assignment = job["assignment_id"]
         if request := job.get("request"):
             yield Row(
-                fit(room, "  Review", "Enter", "need"),
+                action_line(room, "Review", issue_name(job), "need"),
                 ("approve", assignment, request),
                 partial(self._foreground, "approve", request),
             )
@@ -869,20 +882,20 @@ class Screen:
             if job.get("address"):
                 target = ("attach", job["address"], job["child"])
                 yield Row(
-                    fit(room, "  Open conversation", r"Ctrl+\ back"),
+                    action_line(room, "Open conversation", r"Ctrl+\ back"),
                     (*target, assignment),
                     partial(self._foreground, *target),
                     enters=True,
                 )
             yield Row(
-                fit(room, "  Stop", "Enter"),
+                action_line(room, "Stop", issue_name(job), "bad"),
                 ("stop", assignment),
                 partial(self._act, "stop", partial(stop_job, assignment)),
             )
         if job.get("result"):
             view = View("result", (job_name(job), assignment))
             yield Row(
-                fit(room, "  Read proposal", "→"),
+                action_line(room, "Read proposal", issue_name(job)),
                 ("result", assignment),
                 partial(self._open, view),
                 enters=True,
@@ -904,13 +917,64 @@ class Screen:
         word = f": {JOB_LOOKS.get(job['phase'], ('', job['phase']))[1]}" if job else ""
         return wrapped(room, f"This conversation is not open{word}", "dim")
 
-    def _release_row(self, room: int, left: str, right: str, hold: dict) -> Row:
-        reservation = hold["reservation_id"]
-        return Row(
-            fit(room, left, right, "need"),
-            ("hold", reservation),
-            partial(self._act, "release", partial(release, reservation)),
-        )
+    def _action_rows(self, room: int) -> list[Row]:
+        status = self._status() or {}
+        jobs = overview.triage_jobs(status)
+        rows = [row for job in jobs for row in self._actions(room, job)]
+        running = {
+            j["assignment_id"] for j in overview.triage_jobs(status, overview.RUNNING_PHASES)
+        }
+        for hold in self._holds():
+            if hold.get("step") != "triage" or hold.get("assignment_id") in running:
+                continue
+            reservation = hold["reservation_id"]
+            rows.append(
+                Row(
+                    action_line(room, "Reconcile slot", issue_name(hold), "need"),
+                    ("hold", reservation),
+                    partial(self._act, "release", partial(release, reservation)),
+                )
+            )
+        found = (self.queue or {}).get("queue") or {}
+        workspace = found.get("workspace")
+        if (
+            not workspace
+            or self.queue_failure
+            or running
+            or status.get("operator_intent") in HALTED
+        ):
+            return rows
+        provider = status.get("providers", {}).get("pi-openai") or {}
+        if (provider.get("quota") or {}).get("reason") == "sample-stale":
+            rows.append(
+                Row(
+                    action_line(room, "Refresh quota", "[u]"),
+                    ("quota",),
+                    partial(self._act, QUOTA[0], QUOTA[2]),
+                )
+            )
+            return rows
+
+        def start(verb, target, issue):
+            label = f"{verb} {target}" if issue else verb
+            rows.append(
+                Row(
+                    action_line(room, verb, target),
+                    ("start", workspace, issue),
+                    None
+                    if label in self.running()
+                    else partial(self._act, label, partial(start_pi, workspace, issue)),
+                )
+            )
+
+        start("Check Pi", "readiness", None)
+        if candidate := found.get("triage"):
+            start(
+                "Investigate",
+                issue_name(candidate),
+                f"{candidate['repository']}#{candidate['number']}",
+            )
+        return rows
 
     def _queue_rows(self, room: int) -> list[Row]:
         rows = []
@@ -927,23 +991,6 @@ class Screen:
             rows.append(Row(line._replace(tail="next")))
         else:
             rows.append(Row(Line("no next issue", style="dim")))
-        if (workspace := found.get("workspace")) and not self.queue_failure:
-            choices = [("Check Pi", None)]
-            if candidate := found.get("triage"):
-                choices.append(
-                    (
-                        f"Investigate {issue_name(candidate)}",
-                        f"{candidate['repository']}#{candidate['number']}",
-                    )
-                )
-            for label, issue in choices:
-                rows.append(
-                    Row(
-                        fit(room, label, "Enter"),
-                        ("start", workspace, issue),
-                        partial(self._act, label, partial(start_pi, workspace, issue)),
-                    )
-                )
         counts = (f"{count} {step_word(step)}" for step, count in found["by_step"].items())
         return rows + wrapped(room, " · ".join(counts), "dim")
 
@@ -954,9 +1001,6 @@ class Screen:
                 (hold for hold in self._holds() if hold["reservation_id"] == reservation), {}
             )
             name = issue_name(hold) if hold else str(item["project"])
-            if hold.get("step") == "triage":
-                row = self._release_row(room, name, "held · release", hold)
-                return [row._replace(key=("need", *item.values()))]
             return [Row(fit(room, name, "held slot", "head")._replace(tail="need"))]
         # Held by the repository: a project's name can pass to another one that shares a folder.
         repo, plan = next(
@@ -1233,7 +1277,8 @@ class Screen:
         return [
             *(row.line for row in said[: max(height // 2, 1)]),
             Line(reading, style="dim"),
-            *(keys_line(room, *line) for line in (hints, keys) if line),
+            *([keys_line(room, *hints, controls=True)] if hints else []),
+            keys_line(room, *keys),
         ]
 
     def _found(self, view: View, rows: list[Row]) -> int | None:

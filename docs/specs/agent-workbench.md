@@ -190,6 +190,10 @@ The TUI SHALL run the operator's actions through the dispatcher's own controls a
 - WHEN the operator presses the key of pause, drain, resume or refresh quota
 - THEN that one control runs
 
+#### Scenario: the queue offers commands
+- WHEN the TUI lists the next issue, counts and commands
+- THEN Actions lists each command separately with ↳ pointing at the verb and its target or shortcut on the right, with bracketed control keys
+
 #### Scenario: a refusal
 - WHEN a control refuses
 - THEN the screen shows its reason

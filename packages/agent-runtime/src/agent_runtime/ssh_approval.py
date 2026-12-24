@@ -300,6 +300,21 @@ def _pending(code: str | None) -> socket.socket:
     )
 
 
+@contextmanager
+def _line_mode(terminal: int):
+    """Curses can leave Return as a literal ^M and newlines in the previous column."""
+    before = termios.tcgetattr(terminal)
+    mode = before.copy()
+    mode[0] = (mode[0] & ~(termios.IGNCR | termios.INLCR)) | termios.ICRNL
+    mode[1] |= termios.OPOST | termios.ONLCR
+    mode[3] |= termios.ICANON | termios.ECHO | termios.ISIG
+    try:
+        termios.tcsetattr(terminal, termios.TCSANOW, mode)
+        yield
+    finally:
+        termios.tcsetattr(terminal, termios.TCSANOW, before)
+
+
 def _typed_yes(terminal: int, connection: socket.socket) -> bool:
     """Whether y is typed at the terminal after the prompt, while the question still waits."""
     try:
@@ -351,9 +366,10 @@ def approve(code: str | None = None) -> str:
         except OSError as error:
             raise controls.ControlError(f"There is no terminal to answer at.{way_out}") from error
         try:
-            with os.fdopen(os.dup(terminal), "w") as screen:
-                screen.write(text + "\n")
-            yes = _typed_yes(terminal, connection)
+            with _line_mode(terminal):
+                with os.fdopen(os.dup(terminal), "w") as screen:
+                    screen.write(text + "\n")
+                yes = _typed_yes(terminal, connection)
         finally:
             os.close(terminal)
         with suppress(OSError):

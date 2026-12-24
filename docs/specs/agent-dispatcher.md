@@ -654,6 +654,10 @@ Dispatcher SHALL use the same explicit terminal review for checks, verification 
 - WHEN the operator answers a displayed request in Dispatcher or via agent-dispatcher approve in any of those ordinary foreground terminals
 - THEN one affirmative choice applies only to the displayed request without a desktop popup, special SSH mode or typed phrase
 
+#### Scenario: the terminal has newline translation disabled
+- WHEN the codeowner reads the request and types an answer followed by Return
+- THEN the lines start at the left margin, Return submits one line, and review restores the terminal settings
+
 #### Scenario: an agent process, background or unverified caller, redirected input, guest conversation, flag, configuration or issue text supplies an answer
 - WHEN an agent process, background or unverified caller, redirected input, guest conversation, flag, configuration or issue text supplies an answer
 - THEN the answer grants no authority
@@ -717,6 +721,14 @@ Dispatcher SHALL let the operator start and review the fixed check or the eligib
 #### Scenario: the codeowner selects Investigate for the displayed eligible issue
 - WHEN the codeowner selects Investigate for the displayed eligible issue
 - THEN Dispatcher presents that issue's pending scope for approval in place before any private handoff
+
+#### Scenario: the operator presses Enter again while starting
+- WHEN a Pi start is still in progress
+- THEN another Enter on that same command starts nothing and does not prevent pausing
+
+#### Scenario: the Pi reading has expired
+- WHEN Dispatcher sees an expired Pi reading
+- THEN it offers quota refresh instead of starting either assignment, and recovery never turns that selection into a start
 
 #### Scenario: the candidate or request is no longer the one displayed
 - WHEN the candidate or request is no longer the one displayed

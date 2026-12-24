@@ -213,7 +213,11 @@ def shown(screen, part, **size):
 
 def selected(screen, **size):
     frame = screen.frame(size.get("width", 46), size.get("height", 60))
-    return [line.left for line in frame if line.selected]
+    return [
+        f"{line.left} {line.right}" if line.left.startswith("↳ ") else line.left
+        for line in frame
+        if line.selected
+    ]
 
 
 def select(screen, part):
@@ -266,7 +270,9 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
     assert "83% ok" in shown(screen, "Claude")
     assert shown(screen, "OpenAI").endswith("  no reading")
     assert shown(screen, "#986") == "app #986  verify"
-    shown(screen, "8 verify · 32 triage")
+    assert lines.index("→ Next issue") < lines.index("8 verify · 32 triage")
+    assert lines.index("8 verify · 32 triage") < lines.index("Actions  Enter to run")
+    assert lines.index("Actions  Enter to run") < lines.index("↳ Check Pi  readiness")
     assert shown(screen, "plan-b · T2") == "plan-b · T2  asks you 6m"
 
 
@@ -542,7 +548,7 @@ def test_a_part_that_cannot_be_read_says_why_and_leaves_the_plans(world, monkeyp
     for part in ("the runtime is missing", "install it", "queue not read: gh is not signed in"):
         shown(screen, part)
     shown(screen, "plan-a")
-    assert "p pause" not in " ".join(text(screen))
+    assert "[p] pause" not in " ".join(text(screen))
 
     unread = {"address_error": "Terminal addresses are unreadable; check the dispatch store."}
     world.overview = answer(dispatcher=status({**hold("a"), **unread}, {**hold("b"), **unread}))
@@ -917,6 +923,7 @@ def test_enter_on_a_held_triage_slot_reconciles_that_reservation(world):
     )
     screen = world.screen()
 
+    assert text(screen).count("↳ Reconcile slot  app #2") == 1
     select(screen, "#2")
     screen.press("enter")
     world.settle()
@@ -933,7 +940,7 @@ def test_a_halted_dispatcher_offers_resume_in_place_of_pause_and_drain(world, in
 
     assert shown(screen, "Dispatcher") == f"Dispatcher  {intent}"
     hints = " ".join(text(screen))
-    assert "r resume" in hints and "p pause" not in hints and "d drain" not in hints, hints
+    assert "[r] resume" in hints and "[p] pause" not in hints and "[d] drain" not in hints, hints
     screen.press("p")
     screen.press("d")
     world.settle()
@@ -945,7 +952,7 @@ def test_a_running_dispatcher_offers_pause_and_drain_and_no_resume(world):
     screen = world.screen()
 
     hints = " ".join(text(screen))
-    assert "p pause" in hints and "d drain" in hints and "r resume" not in hints, hints
+    assert "[p] pause" in hints and "[d] drain" in hints and "[r] resume" not in hints, hints
     screen.press("r")
     world.settle()
     assert world.ran == []
@@ -1150,7 +1157,7 @@ def test_a_finished_triage_job_keeps_its_own_outcome_and_opens_nothing(world):
     # A slot still held after the end is the operator's to reconcile, as before.
     held = {**hold("a"), "assignment_id": "was-failed"}
     refreshed(screen, world, triage(*ended, holds=[held]))
-    assert shown(screen, "triage · release")
+    assert shown(screen, "↳ Reconcile slot").endswith("app #7")
     select(screen, "app #7")
     screen.press("enter")
     world.settle()
@@ -1266,13 +1273,57 @@ def test_a_failed_overview_keeps_the_reported_state_and_a_change_is_reported(wor
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
+def test_expired_pi_reading_offers_recovery_without_retargeting_enter(world, monkeypatch):
+    picked = {"repository": "acme/app", "number": 7}
+    world.queue = {"queue": {"workspace": "/plans", "next": None, "triage": picked, "by_step": {}}}
+    monkeypatch.setattr(tui, "start_pi", lambda *args: world.ran.append(args))
+    world.overview["dispatcher"]["providers"]["pi-openai"]["quota"]["reason"] = "sample-stale"
+    screen = world.screen()
+    lines = text(screen)
+    assert "OpenAI  reading expired" in lines and "↳ Refresh quota  [u]" in lines
+    assert not any("Check Pi" in line or "Investigate" in line for line in lines)
+    screen.press("enter")
+    world.overview = answer()
+    world.settle()
+    shown(screen, "↳ Check Pi")
+    screen.press("enter")
+    world.settle()
+    assert world.ran == [("quota", "all")]
+
+
+@pytest.mark.spec("TUI actions")
+def test_double_enter_starts_once_and_a_stale_refusal_gives_one_remedy(world, monkeypatch):
+    world.queue = {"queue": {"workspace": "/plans", "next": None, "by_step": {}}}
+
+    def refused(*args, **kwargs):
+        world.ran.append("start")
+        raise ValueError(
+            "agent-dispatcher: the pi-openai/openai-codex/gpt-6.1-sol@high "
+            "override is not eligible: pi-openai: sample-stale (Run a long command)"
+        )
+
+    monkeypatch.setattr(tui, "run_command", refused)
+    screen = world.screen()
+    select(screen, "Check Pi")
+    screen.press("enter")
+    screen.press("enter")
+    screen.press("p")
+    world.settle()
+    assert world.ran == ["start", ("pause",)]
+    lines = " ".join(text(screen, width=72))
+    assert lines.count("Pi reading expired") == 1 and "[u] refresh quota" in lines
+    assert "override" not in lines and "long command" not in lines
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
 def test_start_review_and_attach_are_bound_to_the_displayed_choice(world, monkeypatch):
     picked = {"repository": "acme/app", "number": 7}
     world.queue = {"queue": {"workspace": "/plans", "next": None, "triage": picked, "by_step": {}}}
     monkeypatch.setattr(tui, "start_pi", lambda *args: world.ran.append(args))
     monkeypatch.setattr(tui, "foreground", lambda *args: world.ran.append(args))
     screen = world.screen()
-    for name in ("Check Pi", "Investigate app #7"):
+    assert "↳ Investigate  app #7" in text(screen)
+    for name in ("↳ Check Pi", "↳ Investigate app #7"):
         select(screen, name)
         screen.press("enter")
         world.settle()
@@ -1286,13 +1337,13 @@ def test_start_review_and_attach_are_bound_to_the_displayed_choice(world, monkey
     screen.press("enter")
     assert len(world.ran) == 2
     screen = world.screen()
-    select(screen, "Review")
+    select(screen, "↳ Review")
     screen.press("enter")
     assert world.ran[-1] == ("approve", "bbb234")
     refreshed(screen, world, triage(job_now))
     screen = world.screen()
     assert r"Ctrl+\ back" in shown(screen, "Open conversation")
-    select(screen, "Open conversation")
+    select(screen, "↳ Open conversation")
     screen.press("enter")
     assert world.ran[-1] == ("attach", "t9", job_now["child"])
 
@@ -1304,13 +1355,14 @@ def test_stop_by_assignment_and_read_the_saved_proposal_after_shutdown(world, mo
     monkeypatch.setattr(tui, "read_result", lambda assignment: f"{assignment}: src/file.py:8")
     world.overview = triage(open_job("selected"))
     screen = world.screen()
-    select(screen, "Stop")
+    select(screen, "↳ Stop")
+    assert next(line for line in screen.frame(46, 60) if line.selected).style == "bad"
     screen.press("enter")
     world.settle()
     assert world.ran == ["selected"]
     world.overview = triage(dict(job("selected", "completed"), result=True))
     screen = world.screen()
-    select(screen, "Read proposal")
+    select(screen, "↳ Read proposal")
     screen.press("enter")
     world.settle()
     assert shown(screen, "selected: src/file.py:8")

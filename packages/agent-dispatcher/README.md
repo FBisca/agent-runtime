@@ -56,6 +56,12 @@ border is amber while something needs you. It reads what `overview --json` print
 every 20 seconds, and the issue queue from GitHub only when it starts and when
 you press `g`.
 
+**Next issue** and the counts describe the queue. **Actions** lists commands:
+`↳` points to the verb and the right column names its target or shortcut.
+For example, the next issue can need verification while **Investigate** targets
+a different issue. **Stop** is red. If the Pi reading expires, **Refresh quota**
+replaces the start commands until there is a new reading. It never starts work.
+
 A plan being driven has a second line: what its lead does and its total time since
 the first launch, waiting included. The dots turn only while the lead works. Under
 it, each live worker has a row: its ticket, whether it builds, fixes or reviews, and
@@ -78,7 +84,7 @@ load show on the plan's own row instead.
 |---|---|
 | `↑` `↓` | select a row, or scroll |
 | `→` `←` | open a plan, a worker or a folded project; go back, or fold the project |
-| `⏎` | open a plan or a live worker's recent output; fold or unfold a project; on a held triage slot, [reconcile it](#releasing-a-held-attempt) |
+| `⏎` | open a plan or a live worker's recent output; fold or unfold a project; on **Reconcile slot**, [check and release a held triage attempt](#releasing-a-held-attempt) |
 | `esc` | go back |
 | `p` `d` `r` `u` | pause, drain, resume, refresh quota; offered only when they apply |
 | `t` | collect the evidence of the next issue to triage, once the queue is read |
