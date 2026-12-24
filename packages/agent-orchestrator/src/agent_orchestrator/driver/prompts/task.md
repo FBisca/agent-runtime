@@ -20,4 +20,4 @@ $scenarios
 Before you hand in, run: $checks.
 $check_instructions
 $full_suite
-Then open a draft pull request against $pr_base.
+$open_words
