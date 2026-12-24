@@ -29,6 +29,11 @@ INSTRUCTIONS = (
     "session ends once its proposal is kept; you may add context meanwhile. Ctrl+C twice ends it "
     "without one."
 )
+# All the guest is told of a failure that is not about its proposal.
+NOT_KEPT = (
+    "not-retained: the host could not keep the proposal; nothing in it needs changing. The person "
+    "at the terminal is told why when the session ends."
+)
 
 
 def command(args) -> int:
@@ -135,7 +140,7 @@ def _attend(args, launcher) -> None:
 
 def _investigate(args, launcher, refusals) -> None:
     """Approve the assignment and hold its investigation at this terminal."""
-    from . import interactive_evidence, interactive_result  # which import modules that import cli
+    from . import interactive_evidence, interactive_result, triage  # they import what imports cli
 
     terminal = os.environ.get("HC_TERMINAL_ID")
     if not terminal:
@@ -173,7 +178,9 @@ def _investigate(args, launcher, refusals) -> None:
             )
         except PreviewError as error:
             refused.append(str(error))
-            return {"accepted": False, "refused": str(error)}
+            # A check of the proposal says nothing of this Mac; any other error may name its paths.
+            reason = str(error) if isinstance(error, triage.Refused) else NOT_KEPT
+            return {"accepted": False, "refused": reason}
         kept.append(args.attend)
         return {"accepted": True}
 

@@ -383,6 +383,29 @@ def test_a_client_that_fails_after_its_proposal_is_reported_beside_it(world, gue
     assert states(run.assignment) == ["stopped"]
 
 
+@MAC
+@NEEDS_NODE
+def test_a_result_that_cannot_be_kept_names_no_host_path_to_the_guest(world, guest):
+    results = interactive_result._path("unkept").parent
+    results.parent.mkdir(parents=True, exist_ok=True)
+    results.write_text("")  # a file where the results' directory must go
+    guest([read("issue", repository=APP, number=7), propose()])
+
+    run = world.investigate()
+    run.child.until(b"moves-done", seconds=30)
+    run.child.type(b"\x03")
+    status = run.child.report(seconds=30)
+
+    assert status == 2, run.child.shown
+    _, offered = answers(guest.root)
+    assert offered == {
+        "accepted": False,
+        "refused": "not-retained: the host could not keep the proposal; nothing in it needs "
+        "changing. The person at the terminal is told why when the session ends.",
+    }
+    assert str(results).encode() in run.child.shown, "the operator is told where"
+
+
 def pause(world):
     controls.operator_request("pause")
 
