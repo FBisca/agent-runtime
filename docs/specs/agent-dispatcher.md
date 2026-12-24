@@ -243,6 +243,10 @@ The runtime SHALL deny the attended pilot unless it can enforce a fixed, confine
 - WHEN an inert probe tries to leave its process group and close inherited descriptors
 - THEN only positive proof of termination of the original VM can establish shutdown, never just worker exit or a reused container name
 
+#### Scenario: a guest does not start, or its supervisor is lost
+- WHEN the service no longer lists an attempt's container and no process has a file of that container open
+- THEN the attempt counts as ended without a restart of the Mac, because a removed container can never start
+
 #### Scenario: a probe attempts to reach a prohibited resource
 - WHEN a probe attempts to reach a checkout, unrelated home files, shell, delegation, hooks, plugins, MCP, GitHub or unrelated network destinations
 - THEN isolation prevents every prohibited effect independently of prompt instructions
@@ -600,19 +604,26 @@ The runtime SHALL account for the original guest and channel through proven term
 - THEN the interrupted job retains its hold until reconciled without resuming or replaying the conversation
 
 ### Requirement: Separate interactive verification
-The installed interactive path SHALL require provider-specific verification and one operator approval per private assignment without borrowing or spending legacy pilot proof.
+The installed interactive path SHALL require one operator approval per private assignment without borrowing or spending legacy pilot proof, and SHALL offer a synthetic check that no assignment depends on.
 
 #### Scenario: the operator completes a synthetic conversation
 - WHEN the operator completes a synthetic conversation
-- THEN only an explicit attestation of the correct follow-up after proven shutdown can verify that check for that installation, route, model, account and restrictions
+- THEN it reports that the agent answered only after a proven shutdown, and it neither unlocks nor blocks any assignment
 
-#### Scenario: a private assignment lacks guest restrictions, live consent, or a verification or eligibility the operator did not override
-- WHEN a private assignment lacks guest restrictions, live consent, or a verification or eligibility the operator did not override
+#### Scenario: a private assignment lacks guest restrictions, live consent or an eligibility the operator did not override
+- WHEN a private assignment lacks guest restrictions, live consent or an eligibility the operator did not override
 - THEN the guest receives no private evidence
 
 #### Scenario: concurrent or restarted callers use the same approval
 - WHEN concurrent or restarted callers use the same approval
 - THEN at most one handoff sends anything
+
+### Requirement: One conversation per agent
+The runtime SHALL start a guest only while no other guest uses the same agent's sign-in.
+
+#### Scenario: a conversation of that agent is still open
+- WHEN another assignment of that agent is started, also past a limit
+- THEN it is refused before its guest starts, says how to end the open one and keeps no slot
 
 ### Requirement: Legacy triage separation
 The dispatcher SHALL preserve the existing one-shot and noninteractive interfaces under their original authority.
@@ -711,13 +722,24 @@ Dispatcher SHALL let the operator start and review a check or the eligible queue
 - WHEN the operator starts a synthetic check
 - THEN its in-app review identifies the fixed Enter follow-up and how to finish rather than inviting free typing
 
-#### Scenario: the operator selects Investigate with Claude or with Pi for the displayed issue
-- WHEN the operator selects Investigate with Claude or with Pi for the displayed issue
+#### Scenario: the operator selects Claude or Pi under Investigate for the displayed issue
+- WHEN the operator selects Claude or Pi under Investigate for the displayed issue
 - THEN Dispatcher presents that issue's pending scope on that agent for approval in place before any private handoff
 
 #### Scenario: the candidate or request is no longer the one displayed
 - WHEN the candidate or request is no longer the one displayed
 - THEN the action cannot silently target another assignment
+
+### Requirement: Agent menus
+Dispatcher SHALL list the agents of an action under that action.
+
+#### Scenario: the operator opens Investigate
+- WHEN the operator opens Investigate
+- THEN it lists the agents whose guest was prepared and no other, and folds back to the action
+
+#### Scenario: the terminal screen runs without its debug option
+- WHEN the terminal screen runs without its debug option
+- THEN it offers no readiness check
 
 ### Requirement: Operate one investigation in Herdr
 Dispatcher SHALL let the codeowner open, stop and revisit their assignment without terminal IDs or manual reconciliation.
@@ -752,8 +774,8 @@ The codeowner SHALL assess the installed workflow on one separately approved rea
 ### Requirement: Operator override
 Dispatcher SHALL let the operator run one displayed assignment past any limit that holds it.
 
-#### Scenario: a quota, reserve, stale or missing reading, pause, capacity limit or missing readiness check holds a start the operator asked for
-- WHEN a quota, reserve, stale or missing reading, pause, capacity limit or missing readiness check holds a start the operator asked for
+#### Scenario: a quota, reserve, stale or missing reading, pause or capacity limit holds a start the operator asked for
+- WHEN a quota, reserve, stale or missing reading, pause or capacity limit holds a start the operator asked for
 - THEN Dispatcher names each limit that holds it and offers to run anyway
 
 #### Scenario: the operator accepts running anyway in their own terminal
@@ -828,7 +850,7 @@ The operator SHALL choose which published release of its client each interactive
 
 #### Scenario: the operator installs a release, by its version or the newest
 - WHEN the operator installs a release, by its version or the newest
-- THEN it is installed only with the checksum its publisher lists, and that agent needs a readiness check of that release
+- THEN it is installed only with the checksum its publisher lists, and every later guest of that agent must hold it
 
 #### Scenario: a release cannot be proven or an assignment may be using the client
 - WHEN a release cannot be fetched or proven, or an assignment may be using the client

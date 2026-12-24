@@ -52,11 +52,9 @@ def test_a_route_the_operator_names_runs_past_the_limits_they_read(
         child.type(b"\r")
         child.until(b"heard Which word")
         child.type(b"\x03")
-        answered_at_a_phone(child, b"attest")
         assert child.report(seconds=20) == 0, child.shown
     finally:
         child.discard()
-    assert [row[-1] for row in rows("interactive_check")] == ["verified"]
     capsys.readouterr()
     assert cli.main(["status", "--json"]) == 0
     (job,) = json.loads(capsys.readouterr().out)["interactive_jobs"]

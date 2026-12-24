@@ -11,6 +11,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -127,6 +128,8 @@ elif args[0] == "list":
         configuration["labels"] = {key: "someone-else" for key in configuration["labels"]}
     print(json.dumps([{"configuration": configuration, "status": {"state": "stopped"}}]))
 elif args[0] == "start":
+    if mode["start"] == "fails":  # as when another VM has the guest's writable disk
+        sys.exit(1)
     with open(path("containers", args[-1], "rootfs.ext4")) as disk:
         vm = subprocess.Popen(["/bin/sleep", "30"], stdin=disk, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, start_new_session=True)
@@ -179,6 +182,13 @@ elif args[0] == "kill":
 elif args[0] == "delete":
     if mode["delete"] == "fails":
         sys.exit(1)
+    if mode["delete"] == "boots":  # one that waited for a VM still booting, and missed it
+        name = json.load(open(path("container.json")))["id"]
+        with open(path("containers", name, "rootfs.ext4")) as disk:
+            vm = subprocess.Popen(["/bin/sleep", "30"], stdin=disk, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, start_new_session=True)
+        open(path("vm"), "w").write(str(vm.pid))
+        os.remove(path("containers", name, "rootfs.ext4"))
     os.remove(path("container.json"))
 """
 
@@ -212,6 +222,7 @@ class Machine:
             "image": containment.IMAGE_DIGEST,
             "reference": containment.IMAGE,
             "guard": "guarded",
+            "start": "works",
             "vm": "ends",
             "name": "same",
             "drift": {},
@@ -405,7 +416,82 @@ def test_a_container_that_may_remain_is_reported(machine, failure):
 
 @MAC
 @SPEC
+def test_a_vm_that_takes_a_moment_to_end_is_waited_for(machine, monkeypatch):
+    monkeypatch.setattr(containment, "EXIT_SECONDS", 5)
+    watch = containment._watch
+    # It runs, but could not be told apart.
+    monkeypatch.setattr(containment, "_watch", lambda *at: watch(*at) and None)
+    kill = containment._container
+
+    def slowly(command, *args):
+        if command == "kill":
+            threading.Timer(0.8, kill, (command, *args)).start()
+            return None
+        return kill(command, *args)
+
+    monkeypatch.setattr(containment, "_container", slowly)
+    ended = []
+
+    assert "vm-unidentified" in refusal(ended=lambda: ended.append(alive(machine.vm())))
+    assert ended == [False]
+
+
+@MAC
+@SPEC
+def test_a_guest_that_never_started_is_removed_and_settled(machine):
+    machine.configure(start="fails")
+    journal = Journal(machine)
+    ended = []
+
+    said = refusal(
+        starting=journal.starting, ended=lambda: ended.append("delete" in machine.calls())
+    )
+
+    assert "vm-unidentified" in said and "unproven" not in said, said
+    assert ended == [True], "its container is gone before its end is recorded"
+    assert machine.received() == b""
+
+
+@MAC
+@SPEC
+@pytest.mark.parametrize("spoil", ["container-remains", "vm-boots-meanwhile", "lsof-fails"])
+def test_a_guest_that_may_still_run_is_not_settled(machine, monkeypatch, spoil):
+    delete = {"container-remains": "fails", "vm-boots-meanwhile": "boots"}.get(spoil, "works")
+    machine.configure(start="fails", delete=delete)
+    if spoil == "lsof-fails":  # it does not even list a file this process has open
+        monkeypatch.setattr(containment, "LSOF", "/usr/bin/true")
+
+    assert "termination-unproven" in refusal(ended=lambda: pytest.fail("recorded as ended"))
+
+
+@MAC
+@SPEC
+@pytest.mark.spec("One conversation per agent")
+@pytest.mark.parametrize("read_only", [False, True])
+def test_a_guest_whose_volume_another_guest_uses_is_not_started(machine, read_only):
+    volume = ("--volume", "login:/login" + (":ro" if read_only else ""))
+    guest = containment.Guest(options=volume, mounts=(("volume", "/login", "login", read_only),))
+    disk = machine.root / "login.img"
+    disk.touch()
+    with disk.open() as used, subprocess.Popen(["/usr/bin/tail", "-f"], stdin=used) as reader:
+        assert attempt(guest=guest).reply == b"reply", "something else that reads it is no guest"
+        reader.kill()
+    (machine.root / "calls").unlink()
+    with disk.open() as used, subprocess.Popen(["/bin/sleep", "30"], stdin=used) as other:
+        started = []
+        said = refusal(guest=guest, starting=started.append)
+        other.kill()
+
+    assert "guest-busy" in said and "Open conversation" in said, said
+    assert started == [] and "start" not in machine.calls()
+    assert machine.calls()[-1] == "delete"
+    assert attempt(guest=guest).reply == b"reply"
+
+
+@MAC
+@SPEC
 def test_a_vm_that_cannot_be_identified_receives_nothing(machine, monkeypatch):
+    machine.configure(vm="survives")
     monkeypatch.setattr(containment, "VM_PROGRAM", "/not/the/virtual/machine")
 
     assert "termination-unproven" in refusal()
@@ -751,3 +837,51 @@ def test_a_packet_larger_than_a_pipe_arrives_whole(machine):
     assert containment.run(["python3", "-c", "pass"], packet, timeout=10).reply == b"reply"
 
     assert machine.received() == packet
+
+
+@pytest.fixture
+def shared():
+    """The recipe of a guest that writes to one test-only volume."""
+    name = "agent-runtime-test-shared-%d" % os.getpid()
+    asked = [containment.CONTAINER, "volume"]
+    subprocess.run([*asked, "create", "-s", "64M", name], check=True, capture_output=True)
+    yield containment.Guest(
+        options=("--volume", name + ":/shared"), mounts=(("volume", "/shared", name, False),)
+    )
+    subprocess.run([*asked, "delete", name], check=True, capture_output=True)
+
+
+@VM
+@BOOTS
+@SPEC
+@pytest.mark.spec("One conversation per agent")
+@pytest.mark.parametrize("unnoticed", [False, True], ids=["refused", "tried-at-once"])
+def test_a_second_real_guest_on_a_writable_volume_never_runs_and_holds_nothing(
+    shared, monkeypatch, unnoticed
+):
+    """`unnoticed` is the second one asked for before the first has the volume open."""
+    before, said, events = containers(), [], []
+
+    def second():
+        if unnoticed:
+            monkeypatch.setattr(containment, "_require_free", lambda configuration: None)
+            monkeypatch.setattr(containment, "BOOT_SECONDS", 5)
+        with pytest.raises(containment.ContainmentError) as refused:
+            containment.run(
+                ["python3", "-c", "print('ran')"],
+                b"",
+                timeout=20,
+                guest=shared,
+                starting=lambda name: events.append("starting"),
+                ended=lambda: events.append("ended"),
+            )
+        said.append(str(refused.value))
+
+    first = containment.run(
+        ["python3", "-c", "print('first')"], b"", timeout=60, guest=shared, handoff=second
+    )
+
+    assert first.reply.strip() == b"first", "the open conversation is left alone"
+    assert ("vm-unidentified" if unnoticed else "guest-busy") in said[0], said
+    assert events == (["starting", "ended"] if unnoticed else [])
+    assert containers() == before

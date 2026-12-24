@@ -128,6 +128,12 @@ def newest_clients() -> dict[str, str]:
     return found
 
 
+def agents() -> dict[str, str | None]:
+    """Why each agent's guest cannot start a conversation now, or None where it can."""
+    launcher, _ = launcher_boundary()
+    return {route: launcher.unavailable(route) for route in launcher.CLIENTS}
+
+
 def newer(version: str, than: str) -> bool:
     from agent_runtime import guest_releases
 

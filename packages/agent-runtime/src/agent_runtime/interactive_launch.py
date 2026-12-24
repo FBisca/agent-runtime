@@ -53,9 +53,9 @@ def unavailable(provider: str) -> str | None:
 def check(grant, *, terminal=(0, 1), timeout=interactive_guest.SESSION_SECONDS) -> str:
     """Hold one approved readiness check at `terminal`; return its reservation.
 
-    Only a grant of interactive_triage.review_check() is launched. The reservation it returns is
-    what verify_check() takes, and it is returned only for a session that was handed the fixed
-    follow-up, ended by itself, kept its eligibility and was proven shut down. Raises the
+    Only a grant of interactive_triage.review_check() is launched. It returns only for a session
+    that was handed the fixed follow-up, ended by itself, kept its eligibility and was proven shut
+    down. Raises the
     runtime's ControlError otherwise. Call it from the program's main thread.
     """
     if not grant.synthetic:
@@ -83,6 +83,11 @@ def check(grant, *, terminal=(0, 1), timeout=interactive_guest.SESSION_SECONDS) 
             raise interactive.Refused(
                 "Interactive triage denied: follow-up-unsent; the session ended before Enter sent "
                 "the fixed follow-up, so it proves nothing. Run the check again."
+            )
+        if not held.dialled:
+            raise interactive.Refused(
+                "Interactive triage denied: provider-not-reached; the client never connected, so "
+                "the check proves nothing. Check the network and run it again."
             )
     return _settled(held)
 

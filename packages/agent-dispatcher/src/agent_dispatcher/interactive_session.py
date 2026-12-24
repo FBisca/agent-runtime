@@ -96,12 +96,15 @@ def _set_up(launcher, provider: str, version: str | None) -> None:
         done = guest.prepare(version or None)
         print(
             f"Installed {name} {done}. If the guest is not signed in yet, run {command} "
-            f"--sign-in-{option}. Then check {name} again."
+            f"--sign-in-{option}."
         )
         return
     guest.sign_in()
     route = triage_routes.name_of(triage_routes.built_in(provider))
-    print(f"Signed in; run {command} --check --route {route}.")
+    print(
+        f"Signed in; {name} can investigate from Dispatcher. To try it on synthetic data first, "
+        f"run {command} --check --route {route}."
+    )
 
 
 def approve(args) -> int:
@@ -200,7 +203,7 @@ def _open_investigation(args, launcher) -> None:
 
 
 def _attend(args, launcher) -> None:
-    """Approve, hold and vouch for the readiness check at this terminal."""
+    """Approve and hold the readiness check at this terminal."""
     interactive = controls.interactive_boundary()
     route = triage_routes.approved_route(args.difficulty, args.route)
     grant = interactive.review_check(
@@ -209,9 +212,9 @@ def _attend(args, launcher) -> None:
     interactive.jobs.phase(args.attend, "investigating")
     asked = "" if args.ssh else "Approve the readiness check in the dialog. "
     print(asked + CHECK_SESSION % AGENTS[route["provider"]][0], flush=True)
-    reservation = triage_terminal.attend(lambda terminal: launcher.check(grant, terminal=terminal))
-    interactive.verify_check(reservation, **_asked(args))
-    print("Readiness recorded for this installation, route and account.", flush=True)
+    triage_terminal.attend(lambda terminal: launcher.check(grant, terminal=terminal))
+    name = AGENTS[route["provider"]][0]
+    print(f"{name} answered and its guest is gone: the check passed if the answer is right.")
 
 
 def _investigate(args, launcher, refusals) -> None:

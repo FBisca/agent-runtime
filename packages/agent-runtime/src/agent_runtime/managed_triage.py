@@ -867,10 +867,14 @@ def reconcile(reservation_id):
     neither authority to spend nor a running pool.
     """
     controls.require_operator()
-    state, released = _settle_proven(reservation_id, _owner(reservation_id))
     with controls.control_database() as db:
-        query = "SELECT container FROM containment WHERE reservation_id=?"
+        query = "SELECT container,state FROM containment WHERE reservation_id=?"
         record = db.execute(query, (reservation_id,)).fetchone() if db else None
+    # Asked of the service before the transaction, which other work of the pool waits for.
+    if record and record[1] == "started" and containment.remove_unused(record[0]):
+        _ended(reservation_id)
+        record = None
+    state, released = _settle_proven(reservation_id, _owner(reservation_id))
     return {
         "reservation_id": reservation_id,
         "state": state,
@@ -916,9 +920,9 @@ def _proof(reservation_id, db, launched):
         if containment.boot_session() != boot:
             return "stopped"
     raise admission.AdmissionError(
-        "Managed triage unresolved: termination-unproven; this Mac never reported that the "
-        "attempt's VM exited, and elapsed time, a container's name or state and a process id prove "
-        "nothing. Its reservation stays held: restart this Mac, which ends every VM, then run "
+        "Managed triage unresolved: termination-unproven; nothing shows that the attempt's VM "
+        "ended: a process still has its files open, or its container is not gone. Its reservation "
+        "stays held: try again in a minute, or restart this Mac, which ends every VM, then run "
         "agent-dispatcher reconcile %s." % reservation_id
     )
 
@@ -967,7 +971,7 @@ def _starting(reservation_id, container):
 
 
 def _ended(reservation_id):
-    """Keep the kernel's report that the original VM exited; only its watcher receives it."""
+    """Keep that the original VM exited, as its watcher was told, or that nothing can run it."""
     with controls.control_database(write=True) as db:
         db.execute("UPDATE containment SET state='empty' WHERE reservation_id=?", (reservation_id,))
 

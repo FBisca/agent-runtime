@@ -43,7 +43,7 @@ def hc(tmp_path, monkeypatch):
 
 
 def answering(operator):  # noqa: F811
-    """The operator clicks Approve in each of the two dialogs."""
+    """The operator clicks Approve in the dialog."""
     operator.path.write_text(
         f"#!{sys.executable}\n"
         "import json, os, sys\n"
@@ -118,18 +118,17 @@ def test_the_check_opens_its_verified_child_which_holds_the_synthetic_session(
         child.discard()
 
     assert status == 0, child.shown
-    assert b"Readiness recorded" in child.shown
+    assert f"{agent.name} answered and its guest is gone".encode() in child.shown
     assert f"Once {agent.name} has answered".encode() in child.shown
     prompt, follow_up = interactive_launch.CHECK_PROMPT, interactive_launch.CHECK_FOLLOW_UP
     assert guest.received() == f"{prompt}\0{follow_up}\r\x03".encode()
     assert states(assignment) == ["stopped"]
-    assert [row[-1] for row in rows("interactive_check")] == ["verified"]
     assert rows("pilot") == []
 
 
 @MAC
 @pytest.mark.spec("Operator terminal approval")
-def test_a_check_started_for_ssh_is_approved_and_verified_from_the_phone(
+def test_a_check_started_for_ssh_is_approved_once_from_the_phone(
     guest,
     hc,
     operator,  # noqa: F811
@@ -161,13 +160,11 @@ def test_a_check_started_for_ssh_is_approved_and_verified_from_the_phone(
         child.type(b"\r")
         child.until(b"heard Which word")
         child.type(b"\x03")
-        answer()
         status = child.report()
     finally:
         child.discard()
 
     assert status == 0, child.shown
-    assert [row[-1] for row in rows("interactive_check")] == ["verified"]
     assert operator.shown() == [], "no dialog was opened"
 
 
@@ -275,7 +272,6 @@ def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
             child.type(b"\x03")
             child.until(b"follow-up-unsent")
             assert child.report() == 2
-            assert rows("interactive_check")[0][-1] != "verified"
         else:
             assert child.report() == 2
             assert rows("reservations") == []
