@@ -14,6 +14,7 @@ import os
 import re
 import select
 import subprocess
+import tempfile
 import termios
 import tty
 from contextlib import contextmanager, suppress
@@ -66,6 +67,12 @@ def _as_typed(keyboard: int):
             termios.tcsetattr(keyboard, termios.TCSANOW, before)
 
 
+def last_line(said: bytes) -> str:
+    """The reason a program gave; what precedes it is a warning or the system's."""
+    lines = said.decode(errors="replace").strip().splitlines()
+    return lines[-1].strip() if lines else ""
+
+
 def attach(address: str, *, keyboard=0):
     """Ctrl+] detaches this viewer even when an outer hc attach owns Ctrl+\\."""
     writer, reader = os.openpty()
@@ -74,7 +81,8 @@ def attach(address: str, *, keyboard=0):
         termios.tcsetwinsize(reader, termios.tcgetwinsize(keyboard))
         with (
             _as_typed(keyboard),
-            subprocess.Popen(["hc", "attach", address], stdin=reader) as viewer,
+            tempfile.TemporaryFile() as said,
+            subprocess.Popen(["hc", "attach", address], stdin=reader, stderr=said) as viewer,
         ):
             try:
                 while viewer.poll() is None:
@@ -84,7 +92,9 @@ def attach(address: str, *, keyboard=0):
                             return
                         os.write(writer, keys.replace(b"\x1d", b"\x1c"))
                 if viewer.returncode:
-                    raise ValueError("Could not attach; refresh Dispatcher.")
+                    said.seek(0)
+                    why = last_line(said.read()) or f"exit {viewer.returncode}"
+                    raise ValueError(f"Could not attach: {why}; refresh Dispatcher.")
             finally:
                 if viewer.poll() is None:
                     viewer.terminate()

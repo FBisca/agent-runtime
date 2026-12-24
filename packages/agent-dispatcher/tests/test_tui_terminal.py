@@ -159,9 +159,29 @@ def test_what_is_written_beside_the_screen_is_not_drawn_over_it(tmp_path):
         deadline = time.monotonic() + 10
         while not written.exists() and time.monotonic() < deadline:
             time.sleep(0.05)
+        assert written.exists(), "nothing was written beside the screen"
         terminal.press("\x1bOB\r")
         terminal.expect("ZZQQXX", never="Malloc")
         drawn.unlink()
+        terminal.press("q")
+        assert terminal.finish() == 0
+    finally:
+        terminal.close()
+
+
+@pytest.mark.spec("Text reader")
+def test_a_reader_that_fails_says_why(tmp_path):
+    env = environment(tmp_path.resolve())
+    bat = tmp_path / "bin" / "bat"
+    bat.write_text("#!/bin/sh\ncat > /dev/null\necho 'no such theme' >&2\nexit 3\n")
+    bat.chmod(0o755)
+    terminal = Terminal(env)
+    try:
+        terminal.expect("plan-a")
+        terminal.press("\x1bOB\r")
+        terminal.expect("Read plan")
+        terminal.press("\x1bOB\r")
+        terminal.expect("no such theme")
         terminal.press("q")
         assert terminal.finish() == 0
     finally:

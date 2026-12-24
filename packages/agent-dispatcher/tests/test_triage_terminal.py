@@ -160,6 +160,18 @@ def test_return_key_reaches_only_the_inner_hc_attachment(hc, terminal):
     assert after == before
 
 
+@pytest.mark.spec("Operate one investigation in Herdr")
+def test_a_conversation_that_cannot_be_opened_says_why(hc, terminal):
+    (hc.root / "hc").write_text(
+        "#!/bin/sh\necho 'warned first' >&2\necho 't9 is gone' >&2\nexit 1\n"
+    )
+
+    with pytest.raises(ValueError, match="t9 is gone") as refused:
+        triage_terminal.attach("t9", keyboard=terminal[1])
+
+    assert "warned first" not in str(refused.value)
+
+
 def read_all(descriptor):
     shown = b""
     while select.select([descriptor], [], [], 0.2)[0]:

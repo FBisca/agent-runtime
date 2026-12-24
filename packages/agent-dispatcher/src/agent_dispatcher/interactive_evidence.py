@@ -11,7 +11,7 @@ import re
 from dataclasses import asdict
 from pathlib import Path
 
-from . import controls, triage_evidence, triage_sources
+from . import controls, interactive_consent, triage_evidence, triage_sources
 from .discovery import PreviewError
 from .triage_evidence import CANDIDATE_LIMIT, SENSITIVE_TEXT, Gap
 
@@ -54,6 +54,7 @@ class Reader:
         self._assignment = assignment_id
         scope = grant.approved()
         self._selected = (scope["repository"], scope["number"])
+        self._reads_as = scope["issue"]
         self._approved = {name.casefold(): (name, at) for name, at in scope["revisions"]}
         self._evidence: dict[str, None] = {}
         self._gaps: dict[Gap, None] = {}
@@ -164,6 +165,9 @@ class Reader:
             SENSITIVE_TEXT.search(part) for part in (thread.title, thread.body, *thread.comments)
         ):
             return [], [*gaps, Gap(source, repository, "sensitive-content")]
+        # An edit taken back before the grant is asked again would otherwise be handed over.
+        if selected and interactive_consent.reads_as(read) != self._reads_as:
+            return [], [*gaps, Gap(source, repository, "stale")]
         if not selected and self._related.setdefault((repository, number), read) != read:
             gaps.append(Gap(source, repository, "stale"))
         item = {

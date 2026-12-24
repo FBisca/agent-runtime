@@ -22,12 +22,19 @@ class Refused(PreviewError):
 
 def _issue(checkout: Path, repository: str, number: int) -> dict:
     """What the selected issue reads as now, refused unless it is still eligible for triage."""
-    thread, stamp, gaps = triage_evidence.read_thread(checkout, repository, number)
+    read = triage_evidence.read_thread(checkout, repository, number)
+    stamp = read[1]
     if stamp.state != "open" or step_of(set(stamp.labels))[0] != "triage":
         raise Refused(
             f"{repository}#{number} is closed or no longer eligible for triage — run "
             "agent-dispatcher run-once --dry-run to see what is"
         )
+    return reads_as(read)
+
+
+def reads_as(read: tuple) -> dict:
+    """What the scope holds of an issue: another text, label or state is another scope."""
+    thread, stamp, gaps = read
     # A digest, so that any edit is another scope and the scope holds no content.
     said = [thread.title, thread.body, thread.comments]
     return {

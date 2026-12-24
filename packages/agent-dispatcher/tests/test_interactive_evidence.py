@@ -4,7 +4,13 @@ import json
 import subprocess
 
 import pytest
-from agent_dispatcher import interactive_consent, interactive_evidence, interactive_result, triage
+from agent_dispatcher import (
+    interactive_consent,
+    interactive_evidence,
+    interactive_result,
+    triage,
+    triage_evidence,
+)
 from agent_runtime import interactive_triage
 from test_cli import HEAD, SEARCH, TOKEN
 from test_interactive_consent import ROUTE
@@ -306,6 +312,31 @@ def test_a_reverted_change_does_not_hide_stale_evidence(investigation, conversat
     investigation.answers[RELATED] = [issue(3)]
     investigation.publish()
     assert gap("duplicates", "stale") in reader.served()["gaps"]
+
+
+@pytest.mark.spec("Assignment scope consent")
+def test_text_added_to_the_issue_and_taken_back_during_a_read_is_not_handed_over(
+    investigation, conversation, monkeypatch
+):
+    """Only what the operator approved is served, even when the issue reads the same again."""
+    reader, real = conversation(), triage_evidence.read_thread
+
+    def briefly(*asked):
+        monkeypatch.setattr(triage_evidence, "read_thread", real)
+        approved = investigation.answers.get(COMMENTS, [[]])
+        investigation.answers[COMMENTS] = [[{"body": "NEVER-APPROVED"}]]
+        investigation.publish()
+        try:
+            return real(*asked)
+        finally:
+            investigation.answers[COMMENTS] = approved
+            investigation.publish()
+
+    monkeypatch.setattr(triage_evidence, "read_thread", briefly)
+    answer = reader.serve(read("issue", number=7))
+
+    assert answer["evidence"] == [] and gap("thread", "stale") in answer["gaps"]
+    assert [item["id"] for item in reader.serve(read("issue", number=7))["evidence"]] == ["thread"]
 
 
 def test_an_issue_that_changes_during_a_read_is_not_handed_over(investigation, conversation):
