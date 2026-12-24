@@ -11,6 +11,7 @@ from agent_runtime import agent_runtime as runtime
 from agent_runtime import interactive_channel, interactive_launch, pilot_guest
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_controls as controls
+from guest_publisher import stand_in_publisher
 from interactive_agents import CLAUDE, PI, agent  # noqa: F401
 from test_interactive_pi import REPORT, Watching, prepared, sampled  # noqa: F401
 from test_interactive_triage import Terminal, operator, states  # noqa: F401
@@ -360,24 +361,28 @@ def test_only_the_operator_prepares_a_guest_and_signs_it_in(
     capsys,
     facts,
 ):
-    release = tmp_path / "release"
-    release.write_bytes(facts["file"])
+    publisher = stand_in_publisher(monkeypatch, tmp_path)
+    publisher.release(facts["provider"], facts["file"], "9.9.8")
+    publisher.release(facts["provider"], facts["file"], "9.9.9")
     module, option = facts["module"], facts["option"]
-    monkeypatch.setattr(module, facts["digest"], sha256(facts["file"]))
     prepare = ["triage-interactive", f"--prepare-{option}"]
 
-    assert cli.main([*prepare, str(release)]) == 0
+    assert cli.main([*prepare, "9.9.8"]) == 0
+    assert f"Installed {facts['name']} 9.9.8." in capsys.readouterr().out
+    assert cli.main(prepare) == 0
 
-    assert f"--sign-in-{option}" in capsys.readouterr().out
+    said = capsys.readouterr().out
+    assert f"Installed {facts['name']} 9.9.9." in said and f"--sign-in-{option}" in said
+    assert cli.main(["status"]) == 0
+    assert f"Guest client: {facts['provider']} 9.9.9" in capsys.readouterr().out
     assert machine.volumes() == [module.CLIENT_VOLUME, module.LOGIN_VOLUME]
     before = machine.calls()
     # pytest's own input is no terminal, so no guest is started to sign in.
     assert cli.main(["triage-interactive", f"--sign-in-{option}"]) == 2
     assert "terminal-required" in capsys.readouterr().err
     agent_session(monkeypatch)
-    assert cli.main([*prepare, str(release)]) == 2
+    assert cli.main(prepare) == 2
     assert "Agent sessions" in capsys.readouterr().err
-    assert cli.main([*prepare, str(tmp_path / "missing")]) == 2
     assert machine.calls() == before
 
 

@@ -38,6 +38,8 @@ WIDTH = 72
 ROUTES = {"claude-code": "Claude", "pi-openai": "OpenAI"}
 # The agent each route's guest runs, as the actions name it.
 AGENTS = {"claude-code": "Claude", "pi-openai": "Pi"}
+# A release is a few hundred megabytes to download, then to install.
+UPDATE_SECONDS = 1200
 STEPS = {
     "release-verification": "verify",
     "build-eligibility-check": "build",
@@ -482,6 +484,20 @@ def start_agent(provider: str, workspace: str, issue: str | None) -> str:
     return "opened; choose Review when ready"
 
 
+def update_client(provider: str, version: str) -> str:
+    """Install this version of the client in its guest."""
+    agent = AGENTS[provider]
+    command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "triage-interactive"]
+    try:
+        run_command([*command, f"--prepare-{agent.lower()}", version], UPDATE_SECONDS)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(
+            f"not installed within {UPDATE_SECONDS // 60} minutes; check the network and update "
+            f"{agent} again"
+        ) from error
+    return f"installed; check {agent} again"
+
+
 def limits_on(status: dict, provider: str) -> list[str]:
     """What the shown status says would hold a new assignment of this provider."""
     found = [status["operator_intent"]] if status.get("operator_intent") in HALTED else []
@@ -730,6 +746,8 @@ class Screen:
         self.queue: dict | None = None
         self.queue_failure: str | None = None
         self.queue_loading = False
+        # The newest version of each guest's client at its publisher.
+        self.newest: dict[str, str] = {}
         self.views = [View()]
         # The repositories whose plans the operator folded.
         self.folds = folds
@@ -761,6 +779,7 @@ class Screen:
         if queue and not self.queue_loading:
             self.queue_loading = True
             self.start(read_queue, self._queue_read)
+            self.start(controls.newest_clients, self._newest_read)
         view = self.views[-1]
         # Triage reads GitHub and the code for a minute or more, so the timer never starts it.
         # A job's own view reads once the overview has verified its address anew.
@@ -790,6 +809,10 @@ class Screen:
 
     def _timed(self, times, error) -> None:
         self.times.update(times or {})
+
+    def _newest_read(self, versions, error) -> None:
+        # One that was not read offers no update; what is installed works on.
+        self.newest = versions or {}
 
     def _queue_read(self, answer, error) -> None:
         self.queue_loading = False
@@ -1131,12 +1154,28 @@ class Screen:
             if held := limits[provider]:
                 said = f"{agent} is held: {', '.join(held)}. “Anyway” is for that one run."
                 rows += wrapped(room, said, "dim")
+            has, newest = (
+                (status.get("guest_clients") or {}).get(provider),
+                self.newest.get(provider),
+            )
+            if has and newest and controls.newer(newest, has):
+                rows.append(self._update_row(room, provider, has, newest))
             rows.append(self._start_row(room, workspace, provider, f"Check {agent}", "readiness"))
             if issue:
                 verb = f"Investigate with {agent}"
                 named = issue_name(candidate)
                 rows.append(self._start_row(room, workspace, provider, verb, named, issue))
         return rows
+
+    def _update_row(self, room: int, provider: str, has: str, newest: str) -> Row:
+        """What installs a newer client in the agent's guest, which then needs its check again."""
+        verb = f"Update {AGENTS[provider]}"
+        work = partial(update_client, provider, newest)
+        return Row(
+            action_line(room, verb, f"{has} → {newest}"),
+            ("update", provider, newest),
+            None if self.starting else partial(self._start, f"{verb} {newest}", work),
+        )
 
     def _start_row(
         self, room: int, workspace: str, provider: str, verb: str, target: str, issue=None

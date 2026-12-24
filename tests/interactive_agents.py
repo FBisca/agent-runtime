@@ -11,7 +11,7 @@ import pytest
 import test_interactive_guest as claude
 import test_interactive_pi as pi
 from agent_runtime import interactive_guest, interactive_pi, managed_controls, pilot_guest
-from test_pilot_guest import sha256
+from guest_publisher import stand_in_publisher
 
 ROUTES = ("claude-code", "pi-openai")
 
@@ -40,7 +40,6 @@ CLAUDE = {
     "signed_in": claude.LOGIN,  # what a case may change before the guest reports it
     "module": interactive_guest,
     "file": claude.CLIENT,
-    "digest": "CLIENT_DIGEST",
     "said": claude_report,
 }
 PI = {
@@ -53,7 +52,6 @@ PI = {
     "signed_in": pi.REPORT,
     "module": interactive_pi,
     "file": pi.ARCHIVE,
-    "digest": "ARCHIVE_DIGEST",
     "said": pi_report,
 }
 KNOWN = {each["provider"]: each for each in (CLAUDE, PI)}
@@ -75,11 +73,10 @@ def agent(request, pool, machine, stand_in, monkeypatch, tmp_path):
     """Each route in turn: the only one sampled, with its guest prepared."""
     chosen = staged(request.param, machine)
     pi.sample(route=chosen.provider, account=chosen.account)
-    release = tmp_path / "pinned-release"
-    release.write_bytes(chosen.file)
-    monkeypatch.setattr(chosen.module, chosen.digest, sha256(chosen.file))
+    chosen.publisher = stand_in_publisher(monkeypatch, tmp_path)
+    chosen.publisher.release(chosen.provider, chosen.file, "1.0.0")
     monkeypatch.setattr(pilot_guest, "dial", stand_in.dial)
     monkeypatch.setattr(managed_controls, "require_operator", lambda: None)
-    chosen.module.prepare(str(release))
+    chosen.module.prepare()
     machine.configure(report=chosen.report())
     return chosen

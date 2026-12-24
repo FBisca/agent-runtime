@@ -42,9 +42,9 @@ from dataclasses import asdict, dataclass, replace
 from functools import partial
 from typing import NamedTuple
 
+from . import guest_releases, managed_build, managed_triage, pilot_guest, ssh_approval
 from . import interactive_jobs as jobs
 from . import managed_admission as admission
-from . import managed_build, managed_triage, pilot_guest, ssh_approval
 from . import managed_controls as controls
 from .managed_samples import (
     billed_organization_at,
@@ -996,4 +996,5 @@ def _proof(scope: dict, build, named) -> str:
     proven = [build, scope["provider"], scope["model"], scope["effort"]]
     proven += [recipient.get("account"), recipient.get("organization")]
     proven += [named.read, named.organization]
+    proven.append(guest_releases.installed(scope["provider"]).digest)
     return "sha256:" + hashlib.sha256(json.dumps(proven).encode()).hexdigest()
