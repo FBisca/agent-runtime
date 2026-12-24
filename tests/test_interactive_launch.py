@@ -7,7 +7,7 @@ from functools import partial
 from types import SimpleNamespace
 
 import pytest
-from agent_runtime import interactive_launch, interactive_pi
+from agent_runtime import interactive_channel, interactive_launch, interactive_pi
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
@@ -68,7 +68,7 @@ def run(grant, typed, launch=interactive_launch.check):
 @pytest.fixture
 def guest(prepared, operator, monkeypatch):  # noqa: F811
     """The prepared Pi guest, whose client connects to the provider as soon as it can."""
-    monkeypatch.setattr(interactive_pi, "Control", Watching)
+    monkeypatch.setattr(interactive_channel, "Control", Watching)
     return prepared
 
 
@@ -234,7 +234,7 @@ def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatc
     interactive.verify_check(reservation)
     stopped, asked, answered = threading.Event(), [], []
 
-    class Signalling(interactive_pi.Control):
+    class Signalling(interactive_channel.Control):
         def stop(self, reason):
             super().stop(reason)
             stopped.set()
@@ -250,7 +250,7 @@ def test_nothing_is_answered_once_the_channel_closed(guest, operator, monkeypatc
         answered.extend(control.reads(number) for number in (1, 2))
         raise containment.ContainmentError(control.reason)
 
-    monkeypatch.setattr(interactive_pi, "Control", Signalling)
+    monkeypatch.setattr(interactive_channel, "Control", Signalling)
     monkeypatch.setattr(interactive_pi, "_launch", asking_twice)
     launch = partial(interactive_launch.investigate, task=PRIVATE.decode(), serve=serve)
 

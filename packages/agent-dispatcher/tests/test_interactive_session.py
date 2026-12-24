@@ -8,7 +8,7 @@ import sys
 import pytest
 from agent_dispatcher import cli, triage_terminal
 from agent_runtime import agent_runtime as runtime
-from agent_runtime import interactive_launch, interactive_pi, pilot_guest
+from agent_runtime import interactive_channel, interactive_launch, interactive_pi, pilot_guest
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_controls as controls
 from test_interactive_pi import ARCHIVE, REPORT, Watching, prepared, sampled  # noqa: F401
@@ -71,7 +71,7 @@ def rows(table):
 @pytest.fixture
 def guest(prepared, operator, monkeypatch):  # noqa: F811
     """The prepared Pi guest, whose client connects to the provider as soon as it can."""
-    monkeypatch.setattr(interactive_pi, "Control", Watching)
+    monkeypatch.setattr(interactive_channel, "Control", Watching)
     answering(operator)
     return prepared
 

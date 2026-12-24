@@ -6,7 +6,7 @@ import uuid
 from dataclasses import replace
 
 import pytest
-from agent_runtime import interactive_launch, interactive_pi, ssh_approval
+from agent_runtime import interactive_channel, interactive_launch, ssh_approval
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
@@ -356,7 +356,7 @@ def test_a_dialog_sets_no_limit_aside(operator, provider, monkeypatch):  # noqa:
 @pytest.fixture
 def guest(prepared, monkeypatch):  # noqa: F811
     """The prepared Pi guest on a day no reading opened."""
-    monkeypatch.setattr(interactive_pi, "Control", Watching)
+    monkeypatch.setattr(interactive_channel, "Control", Watching)
     controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
     return prepared
 

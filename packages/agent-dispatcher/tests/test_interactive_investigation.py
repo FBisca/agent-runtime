@@ -22,7 +22,7 @@ from types import SimpleNamespace
 
 import pytest
 from agent_dispatcher import cli, interactive_evidence, interactive_result, triage
-from agent_runtime import interactive_pi
+from agent_runtime import interactive_channel
 from agent_runtime import interactive_triage as interactive
 from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
@@ -229,7 +229,7 @@ def guest(world, prepared, monkeypatch, tmp_path):  # noqa: F811
     proven(world.operator)
     world.operator.answers(PHRASE)
 
-    class Published(interactive_pi.Control):
+    class Published(interactive_channel.Control):
         """Tells the stand-in's client, outside this process, where the guest's relay is."""
 
         def stop(self, reason):
@@ -242,7 +242,7 @@ def guest(world, prepared, monkeypatch, tmp_path):  # noqa: F811
                 (prepared.root / "port").write_text(str(relay.port))
                 yield relay
 
-    monkeypatch.setattr(interactive_pi, "Control", Published)
+    monkeypatch.setattr(interactive_channel, "Control", Published)
 
     return StandInGuest(prepared)
 
