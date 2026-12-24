@@ -630,15 +630,29 @@ RESUME = ("resume", "r resume", partial(control, "resume"))
 QUOTA = ("refresh quota", "u quota", refresh_quota)
 
 
+def folds_path() -> Path:
+    root = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
+    return root / "agent-dispatcher" / "tui-folded.json"
+
+
+def read_folds(path: Path) -> set[str]:
+    """The repositories the operator left folded; none when nothing readable was kept."""
+    try:
+        return set(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError, TypeError):
+        return set()
+
+
 class Screen:
     """What the terminal shows and what each key does.
 
     `start(work, done, keep=...)` runs `work` off the screen's thread and hands `done` its result or
     error back on it; `keep` marks work that leaving must not cut short. `terminal` takes the bytes
-    that report the program status; `clock` is the time every duration and the lead's grid read.
+    that report the program status; `clock` is the time every duration and the lead's grid read;
+    `folds` is the file that keeps the folded projects for the next start.
     """
 
-    def __init__(self, start, terminal, clock=time.time):
+    def __init__(self, start, terminal, clock=time.time, folds: Path | None = None):
         self.start, self.terminal, self.clock = start, terminal, clock
         self.answer: dict | None = None
         self.failure: str | None = None
@@ -647,8 +661,9 @@ class Screen:
         self.queue_failure: str | None = None
         self.queue_loading = False
         self.views = [View()]
-        # The repositories whose plans the operator folded, while this screen runs.
-        self.folded: set[str] = set()
+        # The repositories whose plans the operator folded.
+        self.folds = folds
+        self.folded = read_folds(folds) if folds else set()
         self.outcomes: list[dict] = []
         self.notice = ""
         self.reported: str | None = None
@@ -1044,11 +1059,9 @@ class Screen:
                 str(len(plans)) if folded else "",
                 "dim",
             )
-            # Folding is the set's own toggle, so the row stays where the selection is.
-            toggle = partial(self.folded.symmetric_difference_update, [repo])
             # Folded projects stand together as a list; an open one keeps its plans apart.
             rows += [Row(Line())] if opened else []
-            rows.append(Row(title, ("project", repo), toggle, enters=folded))
+            rows.append(Row(title, ("project", repo), partial(self._fold, repo), enters=folded))
             opened = not folded
             if not folded:
                 rows += [row for plan in plans for row in self._plan_row(room, project, plan)]
@@ -1358,8 +1371,18 @@ class Screen:
             self.views[-1].selected, self.views[-1].pinned = ("plan", *named[:2]), True
         elif kind == "plan":
             self.views[-1].selected, self.views[-1].pinned = ("project", named[0]), True
-        elif kind == "project":
-            self.folded.add(named[0])
+        elif kind == "project" and named[0] not in self.folded:
+            self._fold(named[0])
+
+    def _fold(self, repo: str) -> None:
+        """Folds an open project or opens a folded one, and keeps that for the next start."""
+        self.folded ^= {repo}
+        if self.folds:
+            try:
+                self.folds.parent.mkdir(parents=True, exist_ok=True)
+                self.folds.write_text(json.dumps(sorted(self.folded)), encoding="utf-8")
+            except OSError as error:
+                self.notice = f"This lasts only until you leave: {error.strerror} ({self.folds})"
 
     def _move(self, step: int) -> None:
         """To the next row that opens; past the last one, the screen only scrolls."""
@@ -1484,7 +1507,7 @@ def run() -> int:
         print(NO_TERMINAL, file=sys.stderr)
         return 2
     results: queue.SimpleQueue = queue.SimpleQueue()
-    screen = Screen(background(results), partial(os.write, sys.stdout.fileno()))
+    screen = Screen(background(results), partial(os.write, sys.stdout.fileno()), folds=folds_path())
     try:
         curses.wrapper(loop, screen, results)
     except KeyboardInterrupt:

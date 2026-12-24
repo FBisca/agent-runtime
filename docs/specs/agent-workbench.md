@@ -179,6 +179,14 @@ The TUI SHALL open what the operator selects and return, with arrow, Enter and E
 - WHEN the operator presses Enter on a project's name
 - THEN its plans give way to their count until Enter is pressed on it again
 
+#### Scenario: a folded project after a restart
+- WHEN the operator folds or opens a project, leaves the TUI and starts it again
+- THEN the project is as they left it
+
+#### Scenario: folds that cannot be kept
+- WHEN the operator folds a project and the TUI cannot save it
+- THEN the project folds, and the screen says that it will not last and why
+
 #### Scenario: going back
 - WHEN the operator presses Escape on an opened screen
 - THEN the previous screen returns with its selection

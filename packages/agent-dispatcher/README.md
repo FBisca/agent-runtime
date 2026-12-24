@@ -75,6 +75,8 @@ its time since it was last started. `●` is working, `◇` waits for its next s
 | `◇ lead stopped` | at rest, with a decision or a stopped driver waiting |
 | `✕ lead gone` | its terminal is closed |
 
+A project you fold stays folded the next time you start the screen.
+
 **Needs you** lists only what the lead won't take care of: a step that is yours or
 a held slot at once, and a decision or a stopped driver once it is two minutes old
 and the lead isn't working. A pull request to merge and a plan file that doesn't
