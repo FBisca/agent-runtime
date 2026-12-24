@@ -75,7 +75,7 @@ def require_evidence(db, route, recipient, *, since=None):
 def _matching(db, route, recipient, provider, *, since=None):
     """`provider`, already decided to have quota, while the rest of require_evidence holds for it.
 
-    Apart from the quota decision for the one attended exception (interactive_exception) alone.
+    Apart from the quota decision for Pi's synthetic test budget (interactive_budget) alone.
     """
     observation = provider["observation"]
     # A failed latest read can hide a changed account, however fresh the earlier reading is.

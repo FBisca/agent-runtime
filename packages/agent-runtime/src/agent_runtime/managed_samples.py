@@ -293,6 +293,16 @@ def checked_sample(sample: dict | None, config: dict, now: float) -> dict | None
     return result
 
 
+def same_account(given, mapped: str, *, any_case: bool = False) -> bool:
+    """Whether the email a login gives is the mapped account's.
+
+    `any_case` ignores the letter case of plain ASCII addresses, where it is only presentation.
+    """
+    if any_case and isinstance(given, str) and given.isascii() and mapped.isascii():
+        return given.lower() == mapped.lower()
+    return given == mapped
+
+
 def subscription_login(report) -> str | None:
     """The account a Claude login report shows paying from its own subscription, or None.
 

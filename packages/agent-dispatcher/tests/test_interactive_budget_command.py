@@ -1,16 +1,16 @@
-"""The attended Pi exception from the installed command to the end of the child's session."""
+"""Pi's test budget from the installed command to the end of the child's session."""
 
 import json
 
 import pytest
 from agent_dispatcher import cli
 from agent_runtime import interactive_launch
-from test_interactive_exception import (  # noqa: F401
+from test_interactive_budget import (  # noqa: F401
     REPORT,
     clock,
+    counted,
     guest,
     later,
-    limits,
     machine,
     operator,
     prepared,
@@ -26,7 +26,7 @@ from test_triage_containment import MAC
 pytest_plugins = ["test_managed_admission"]
 pytestmark = [
     pytest.mark.integration,
-    pytest.mark.spec("Attended missing-baseline exception"),
+    pytest.mark.spec("Synthetic test budget"),
     MAC,
 ]
 
@@ -35,7 +35,7 @@ def opened(hc):  # noqa: F811
     return [call for call in hc.calls() if call[0] == "run"]
 
 
-def test_the_check_routes_to_pi_and_holds_the_whole_session_on_the_exception(
+def test_the_check_routes_to_pi_and_counts_the_whole_session_once(
     guest,  # noqa: F811
     hc,  # noqa: F811
     operator,  # noqa: F811
@@ -43,7 +43,7 @@ def test_the_check_routes_to_pi_and_holds_the_whole_session_on_the_exception(
 ):
     assert cli.main(CHECK) == 0, capsys.readouterr().err
 
-    assert operator.shown() == [] and rows("interactive_exception") == []
+    assert operator.shown() == [] and counted() == 0
     (call,) = opened(hc)
     guest.configure(reply="converses", report=json.dumps(REPORT))
     child = Terminal(installed(call[call.index("triage-interactive") :]))
@@ -59,10 +59,10 @@ def test_the_check_routes_to_pi_and_holds_the_whole_session_on_the_exception(
     assert status == 0, child.shown
     assert guest.received().startswith(interactive_launch.CHECK_PROMPT.encode())
     assert [row[-1] for row in rows("interactive_check")] == ["verified"]
-    assert len(rows("interactive_exception")) == 1
+    assert counted() == 1
     capsys.readouterr()
     assert cli.main(CHECK) == 2
-    assert "exception-spent" in capsys.readouterr().err
+    assert "budget-closed" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -70,11 +70,10 @@ def test_the_check_routes_to_pi_and_holds_the_whole_session_on_the_exception(
     [
         (["triage-interactive", "--investigate"], None, "daily-baseline-missing"),
         ([*CHECK, "--route", "claude-code/claude-sonnet-5-6@high"], None, "route-closed"),
-        (CHECK, lambda _: limits(reserve_percent=29), "30 percent"),
         (CHECK, later(organization="Acme"), "organization-unverified"),
         (CHECK, later(weekly=70), "weekly-reserve-reached"),
     ],
-    ids=["private", "claude", "another-reserve", "named", "reserve-reached"],
+    ids=["private", "claude", "named", "reserve-reached"],
 )
 def test_anything_it_does_not_cover_opens_no_child(
     guest,  # noqa: F811
@@ -92,4 +91,4 @@ def test_anything_it_does_not_cover_opens_no_child(
 
     out, err = capsys.readouterr()
     assert reason in err and out == "", err
-    assert opened(hc) == [] and rows("interactive_exception") == []
+    assert opened(hc) == [] and counted() == 0

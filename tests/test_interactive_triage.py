@@ -47,6 +47,7 @@ PROVIDERS = {"claude-code": "claude", "pi-openai": "codex"}
 
 ID = "triage-synthetic"
 PHRASE = "approve acme/app#7"
+CLICK = "Approve"  # what the dialog of a readiness check answers with
 APP, LIB = "1" * 40, "2" * 40
 SCOPE = interactive.Scope(
     assignment_id=ID,
@@ -927,7 +928,7 @@ def run_check(operator, provider, route="claude-code", *, spoil=()):
     `spoil` names what did not happen: the hand-over to the guest, a connection to the provider
     or the guest's proven end.
     """
-    operator.answers("check " + route)
+    operator.answers(CLICK)
     grant = interactive.review_check(route, SCOPE.model, SCOPE.effort)
     with interactive.supervise(grant, stop=lambda: None, dial=provider.dial) as held:
         held.starting("triage-guest")
@@ -969,7 +970,7 @@ def test_a_readiness_check_sends_only_synthetic_inputs_and_leaves_the_pilot_alon
         db.execute("INSERT INTO pilot VALUES (1,'legacy',0,'proof','verified')")
     monkeypatch.setattr(triage, "_approved", ["a one-shot approval"])
     before = legacy_claims()
-    operator.answers("check claude-code")
+    operator.answers(CLICK)
 
     grant = interactive.review_check("claude-code", SCOPE.model, SCOPE.effort)
 
@@ -1095,7 +1096,7 @@ def test_a_check_that_did_not_show_its_conversation_cannot_be_verified(
         reservation = run_check(operator, provider)
         run_check(operator, provider, spoil=("handed",))
     else:
-        operator.answers("check claude-code")
+        operator.answers(CLICK)
         grant = interactive.review_check("claude-code", SCOPE.model, SCOPE.effort)
         with suppress(interactive.Refused):
             with interactive.supervise(grant, stop=lambda: None, dial=provider.dial) as held:

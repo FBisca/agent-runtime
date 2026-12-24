@@ -47,7 +47,7 @@ def answering(operator):  # noqa: F811
         f"with open({str(operator.seen)!r}, 'a') as log:\n"
         "    log.write(json.dumps([sys.argv[-1], sorted(os.environ)]) + '\\n')\n"
         "verifying = sys.argv[-1].startswith('Verify')\n"
-        "print('verified pi-openai' if verifying else 'check pi-openai')\n",
+        "print('verified pi-openai' if verifying else 'Approve')\n",
         encoding="utf-8",
     )
 

@@ -640,7 +640,9 @@ It picks the eligible route with most headroom, leaving out what cannot be
 launched now (Claude always, for `clearance-pending`), opens a child terminal
 named for it and returns. In that child:
 
-1. Approve the check in the dialog. It names the model, account and organization.
+1. Click Approve in the dialog; there is nothing to type. It names the model,
+   account and organization, and by approving you confirm that the guest is signed
+   in to that account's personal ChatGPT subscription.
 2. Pi is given one fixed synthetic prompt. Once it answers, press Enter for the
    one fixed follow-up. Once it answers that, press Ctrl+C twice. Nothing else
    typed there, by you or another client, reaches it.
@@ -652,33 +654,41 @@ issue, and neither uses nor unlocks the one-shot pilot. It can be verified only
 if the guest showed the approved account at the handoff, the follow-up was sent,
 the client ended by itself and the guest is proven gone.
 
-### Attended exception of 2026-12-24
+A sign-in that is refused says why: `account-mismatched`, `plan-mismatched` (a
+plan that is not a personal Plus or Pro one, or readings that name an
+organization) or `login-expiring`. A check ignores the letter case of the account
+and accepts a sign-in that names no plan, on your confirmation. A private
+investigation accepts neither, and is refused only after its one trial is claimed.
 
-One interactive readiness check may run on the Europe/Madrid date 2026-12-24
-although the `pi-openai` day has no opening reading. No option enables it:
-`--check` offers it by itself when all of this holds, and otherwise refuses as
-usual.
+### Synthetic test budget
 
-- The quota refuses for `daily-baseline-missing` and nothing else, with exactly
-  `daily_limit_percent` 15, `reserve_percent` 30 and `timezone`
-  `Europe/Madrid`.
+On a day whose `pi-openai` quota has no opening reading, `--check` can still run
+on a budget of **two sessions, never renewed**: one test and one retry you start
+yourself. No option enables it. `--check` offers it by itself when all of this
+holds, and otherwise refuses as usual.
+
+- The quota refuses for `daily-baseline-missing` and nothing else, and a
+  `reserve_percent` is configured, which still applies.
 - The latest read succeeded, on the mapped account, and the reading is today's
   and at most 300 seconds old. This holds for as long as the check runs, so keep
   the quota monitor running, or run `agent-dispatcher quota refresh --provider
   pi-openai` just before and again during a longer check.
-- No reading of the Madrid day names an organization or conflicts with another.
+- No reading of the day names an organization or conflicts with another.
 - Operator intent, capacity, containment and the guest's sign-in are checked as
-  always: the sampled account, on a personal Plus or Pro plan.
+  always.
 
-The approval dialog then warns that the check's spend is unknown and can exceed
-the daily allowance, and asks for `exceed the daily allowance on 2026-12-24` in
-place of `check pi-openai`. The pool records the claim with the launch, before the
-guest is asked for. From then on it is used, whatever happens (`exception-spent`),
-and nothing resets it; a refusal before that uses nothing. Stored limits,
-readings, history and intent are not changed.
+The dialog then also warns that the spend is unknown and can exceed the daily
+limit, and says how many sessions are left. A session is counted at the last
+moment before the guest could send anything, once its sign-in and all of the
+above were checked again. A refusal before that costs nothing: fix what it names
+and run `--check` again. From then on the session is used, however the check ends.
+After two sessions, or once a Pi check is verified, the budget is closed for good
+(`budget-closed`) and a check needs a proven daily allowance. Stored limits,
+readings and intent are not changed. The dated exception of 2026-12-24 that this
+replaced keeps its record in the pool, which neither counts nor blocks.
 
 A check you type `verified pi-openai` for is ordinary readiness proof. The private
-investigation gets no exception: it needs a proven daily allowance and its own
+investigation gets no budget: it needs a proven daily allowance and its own
 approval.
 
 ### Private investigation

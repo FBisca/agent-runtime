@@ -125,7 +125,7 @@ def resolve(
     tier: str,
     override: str | None,
     closed: Mapping[str, str | None] | None = None,
-    excepted: Callable[[str], bool] = lambda _: False,
+    excepted: Callable[[str], object] = lambda _: None,
 ) -> dict:
     """The one route a new assignment of this tier would use now, with what it was chosen from.
 

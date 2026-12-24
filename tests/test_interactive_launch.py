@@ -13,7 +13,7 @@ from agent_runtime import managed_admission as admission
 from agent_runtime import managed_controls as controls
 from agent_runtime import triage_containment as containment
 from test_interactive_pi import MODEL, REPORT, Watching, prepared, sampled  # noqa: F401
-from test_interactive_triage import operator, states  # noqa: F401
+from test_interactive_triage import CLICK, operator, states  # noqa: F401
 from test_pilot_guest import stand_in  # noqa: F401
 from test_triage_containment import MAC, machine  # noqa: F401
 
@@ -25,11 +25,11 @@ BOUNDARY = pytest.mark.spec("Inactive live triage boundary")
 SPENDING = pytest.mark.spec("Supervised interactive assignment spending")
 PRIVATE = b"triage acme/app#7 with PRIVATE-EVIDENCE"
 # What a launch takes from its supervised channel besides `starting`.
-SUPERVISED = ("dial", "ended", "require", "excepted_organization")
+SUPERVISED = ("dial", "ended", "require", "budgeted_organization", "personal")
 
 
 def approve(operator, route="pi-openai", model=MODEL):  # noqa: F811
-    operator.answers("check " + route)
+    operator.answers(CLICK)
     return interactive.review_check(route, model, "high")
 
 

@@ -488,46 +488,46 @@ The runtime SHALL check the approved account, quota and shared controls before l
 - THEN neither dispatcher nor supervisor resends or relaunches the assignment; infrastructure retry requires proven non-start and internal native retries are not independently controlled
 
 ### Requirement: Interactive assignment eligibility
-Both interactive routes SHALL use the normal unchanged spending policy with no hard-cap claim and no exception but **Attended missing-baseline exception**.
+Both interactive routes SHALL use the normal unchanged spending policy with no hard-cap claim and no exception but **Synthetic test budget**.
 
 #### Scenario: a route lacks eligible evidence at the last pre-launch check
 - WHEN either route lacks fresh matching eligible evidence at the last pre-launch check, including a daily limit or reserve refusal
-- THEN no native assignment starts or receives evidence even with an explicit override, except that **Attended missing-baseline exception** excuses a missing daily baseline once, for a synthetic check
+- THEN no native assignment starts or receives evidence even with an explicit override, except that **Synthetic test budget** excuses a missing daily baseline for a synthetic check
 
 #### Scenario: a connection is reused or retried between samples
 - WHEN the active client reuses an encrypted connection or retries between samples without another terminal event
 - THEN the supervisor continues checking independently of client activity and blocks that connection when the next observation or freshness deadline invalidates eligibility
 
-### Requirement: Attended missing-baseline exception
-The runtime SHALL let the operator spend one synthetic interactive readiness check of the Pi route, on the Europe/Madrid date 2026-12-24 alone, when a missing daily baseline is all that refuses its configured 15 point daily limit and 30 percent reserve.
+### Requirement: Synthetic test budget
+The runtime SHALL let the operator use at most two sessions, never renewed, of the synthetic interactive readiness check of the Pi route while a missing daily baseline is all that its quota refuses for.
 
-#### Scenario: the check is asked for on a day that lacks only its baseline
-- WHEN the check is asked for on a day that lacks only its baseline, with a successful reading of that day at most 300 seconds old and no reading of the day naming an organization
-- THEN the approval dialog warns that unknown spend can exceed the daily allowance and that the exception is consumed even on failure, and only its own phrase starts the fixed synthetic check
+#### Scenario: the check is asked for while only the baseline is missing
+- WHEN the check is asked for while only the daily baseline is missing, under a configured reserve, with a successful reading of the current day at most 300 seconds old and no reading of the day naming an organization
+- THEN the approval dialog names the account, the sessions left, the unknown spend and the personal subscription to confirm, and one click on Approve starts the fixed synthetic check
 
-#### Scenario: the answer is anything else or comes another way
-- WHEN the answer is anything else, the normal check phrase included, or is offered by a flag, terminal text or an agent
-- THEN nothing starts and the exception stays unused
+#### Scenario: the dialog is not approved or an agent asks
+- WHEN the dialog is cancelled or left unanswered, or an agent asks
+- THEN nothing starts and no session is counted
 
 #### Scenario: anything but the missing baseline refuses
-- WHEN another date, route, limit, reserve, reading age, read result, account, organization evidence, operator intent or capacity refuses
-- THEN nothing starts and the exception stays unused
+- WHEN another route, a reached reserve, no configured reserve, the reading's age or result, the account, organization evidence, operator intent or capacity refuses
+- THEN nothing starts and no session is counted
 
-#### Scenario: a condition changes after the approval
-- WHEN a condition changes after the approval
-- THEN before the launch claim nothing starts and the exception stays unused, and after it the channel is cut, the guest is handed nothing more and the exception is consumed
+#### Scenario: the guest is about to be able to send
+- WHEN the guest has shown the approved account and everything still holds at the hand-over
+- THEN the session is counted in the same step as that last look, before the guest is given a prompt or a connection, and stays counted however the check ends
 
-#### Scenario: the guest's sign-in is not the sampled account on a personal plan
-- WHEN the guest's sign-in is not the sampled account on a personal plan
-- THEN it is handed nothing and the exception is consumed
+#### Scenario: something refuses before the hand-over
+- WHEN a condition, the guest or its sign-in refuses before the hand-over
+- THEN the guest is given nothing, no session is counted and only the operator can run the check again
 
-#### Scenario: a private assignment would use the exception
-- WHEN a private assignment would use the exception
+#### Scenario: the budget is used up or no longer needed
+- WHEN two sessions were counted or a check of the Pi route was verified
+- THEN no process, build, restart or later day starts another check on the budget
+
+#### Scenario: a private assignment would use the budget
+- WHEN a private assignment would use the budget
 - THEN it is refused as without it
-
-#### Scenario: the check was claimed, however it ended
-- WHEN the exception's check was claimed, however it ended
-- THEN no second one starts in any process, build or after a restart
 
 #### Scenario: the operator verifies its successful check
 - WHEN the operator verifies its successful check
@@ -632,6 +632,10 @@ The installed interactive path SHALL require current route-specific verification
 #### Scenario: an operator authorizes an interactive readiness check
 - WHEN an operator authorizes an interactive readiness check
 - THEN only synthetic inputs can reach that provider and legacy readiness and private claims stay unchanged
+
+#### Scenario: the guest of an approved Pi check reports its sign-in
+- WHEN the guest of an approved Pi check reports the approved account in another letter case, or names no plan
+- THEN the check goes on, while another account, a plan that is not personal and an expiring sign-in are each refused by a reason of their own that repeats nothing of the sign-in, and a private assignment still needs the exact account and a named personal plan
 
 #### Scenario: a private launch lacks a required fact
 - WHEN a private launch lacks a verified synthetic conversation on the chosen route on this installation, matching selected model and account proof, effective guest restrictions, ordinary quota or live scope consent

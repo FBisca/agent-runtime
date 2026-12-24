@@ -1,9 +1,10 @@
-"""The one attended Pi readiness check over a missing daily baseline, on a frozen synthetic day."""
+"""Pi's two-session test budget over a missing daily baseline, on a frozen synthetic day."""
 
 import json
 import os
 import sys
 import time
+import uuid
 from datetime import datetime
 from functools import partial
 from types import SimpleNamespace
@@ -27,19 +28,19 @@ from test_interactive_triage import (  # noqa: F401
     provider,
 )
 from test_managed_triage import restart, upgrade
-from test_pilot_guest import stand_in  # noqa: F401
+from test_pilot_guest import stand_in, status  # noqa: F401
 from test_triage_containment import MAC, machine  # noqa: F401
 
 pytest_plugins = ["test_managed_admission"]
-pytestmark = [pytest.mark.integration, pytest.mark.spec("Attended missing-baseline exception")]
+pytestmark = [pytest.mark.integration, pytest.mark.spec("Synthetic test budget")]
 
-DAY = "2026-12-24"
 MIDNIGHT = datetime(2026, 12, 24, tzinfo=ZoneInfo("Europe/Madrid")).timestamp()
 NOON = MIDNIGHT + 12 * 3600
 NEXT_DAY = MIDNIGHT + 86400
 WEEK_ENDS = NOON + 3 * 86400
 LIMITS = {"daily_limit_percent": 15, "reserve_percent": 30, "timezone": "Europe/Madrid"}
-PHRASE = "exceed the daily allowance on 2026-12-24"
+# The one row the exception of #619 left in a pool.
+HISTORY = (1, "2026-12-24", "spent-before-anything-was-sent")
 REQUIRE_OPERATOR = controls.require_operator
 
 
@@ -73,7 +74,7 @@ def open_late(max_age=300):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """Noon in Madrid on the exception's day."""
+    """Noon in Madrid."""
     clock = SimpleNamespace(now=NOON)
     monkeypatch.setattr(time, "time", lambda: clock.now)
     return clock
@@ -93,20 +94,29 @@ def day(sampled, boot, operator):  # noqa: F811
 
 @pytest.fixture
 def guest(prepared, operator, monkeypatch):  # noqa: F811
-    """The prepared Pi guest, whose client connects to the provider as soon as it can."""
+    """The prepared Pi guest, whose relay is tried once it is open and again once the client has
+    started; `prepared.connected` keeps what both were answered."""
+    converse, prepared.connected = interactive_pi._converse, []
+
+    def started(*given, control, **kwargs):
+        prepared.connected += [control.answers["chatgpt.com:443"]]
+        prepared.connected += [status(control.relay.port, "chatgpt.com:443").split()[1]]
+        return converse(*given, control=control, **kwargs)
+
     monkeypatch.setattr(interactive_pi, "Control", Watching)
+    monkeypatch.setattr(interactive_pi, "_converse", started)
     answering(operator)
     return prepared
 
 
 def answering(operator):  # noqa: F811
-    """The operator gives each dialog the phrase it asks for."""
+    """The operator types the phrase a dialog asks for, and otherwise clicks Approve."""
     operator.path.write_text(
         f"#!{sys.executable}\n"
         "import json, os, re, sys\n"
         f"with open({str(operator.seen)!r}, 'a') as log:\n"
         "    log.write(json.dumps([sys.argv[-1], sorted(os.environ)]) + '\\n')\n"
-        "print(re.findall('`(.+?)`', sys.argv[-1])[-1])\n",
+        "print((re.findall('`(.+?)`', sys.argv[-1]) or ['Approve'])[-1])\n",
         encoding="utf-8",
     )
 
@@ -125,8 +135,12 @@ def rows(table):
         return db.execute("SELECT * FROM %s" % table).fetchall()
 
 
-def used():
-    return bool(rows("interactive_exception"))
+def counted():
+    """How many sessions the pool has counted."""
+    with controls.control_database() as db:
+        assert db is not None
+        tables = db.execute("SELECT 1 FROM sqlite_master WHERE name='interactive_budget'")
+        return len(rows("interactive_budget")) if tables.fetchone() else 0
 
 
 def reservations():
@@ -135,25 +149,37 @@ def reservations():
         return [row[0] for row in db.execute("SELECT state FROM reservations")]
 
 
-def hold(grant, provider, during=lambda held: None):  # noqa: F811
-    """One launch of `grant` against a stand-in guest and provider; returns its channel."""
+def nothing(held):
+    pass
+
+
+def hold(grant, provider, before=nothing, after=nothing):  # noqa: F811
+    """One launch of `grant` against a stand-in guest and provider, with what happens before and
+    after the hand-over to the guest; returns its channel."""
     with interactive.supervise(grant, stop=lambda: None, dial=provider.dial) as held:
         held.starting("triage-guest")
-        during(held)
+        before(held)
         held.require(ACCOUNT)
+        after(held)
         held.dial("chatgpt.com:443").close()
         held.ended()
     return held
 
 
 @MAC
-def test_its_own_phrase_launches_the_fixed_check_once_and_proves_readiness_for_later(
+def test_one_click_starts_the_fixed_check_and_a_verified_one_closes_the_budget(
     guest,
     operator,  # noqa: F811
     boot,  # noqa: F811
     clock,
     provider,  # noqa: F811
 ):
+    with controls.control_database(write=True) as db:  # as #619 left it
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS interactive_exception (singleton INTEGER PRIMARY KEY "
+            "CHECK(singleton=1), day TEXT NOT NULL, reservation_id TEXT NOT NULL)"
+        )
+        db.execute("INSERT INTO interactive_exception VALUES (?,?,?)", HISTORY)
     decided, legacy = quota(), legacy_claims()
     grant = approve()
     (shown,) = operator.shown()
@@ -161,17 +187,21 @@ def test_its_own_phrase_launches_the_fixed_check_once_and_proves_readiness_for_l
     reservation, said = run(grant, b"PRIVATE\r\x03")
 
     assert said == ""
+    assert ACCOUNT in shown and "personal ChatGPT subscription" in shown
     assert "can exceed the 15 point daily allowance" in shown
-    assert "consumed even if the check fails" in shown
-    assert f"`{PHRASE}`" in shown and "`check pi-openai`" not in shown
+    assert "2 of 2 sessions" in shown and "never renewed" in shown
+    assert "`" not in shown, "the dialog asks for a phrase"
     prompt, follow_up = interactive_launch.CHECK_PROMPT, interactive_launch.CHECK_FOLLOW_UP
     assert guest.received() == f"{prompt}\0{follow_up}\r\x03".encode()
-    assert rows("interactive_exception") == [(1, DAY, reservation)]
-    assert reservations() == ["stopped"]
+    before, started = guest.connected
+    assert before != "200" and started == "200", "no connection before the session is counted"
+    assert counted() == 1 and reservations() == ["stopped"]
     assert quota() == decided, "the quota decision, limits and history stay as they were"
     assert legacy_claims() == legacy and rows("interactive_trial") == []
 
     interactive.verify_check(reservation)
+    with pytest.raises(controls.ControlError, match="budget-closed"):
+        approve()
     with pytest.raises(controls.ControlError, match="daily-baseline-missing"):
         hold(private_grant(operator), provider)
     assert rows("interactive_trial") == []
@@ -180,33 +210,28 @@ def test_its_own_phrase_launches_the_fixed_check_once_and_proves_readiness_for_l
         read(at, weekly=41)
     hold(private_grant(operator), provider)
     assert len(rows("interactive_trial")) == 1
+    assert counted() == 1 and rows("interactive_exception") == [HISTORY]
 
 
-@pytest.mark.parametrize("answer", ["check pi-openai", "", "an-agent"])
-def test_any_other_answer_starts_nothing_and_uses_nothing(
+@pytest.mark.parametrize("answer", ["cancelled", "unanswered", "an-agent"])
+def test_without_the_operators_click_nothing_starts_or_counts(
     day,
     operator,  # noqa: F811
     monkeypatch,
     answer,
 ):
-    operator.answers(answer)
-    if answer == "an-agent":
-        operator.answers(PHRASE)
+    if answer == "cancelled":
+        operator.answers("", status=1)
+    elif answer == "unanswered":
+        operator.answers("")
+    else:
         monkeypatch.setattr(controls, "require_operator", REQUIRE_OPERATOR)
         monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "node /opt/bin/claude"))
 
     with pytest.raises(interactive.Refused, match="consent-unverified"):
         approve()
 
-    assert reservations() == [] and not used()
-
-
-def another_day(offset):
-    def arrange(clock):
-        clock.now += offset
-        open_late()
-
-    return arrange
+    assert reservations() == [] and counted() == 0
 
 
 def aged(clock):
@@ -255,11 +280,12 @@ def drained(_):
 
 
 OTHERWISE = {
-    "the-day-before": (another_day(-86400), "daily-baseline-missing"),
-    "the-day-after": (another_day(86400), "daily-baseline-missing"),
-    "another-daily-limit": (lambda _: limits(daily_limit_percent=16), "15 point"),
-    "another-reserve": (lambda _: limits(reserve_percent=29), "30 percent"),
-    "another-timezone": (lambda _: limits(timezone="Europe/Paris"), "Madrid"),
+    "no-reserve": (
+        lambda _: controls.configure_quota(
+            {"pi-openai": {key: LIMITS[key] for key in ("daily_limit_percent", "timezone")}}
+        ),
+        "no reserve",
+    ),
     "older-than-300s": (aged, "300 seconds"),
     "yesterdays-reading": (yesterdays_reading, "no reading of today"),
     "stale": (stale, "sample-stale"),
@@ -277,7 +303,7 @@ OTHERWISE = {
 
 
 @pytest.mark.parametrize("arrange,refusal", OTHERWISE.values(), ids=OTHERWISE)
-def test_any_other_blocker_starts_nothing_and_uses_nothing(
+def test_any_other_blocker_starts_nothing_and_counts_nothing(
     day,
     clock,
     provider,  # noqa: F811
@@ -289,7 +315,7 @@ def test_any_other_blocker_starts_nothing_and_uses_nothing(
     with pytest.raises(controls.ControlError, match=refusal):
         hold(approve(), provider)
 
-    assert provider.asked == [] and not used()
+    assert provider.asked == [] and counted() == 0
     assert reservations() == []
 
 
@@ -315,11 +341,11 @@ def test_the_claude_route_and_a_proven_day_take_nothing_from_it(
     controls.configure_quota({"pi-openai": {"reserve_percent": 30}})
     hold(approve(), provider)
 
-    assert not any(PHRASE in shown for shown in operator.shown())
-    assert reservations() == ["stopped"] and not used()
+    assert not any("test budget" in shown for shown in operator.shown())
+    assert reservations() == ["stopped"] and counted() == 0
 
 
-@pytest.mark.parametrize("tags", [["excepted"], ["excepted", "synthetic"]], ids="+".join)
+@pytest.mark.parametrize("tags", [["budgeted"], ["budgeted", "synthetic"]], ids="+".join)
 def test_a_private_grant_mistakenly_tagged_for_it_is_refused_as_without_it(
     day,
     operator,  # noqa: F811
@@ -334,7 +360,7 @@ def test_a_private_grant_mistakenly_tagged_for_it_is_refused_as_without_it(
         hold(grant, provider)
 
     assert provider.asked == [] and reservations() == []
-    assert not used() and rows("interactive_trial") == []
+    assert counted() == 0 and rows("interactive_trial") == []
 
 
 CHANGES = {
@@ -344,7 +370,7 @@ CHANGES = {
     "discontinuity": (later(weekly=30), "daily-discontinuity"),
     "named": (later(organization="Acme"), "organization-unverified"),
     "aged": (stale, "sample-stale"),
-    "midnight": (lambda clock: setattr(clock, "now", NEXT_DAY + 5), "daily-baseline-missing"),
+    "midnight": (lambda clock: setattr(clock, "now", NEXT_DAY + 5), "no reading of today"),
 }
 
 
@@ -354,7 +380,7 @@ def just_before_midnight(clock):
 
 
 @pytest.mark.parametrize("change,refusal", CHANGES.values(), ids=CHANGES)
-def test_a_change_before_the_launch_claim_starts_nothing_and_uses_nothing(
+def test_a_change_before_the_launch_starts_nothing_and_counts_nothing(
     day,
     clock,
     provider,  # noqa: F811
@@ -370,12 +396,12 @@ def test_a_change_before_the_launch_claim_starts_nothing_and_uses_nothing(
     with pytest.raises(controls.ControlError, match=refusal):
         hold(grant, provider)
 
-    assert provider.asked == [] and not used()
+    assert provider.asked == [] and counted() == 0
     assert reservations() == ["never-started"]
 
 
 @pytest.mark.parametrize("change,refusal", CHANGES.values(), ids=CHANGES)
-def test_a_change_while_it_runs_cuts_the_channel_and_consumes_it(
+def test_a_change_before_the_hand_over_counts_nothing_and_opens_no_connection(
     day,
     clock,
     provider,  # noqa: F811
@@ -384,69 +410,123 @@ def test_a_change_while_it_runs_cuts_the_channel_and_consumes_it(
 ):
     just_before_midnight(clock)
 
-    def during(held):
+    def before(held):
+        with pytest.raises(OSError, match="not-handed-over"):  # a connection could spend uncounted
+            held.dial("chatgpt.com:443")
+        change(clock)
+
+    with pytest.raises(interactive.Refused, match=refusal + "|eligibility-lapsed"):
+        hold(approve(), provider, before)
+
+    assert provider.asked == [] and counted() == 0
+
+
+@pytest.mark.parametrize("change,refusal", CHANGES.values(), ids=CHANGES)
+def test_a_change_while_it_runs_cuts_the_channel_and_stays_counted(
+    day,
+    clock,
+    provider,  # noqa: F811
+    change,
+    refusal,
+):
+    just_before_midnight(clock)
+
+    def after(held):
         connection = held.dial("chatgpt.com:443")
         connection.settimeout(10)
         change(clock)
         assert ended(connection)
+        held.require_open()
 
     with pytest.raises(interactive.Refused, match=refusal + "|eligibility-lapsed"):
-        hold(approve(), provider, during)
+        hold(approve(), provider, after=after)
 
-    assert used() and rows("interactive_check")[0][-1] == "claimed"
+    assert counted() == 1 and rows("interactive_check")[0][-1] == "claimed"
 
 
 def signed_in_as(**changes):
-    return lambda guest, clock: guest.configure(report=json.dumps({**REPORT, **changes}))
+    return json.dumps({**REPORT, **changes})
 
 
 @MAC
+@pytest.mark.spec("Separate interactive verification")
 @pytest.mark.parametrize(
-    "spoil,refusal",
+    "refused,refusal",
     [
-        (signed_in_as(email="another@example.invalid"), "login-mismatched"),
-        (signed_in_as(plan="team"), "login-mismatched"),
+        (signed_in_as(email="another@example.invalid"), "account-mismatched"),
+        (signed_in_as(plan="team"), "plan-mismatched"),
         (signed_in_as(expires=1000), "login-expiring"),
     ],
     ids=["another-account", "workspace-plan", "expiring"],
 )
-def test_the_guests_own_sign_in_is_proven_without_the_missing_opening(guest, clock, spoil, refusal):
-    spoil(guest, clock)
+def test_a_refused_sign_in_says_which_part_and_costs_no_session(guest, refused, refusal):
+    guest.configure(report=refused)
 
     reservation, said = run(approve(), b"\r\x03")
 
     assert reservation is None and refusal in said, said
-    assert guest.received() == b"" and used()
+    assert not any(word in said for word in ("@example.invalid", "team"))
+    assert guest.received() == b"" and counted() == 0
     assert admission.status()["slots_held"] == 0
 
-
-def never_started(grant, provider):  # noqa: F811
-    with interactive.supervise(grant, stop=lambda: None, dial=provider.dial):
-        pass
-
-
-def failing(grant, provider):  # noqa: F811
-    def fail(held):
-        held.ended()
-        raise interactive.Refused("the session failed")
-
-    with pytest.raises(interactive.Refused, match="session failed"):
-        hold(grant, provider, fail)
+    guest.configure(report=signed_in_as(email=ACCOUNT.title(), plan=None))
+    reservation, said = run(approve(), b"\r\x03")
+    assert said == "" and counted() == 1
 
 
-def killed(grant, provider):  # noqa: F811
-    if not (pid := os.fork()):
-        try:
-            with interactive.supervise(grant, stop=lambda: None, dial=provider.dial):
-                os._exit(0)
-        finally:
-            os._exit(1)
-    assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+def fails(held):
+    held.ended()
+    raise interactive.Refused("the session failed")
 
 
-@pytest.mark.parametrize("first", [hold, never_started, failing, killed])
-def test_once_claimed_it_is_never_repeated(
+def failing(moment):
+    def attempt(grant, provider):  # noqa: F811
+        with pytest.raises(interactive.Refused, match="session failed"):
+            hold(grant, provider, **{moment: fails})
+
+    return attempt
+
+
+def killed(moment):
+    def attempt(grant, provider):  # noqa: F811
+        if not (pid := os.fork()):
+            try:
+                hold(grant, provider, **{moment: lambda held: os._exit(0)})
+            finally:
+                os._exit(1)
+        assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 0
+
+    return attempt
+
+
+def free_the_slot(monkeypatch):
+    """What the operator does about a lost supervisor, once the Mac was restarted."""
+    later_boot = uuid.uuid4().hex
+    monkeypatch.setattr(interactive.managed_triage.containment, "boot_session", lambda: later_boot)
+    for held in admission.status()["unresolved_operations"]:
+        interactive.managed_triage.reconcile(held["reservation_id"])
+
+
+@pytest.mark.parametrize("attempt", [failing("before"), killed("before")], ids=["failed", "killed"])
+def test_an_attempt_that_ends_before_the_hand_over_costs_nothing(
     day,
+    provider,  # noqa: F811
+    monkeypatch,
+    attempt,
+):
+    for _ in range(3):
+        attempt(approve(), provider)
+        free_the_slot(monkeypatch)
+
+    assert provider.asked == [] and counted() == 0
+
+
+@pytest.mark.parametrize(
+    "first", [hold, failing("after"), killed("after")], ids=["held", "failed", "killed"]
+)
+def test_two_sessions_are_counted_however_they_end_and_never_a_third(
+    day,
+    clock,
     operator,  # noqa: F811
     provider,  # noqa: F811
     monkeypatch,
@@ -454,24 +534,32 @@ def test_once_claimed_it_is_never_repeated(
 ):
     answered = approve()
     first(approve(), provider)
-    before = len(provider.asked)
-    for held in admission.status()["unresolved_operations"]:
-        interactive.managed_triage.reconcile(held["reservation_id"])
+    free_the_slot(monkeypatch)
+    assert counted() == 1
+    hold(approve(), provider)  # the one retry, which only the operator starts
+    assert "1 of 2 sessions" in operator.shown()[-1]
+    asked, dialogs = len(provider.asked), len(operator.shown())
 
-    with pytest.raises(controls.ControlError, match="exception-spent"):
+    with pytest.raises(controls.ControlError, match="budget-closed"):
         hold(answered, provider)
     upgrade(monkeypatch)
     restart(monkeypatch)
-    dialogs = len(operator.shown())
-    with pytest.raises(controls.ControlError, match="exception-spent"):
-        approve()
+    for _ in range(2):
+        with pytest.raises(controls.ControlError, match="budget-closed"):
+            approve()
+        clock.now += 86400  # another day renews nothing
+        open_late()
 
-    assert len(operator.shown()) == dialogs, "a spent exception was offered again"
-    assert len(provider.asked) == before and len(rows("interactive_exception")) == 1
+    assert len(operator.shown()) == dialogs, "a closed budget was offered again"
+    assert len(provider.asked) == asked and counted() == 2
 
 
-def test_two_processes_that_both_hold_an_approval_launch_it_once(day):
+def test_two_processes_that_both_hold_an_approval_share_the_last_session(
+    day,
+    provider,  # noqa: F811
+):
     grants = [approve(), approve()]
+    hold(approve(), provider)
 
     def attempt(grant):
         while True:
@@ -479,6 +567,7 @@ def test_two_processes_that_both_hold_an_approval_launch_it_once(day):
                 hold(grant, Provider())
             except controls.ControlError as error:
                 if "logical-attempt-held" in str(error):  # the other one is still running
+                    time.sleep(0.05)  # and needs the pool's write lock to finish
                     continue
                 return str(error)
             return "launched"
@@ -486,5 +575,5 @@ def test_two_processes_that_both_hold_an_approval_launch_it_once(day):
     said = concurrently(*(partial(attempt, grant) for grant in grants))
     outcomes = sorted(said, key=lambda outcome: outcome != "launched")
 
-    assert outcomes[0] == "launched" and "exception-spent" in outcomes[1], outcomes
-    assert len(rows("interactive_exception")) == 1
+    assert outcomes[0] == "launched" and "budget-closed" in outcomes[1], outcomes
+    assert counted() == 2
