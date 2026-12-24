@@ -238,6 +238,41 @@ class Shown:
         return "\x1b[" + body + final
 
 
+# The size hc gives a terminal that no viewer has open, before one comes and after it left.
+UNWATCHED = (120, 200)
+
+
+def window(screen):
+    """(rows, columns) to draw for on this terminal now, or None when it has no size.
+
+    While nobody watches, it is drawn as wide as a phone can show it afterwards.
+    """
+    try:
+        columns, rows = os.get_terminal_size(screen)
+    except OSError:
+        return None
+    if (rows, columns) == UNWATCHED:
+        return rows, 80
+    return (rows, columns) if rows and columns else None
+
+
+# This also runs in the guest, from its own source: it refers to nothing else in this module.
+def sized(data):
+    """(what was typed, the last size named, what may yet become a size) of what the host sent.
+
+    A size is `ESC [ 8 ; rows ; columns t` among the typed bytes. The host writes it: nothing that
+    is typed keeps an ESC (Typed).
+    """
+    import re
+
+    begun = re.search(rb"\x1b(\[(8(;[0-9]{0,5}(;[0-9]{0,5})?)?)?)?\Z", data)
+    whole, partial = (data[: begun.start()], begun[0]) if begun else (data, b"")
+    named = rb"\x1b\[8;([0-9]{1,5});([0-9]{1,5})t"
+    sizes = re.findall(named, whole)
+    size = tuple(int(number) for number in sizes[-1]) if sizes else None
+    return re.sub(named, b"", whole), size, partial
+
+
 class Keys(Protocol):
     """What decides which typed bytes reach the client."""
 
@@ -252,19 +287,19 @@ class Ends(NamedTuple):
     keys: Keys | None = None  # when the host takes less than Typed() does
 
 
-def converse(client, data, timeout, *, keyboard, screen, stopped, keys=None):
-    """Join `keyboard` and `screen` to the guest until its client ends or `stopped()` is true.
+def converse(client, data, timeout, *, terminal, stopped):
+    """Join `terminal`, an Ends, to the guest until its client ends or `stopped()` is true.
 
     Once stopped, a client that has not ended is left to the caller, which ends the guest and has
     to prove that it did: an attach that hangs is not waited for.
 
     `data` is the host's own and goes to the guest as it is; only what is typed and what the client
-    prints is filtered. `keys` is Ends.keys. No read or write here waits on the other side, so a
-    terminal that is
-    silent, detached or full cannot delay a stop.
+    prints is filtered. The guest is told each size of the window, as its client would go on drawing
+    for the one it was started with. No read or write here waits on the other
+    side, so a terminal that is silent, detached or full cannot delay a stop.
     """
     deadline, ending = time.monotonic() + timeout, None
-    joined = _Joined(client, data, keyboard, screen, keys or Typed())
+    joined, screen = _Joined(client, data, terminal), terminal.screen
     blocking = os.get_blocking(screen)
     os.set_blocking(screen, False)
     try:
@@ -293,11 +328,11 @@ def converse(client, data, timeout, *, keyboard, screen, stopped, keys=None):
 class _Joined:
     """What is on its way between the operator's descriptors and the guest, in both directions."""
 
-    def __init__(self, client, data, keyboard, screen, keys):
-        self.client, self.keyboard, self.screen = client, keyboard, screen
+    def __init__(self, client, data, terminal):
+        self.client, self.keyboard, self.screen = client, terminal.keyboard, terminal.screen
         self.typed, self.shown = bytearray(data), bytearray()
         self.typing, self.showing, self.ended = True, True, False
-        self.keys, self.display = keys, Shown()
+        self.keys, self.display, self.size = terminal.keys or Typed(), Shown(), None
 
     def end(self):
         """Take no more from the operator and show them no more, while the guest finishes."""
@@ -314,6 +349,10 @@ class _Joined:
 
     def pump(self, wait):
         """Move what can be moved without waiting, after at most `wait` seconds for something."""
+        size = window(self.screen)
+        if size and size != self.size and self.typing and not self.ended:
+            self.size = size
+            self.typed += b"\x1b[8;%d;%dt" % size
         sources = []
         if self.typing and not self.ended and len(self.typed) < HELD_BYTES:
             sources.append(self.keyboard)

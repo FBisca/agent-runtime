@@ -110,10 +110,8 @@ class Control:
             client,
             data,
             timeout,
-            keyboard=terminal.keyboard,
-            screen=terminal.screen,
+            terminal=terminal,
             stopped=lambda: self.reason,
-            keys=terminal.keys,
         )
         self.refuse_stopped()
         return b""

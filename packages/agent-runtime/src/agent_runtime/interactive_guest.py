@@ -15,7 +15,6 @@ the guest's own loopback; it passes each request to this host over the relay and
 import inspect
 import json
 import os
-from contextlib import suppress
 from dataclasses import replace
 from functools import partial
 
@@ -165,7 +164,7 @@ def carry_terminal(primary, worker, told, task):
     # What is typed reaches the terminal and what it shows comes back. A closed input is a closed
     # terminal, and ends the client; so does an accepted proposal, which is told by True.
     os.set_blocking(primary, False)
-    typed, sources, accepted = b"", [0, primary], False
+    typed, sources, accepted, partial = b"", [0, primary], False, b""
     due = []  # (when, what is typed then, or None to kill a client that did not get this far)
     if told is not None:
         sources.append(told)
@@ -184,8 +183,12 @@ def carry_terminal(primary, worker, told, task):
                 else:
                     typed += keys
             if 0 in ready:
-                typed += (keys := os.read(0, 4096))
-                if not keys:
+                sent = os.read(0, 4096)
+                keys, size, partial = sized(partial + sent)
+                typed += keys
+                if size:  # the client is told by its terminal, and draws anew
+                    fcntl.ioctl(primary, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
+                if not sent:
                     os.kill(worker, signal.SIGKILL)
                     sources, due = [primary], []
             if told in ready:
@@ -347,11 +350,8 @@ def _launch(
         raise ValueError("a task cannot hold a NUL byte")
     control.refuse_stopped()
     _require_prepared()
-    said, size = [], (ROWS, COLUMNS)
-    with suppress(OSError):  # the client draws for the terminal it is joined to
-        rows, columns = reversed(os.get_terminal_size(terminal.screen))
-        # A background terminal can be 200 columns wide, which a phone cannot show.
-        size = (rows, min(columns, 80))
+    said = []
+    size = guest_terminal.window(terminal.screen) or (ROWS, COLUMNS)
     investigating = control.reads is not None
 
     def proven():
@@ -433,7 +433,8 @@ def _same_organization(login, billed):
 def _program(reads=False):
     """The pilot's guard and keeper with what they use, for this route's guest to call."""
     functions = "\n".join(
-        inspect.getsource(part) for part in (pilot_guest.unverified, pilot_guest.carry_login)
+        inspect.getsource(part)
+        for part in (pilot_guest.unverified, pilot_guest.carry_login, guest_terminal.sized)
     )
     settings = {
         "READABLE": pilot_guest.READABLE,
