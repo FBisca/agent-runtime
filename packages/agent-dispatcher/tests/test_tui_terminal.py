@@ -10,6 +10,7 @@ import time
 
 import pytest
 import yaml
+from agent_dispatcher import tui
 
 pytestmark = pytest.mark.integration
 
@@ -132,6 +133,54 @@ def test_the_tui_command_draws_reports_and_follows_the_keys_in_a_terminal(tmp_pa
         assert terminal.finish() == 0
     finally:
         terminal.close()
+
+
+@pytest.mark.spec("TUI navigation")
+def test_a_project_stays_folded_or_open_when_the_tui_starts_again(tmp_path):
+    env = environment(tmp_path.resolve())
+
+    def run(expected: str, key: str):
+        terminal = Terminal(env)
+        try:
+            terminal.expect(expected)
+            terminal.press(key)
+            terminal.press("q")
+            assert terminal.finish() == 0
+        finally:
+            terminal.close()
+
+    run("▾ app", "\x1bOD")  # Left folds it
+    run("▸ app", "\r")  # Enter opens it
+    run("▾ app", "")
+
+
+@pytest.mark.spec("TUI navigation")
+@pytest.mark.parametrize("kept", ["", "{", "7", "[{}]"])
+def test_a_damaged_record_of_the_folds_leaves_every_project_open(tmp_path, kept):
+    folds = tmp_path / "folded.json"
+    folds.write_text(kept, encoding="utf-8")
+
+    assert tui.read_folds(folds) == set()
+
+
+@pytest.mark.spec("TUI navigation")
+def test_a_fold_that_cannot_be_saved_still_folds_and_says_why(tmp_path):
+    (tmp_path / "file").touch()
+    screen = tui.Screen(
+        lambda *_, **__: None, lambda _: None, folds=tmp_path / "file" / "folded.json"
+    )
+    screen.answer = {
+        "dispatcher": None,
+        "needs_you": [],
+        "projects": [{"name": "app", "repo": "/repos/app", "plans": []}],
+        "errors": [],
+    }
+    screen.frame(46, 40)  # which selects its first row
+    screen.press("left")
+
+    lines = [line.left for line in screen.frame(46, 40)]
+    assert any("▸ app" in line for line in lines), lines
+    assert "This lasts only until you leave: File exists" in " ".join(lines), lines
 
 
 @pytest.mark.spec("Dispatcher TUI")
