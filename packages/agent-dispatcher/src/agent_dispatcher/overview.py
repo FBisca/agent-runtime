@@ -314,19 +314,20 @@ def triage_jobs(status: dict, phases: tuple = PHASES) -> list[dict]:
     return [job for job in status.get("interactive_jobs", ()) if job["phase"] in phases]
 
 
-def with_children(status: dict, terminals: list) -> dict:
+def with_children(status: dict, terminals: list | None) -> dict:
     """The status with each job's address kept only while hc lists that job's own child there.
 
     The address is the one the launch verified; a name alone never gives a job a terminal. A job
     that ended, or whose address holds another terminal or none, has nothing to open."""
     if "interactive_jobs" not in status:
         return status
-    listed = {row["address"]: row.get("name") for row in terminals}
+    listed = {row["address"]: row.get("name") for row in terminals or ()}
     jobs = []
     for job in status["interactive_jobs"]:
         child, address = triage_terminal.child_name(job), job.get("address")
         if (
-            address
+            terminals is not None
+            and address
             and job["phase"] in RUNNING_PHASES
             and listed.get(address) != child
             and "held" in job
@@ -371,7 +372,7 @@ def overview() -> dict:
         folders = [row["cwd"] for row in terminals if row.get("cwd")]
     except (ValueError, KeyError) as error:
         errors.append(failed(None, error))
-    status = with_children(dispatcher_status(), terminals)
+    status = with_children(dispatcher_status(), terminals if live is not None else None)
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
         repos = repositories(folders + driven(errors), pool, errors)

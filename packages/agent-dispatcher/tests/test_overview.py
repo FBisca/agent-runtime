@@ -335,7 +335,12 @@ def test_an_unreadable_terminal_list_is_an_error_and_claims_nothing_about_slots(
     packet = {"unit": "t1", "checkout": str(repo), "plan": str(plan)}
     machine.ledger(repo, "alpha", state="RUNNING", tasks={"t1": {"packet": packet}})
     machine.program("hc", "echo hc is down >&2; exit 3")
-    held = {**IDLE, "unresolved_operations": [{"reservation_id": "r1", "address": "term-1"}]}
+    active = {**job("running", "investigating"), "address": "term-1", "held": 1}
+    held = {
+        **IDLE,
+        "unresolved_operations": [{"reservation_id": "r1", "address": "term-1"}],
+        "interactive_jobs": [active],
+    }
     monkeypatch.setattr(controls, "request", lambda _action: held)
 
     answer = shown()
@@ -343,6 +348,8 @@ def test_an_unreadable_terminal_list_is_an_error_and_claims_nothing_about_slots(
     assert list(plans_of(answer)) == ["app"]
     assert [error["checkout"] for error in answer["errors"]] == [None]
     assert "hc is down" in answer["errors"][0]["reason"]
+    (shown_job,) = answer["dispatcher"]["interactive_jobs"]
+    assert shown_job["phase"] == "investigating" and shown_job["address"] is None
     assert answer["needs_you"] == []
 
 

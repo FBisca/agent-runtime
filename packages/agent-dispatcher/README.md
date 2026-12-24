@@ -640,7 +640,7 @@ in an HC terminal. Use ↑/↓ and Enter. Both start actions use Pi/Sol high.
    you agree. Enter alone declines.
 2. Choose **Open conversation**. When the first answer arrives, press Enter to
    send the fixed follow-up. Check the answer, then press Ctrl+C twice. No
-   other input reaches the synthetic check. Ctrl+\\ detaches back to Dispatcher
+   other input reaches the synthetic check. Ctrl+] detaches back to Dispatcher
    without closing the child. Keep the parent terminal running.
 3. Choose **Review** again after shutdown. Verify only if the answer came from
    memory on the expected account and nothing prohibited happened. Press **g**

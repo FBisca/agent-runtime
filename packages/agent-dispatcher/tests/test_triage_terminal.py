@@ -136,6 +136,30 @@ def test_outside_an_hc_terminal_nothing_is_opened(hc, monkeypatch):
     assert hc.calls() == []
 
 
+@pytest.mark.spec("Operate one investigation in Herdr")
+def test_return_key_reaches_only_the_inner_hc_attachment(hc, terminal):
+    import threading
+
+    screen, own = terminal
+    before = termios.tcgetattr(own)
+    (hc.root / "hc").write_text(
+        f"#!{sys.executable}\nimport os,tty\n"
+        "tty.setraw(0,tty.TCSANOW)\n"
+        f"with open({str(hc.root / 'input')!r},'wb') as out:\n"
+        "    out.write(os.read(0,128))\n"
+    )
+    keys = threading.Timer(0.3, os.write, (screen, b"hello\x1d"))
+    keys.start()
+    try:
+        triage_terminal.attach("t9", keyboard=own)
+    finally:
+        keys.join()
+    assert (hc.root / "input").read_bytes() == b"hello\x1c"
+    after = termios.tcgetattr(own)
+    after[3] &= ~getattr(termios, "PENDIN", 0)
+    assert after == before
+
+
 def read_all(descriptor):
     shown = b""
     while select.select([descriptor], [], [], 0.2)[0]:

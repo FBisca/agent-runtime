@@ -478,9 +478,8 @@ def foreground(action: str, target: str, child: str = "") -> str:
     try:
         if action == "approve":
             return controls.ssh_boundary().approve(target)
-        print("Ctrl+\\ detaches without stopping.", flush=True)
-        if subprocess.run(["hc", "attach", target]).returncode:
-            raise ValueError("Could not attach; refresh Dispatcher.")
+        print("Ctrl+] detaches without stopping.", flush=True)
+        triage_terminal.attach(target)
         return "back in Dispatcher"
     finally:
         curses.reset_prog_mode()
@@ -863,7 +862,7 @@ class Screen:
             if job.get("address"):
                 target = ("attach", job["address"], job["child"])
                 yield Row(
-                    fit(room, "  Open conversation", "Ctrl+\\ back"),
+                    fit(room, "  Open conversation", "Ctrl+] back"),
                     (*target, assignment),
                     partial(self._foreground, *target),
                     enters=True,
