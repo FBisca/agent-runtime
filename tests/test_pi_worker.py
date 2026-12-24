@@ -69,7 +69,7 @@ class PiSpawnTests(ToolCase):
         self.assertIn("Role: implementer", task)
         self.assertIn("OWN THE WORK", task)
         self.assertIn("Worker protocol:", task)
-        self.assertIn("mcp__agent-runtime__report", task)
+        self.assertIn("mcp__agent_runtime__report", task)
         self.assertIn("do x", task)
 
     @pytest.mark.spec("Pi worker launch")

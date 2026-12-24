@@ -537,11 +537,11 @@ def start_agent(provider: str, workspace: str, issue: str | None, opened=None) -
     return "opened; choose Review when ready"
 
 
-def start_plan(provider: str, workspace: str, issue: str) -> str:
+def start_plan(provider: str, workspace: str, issue: str, triaged: str) -> str:
     """Let a team plan this issue in a terminal of its own; the choice is the approval of the run."""
     command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "plan", issue]
     agent = next(cli for cli, route in planning.ROUTES.items() if route == provider)
-    run_command([*command, "--agent", agent], 120, cwd=workspace)
+    run_command([*command, "--agent", agent, "--triage", triaged], 120, cwd=workspace)
     return "opened; it waits for you when the plan is whole"
 
 
@@ -1467,7 +1467,7 @@ class Screen:
             return [*rows, *wrapped(room, "Another plan is being written.", "dim", "  ")]
         issue = f"{job['repository']}#{job['number']}"
         for provider in offered if opened else ():
-            work = partial(start_plan, provider, workspace, issue)
+            work = partial(start_plan, provider, workspace, issue, job["assignment_id"])
             label = f"Plan with {AGENTS[provider]}, {target}"
             start = None if self.starting else partial(self._start, label, work)
             line = phrase(room, ("  ↳ ", "work"), (AGENTS[provider], "head"))

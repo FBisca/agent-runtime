@@ -71,6 +71,7 @@ BEYOND = (
     "RemoteTrigger",
     "CronCreate",
     "ScheduleWakeup",
+    "EnterWorktree",
 )
 PACKAGES = (
     "extensions/agent-runtime",

@@ -101,7 +101,9 @@ def test_a_triaged_issue_is_planned_with_the_agent_the_operator_chooses(world, m
     opened(world, screen, "#7")
     opened(world, screen, "Plan")
     opened(world, screen, "↳ Pi")
-    assert ran == [(["plan", "acme/app#7", "--agent", "pi"], {"cwd": "/work"})]
+    assert ran == [
+        (["plan", "acme/app#7", "--agent", "pi", "--triage", "triage-1"], {"cwd": "/work"})
+    ]
 
 
 @pytest.mark.parametrize("over", [{"plan_with": []}, {}])

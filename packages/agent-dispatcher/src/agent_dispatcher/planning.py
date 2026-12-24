@@ -8,12 +8,14 @@ Nothing is approved, published or built.
 """
 
 import contextlib
+import fcntl
 import json
 import os
 import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -25,7 +27,16 @@ from pathlib import Path
 
 from agent_orchestrator import config
 
-from . import controls, interactive_result, places, plan_check, run_place, team_board, triage
+from . import (
+    controls,
+    interactive_result,
+    places,
+    plan_check,
+    run_place,
+    team_board,
+    triage,
+    triage_sources,
+)
 from .discovery import PreviewError
 from .places import Refused
 
@@ -39,6 +50,8 @@ EFFORT = "high"
 SKILLS = ("start-planning", "orchestrate", "grilling")
 # How often a plan goes back to the lead, and how long one turn of an agent may take.
 ROUNDS, TURN_SECONDS, WAIT_SECONDS = 4, 5_400, 2.0
+# How many questions one run may ask, and how long an agent that is told to end may take.
+QUESTIONS, END_SECONDS = 20, 5.0
 OVER = ("ready", "failed", "stopped", "set aside")
 ROUTES = {"claude": "claude-code", "pi": "pi-openai"}
 # How long a run may take to open its terminal.
@@ -65,7 +78,6 @@ class Run:
     note: str = ""
     began: float = field(default_factory=time.time)
     ended: float | None = None
-    terminal: str = ""
     plan: str = ""
     goal: str = ""
     tickets: int = 0
@@ -118,6 +130,9 @@ def listed() -> list[dict]:
             continue
         live = run.phase not in OVER and (lives(run) or time.time() - run.began < OPEN_SECONDS)
         gone = run.phase not in OVER and not live
+        board = team_board.read(run.id)
+        for agent in board["agents"] if board and not live else ():
+            agent["state"] = "failed" if agent["state"] == "failed" else "done"
         found.append(
             {
                 "assignment_id": run.id,
@@ -134,7 +149,7 @@ def listed() -> list[dict]:
                 "plan": run.plan,
                 "goal": run.goal,
                 "tickets": run.tickets,
-                "board": team_board.read(run.id),
+                "board": board,
             }
         )
     return found
@@ -189,8 +204,9 @@ def _terminal(run: Run) -> str:
     return ""
 
 
-def start(checkout: Path, repository: str, number: int, cli: str) -> Run:
-    """Open the terminal that plans this issue. Only the operator starts one."""
+def start(checkout: Path, repository: str, number: int, cli: str, triaged: str = "") -> Run:
+    """Open the terminal that plans this issue, with what a triage run found. Only the operator
+    starts one."""
     runtime = controls.runtime_boundary()
     try:
         runtime.require_operator()
@@ -201,16 +217,17 @@ def start(checkout: Path, repository: str, number: int, cli: str) -> Run:
     if places.place("planning", repository).kind != "sandbox":
         raise Refused("planning runs only in a sandbox")
     run_place.sandbox()
-    for each in runs():
-        if each.phase not in OVER:
-            if lives(each) or time.time() - each.began < OPEN_SECONDS:
-                raise Refused("another plan is being written; one runs at a time")
-            each.enter("failed", "its terminal closed")
-            _cleared(each)
     issue = _gh("issue", "view", str(number), "-R", repository, "--json", ISSUE)
-    run = Run(f"planning-{secrets.token_hex(6)}", repository, number, issue["title"], cli)
-    run.save()
+    found = interactive_result.render(interactive_result.reopen(triaged)) if triaged else ""
+    run = Run(f"planning-{secrets.token_hex(6)}", repository, number, _line(issue["title"]), cli)
+    _runs().mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(_runs() / "start.lock", "w") as lock:  # so that two starts do not both pass
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _settled()
+        run.save()
     (run.folder / "issue.json").write_text(json.dumps(issue), encoding="utf-8")
+    if found:
+        (run.folder / "triage.md").write_text(found, encoding="utf-8")
     (run.folder / "checkout").write_text(str(checkout.resolve()), encoding="utf-8")
     command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "plan", "--run", run.id]
     opened = subprocess.run(
@@ -221,29 +238,44 @@ def start(checkout: Path, repository: str, number: int, cli: str) -> Run:
         timeout=30,
     )
     try:
-        run.terminal = json.loads(opened.stdout)["address"]
+        terminal = json.loads(opened.stdout)["address"]
     except (ValueError, KeyError, TypeError) as error:
         run.enter("failed", "its terminal did not open")
         raise Failed((opened.stderr or opened.stdout).strip()[-300:]) from error
-    (run.folder / "terminal").write_text(run.terminal, encoding="utf-8")
+    (run.folder / "terminal").write_text(terminal, encoding="utf-8")
     return run
 
 
-ISSUE = "title,body,comments,labels,url"
+def _settled() -> None:
+    """Refuse while a run goes on; where one ended without it, note that and drop its copies."""
+    for each in runs():
+        if each.phase not in OVER:
+            if lives(each) or time.time() - each.began < OPEN_SECONDS:
+                raise Refused("another plan is being written; one runs at a time")
+            each.enter("failed", "its terminal closed")
+        if any((each.folder / name).exists() for name in COPIES):
+            _cleared(each)
+
+
+ISSUE = "title,body,comments,url"
+COPIES = ("desk", "given", "review")
 
 
 def lives(run: Run) -> bool:
-    """Whether the terminal that holds the run is still there."""
-    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
-        address = _terminal(run)
-        if not address:
-            return False
+    """Whether the terminal that holds the run is still there; also where hc does not say, for
+    another run would then remove what this one works on."""
+    address = _terminal(run)
+    if not address:
+        return False
+    with contextlib.suppress(OSError, ValueError, AttributeError, subprocess.SubprocessError):
         said = subprocess.run(
             ["hc", "get", address, "--json"], capture_output=True, text=True, timeout=15
         )
-        listed = json.loads(said.stdout)
+        listed = json.loads(said.stdout or said.stderr)
+        if said.returncode:
+            return listed.get("error", {}).get("kind") != "not_found"
         return (listed.get("name"), listed.get("state")) == (run.id[:32], "live")
-    return False
+    return True
 
 
 def hold(name: str) -> int:
@@ -263,6 +295,9 @@ def hold(name: str) -> int:
         run.enter("failed", _line(f"{type(error).__name__}: {error}"))
         raise
     finally:
+        for each in (signal.SIGTERM, signal.SIGHUP):  # hc says both, and this must end
+            signal.signal(each, signal.SIG_IGN)
+        _dismissed()
         _cleared(run)
     return 0 if run.phase == "ready" else 1
 
@@ -271,7 +306,7 @@ def _cleared(run: Run) -> None:
     """Drop the run's copies. What it wrote, its logs and the record of its places stay."""
     for each in (run.id, f"{run.id}-review"):
         run_place.close(each)
-    for name in ("desk", "given", "review"):
+    for name in COPIES:
         run_place._removed(run.folder / name)
 
 
@@ -284,11 +319,14 @@ def _plan(run: Run) -> None:
     home = Path(json.loads(file.read_bytes())["environment"]["HOME"])
     for each in desk.cwd.iterdir():  # so that the settings that name a repository by `~` hold too
         (home / each.name).symlink_to(each)
-    lead = Agent(run, board, "lead", file, desk.cwd, LARGE)
+    lead = Agent(run, board, "lead", file, desk.cwd)
     run.enter("planning")
-    said = lead.turn(_prompt("plan-lead.md", desk.words))
+    said, asked = lead.turn(_prompt("plan-lead.md", desk.words)), 0
     for left in reversed(range(ROUNDS)):
-        if desk.question.exists():
+        while os.path.lexists(desk.question):
+            asked += 1
+            if asked > QUESTIONS:
+                raise Failed(f"it asked more than {QUESTIONS} questions")
             said = lead.turn(_asked(run, board, desk.question))
         try:
             folder = _written(desk, said)
@@ -303,10 +341,15 @@ def _plan(run: Run) -> None:
                 f"The plan is not accepted yet. {error}\nCorrect it and end as before."
             )
     for decision in checked.decisions:
-        board.tell({"tell": "decision", **{k: _line(v) for k, v in vars(decision).items()}})
+        told = board.tell({"tell": "decision", **{k: _line(v) for k, v in vars(decision).items()}})
+        if not told["kept"]:
+            raise Failed(f"{_line(decision.id)} cannot be shown: {told['refused']}")
     run.plan, run.goal, run.tickets = folder.name, _line(checked.goal), checked.tickets
+    shown = run.folder / "given" / "plan"  # the lead can read it there, and not change it
+    shown.mkdir()
     for name, text in zip(("plan.yaml", "brief.md"), texts, strict=True):
-        (run.folder / name).write_text(text, encoding="utf-8")
+        for folder in (run.folder, shown):
+            (folder / name).write_text(text, encoding="utf-8")
     run.enter("reviewing", "another agent reads the plan and cannot change it")
     _reviewed(run, board, desk)
     run.enter("ready", "waits for you")
@@ -383,17 +426,17 @@ def _top(folder: Path) -> Path:
 
 
 def _copied(source: Path, copy: Path) -> str:
-    """A copy of what is published on the default branch, with no way back to where it came from."""
+    """A copy of what is published on the default branch, and of nothing else that the operator's
+    own repository holds. It shares no file with that one and has no way back to it."""
+    revision = _git("ls-remote", "origin", "HEAD", cwd=source).split("\t")[0]
+    triage_sources.obtain(source, source.name, revision)
     copy.parent.mkdir(parents=True, exist_ok=True)
-    _git("clone", "-q", "--no-checkout", "--no-tags", str(source), str(copy))
-    _git("remote", "set-url", "origin", _git("remote", "get-url", "origin", cwd=source), cwd=copy)
-    _git("fetch", "-q", "--no-tags", "origin", "HEAD", cwd=copy)
-    revision = _git("rev-parse", "FETCH_HEAD", cwd=copy)
+    _git("init", "-q", str(copy))
+    _git("fetch", "-q", "--no-tags", str(source), revision, cwd=copy)
     _git(
         "sparse-checkout", "set", "--no-cone", "/*", *(f"!*.{kind}" for kind in PICTURES), cwd=copy
     )
     _git("checkout", "-q", "--detach", revision, cwd=copy)
-    _git("remote", "remove", "origin", cwd=copy)
     ours, theirs = source / config.CONFIG_PATH, copy / config.CONFIG_PATH
     if ours.is_file():  # a repository may keep its settings on this Mac alone
         theirs.parent.mkdir(exist_ok=True)
@@ -437,6 +480,8 @@ def _issue(run: Run) -> str:
     lines = [f"# {issue['title']}", "", issue["url"], "", issue["body"] or "(no text)"]
     for comment in issue["comments"]:
         lines += ["", f"## Comment by {comment['author']['login']}", "", comment["body"]]
+    if (found := run.folder / "triage.md").exists():
+        lines += ["", "## What triage found", "", found.read_text(encoding="utf-8")]
     return "\n".join([*lines, ""])
 
 
@@ -456,10 +501,13 @@ def _line(text) -> str:
 
 
 def _text(file: Path) -> str:
-    """A text the agents wrote: a file of its own, never a link to another of this Mac's."""
+    """A text the agents wrote: a file of its own, never a link to another of this Mac's, nor a pipe
+    that would keep this waiting."""
     try:
-        opened = os.open(file, os.O_RDONLY | os.O_NOFOLLOW)
+        opened = os.open(file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         with os.fdopen(opened, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(opened).st_mode):
+                raise OSError("no plain file")
             return stream.read(plan_check.TEXT_BYTES + 1).decode()
     except (OSError, UnicodeDecodeError) as error:
         raise plan_check.Refused(f"{file.name}: it is missing or no plain text") from error
@@ -471,7 +519,7 @@ def _written(desk: Desk, said: str) -> Path:
     if not found:
         raise plan_check.Refused("your last line must be PLAN and the name of the plan's folder")
     folder = desk.plans / found[1]
-    if folder.is_symlink() or not folder.is_dir():
+    if folder.resolve() != folder or not folder.is_dir():  # nor behind a link
         raise plan_check.Refused(f"{found[1]} is no folder in {desk.plans}")
     return folder
 
@@ -486,10 +534,10 @@ def _asked(run: Run, board: team_board.Board, file: Path) -> str:
     name = f"Q{len((team_board.read(run.id) or {}).get('questions', ())) + 1}"
     row = asked if isinstance(asked, dict) else {}
     told = {
+        **{k: _line(v) for k, v in row.items()},
         "tell": "question",
         "id": name,
         "agent": "lead",
-        **{k: _line(v) for k, v in row.items()},
     }
     kept = board.tell(told)
     if not kept["kept"]:
@@ -507,8 +555,8 @@ def _reviewed(run: Run, board: team_board.Board, desk: Desk) -> None:
     own.mkdir(mode=0o700)
     read = [desk.cwd, run.folder / "given"]
     file = run_place.create(f"{run.id}-review", "planning", run.repository, [own], read)
-    words = {**desk.words, "plan": str(desk.plans / run.plan)}
-    reviewer = Agent(run, board, "reviewer", file, own, LARGE)
+    words = {**desk.words, "plan": str(run.folder / "given" / "plan")}
+    reviewer = Agent(run, board, "reviewer", file, own)
     said = reviewer.turn(_prompt("plan-review.md", words))
     for left in reversed(range(2)):
         refused = _concerns(board, said)
@@ -521,30 +569,36 @@ def _reviewed(run: Run, board: team_board.Board, desk: Desk) -> None:
 
 def _concerns(board: team_board.Board, said: str) -> str:
     """Keep what the reviewer raised; what is wrong with its answer, or ""."""
-    at = said.find("[")
-    try:
-        found, _ = json.JSONDecoder().raw_decode(said[at:]) if at >= 0 else (None, 0)
-    except ValueError:
-        found = None
-    if not isinstance(found, list) or not all(isinstance(each, dict) for each in found):
-        return "Your answer held no JSON array."
+    found = _last_list(said)
+    if found is None:
+        return "Your answer did not end with a JSON array of objects."
     for at, each in enumerate(found[:8], 1):
         fields = {name: _line(value) for name, value in each.items()}
-        kept = board.tell({"tell": "concern", "id": f"C{at}", "agent": "reviewer", **fields})
+        if isinstance(about := fields.get("about"), str):
+            fields["about"] = about[: team_board.NAME_CHARS].strip()
+        kept = board.tell({**fields, "tell": "concern", "id": f"C{at}", "agent": "reviewer"})
         if not kept["kept"]:
             return f"Concern {at} was not kept: {kept['refused']}."
     return ""
+
+
+def _last_list(said: str) -> list[dict] | None:
+    """The list that ends an answer, whatever is said, or in brackets, before it."""
+    for at in (at for at, sign in enumerate(said) if sign == "["):
+        with contextlib.suppress(ValueError):
+            found, end = json.JSONDecoder().raw_decode(said, at)
+            if not said[end:].strip("` \n") and all(isinstance(each, dict) for each in found):
+                return found
+    return None
 
 
 class Agent:
     """One agent this program starts itself. A turn is one run of its program, which ends with its
     answer; the next turn goes on with the same conversation."""
 
-    def __init__(
-        self, run: Run, board: team_board.Board, name: str, file: Path, cwd: Path, size: str
-    ):
+    def __init__(self, run: Run, board: team_board.Board, name: str, file: Path, cwd: Path):
         self._run, self._board, self._name = run, board, name
-        self._file, self._cwd, self._model = file, cwd, MODELS[run.cli][size]
+        self._file, self._cwd, self._model = file, cwd, MODELS[run.cli][LARGE]
         self._session = ""
         self._doing = "starts"
         self._log = run.folder / f"{name}.jsonl"
@@ -574,10 +628,11 @@ class Agent:
                 start_new_session=True,
             )
             assert child.stdout is not None
-            late = threading.Timer(TURN_SECONDS, _end, [child])
+            slow, over = threading.Event(), threading.Event()
+            late = threading.Timer(TURN_SECONDS, lambda: (slow.set(), _end(child)))
             late.start()
-            helpers = threading.Event()
-            threading.Thread(target=self._helpers, args=[helpers], daemon=True).start()
+            helpers = threading.Thread(target=self._helpers, args=[over], daemon=True)
+            helpers.start()
             try:
                 for line in child.stdout:
                     log.write(line)
@@ -590,11 +645,14 @@ class Agent:
                 code = child.wait()
             finally:
                 late.cancel()
-                helpers.set()
                 _end(child)
-        if code or failed or not said:
+                over.set()
+                helpers.join()
+                _dismissed()
+        if code or failed or not said or slow.is_set():
             self._tell("failed")
-            why = failed or (f"it ended with code {code}" if code else "it gave no answer")
+            why = f"it took longer than {TURN_SECONDS} seconds" if slow.is_set() else failed
+            why = why or (f"it ended with code {code}" if code else "it gave no answer")
             raise Failed(f"the {self._name} agent stopped: {why} — its log is {self._log}")
         self._doing = _line(said.strip().splitlines()[-1])
         self._tell("done")
@@ -615,48 +673,60 @@ class Agent:
 
     def _helpers(self, over: threading.Event) -> None:
         """While the turn goes on, show each agent this one started, as hc lists it."""
-        seen: dict[str, str] = {}
+        seen: set[str] = set()
         while not over.wait(3):
-            with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
-                listed = _children()
-                for name, busy in listed.items():
-                    seen[name] = "working" if busy else "waiting"
+            with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
+                listed = {each["name"]: each.get("status") for each in _started()}
+                seen |= set(listed)
                 for name in seen:
-                    state = seen[name] if name in listed else "done"
-                    self._board.tell(
-                        {
-                            "tell": "agent",
-                            "name": name,
-                            "state": state,
-                            "doing": f"for {self._name}",
-                        }
-                    )
+                    busy = "working" if listed.get(name) == "working" else "waiting"
+                    self._helper(name, busy if name in listed else "done")
+        for name in seen:
+            self._helper(name, "done")
+
+    def _helper(self, name: str, state: str) -> None:
+        self._board.tell(
+            {"tell": "agent", "name": name, "state": state, "doing": f"for {self._name}"}
+        )
 
 
-OTHERS: set[str] = set()  # the terminals known to be no child of this one
+PARENTS: dict[str, str | None] = {}  # which terminal started each, as hc said; it never changes
 
 
-def _children() -> dict[str, bool]:
-    """Each live terminal that this one started, and whether its agent is at work."""
+def _started() -> list[dict]:
+    """Each live terminal that this one started, or that one of those did."""
     me = os.environ.get("HC_TERMINAL_ID")
+    if not me:
+        return []
     said = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=15)
-    listed = json.loads(said.stdout)["terminals"] if me else []
-    found = {}
-    for each in listed:
-        # The list does not say whose child a terminal is.
-        if each.get("name") and each.get("state") == "live" and each["address"] not in OTHERS:
+    live = [e for e in json.loads(said.stdout)["terminals"] if e.get("state") == "live"]
+    for each in live:  # the list does not say whose child a terminal is
+        if each["address"] not in PARENTS:
             asked = ["hc", "get", each["address"], "--json"]
             one = subprocess.run(asked, capture_output=True, text=True, timeout=15)
-            if json.loads(one.stdout).get("parent") == me:
-                found[each["name"]] = each.get("status") == "working"
-            else:
-                OTHERS.add(each["address"])
-    return found
+            PARENTS[each["address"]] = json.loads(one.stdout).get("parent")
+    ours, found = {me}, []
+    while more := [e for e in live if e not in found and PARENTS[e["address"]] in ours]:
+        found += more
+        ours |= {each["address"] for each in more}
+    return [{**each, "name": each.get("name") or each["address"]} for each in found]
+
+
+def _dismissed() -> None:
+    """End every agent still open that this run started: nobody reads its report any more."""
+    with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
+        for each in _started():
+            subprocess.run(["hc", "kill", each["address"]], capture_output=True, timeout=30)
 
 
 def _end(child: subprocess.Popen) -> None:
-    with contextlib.suppress(OSError):
-        os.killpg(child.pid, signal.SIGTERM)
+    """End an agent's program and all it started; one that does not listen is not asked twice."""
+    for each in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(OSError):
+            os.killpg(child.pid, each)
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            child.wait(END_SECONDS)
+            return
 
 
 @dataclass

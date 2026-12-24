@@ -159,7 +159,7 @@ Pi has no role files and no `--agent` flag, so an explicitly selected role trave
 the runtime reads the user's own Claude role file (`~/.claude/agents/<agent>.md`, front matter aside — set
 `AGENT_RUNTIME_ROLE_DIR` to another directory) and puts the role's content in the task, under the role's
 name and ahead of the task itself; the runtime states the report protocol there too, naming Pi's own tool
-(`mcp__agent-runtime__report`). A role file that is missing, empty or unreadable is a refusal: nothing is
+(`mcp__agent_runtime__report`). A role file that is missing, empty or unreadable is a refusal: nothing is
 launched. Pi has no token accounting.
 
 Provider scrubbing is family-aware: a `pi` spawn keeps `MINIMAX_API_KEY` and the Pi provider variables

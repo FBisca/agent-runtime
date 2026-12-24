@@ -1004,6 +1004,14 @@ A run SHALL plan one issue without a person present and end with a whole plan th
 - WHEN planning has no place, another plan is being written, or nobody is at the terminal
 - THEN nothing starts
 
+#### Scenario: S6
+- WHEN the reviewer reads the plan
+- THEN it reads the very texts that were checked and are kept, whatever an agent writes afterwards
+
+#### Scenario: S7
+- WHEN a turn ends, takes too long, or the run is stopped
+- THEN every agent it started is ended, and the run says what happened
+
 ### Requirement: Plans drawn in Dispatcher
 The screen SHALL show each plan a team writes with its team, its questions and its decisions, and offer what the operator can do with it.
 

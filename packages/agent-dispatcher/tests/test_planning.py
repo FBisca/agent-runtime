@@ -2,6 +2,7 @@
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -35,11 +36,17 @@ home = pathlib.Path(os.getcwd())
 for name, text in turn.get("files", {{}}).items():
     file = home / name
     file.parent.mkdir(parents=True, exist_ok=True)
-    if text.startswith("->"):
+    if text == "|":
+        os.mkfifo(file)
+    elif text.startswith("->"):
         file.symlink_to(text[2:])
     else:
         file.write_text(text)
 said = turn["said"]
+if turn.get("deaf"):
+    import signal, time
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    time.sleep(60)
 if who == "claude":
     print(json.dumps({{"type": "system", "subtype": "init", "session_id": "conversation-1"}}))
     call = {{"type": "tool_use", "name": "Read", "input": {{"file_path": "src/export.py"}}}}
@@ -120,7 +127,12 @@ def plan(home, tmp_path, monkeypatch, request):
         issue["comments"] = [{"author": {"login": "ana"}, "body": "Mine too."}]
         (run.folder / "issue.json").write_text(json.dumps(issue))
         (run.folder / "checkout").write_text(str(home / "work/app"))
-        planning.hold(run.id)
+        before = {each: signal.getsignal(each) for each in (signal.SIGTERM, signal.SIGHUP)}
+        try:
+            planning.hold(run.id)
+        finally:
+            for each, handler in before.items():
+                signal.signal(each, handler)
         given = [json.loads(p.read_text()) for p in sorted(programs.glob("turn-*"))]
         return planning.load(run.id), given
 
@@ -180,23 +192,27 @@ def test_the_reviewer_cannot_write_the_plan(plan):
     assert desk in reviewer["read"]
 
 
-def test_a_question_waits_for_the_owner_and_the_answer_goes_on(plan, monkeypatch):
+@pytest.mark.parametrize("said_more", [False, True])
+def test_a_question_waits_for_the_owner_and_the_answer_goes_on(plan, monkeypatch, said_more):
     asked = {"question": "Delete the old column?", "recommendation": "No.", "why": "It is final."}
     monkeypatch.setattr(team_board, "_require_operator", lambda: None)
     seen = []
 
     def owner():
-        while not (rows := team_board.waiting("planning-0123456789ab")):
+        while len(seen) <= planning.ROUNDS:
+            for row in team_board.waiting("planning-0123456789ab"):
+                seen.append((row["question"], planning.load("planning-0123456789ab").phase))
+                team_board.answer("planning-0123456789ab", row["id"], "Keep it.")
             time.sleep(0.02)
-        seen.append((rows[0]["question"], planning.load("planning-0123456789ab").phase))
-        team_board.answer("planning-0123456789ab", rows[0]["id"], "Keep it.")
 
     monkeypatch.setattr(planning, "WAIT_SECONDS", 0.05)
     threading.Thread(target=owner, daemon=True).start()
+    # What an agent calls its question never decides which answer it waits for.
+    asked |= {"id": "x", "tell": "agent"} if said_more else {}
     stopped = {"files": {"question.json": json.dumps(asked)}, "said": "I stopped."}
-    run, given = plan(stopped, WRITTEN, REVIEWED)
-    assert run.phase == "ready"
-    assert seen[0][0] == "Delete the old column?"
+    run, given = plan(*[stopped] * (planning.ROUNDS + 1), WRITTEN, REVIEWED)
+    assert run.phase == "ready", "a question uses up no round"
+    assert [row[0] for row in seen] == ["Delete the old column?"] * (planning.ROUNDS + 1)
     assert "The owner answered your question: Keep it." in given[1][0][-1]
 
 
@@ -208,23 +224,166 @@ def test_a_question_waits_for_the_owner_and_the_answer_goes_on(plan, monkeypatch
         ([{"said": "I am done."}] * planning.ROUNDS, "your last line must be PLAN"),
         ([{"said": "PLAN 2026-12-25-nothing"}] * planning.ROUNDS, "is no folder in"),
         ([WRITTEN, *[{"said": "Fine."}] * 2], "its review could not be read"),
+        ([WRITTEN, *[{"said": f"{json.dumps([CONCERN])} Bye."}] * 2], "its review could not be"),
+        ([{"said": "x", "deaf": True}], "it took longer than"),
     ],
-    ids=["model", "code", "no-plan", "no-folder", "no-review"],
+    ids=["model", "code", "no-plan", "no-folder", "no-review", "review-not-last", "deaf"],
 )
-def test_a_run_that_fails_says_why_and_keeps_no_plan_as_ready(plan, turns, why):
+def test_a_run_that_fails_says_why_and_keeps_no_plan_as_ready(plan, turns, why, monkeypatch):
+    monkeypatch.setattr(planning, "TURN_SECONDS", 2 if "longer" in why else 60)
+    monkeypatch.setattr(planning, "END_SECONDS", 0.2)
     run, _ = plan(*turns)
     assert run.phase == "failed" and why in run.note
     assert run.ended is not None
 
 
-def test_a_plan_that_is_a_link_to_another_file_is_not_read(plan, home):
-    (home / "private").write_text(PLAN)
+@pytest.mark.parametrize(
+    ("kind", "why"),
+    [("->", "no plain text"), ("|", "no plain text"), ("folder", "is no folder in")],
+)
+def test_what_is_no_file_of_the_plans_own_is_not_read(plan, home, kind, why):
     folder = f"work/plans/app/{SLUG}"
-    linked = {f"{folder}/plan.yaml": f"->{home}/private", f"{folder}/brief.md": BRIEF}
+    published(home / "private", {"plan.yaml": PLAN, "brief.md": BRIEF})
+    odd = f"->{home}/private/plan.yaml" if kind == "->" else kind
+    linked = {f"{folder}/plan.yaml": odd, f"{folder}/brief.md": BRIEF}
+    if kind == "folder":
+        linked = {folder: f"->{home}/private"}
     said = {"said": f"PLAN {SLUG}"}
     run, given = plan({"files": linked, **said}, *[said] * (planning.ROUNDS - 1))
     assert run.phase == "failed"
-    assert "plan.yaml: it is missing or no plain text" in given[1][0][-1]
+    assert why in given[1][0][-1]
+
+
+def test_a_plan_is_checked_against_what_is_published_now(plan, home):
+    """The operator's checkout may not have it yet."""
+    contract = PLAN.replace("requirements:", "spec: docs/specs/export.md\nrequirements:")
+    other = home / "work/other"
+    git(home / "work", "clone", "-q", str(home / "work/app.git"), str(other))
+    (other / "docs/specs").mkdir(parents=True)
+    (other / "docs/specs/export.md").write_text("# Export\n")
+    git(other, "add", "-A")
+    git(other, "commit", "-q", "-m", "a spec")
+    git(other, "push", "-q", "origin", "HEAD:main")
+    run, _ = plan({"files": files(contract=contract), "said": f"PLAN {SLUG}"}, REVIEWED)
+    assert (run.phase, run.note) == ("ready", "waits for you")
+
+
+def test_the_copies_hold_only_what_is_published_and_share_no_file(plan, home):
+    app = home / "work/app"
+    git(app, "checkout", "-q", "-b", "private")
+    (app / "mine.txt").write_text("not published")
+    git(app, "add", "mine.txt")
+    git(app, "commit", "-q", "-m", "mine")
+    mine = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=app, capture_output=True, text=True
+    ).stdout.strip()
+    seen = {}
+    looked = planning.Agent.turn
+
+    def turn(self, message):
+        copy = self._run.folder / "desk/work/app"
+        seen["mine"] = subprocess.run(["git", "cat-file", "-e", mine], cwd=copy).returncode
+        packed = copy.glob(".git/objects/**/*")
+        seen["links"] = {file.stat().st_nlink for file in packed if file.is_file()}
+        return looked(self, message)
+
+    planning.Agent.turn = turn
+    try:
+        run, _ = plan(WRITTEN, REVIEWED)
+    finally:
+        planning.Agent.turn = looked
+    assert run.phase == "ready"
+    assert seen == {"mine": 1, "links": {1}}
+
+
+def test_the_reviewer_reads_the_very_plan_that_was_checked(plan):
+    later = {"files": {f"../desk/work/plans/app/{SLUG}/brief.md": "changed"}, **REVIEWED}
+    run, given = plan(WRITTEN, later)
+    message = given[1][0][-1]
+    assert (run.phase, (run.folder / "brief.md").read_text()) == ("ready", BRIEF)
+    assert str(run.folder.resolve() / "given/plan/plan.yaml") in message
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        f"S2 returns `[]` for none. See [D1].\n{json.dumps([CONCERN])}",
+        f"```json\n{json.dumps([CONCERN | {'about': 'the plan ' * 40}])}\n```",
+    ],
+)
+def test_no_concern_is_lost_in_the_words_around_it(plan, said):
+    run, _ = plan(WRITTEN, {"said": said})
+    board = team_board.read(run.id)
+    assert run.phase == "ready" and board is not None
+    assert [row["concern"] for row in board["concerns"]] == [CONCERN["concern"]]
+
+
+def test_no_helper_outlives_the_turn_that_started_it(home, monkeypatch):
+    """`gather` is the lead's, `deep` is gather's, and the operator's own terminal stays."""
+    parents = {"t1": "t0", "t2": "t1", "t9": None}
+    ended = []
+
+    def hc(command, **_options):
+        if command[1] == "ls":
+            listed = [{"address": a, "name": a, "state": "live", "status": "idle"} for a in parents]
+            said = {"terminals": listed}
+        else:
+            said = {"parent": parents[command[2]]}
+            ended.extend([command[2]] if command[1] == "kill" else [])
+        return subprocess.CompletedProcess(command, 0, json.dumps(said), "")
+
+    monkeypatch.setenv("HC_TERMINAL_ID", "t0")
+    monkeypatch.setattr(planning, "PARENTS", {})
+    monkeypatch.setattr(planning.subprocess, "run", hc)
+    planning._dismissed()
+    assert sorted(ended) == ["t1", "t2"]
+
+
+@pytest.mark.parametrize(
+    ("said", "live"),
+    [
+        ((0, '{"name": "planning-0123456789ab", "state": "live"}'), True),
+        ((0, '{"name": "planning-0123456789ab", "state": "exited"}'), False),
+        ((3, '{"error": {"kind": "not_found"}}'), False),
+        ((1, "busy"), True),
+        (subprocess.TimeoutExpired("hc", 15), True),
+    ],
+    ids=["live", "over", "gone", "broken", "late"],
+)
+def test_only_a_clear_answer_says_that_a_run_is_dead(home, monkeypatch, said, live):
+    run = waiting()
+
+    def hc(command, **_options):
+        if isinstance(said, Exception):
+            raise said
+        return subprocess.CompletedProcess(command, said[0], said[1], "")
+
+    monkeypatch.setattr(planning.subprocess, "run", hc)
+    assert planning.lives(run) is live
+
+
+def test_what_triage_found_is_part_of_the_issue(home):
+    run = waiting()
+    issue = {"title": "Last row", "url": "https://example.com/7", "body": "", "comments": []}
+    (run.folder / "issue.json").write_text(json.dumps(issue))
+    assert "What triage found" not in planning._issue(run)
+    (run.folder / "triage.md").write_text("The loop stops one row early.")
+    assert "## What triage found\n\nThe loop stops" in planning._issue(run)
+
+
+def test_a_run_that_is_over_shows_nobody_at_work(home):
+    run = waiting("stopped")
+    told = {"tell": "agent", "name": "decision", "state": "working", "doing": "Answers."}
+    assert team_board.Board(run.id).tell(told)["kept"]
+    (row,) = planning.listed()
+    assert [agent["state"] for agent in row["board"]["agents"]] == ["done"]
+
+
+def test_a_start_removes_the_copies_a_killed_run_left(home, monkeypatch):
+    run = waiting("stopped")
+    (run.folder / "desk").mkdir()
+    planning._settled()
+    assert not (run.folder / "desk").exists()
 
 
 @pytest.mark.parametrize("phase", ["ready", "planning"])

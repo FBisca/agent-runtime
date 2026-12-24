@@ -295,11 +295,11 @@ def plan_command(args: argparse.Namespace) -> int:
             raise PreviewError(queue_report.way_out(refusals))
         known = triage_evidence.configured_repositories(workspace)
         repository, checkout = triage_evidence.selected_repository(known, repository)
-        run = planning.start(checkout, repository, int(number), args.agent)
+        run = planning.start(checkout, repository, int(number), args.agent, args.triage)
     except (PreviewError, controls.ControlError, ValueError) as error:
         print(f"agent-dispatcher: {error}", file=sys.stderr)
         return 2
-    print(f"Planning {args.issue} as {run.id}. Watch it: hc attach {run.terminal}")
+    print(f"Planning {args.issue} as {run.id}. Watch it: hc attach {planning._terminal(run)}")
     return 0
 
 
@@ -498,6 +498,12 @@ def command_parser() -> argparse.ArgumentParser:
     )
     plan.add_argument("issue", nargs="?", metavar="OWNER/NAME#NUMBER", help="none lists the runs")
     plan.add_argument("--agent", choices=("claude", "pi"), default="claude")
+    plan.add_argument(
+        "--triage",
+        default="",
+        metavar="RUN",
+        help="the triage run whose findings the plan starts from",
+    )
     plan.add_argument("--run", help=argparse.SUPPRESS)
     route = commands.add_parser(
         "triage-route",

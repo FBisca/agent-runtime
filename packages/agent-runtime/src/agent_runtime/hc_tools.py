@@ -366,7 +366,7 @@ def spawn(arguments, env, ctx):  # noqa: PLR0912, PLR0915
     if cli == "pi":
         protocol = protocol.replace(
             "the agent-runtime report tool as report(",
-            "the agent-runtime report tool `mcp__agent-runtime__report` as ",
+            "the agent-runtime report tool `mcp__agent_runtime__report` as ",
         )
         # Pi has no role file: the role's content and the dispatch contract travel in the task itself.
         if instructions is not None:

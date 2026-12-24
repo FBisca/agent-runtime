@@ -10,6 +10,7 @@ is a file of its own beside it, made once, so that no two answers write over one
 import hashlib
 import json
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -101,9 +102,14 @@ class Board:
 
     def __init__(self, assignment: str, clock=time.time):
         self._assignment, self._clock = assignment, clock
+        self._one = threading.Lock()  # what is told is read, changed and written as one
 
     def tell(self, told) -> dict:
         """Keep one thing an agent tells: {"kept": True}, or why not, for the agent to correct."""
+        with self._one:
+            return self._kept(told)
+
+    def _kept(self, told) -> dict:
         path = _path(self._assignment)
         kind = told.get("tell") if isinstance(told, dict) else None
         if not isinstance(kind, str) or kind not in KINDS:
