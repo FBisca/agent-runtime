@@ -323,7 +323,8 @@ def with_children(status: dict, terminals: list | None) -> dict:
     """The status with each job's address kept only while hc lists that job's own child there.
 
     The address is the one the launch verified; a name alone never gives a job a terminal. A job
-    that ended, or whose address holds another terminal or none, has nothing to open."""
+    that ended, or whose address holds another terminal or none, has nothing to open; `ran_at` says
+    where one that ended ran, for a reader that checks whose terminal is there now."""
     if "interactive_jobs" not in status:
         return status
     listed = {row["address"]: row.get("name") for row in terminals or ()}
@@ -341,7 +342,8 @@ def with_children(status: dict, terminals: list | None) -> dict:
             job = {**job, "phase": "blocked" if job["held"] else "failed", "request": None}
         if job["phase"] not in RUNNING_PHASES or listed.get(address) != child:
             child = address = None
-        jobs.append({**job, "address": address, "child": child})
+        ran_at = None if job["phase"] in RUNNING_PHASES else job.get("address")
+        jobs.append({**job, "address": address, "child": child, "ran_at": ran_at})
     return {**status, "interactive_jobs": jobs}
 
 

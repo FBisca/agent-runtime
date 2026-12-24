@@ -135,6 +135,32 @@ def test_the_tui_command_draws_reports_and_follows_the_keys_in_a_terminal(tmp_pa
         terminal.close()
 
 
+@pytest.mark.spec("Text reader")
+def test_a_plan_opens_in_bat_and_the_plan_is_still_there_after_it(tmp_path):
+    env = environment(tmp_path.resolve())
+    bat, asked = tmp_path / "bin" / "bat", tmp_path / "asked"
+    # Holds the terminal until a key, as a pager does.
+    bat.write_text(
+        f"#!/bin/sh\necho \"$@\" > '{asked}'\ncat\nhead -c 1 < /dev/tty > /dev/null\n",
+        encoding="utf-8",
+    )
+    bat.chmod(0o755)
+    terminal = Terminal(env)
+    try:
+        terminal.expect("plan-a")
+        terminal.press("\x1bOB\r")
+        terminal.expect("Read plan")
+        terminal.press("\x1bOB\r")
+        terminal.expect("schema: plan/2")
+        terminal.press("\r")
+        terminal.expect("Read plan")
+        terminal.press("q")
+        assert terminal.finish() == 0
+    finally:
+        terminal.close()
+    assert "--language=yaml" in asked.read_text(encoding="utf-8")
+
+
 @pytest.mark.spec("TUI navigation")
 def test_a_project_stays_folded_or_open_when_the_tui_starts_again(tmp_path):
     env = environment(tmp_path.resolve())

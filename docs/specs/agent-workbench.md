@@ -164,6 +164,32 @@ The TUI SHALL show the local evidence report of one triage candidate as a card: 
 - WHEN the overview is read again while the triage screen is open
 - THEN no evidence is collected until the operator presses refresh
 
+### Requirement: Triage runs
+The TUI SHALL list the triage runs under a header of their own and open each one.
+
+#### Scenario: the list
+- WHEN some runs ended without a proposal
+- THEN one line counts them until the operator opens it, and every other run has a row with its outcome and, once it is over, how long ago that was
+
+#### Scenario: a run that is over
+- WHEN the operator presses Enter or Right on it
+- THEN the screen shows how it ended, when, how long it took and, without a proposal, why, and offers what can be read of it
+
+#### Scenario: a terminal that is not the run's
+- WHEN the run's terminal is gone or another program has its address
+- THEN none of that terminal is shown and a kept proposal can still be read
+
+### Requirement: Text reader
+The TUI SHALL open text that no longer changes in `bat`, highlighted, and return to the same place.
+
+#### Scenario: what opens
+- WHEN the operator opens a plan or its brief, a proposal, the conversation of a run that is over, or the checkouts that cannot be read
+- THEN that text opens in the reader with its lines broken between words
+
+#### Scenario: no bat
+- WHEN `bat` is not installed
+- THEN the text opens in `less`
+
 ### Requirement: TUI navigation
 The TUI SHALL open what the operator selects and return, with arrow, Enter and Escape keys.
 
@@ -181,7 +207,7 @@ The TUI SHALL open what the operator selects and return, with arrow, Enter and E
 
 #### Scenario: a plan
 - WHEN the operator presses Enter on a plan
-- THEN the screen shows its live workers, its pull requests to merge and its tickets
+- THEN the screen offers the plan and its brief to read, and shows its live workers, its pull requests to merge and its tickets
 
 #### Scenario: a live worker
 - WHEN the operator presses Enter on a live worker
@@ -189,7 +215,7 @@ The TUI SHALL open what the operator selects and return, with arrow, Enter and E
 
 #### Scenario: checkouts that cannot be read
 - WHEN the operator presses Enter on the line that counts them
-- THEN the screen shows each checkout with its reason
+- THEN each checkout is shown with its reason
 
 #### Scenario: a project
 - WHEN the operator presses Enter on a project's name

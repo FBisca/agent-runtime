@@ -29,7 +29,8 @@ from typing import Any, NamedTuple
 from agent_orchestrator import plan as yaml_plan
 from agent_orchestrator import workbench, workbench_needs
 
-from . import controls, overview, quota, triage_terminal
+from . import controls, overview, quota, reading, triage_terminal
+from .reading import REASONS, clean
 
 REFRESH_SECONDS = 20
 # A wider terminal would only push a row's state away from its name.
@@ -84,19 +85,13 @@ JOB_LOOKS = {
     "failed": ("✕", "failed", "bad"),
     "cancelled": ("○", "cancelled", "dim"),
 }
+# The phases of a run that ended by itself or was stopped, with nothing left to settle.
+ENDED = ("completed", "failed", "cancelled")
+# What `folds` keeps once the operator opens the runs that ended without a proposal.
+EARLIER = "runs without a proposal"
 STATES = {"DRAFT": "needs approval", "APPROVED": "ready to start"}
 HALTED = ("paused", "draining")
 GAPS = {"thread": "Issue thread", "duplicates": "Duplicates", "code": "Code"}
-REASONS = {
-    "bound-reached": "too many matches to read them all",
-    "no-match": "nothing matched",
-    "read-failed": "GitHub could not be read",
-    "revision-unavailable": "its latest version could not be read",
-    "sensitive-content": "held back, it may contain a secret",
-    "source-omitted": "some files were held back",
-    "unverified-repository": "the checkout could not be verified",
-    "unverified-revision": "its latest version could not be verified",
-}
 NO_TERMINAL = (
     "agent-dispatcher: tui draws on a terminal — run it in one, such as "
     "`hc run --name dispatcher agent-dispatcher tui`"
@@ -155,11 +150,6 @@ def width_of(char: str) -> int:
 
 def cells(text: str) -> int:
     return sum(map(width_of, text))
-
-
-def clean(text) -> str:
-    """Text from a plan, a ledger or a terminal, with nothing that could move the cursor."""
-    return "".join(char for char in str(text).expandtabs() if char.isprintable())
 
 
 def chunks(text: str, room: int) -> list[str]:
@@ -314,10 +304,14 @@ def quota_rows(room: int, route: str, provider: dict, now: float) -> list[Row]:
     return rows
 
 
-def job_line(room: int, job: dict) -> Line:
-    """One triage job by its issue and provider."""
+def job_line(room: int, job: dict, over: str = "") -> Line:
+    """One triage run by its issue and provider; `over` is how long ago it was over."""
     mark, word, style = JOB_LOOKS.get(job["phase"], ("·", job["phase"], ""))
-    return fit(room, f"{mark} {job_name(job)}", word, style)
+    word = "proposal" if job.get("result") else word
+    # The times stand in a column of their own where there is room for one.
+    right = f"{word} {over:>{8 if room >= 50 else 0}}" if over else word
+    name = (job_name(job), "dim" if job["phase"] in ENDED and not job.get("result") else "")
+    return phrase(room, (f"{mark} ", style), name, right=right, tail=style)
 
 
 def job_name(job: dict) -> str:
@@ -497,7 +491,65 @@ def stop_job(assignment: str) -> str:
 def read_result(assignment: str) -> str:
     from . import interactive_result
 
-    return interactive_result.render(interactive_result.reopen(assignment))
+    return reading.proposal(interactive_result.reopen(assignment))
+
+
+def its_terminal(job: dict) -> dict:
+    """What hc says of the terminal a run that is over had, while it is still that run's."""
+    listed = json.loads(run_command(["hc", "get", job["ran_at"], "--json"], 15))
+    if listed.get("name") != triage_terminal.child_name(job):
+        raise ValueError("that terminal is no longer this run's, so nothing was read")
+    return listed
+
+
+def read_times(jobs: list[dict]) -> dict[str, tuple | None]:
+    """When each run began and was over; None when nothing says so any more. One whose terminal is
+    still closing is left out, to be asked for again."""
+    found = {}
+    for job in jobs:
+        try:
+            listed = its_terminal(job)
+        except ValueError:
+            found[job["assignment_id"]] = None
+            continue
+        if listed.get("finished_ms"):
+            times = (listed["created_ms"] / 1000, listed["finished_ms"] / 1000)
+            found[job["assignment_id"]] = times
+    return found
+
+
+def read_conversation(job: dict) -> str:
+    its_terminal(job)
+    return run_command(["hc", "read", job["ran_at"], "--lines", "5000"], 15)
+
+
+def why_over(conversation: str) -> str:
+    """The reason the run itself printed last."""
+    said = [line for line in conversation.splitlines() if line.startswith("agent-dispatcher:")]
+    return said[-1].partition(":")[2].strip() if said else ""
+
+
+@contextlib.contextmanager
+def lent():
+    """The controlling terminal is another program's until this ends; curses then has it back."""
+    curses.def_prog_mode()
+    curses.endwin()
+    try:
+        yield
+    finally:
+        curses.reset_prog_mode()
+        curses.flushinp()
+
+
+def page(text: str, language: str) -> None:
+    """Show text that no longer changes in the reader until the operator comes back."""
+    room = min(curses.COLS - 1, reading.WIDTH)
+    shown = reading.folded(text, room, language).encode()
+    with lent():
+        environment = {**os.environ, **reading.LESS_KEYS}
+        done = subprocess.run(reading.viewer(language), input=shown, env=environment)
+    if done.returncode:
+        raise ValueError(f"the reader stopped with exit {done.returncode}")
 
 
 def foreground(action: str, target: str, child: str = "") -> str:
@@ -510,17 +562,12 @@ def foreground(action: str, target: str, child: str = "") -> str:
             "live",
         ):
             raise ValueError("That conversation is no longer there.")
-    curses.def_prog_mode()
-    curses.endwin()
-    try:
+    with lent():
         if action == "approve":
             return controls.ssh_boundary().approve(target)
         print(r"Ctrl+\ detaches without stopping.", flush=True)
         triage_terminal.attach(target)
         return "back in Dispatcher"
-    finally:
-        curses.reset_prog_mode()
-        curses.flushinp()
 
 
 def read_queue() -> dict:
@@ -678,6 +725,8 @@ class Screen:
         # The repositories whose plans the operator folded.
         self.folds = folds
         self.folded = read_folds(folds) if folds else set()
+        # When each run that is over began and ended, by assignment: read once, it cannot change.
+        self.times: dict[str, tuple | None] = {}
         self.outcomes: list[dict] = []
         self.notice = ""
         self.reported: str | None = None
@@ -714,9 +763,18 @@ class Screen:
             self._report()
             if self.views[-1].kind == "job":
                 self._load(self.views[-1])
+            if new := [
+                job
+                for job in (self._status() or {}).get("interactive_jobs", ())
+                if job.get("ran_at") and job["assignment_id"] not in self.times
+            ]:
+                self.start(partial(read_times, new), self._timed)
         if self.again:
             self.again = False
             self.refresh()
+
+    def _timed(self, times, error) -> None:
+        self.times.update(times or {})
 
     def _queue_read(self, answer, error) -> None:
         self.queue_loading = False
@@ -729,12 +787,14 @@ class Screen:
         """The read an opened screen needs of its own."""
         if view.loading:
             return
-        if view.kind == "result":
-            work = partial(read_result, view.target[1])
-        elif view.kind == "worker":
+        if view.kind == "worker":
             work = partial(read_output, view.target[1])
         elif view.kind == "job" and (job := self._job(view.target[1])) and job.get("address"):
             work = partial(read_child, job["address"], job["child"])
+        elif view.kind == "run" and (job := self._job(view.target[1])) and job.get("ran_at"):
+            if view.data is not None:
+                return
+            work = partial(read_conversation, job)
         elif view.kind == "plan" and (found := self._plan(*view.target)):
             work = partial(read_tickets, found[1]["path"], view.target[0])
         elif view.kind == "triage":
@@ -832,17 +892,24 @@ class Screen:
 
         self.start(work, done, keep=True)
 
+    def _page(self, read, language: str) -> None:
+        """Opens what `read` returns in the reader."""
+        try:
+            page(read(), language)
+        except Exception as error:
+            self.notice = str(error)
+
     # Rows
 
     def _rows(self, view: View, room: int) -> list[Row]:
         if view.kind == "plan":
             return self._plan_rows(view, room)
-        if view.kind in ("worker", "result"):
+        if view.kind == "worker":
             return self._output_rows(view, room)
+        if view.kind == "run":
+            return self._run_card(view, room)
         if view.kind == "job":
             return self._job_rows(view, room)
-        if view.kind == "unread":
-            return self._unread_rows(room)
         if view.kind == "triage":
             return self._triage_rows(view, room)
         inner, needs = room - 4, self._needs()
@@ -852,6 +919,7 @@ class Screen:
             self._title(inner),
             self._dispatcher_rows(inner),
             section(inner, "? Needs you", "need", need_rows, str(len(needs))),
+            section(inner, "◷ Triage runs", "work", self._run_rows(inner), "→ to open"),
             section(inner, "→ Next issue", "next", self._queue_rows(inner)),
             section(inner, "Actions", "work", self._action_rows(inner), "Enter to run"),
             waiting=bool(needs),
@@ -881,8 +949,6 @@ class Screen:
         # Every hold carries the same reason when the terminal records cannot be read.
         unread = {hold["address_error"] for hold in self._holds() if "address_error" in hold}
         rows += [row for reason in sorted(unread) for row in wrapped(room, reason, "need")]
-        for job in status.get("interactive_jobs", ()):
-            rows.append(self._job_row(room, job))
         # A running job's slot is its row above: releasing it is no substitute for a shutdown.
         jobs = overview.triage_jobs(status, overview.RUNNING_PHASES)
         running = {job["assignment_id"] for job in jobs}
@@ -923,18 +989,28 @@ class Screen:
                 ("stop", assignment),
                 partial(self._act, "stop", partial(stop_job, assignment)),
             )
-        if job.get("result"):
-            view = View("result", (job_name(job), assignment))
-            yield Row(
-                action_line(room, "Read proposal", issue_name(job)),
-                ("result", assignment),
-                partial(self._open, view),
-                enters=True,
-            )
+
+    def _run_rows(self, room: int) -> list[Row]:
+        """Every run in sight but those that ended with nothing to read, which fold into one line."""
+        jobs = (self._status() or {}).get("interactive_jobs", ())
+        earlier = [job for job in jobs if job["phase"] in ENDED and not job.get("result")]
+        rows = [self._job_row(room, job) for job in jobs if job not in earlier]
+        if earlier:
+            opened = EARLIER in self.folded
+            said = f"{'▾' if opened else '▸'} {len(earlier)} without a proposal"
+            fold = partial(self._fold, EARLIER)
+            rows.append(Row(Line(said, style="dim"), ("earlier",), fold, enters=not opened))
+            rows += [self._job_row(room, job) for job in earlier] if opened else []
+        return rows
 
     def _job_row(self, room: int, job: dict) -> Row:
         """A job opens only the address the overview verified as its own child."""
-        line = job_line(room, job)
+        times = self.times.get(job["assignment_id"])
+        line = job_line(room, job, spelled(self.clock() - times[1]) if times else "")
+        if job["phase"] not in overview.RUNNING_PHASES:
+            view = View("run", (job_name(job), job["assignment_id"]))
+            key = ("run", job["assignment_id"])
+            return Row(line, key, partial(self._open, view), enters=True)
         if job.get("request") or not job.get("address"):
             return Row(line)
         view = View("job", (job_name(job), job["assignment_id"]), top=None)
@@ -947,6 +1023,41 @@ class Screen:
             return self._output_rows(view, room)
         word = f": {JOB_LOOKS.get(job['phase'], ('', job['phase']))[1]}" if job else ""
         return wrapped(room, f"This conversation is not open{word}", "dim")
+
+    def _run_card(self, view: View, room: int) -> list[Row]:
+        """A run that is over: how it went, and what can still be read of it."""
+        inner, job = room - 4, self._job(view.target[1])
+        if job is None:
+            return wrapped(room, "This run is no longer listed.", "dim")
+        mark, word, style = JOB_LOOKS.get(job["phase"], ("·", job["phase"], ""))
+        times = self.times.get(job["assignment_id"])
+        ago = f"{spelled(self.clock() - times[1])} ago" if times else ""
+        title = phrase(inner, (f"{mark} {word}", f"{style} head"), right=ago, tail="dim")
+        rows = wrapped(inner, f"ran for {spelled(times[1] - times[0])}" if times else "", "dim")
+        why = wrapped(inner, why_over(view.data or "")) if not job.get("result") else []
+        if view.failure or not job.get("ran_at"):
+            gone = view.failure or "no terminal is recorded for this run"
+            rows += wrapped(inner, f"conversation not read: {gone}", "need")
+        actions = []
+        if job.get("result"):
+            read = partial(read_result, job["assignment_id"])
+            actions.append(self._read_row(inner, "proposal", issue_name(job), read, "markdown"))
+        if view.data:
+            actions.append(
+                self._read_row(inner, "conversation", job["ran_at"], lambda: view.data, "txt")
+            )
+        return card(
+            room,
+            title,
+            rows,
+            section(inner, "Why it ended", "need", why),
+            section(inner, "Actions", "work", actions, "Enter to run"),
+            waiting=False,
+        )
+
+    def _read_row(self, room: int, what: str, named: str, read, language: str) -> Row:
+        line = action_line(room, f"Read {what}", named)
+        return Row(line, ("read", what), partial(self._page, read, language), enters=True)
 
     def _action_rows(self, room: int) -> list[Row]:
         status = self._status() or {}
@@ -1152,16 +1263,15 @@ class Screen:
         if count := len([error for error in errors if error["checkout"]]):
             line = fit(room, f"{count} checkout{'s' * (count > 1)} can't be read", style="dim")
             rows.append(
-                Row(line, ("unread",), partial(self._open, View("unread", ("Not read",))), True)
+                Row(line, ("unread",), partial(self._page, self._unread, "markdown"), enters=True)
             )
         return rows
 
-    def _unread_rows(self, room: int) -> list[Row]:
-        rows = []
-        for error in (self.answer or {}).get("errors", []):
-            if error["checkout"]:
-                rows += wrapped(room, f"{error['checkout']}: {error['reason']}") + [Row(Line())]
-        return rows
+    def _unread(self) -> str:
+        """Each checkout that cannot be read, with its reason."""
+        errors = [error for error in (self.answer or {})["errors"] if error["checkout"]]
+        lines = [f"- `{error['checkout']}` {error['reason']}\n" for error in errors]
+        return "\n".join(["# Not read\n", *lines])
 
     def _plan_rows(self, view: View, room: int) -> list[Row]:
         found = self._plan(*view.target)
@@ -1203,7 +1313,16 @@ class Screen:
         if taken := lasted(plan.get("started_at"), ended(plan.get("finished_at"), now)):
             rows.append(Row(phrase(inner, ("Total time", "dim"), right=taken, tail="head")))
         tail = "need" if needs else "next" if driven(plan) else "dim"
-        return card(room, title._replace(tail=tail), rows, waiting=bool(needs))
+        at = Path(plan["path"])
+        read = [
+            self._read_row(inner, what, path.name, partial(path.read_text, "utf-8"), language)
+            for what, path, language in (
+                ("brief", at.with_name("brief.md"), "markdown"),
+                ("plan", at, "yaml" if at.suffix == ".yaml" else "markdown"),
+            )
+        ]
+        actions = section(inner, "Actions", "work", read, "Enter to run")
+        return card(room, title._replace(tail=tail), rows, actions, waiting=bool(needs))
 
     def _triage_rows(self, view: View, room: int) -> list[Row]:
         inner, report = room - 4, view.data
@@ -1299,11 +1418,10 @@ class Screen:
             hints.append("t triage")
         keys = {
             "main": ("↑↓ move", "→ open", "← fold", "g refresh", "q quit"),
-            "plan": ("↑↓ move", "→ worker", "← back", "q quit"),
+            "plan": ("↑↓ move", "→ open", "← back", "q quit"),
             "worker": ("↑↓ scroll", "← back", "q quit"),
-            "result": ("↑↓ scroll", "← back", "q quit"),
+            "run": ("↑↓ move", "→ open", "← back", "q quit"),
             "job": ("↑↓ scroll", "← back", "q quit"),
-            "unread": ("↑↓ scroll", "← back", "q quit"),
             "triage": ("↑↓ scroll", "g again", "← back", "q quit"),
         }[kind]
         return [
@@ -1392,9 +1510,11 @@ class Screen:
             self.views[-1].selected, self.views[-1].pinned = ("project", named[0]), True
         elif kind == "project" and named[0] not in self.folded:
             self._fold(named[0])
+        elif kind == "earlier" and EARLIER in self.folded:
+            self._fold(EARLIER)
 
     def _fold(self, repo: str) -> None:
-        """Folds an open project or opens a folded one, and keeps that for the next start."""
+        """Folds what is open or opens what is folded, and keeps that for the next start."""
         self.folded ^= {repo}
         if self.folds:
             try:

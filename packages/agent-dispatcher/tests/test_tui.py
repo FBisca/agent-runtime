@@ -5,7 +5,7 @@ import json
 from datetime import datetime, timezone
 
 import pytest
-from agent_dispatcher import controls, overview, quota, tui
+from agent_dispatcher import controls, overview, quota, triage_terminal, tui
 
 pytestmark = pytest.mark.unit
 
@@ -128,6 +128,7 @@ class World:
         self.read = []
         self.jobs = []
         self.written = []
+        self.paged = []
 
     def start(self, work, done, *, keep=False):
         self.jobs.append((work, done))
@@ -191,6 +192,7 @@ def world(monkeypatch):
     monkeypatch.setattr(quota, "refresh", built.refresh_quota)
     monkeypatch.setattr(tui, "read_queue", lambda: built.queue)
     monkeypatch.setattr(tui, "read_triage", built.triage)
+    monkeypatch.setattr(tui, "page", lambda *text: built.paged.append(text))
     monkeypatch.setattr(
         tui, "read_tickets", lambda path, repo: built.read.append((path, repo)) or built.tickets
     )
@@ -500,6 +502,7 @@ def test_enter_on_a_project_folds_its_plans_behind_their_count_and_opens_them_ag
 
 
 @pytest.mark.spec("TUI navigation")
+@pytest.mark.spec("Text reader")
 def test_checkouts_that_cannot_be_read_are_one_line_that_opens_to_name_each(world):
     world.overview = answer(
         errors=[
@@ -516,9 +519,11 @@ def test_checkouts_that_cannot_be_read_are_one_line_that_opens_to_name_each(worl
     select(screen, "2 checkouts can't be read")
     screen.press("enter")
 
-    shown(screen, "/repos/old: config: acceptance: unknown key", width=80)
-    shown(screen, "/repos/older: config: runner: unknown key", width=80)
-    screen.press("escape")
+    ((said, language),) = world.paged
+    assert language == "markdown"
+    for checkout, reason in (("old", "acceptance"), ("older", "runner")):
+        assert f"`/repos/{checkout}` config: {reason}: unknown key" in said
+    assert "terminals" not in said
     assert "2 checkouts can't be read" in selected(screen)[0]
 
 
@@ -1182,31 +1187,181 @@ def test_a_healthy_triage_job_reads_as_working_and_only_its_approval_needs_you(
     assert world.written[-1] == BLOCKED
 
 
+def run_rows(screen, **size):
+    """What stands under Triage runs."""
+    lines = text(screen, **size)
+    start = next(at for at, line in enumerate(lines) if "Triage runs" in line)
+    return lines[start + 1 : lines.index("", start)]
+
+
 @pytest.mark.spec("Herdr triage visibility")
-def test_a_finished_triage_job_keeps_its_own_outcome_and_opens_nothing(world):
-    outcomes = ("completed", "failed", "blocked", "cancelled")
+@pytest.mark.spec("Triage runs")
+def test_runs_that_ended_without_a_proposal_take_one_line_until_it_is_opened(world):
     # The same issue again and again: every name is reused, each assignment keeps its own outcome.
-    ended = [job(f"was-{phase}", phase) for phase in outcomes]
-    again = job("now", "investigating")
-    world.overview = triage(*ended, again)
+    ended = [job(f"was-{phase}", phase) for phase in ("completed", "failed", "cancelled")]
+    kept = {**job("kept", "completed"), "result": 1}
+    world.overview = triage(job("now", "investigating"), job("stuck", "blocked"), kept, *ended)
     screen = world.screen()
 
-    rows = [line.split("  ", 1)[1].strip() for line in text(screen) if "app #7 · Claude" in line]
-    assert rows == [*outcomes, "investigating"], text(screen)
-    for _ in range(6):
-        screen.press("enter")
-        screen.press("down")
-    world.settle()
-    assert world.ran == [] and world.read == [], "no terminal is opened or controlled"
+    first = [
+        "● app #7 · Claude  investigating",
+        "! app #7 · Claude  blocked",
+        "✓ app #7 · Claude  proposal",
+    ]
+    assert run_rows(screen) == [*first, "▸ 3 without a proposal"]
 
-    # A slot still held after the end is the operator's to reconcile, as before.
+    select(screen, "3 without a proposal")
+    screen.press("right")
+    assert run_rows(screen) == [
+        *first,
+        "▾ 3 without a proposal",
+        "✓ app #7 · Claude  completed",
+        "✕ app #7 · Claude  failed",
+        "○ app #7 · Claude  cancelled",
+    ]
+    screen.press("left")
+    assert run_rows(screen) == [*first, "▸ 3 without a proposal"]
+    assert world.ran == world.read == [], "no terminal is opened or controlled"
+
+
+@pytest.mark.spec("Herdr triage visibility")
+def test_a_slot_held_after_its_run_ended_is_still_the_operators_to_reconcile(world):
     held = {**hold("a"), "assignment_id": "was-failed"}
-    refreshed(screen, world, triage(*ended, holds=[held]))
-    assert shown(screen, "↳ Reconcile slot").endswith("app #7")
-    select(screen, "app #7")
+    world.overview = triage(job("was-failed", "failed"), holds=[held])
+    screen = world.screen()
+
+    select(screen, "↳ Reconcile slot app #7")
     screen.press("enter")
     world.settle()
+
     assert world.ran == [("reconcile", "a")]
+
+
+def hc(monkeypatch, listed, said=""):
+    """`hc` answering for one terminal; returns the commands that ran."""
+    ran = []
+
+    def run_command(argv, timeout):
+        ran.append(argv[1])
+        return json.dumps(listed) if argv[1] == "get" else said
+
+    monkeypatch.setattr(tui, "run_command", run_command)
+    return ran
+
+
+def over(assignment, phase, *, minutes=30, **more):
+    """A run that is over, and what `hc` says of the terminal it had for four minutes."""
+    ended = {**job(assignment, phase), "ran_at": "t9", **more}
+    return ended, {
+        "name": triage_terminal.child_name(ended),
+        "state": "finished",
+        "created_ms": (NOW - 60 * minutes - 240) * 1000,
+        "finished_ms": (NOW - 60 * minutes) * 1000,
+    }
+
+
+@pytest.mark.spec("Triage runs")
+@pytest.mark.spec("Text reader")
+@pytest.mark.spec("Operate one investigation in Herdr")
+@pytest.mark.spec("Attended Pi delivery")
+def test_a_run_with_a_proposal_opens_to_read_it_and_its_conversation(world, monkeypatch):
+    kept, terminal = over("kept", "completed", result=1)
+    hc(monkeypatch, terminal, "Pi looked around\nagent-dispatcher: done")
+    monkeypatch.setattr(tui, "read_result", lambda assignment: f"# {assignment}")
+    world.overview = triage(kept)
+    screen = world.screen()
+    assert run_rows(screen) == ["✓ app #7 · Claude  proposal 30m"]
+    assert run_rows(screen, width=72) == ["✓ app #7 · Claude  proposal      30m"]
+
+    select(screen, "app #7 · Claude")
+    screen.press("right")
+    world.settle()
+
+    assert shown(screen, "✓ completed").endswith("  30m ago")
+    assert shown(screen, "ran for 4m") and "Why it ended" not in text(screen)
+    assert selected(screen) == ["↳ Read proposal app #7"]
+    screen.press("right")
+    screen.press("down")
+    screen.press("enter")
+    assert world.paged == [
+        ("# kept", "markdown"),
+        ("Pi looked around\nagent-dispatcher: done", "txt"),
+    ]
+    screen.press("left")
+    assert "✓ app #7 · Claude" in selected(screen)[0]
+    assert world.ran == []
+
+
+@pytest.mark.spec("Triage runs")
+def test_a_run_without_a_proposal_says_why_it_ended(world, monkeypatch):
+    failed, terminal = over("failed", "failed")
+    ran = hc(monkeypatch, terminal, "Review?\nagent-dispatcher: Launch denied: no quota.\n")
+    world.overview = triage(failed)
+    screen = world.screen()
+    select(screen, "1 without a proposal")
+    screen.press("enter")
+    select(screen, "✕ app #7")
+    screen.press("enter")
+    world.settle()
+
+    lines = text(screen)
+    assert lines[lines.index("Why it ended") + 1] == "Launch denied: no quota."
+    assert not [line for line in lines if "Read proposal" in line]
+
+    # What is over does not change, so it is read once.
+    before = list(ran)
+    screen.refresh()
+    world.settle()
+    assert ran == before
+
+
+@pytest.mark.spec("Triage runs")
+@pytest.mark.parametrize("name", ["a-replacement", None])
+def test_a_terminal_that_is_not_the_runs_shows_nothing_and_the_proposal_stays(
+    world, monkeypatch, name
+):
+    kept, terminal = over("kept", "completed", result=1)
+    ran = hc(monkeypatch, {**terminal, "name": name}, "someone else's words")
+    monkeypatch.setattr(tui, "read_result", lambda assignment: f"# {assignment}")
+    world.overview = triage(kept)
+    screen = world.screen()
+    assert run_rows(screen) == ["✓ app #7 · Claude  proposal"]
+
+    select(screen, "app #7 · Claude")
+    screen.press("enter")
+    world.settle()
+
+    assert "read" not in ran
+    said = " ".join(text(screen))
+    assert "no longer this run's" in said and "Read conversation" not in said
+    screen.press("enter")
+    assert world.paged == [("# kept", "markdown")]
+
+
+@pytest.mark.spec("Text reader")
+@pytest.mark.spec("TUI navigation")
+def test_a_plan_opens_its_two_files_in_the_reader(world, tmp_path):
+    at = tmp_path / "plan.yaml"
+    at.write_text("schema: plan/2\n", encoding="utf-8")
+    world.overview = answer(projects=[("alpha", [{**plan("plan-a"), "path": str(at)}])])
+    screen = world.screen()
+    select(screen, "plan-a")
+    screen.press("enter")
+    world.settle()
+
+    select(screen, "↳ Read plan plan.yaml")
+    screen.press("right")
+    assert world.paged == [("schema: plan/2\n", "yaml")]
+
+    # A brief that is not there says so, and the plan stays open.
+    screen.press("up")
+    assert selected(screen) == ["↳ Read brief brief.md"]
+    screen.press("enter")
+    assert "No such file" in " ".join(text(screen)) and len(world.paged) == 1
+    (tmp_path / "brief.md").write_text("# Why\n", encoding="utf-8")
+    screen.press("enter")
+    assert world.paged[1] == ("# Why\n", "markdown")
+    assert "No such file" not in " ".join(text(screen))
 
 
 def open_job(assignment="a", phase="investigating", address="t9"):
@@ -1394,10 +1549,8 @@ def test_start_review_and_attach_are_bound_to_the_displayed_choice(world, monkey
 
 
 @pytest.mark.spec("Operate one investigation in Herdr")
-@pytest.mark.spec("Attended Pi delivery")
-def test_stop_by_assignment_and_read_the_saved_proposal_after_shutdown(world, monkeypatch):
+def test_stop_names_the_assignment_it_stops(world, monkeypatch):
     monkeypatch.setattr(tui, "stop_job", lambda assignment: world.ran.append(assignment))
-    monkeypatch.setattr(tui, "read_result", lambda assignment: f"{assignment}: src/file.py:8")
     world.overview = triage(open_job("selected"))
     screen = world.screen()
     select(screen, "↳ Stop")
@@ -1405,10 +1558,3 @@ def test_stop_by_assignment_and_read_the_saved_proposal_after_shutdown(world, mo
     screen.press("enter")
     world.settle()
     assert world.ran == ["selected"]
-    world.overview = triage(dict(job("selected", "completed"), result=True))
-    screen = world.screen()
-    select(screen, "↳ Read proposal")
-    screen.press("enter")
-    world.settle()
-    assert shown(screen, "selected: src/file.py:8")
-    assert world.ran == ["selected"] and not world.read
