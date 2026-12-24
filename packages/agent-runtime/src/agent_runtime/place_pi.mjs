@@ -8,7 +8,7 @@ import { createBashTool } from "@earendil-works/pi-coding-agent";
 const READS = ["read", "grep", "find", "ls"];
 const WRITES = ["write", "edit"];
 // The sandboxed one below, and the runtime's own tools. Any other could start programs outside it.
-const OTHERS = /^(?:bash|tool_search|mcp__agent-runtime__\w+)$/;
+const OTHERS = /^(?:bash|tool_search|mcp__agent[-_]runtime__\w+)$/;
 
 const quoted = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
 

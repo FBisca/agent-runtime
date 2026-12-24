@@ -194,7 +194,13 @@ def arguments(place, cli, program, hidden=()):
         ours += ["--permission-mode", "dontAsk", "--settings", settings]
     else:
         packages = [Path(_own("PI_CODING_AGENT_DIR", ".pi/agent"), name) for name in PACKAGES]
-        loaded = ["builtin:mcp", EXTENSION, *(each for each in packages if each.exists())]
+        # The runtime's tools are found by a search, so without the second an agent has none of them.
+        loaded = [
+            "builtin:mcp",
+            "builtin:tool-search",
+            EXTENSION,
+            *(each for each in packages if each.exists()),
+        ]
         # The repository's own Pi settings start servers by programs that the agent can change.
         ours = ["--no-approve", "--no-extensions"]
         ours += [word for each in loaded for word in ("--extension", str(each))]

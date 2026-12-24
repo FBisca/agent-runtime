@@ -173,6 +173,7 @@ def test_options_given_earlier_cannot_open_the_place(made):
     given = ["pi", "--approve", "-e", "/mine.ts", "--model", "m", "go"]
     program = place.arguments(said, "pi", given)
     ours = ["--no-approve", "--no-extensions", "--extension", "builtin:mcp"]
+    ours += ["--extension", "builtin:tool-search"]
     assert program == ["pi", *ours, "--extension", str(place.EXTENSION), "--model", "m", "go"]
     assert place.EXTENSION.is_file()
 
@@ -287,7 +288,7 @@ def test_a_module_left_in_the_work_folder_is_not_imported(made, tmp_path):
     assert (ran.returncode, ran.stdout) == (0, "")
 
 
-NODE = shutil.which("node")
+NODE, REAL_HOME = shutil.which("node"), os.environ.get("HOME", "/")
 REFUSALS = {
     "read-work": ("read", "a.txt", None),
     "read-tool": ("read", "{root}/tool/x", None),
@@ -317,6 +318,8 @@ REFUSALS = {
     "write-git-in-scratch": ("write", "{root}/scratch/r/.git/config", None),
     "a-command": ("bash", None, None),
     "the-runtimes-tool": ("mcp__agent-runtime__report", None, None),
+    "the-runtimes-tool-as-pi-names-it": ("mcp__agent_runtime__spawn", None, None),
+    "another-servers-tool": ("mcp__railway__deploy", None, "not one of its tools"),
     "another-tool": ("run_linter", None, "not one of its tools"),
 }
 
@@ -331,13 +334,15 @@ def asked(tmp_path, file, cwd, calls):
     script = tmp_path / "ask.mjs"
     script.write_text(
         f"{code}\nconst place = JSON.parse(readFileSync({json.dumps(str(file))}, 'utf8'));\n"
+        f"process.env.HOME = {json.dumps(str(tmp_path / 'home'))};\n"
         f"const calls = {json.dumps(calls)};\nconst cwd = {json.dumps(str(cwd))};\n"
         "const ask = ([tool, input]) => refusal(place, tool, input, cwd) ?? null;\n"
         "console.log(JSON.stringify(Object.fromEntries("
         "Object.entries(calls).map(([name, call]) => [name, ask(call)]))));\n"
     )
     assert NODE is not None
-    env = {"HOME": str(tmp_path / "home"), "PATH": os.environ["PATH"]}
+    # The home folder is changed above: a node that a version manager starts needs the real one.
+    env = {**os.environ, "HOME": REAL_HOME}
     ran = subprocess.run([NODE, script], capture_output=True, text=True, check=False, env=env)
     assert ran.returncode == 0, ran.stderr
     return json.loads(ran.stdout)
