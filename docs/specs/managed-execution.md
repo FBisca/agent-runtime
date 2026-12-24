@@ -329,6 +329,10 @@ The dispatcher SHALL let the local operator start and stop one persistent macOS 
 - WHEN the operator starts the monitor twice with configured routes
 - THEN one user job refreshes quota at load and every three minutes without saving account details or changing operator intent
 
+#### Scenario: the monitor cannot read a route
+- WHEN the monitor cannot read a route
+- THEN it reads that route once more at once, and leaves alone one that was read
+
 #### Scenario: the operator stops the monitor
 - WHEN the operator stops the monitor
 - THEN only the owned job is removed and the quota rules and readings remain intact

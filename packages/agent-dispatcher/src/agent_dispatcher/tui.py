@@ -33,7 +33,9 @@ from agent_orchestrator import workbench, workbench_needs
 from . import controls, overview, quota, reading, triage_routes, triage_terminal
 from .reading import REASONS, clean
 
-REFRESH_SECONDS = 20
+# Reading every project starts several programs for each checkout; reading the runs starts one.
+REFRESH_SECONDS = 60
+RUNS_SECONDS = 3
 # How often a run that was chosen is looked at until it asks for its approval.
 ANSWER_SECONDS = 1
 # The phases of a run that has not been approved yet.
@@ -790,6 +792,11 @@ class Screen:
         self.answer: dict | None = None
         self.failure: str | None = None
         self.loading = self.again = False
+        # When every project, and the runs alone, are read next; None until the first tick.
+        self.due: float | None = None
+        self.runs_due = 0.0
+        # Whether the reading under way is of every project, and whether the last such one failed.
+        self.whole = self.outdated = False
         self.queue: dict | None = None
         self.queue_failure: str | None = None
         self.queue_loading = False
@@ -828,8 +835,7 @@ class Screen:
             # What changed meanwhile may be missing from the answer on its way.
             self.again = True
         else:
-            self.loading, self.listing = True, self.starting == "listing"
-            self.start(overview.overview, self._loaded)
+            self._read(overview.overview)
         if queue and not self.queue_loading:
             self.queue_loading = True
             self.start(read_queue, self._queue_read)
@@ -841,12 +847,41 @@ class Screen:
         if queue or view.kind not in ("triage", "job"):
             self._load(view)
 
+    def _read(self, overviewed) -> None:
+        self.loading, self.listing = True, self.starting == "listing"
+        self.whole = overviewed is overview.overview
+        self.start(overviewed, self._loaded)
+
+    def tick(self, now: float) -> None:
+        """Reads what is due at `now`, a time that only grows: every project now and then, and in
+        between only the runs, while one is under way."""
+        if self.due is None:
+            self.due, self.runs_due = now + REFRESH_SECONDS, now + RUNS_SECONDS
+        elif now >= self.due:
+            self.due, self.runs_due = now + REFRESH_SECONDS, now + RUNS_SECONDS
+            self.refresh()
+        elif now >= self.runs_due and not self.loading:
+            self.runs_due = now + RUNS_SECONDS
+            last = self.answer
+            if last and self._followed(last["dispatcher"]):
+                self._read(partial(overview.runs_now, last))
+
+    def _followed(self, status: dict) -> bool:
+        """Whether a run is under way, or may be: one was just started, or the last try to read
+        them failed."""
+        running = overview.triage_jobs(status, overview.RUNNING_PHASES)
+        return bool(running) or self.starting == "listing" or "error" in status
+
     def _loaded(self, answer, error) -> None:
         self.loading = False
         if error:
             self.failure = str(error) or type(error).__name__
+            self.outdated = self.outdated or self.whole
         else:
-            self.answer, self.failure = self._spared(answer), None
+            self.answer = self._spared(answer)
+            # Reading the runs does not make projects that could not be read any newer.
+            self.outdated = self.outdated and not self.whole
+            self.failure = self.failure if self.outdated else None
             if self.listing and "error" not in answer["dispatcher"]:
                 self.starting = None
             self._report()
@@ -1854,15 +1889,11 @@ def loop(window, screen: Screen, results: queue.SimpleQueue) -> None:
     curses.set_escdelay(50)
     window.timeout(200)
     screen.refresh(queue=True)
-    due = time.monotonic() + REFRESH_SECONDS
     while True:
         while not results.empty():
             done, result, error = results.get()
             done(result, error)
-        if time.monotonic() >= due:
-            active = overview.triage_jobs(screen._status() or {}, overview.RUNNING_PHASES)
-            due = time.monotonic() + (3 if active else REFRESH_SECONDS)
-            screen.refresh()
+        screen.tick(time.monotonic())
         draw(window, screen, styles)
         key = window.getch()
         if key == curses.KEY_RESIZE:
