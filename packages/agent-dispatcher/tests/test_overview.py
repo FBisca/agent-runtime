@@ -427,10 +427,44 @@ def test_a_decision_or_a_stopped_driver_needs_you_once_the_lead_stopped_acting(
 
 
 @pytest.mark.spec("Overview needs you")
-def test_the_operators_own_step_needs_you_at_once_and_is_one_item_with_its_question(machine, shown):
+@pytest.mark.parametrize(
+    ("other", "gate", "terminals", "needed"),
+    [
+        ("IN PROGRESS", None, {"resting": ["lead"]}, False),
+        ("IN PROGRESS", None, {}, False),
+        ("TO-DO", None, {"live": ["lead"]}, False),
+        ("TO-DO", None, {"resting": ["lead"]}, True),
+        ("TO-DO", None, {}, True),
+        ("IN PROGRESS · awaiting merge", "awaiting-merge", {"resting": ["lead"]}, True),
+        ("IN PROGRESS · decision pending", "requested", {"resting": ["lead"]}, True),
+    ],
+)
+def test_the_operators_own_step_needs_you_once_no_other_ticket_gets_on(
+    machine, shown, other, gate, terminals, needed
+):
     repo = machine.repository("app")
     machine.plan(repo, "alpha")
-    since = ago(5)
+    machine.ledger(
+        repo,
+        "alpha",
+        state="RUNNING",
+        statuses={"T1": "needs you: send the examples", "T2": other},
+        # A question this young is still the lead's own.
+        tasks={"t2": {**asking(ago(30)), "gate": gate, "pr": PULL}} if gate else {},
+        # A driver logs while it waits, so the newest entry never says that a plan stands still.
+        events=[started(os.getpid()), {"at": ago(5), "kind": "idle", "interval": 30}],
+    )
+    machine.amend(repo, "alpha", lead_terminal="lead")
+    machine.open(repo, **terminals)
+
+    assert shown()["needs_you"] == ([item("needs_you", "alpha", ticket="T1")] if needed else [])
+
+
+@pytest.mark.spec("Overview needs you")
+def test_a_step_of_the_operators_with_a_question_open_is_one_item(machine, shown):
+    repo = machine.repository("app")
+    machine.plan(repo, "alpha")
+    since = ago(600)
     machine.ledger(
         repo,
         "alpha",
@@ -439,8 +473,7 @@ def test_the_operators_own_step_needs_you_at_once_and_is_one_item_with_its_quest
         tasks={"t1": asking(since, "t1")},
         events=[started(os.getpid())],
     )
-    machine.amend(repo, "alpha", lead_terminal="lead")
-    machine.open(repo, live=["lead"])
+    machine.open(repo)
 
     assert shown()["needs_you"] == [item("needs_you", "alpha", ticket="T1", since=since)]
 

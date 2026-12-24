@@ -275,13 +275,18 @@ def overdue(since: str | None, now: datetime) -> bool:
 
 
 def for_operator(shown: dict, items: list, live: dict | None, now: datetime) -> list[tuple]:
-    """The items the lead will not take care of, with the lead's state written on the plan."""
+    """The items that hold the plan up, with the lead's state written on the plan.
+
+    A working lead takes care of its own, and a step of the operator's can wait while another
+    ticket gets on. The log's times cannot tell that: a driver with nothing to do logs too."""
     lead = shown["lead"]
     state = lead_state(lead, live)
+    begun = ((shown["tickets"] or {}).get("by_state") or {}).get("IN PROGRESS", 0)
+    moving = begun > len(shown["awaiting_merge"]) + len(shown["asking"])
     held = [
         item
         for item in items
-        if item[0] not in LEADS or (state != "working" and overdue(item[2], now))
+        if state != "working" and (overdue(item[2], now) if item[0] in LEADS else not moving)
     ]
     if state == "idle" and any(item[0] in LEADS for item in held):
         state = "stopped"

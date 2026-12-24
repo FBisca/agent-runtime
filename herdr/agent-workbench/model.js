@@ -309,8 +309,10 @@ export function runningLine(listed, needs, live, now, { counted = true } = {}) {
   const kind = needs[0]?.kind;
   const lead = LEADS[listed.lead?.state] ?? null;
   const open = kind === "lead_pending" ? "decision open" : kind && (NEEDS[kind] ?? kind);
+  const yours = listed.tickets?.by_state?.["needs you"] ?? 0;
   const said = [
     open ?? (working && (counted || !lead) ? `${working} agent${working === 1 ? "" : "s"}` : null),
+    yours && !open ? `${yours} step${yours === 1 ? "" : "s"} for you` : null,
     merges ? mergeWord(merges) : null,
   ].filter(Boolean).join(" · ");
   return { lead, said, time: lasted(listed.started_at, now) };

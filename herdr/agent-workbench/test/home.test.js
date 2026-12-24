@@ -305,6 +305,7 @@ const withNeeds = (plan, ...needs) => overview({ needs_you: needs, projects: [{ 
 
 // spec: Plan running line
 test("a driven plan says what its lead does, what is open, and its total time", async () => {
+  const yours = (count) => ({ tickets: { total: 5, by_state: { COMPLETE: 3, "needs you": count } } });
   const waits = (kind) => need(kind, "app", "runner", { ticket: "T1", since: ago(6) });
   const cases = [
     [running("working"), [], /runner 3\/5 .*lead working 21m$/],
@@ -313,6 +314,10 @@ test("a driven plan says what its lead does, what is open, and its total time", 
     [running("gone"), [waits("driver_gone")], /✕ lead gone · driver stopped 21m$/],
     [running(null), [], /runner 3\/5 2 agents 21m$/],
     [running("idle", { awaiting_merge: [{ ticket: "T3", pr: GH(3) }] }), [], /lead idle · 1 to merge 21m$/],
+    // A step of the operator's is only counted until it holds the plan up.
+    [running("working", yours(1)), [], /lead working · 1 step for you 21m$/],
+    [running("idle", yours(2)), [], /lead idle · 2 steps for you 21m$/],
+    [running("idle", yours(1)), [waits("needs_you")], /lead idle · asks you 21m$/],
   ];
   for (const [plan, needs, line] of cases) {
     const view = await panel({ terminals: LIVE, answers: { overview: withNeeds(plan, ...needs) } });
