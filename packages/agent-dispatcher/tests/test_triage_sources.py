@@ -332,3 +332,11 @@ def test_large_files_do_not_crowd_relevant_source_out_of_the_search(github, tmp_
     code = collect(SimpleNamespace(path=tmp_path), "`drop_last_row` fails.", scope=(".",))
     assert [found.path for found in code.excerpts] == ["src/export.py"]
     assert code.gaps == (Gap("code", REPOSITORY, "bound-reached"),)
+
+
+@pytest.mark.spec("Restricted source evidence")
+def test_a_file_the_thread_names_is_read_before_smaller_ones(checkout, github, monkeypatch):
+    monkeypatch.setattr(triage_sources, "TOTAL_BYTES", len(SOURCE))
+    code = collect(checkout, "`drop_last_row` fails in src/export.py.")
+    assert code.excerpts == (published_match(checkout),)
+    assert code.gaps == (Gap("code", REPOSITORY, "bound-reached"),)
