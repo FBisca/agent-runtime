@@ -86,3 +86,8 @@ def test_release_reconciles_the_reservation_it_was_drawn_for():
 @pytest.mark.spec("Dispatcher section")
 def test_a_dispatcher_that_cannot_be_read_shows_its_error_and_offers_no_control():
     node_passes("a dispatcher that cannot be read shows its error and offers no control")
+
+
+@pytest.mark.spec("Operate one investigation in Herdr")
+def test_panel_actions_select_the_assignment():
+    node_passes("the panel opens Dispatcher for review and targets Stop and Result by assignment")

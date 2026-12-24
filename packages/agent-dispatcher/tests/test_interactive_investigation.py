@@ -197,9 +197,9 @@ def world(investigation, operator, tmp_path, monkeypatch, capsys):  # noqa: F811
 
     def investigate(*options):
         """Run the installed command; the assignment and the child terminal it opened."""
-        assert cli.main(["triage-interactive", "--investigate", *options]) == 0, (
-            capsys.readouterr().err
-        )
+        assert (
+            cli.main(["triage-interactive", "--investigate", *(options or ("--desktop",))]) == 0
+        ), capsys.readouterr().err
         out = capsys.readouterr().out
         (run,) = [call for call in hc.calls() if call[0] == "run"]
         program = run[run.index("--parent") + 2 :]
@@ -273,8 +273,22 @@ def settled(condition, seconds=15):
 
 
 @MAC
+@pytest.mark.spec("Pi handoff parity")
+def test_private_conflict_refuses_before_using_the_trial(world, guest):
+    guest.installation.configure(report=json.dumps({**REPORT, "plan": "team"}))
+    run = world.investigate()
+    assert run.child.report(seconds=30) == 2
+    assert b"plan-mismatched" in run.child.shown
+    assert rows("interactive_trial") == []
+    assert guest.installation.received() == b""
+
+
+@MAC
 @NEEDS_NODE
-def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest):
+@pytest.mark.spec("Pi handoff parity")
+def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest, monkeypatch):
+    monkeypatch.setitem(REPORT, "email", ACCOUNT.upper())
+    monkeypatch.setitem(REPORT, "plan", None)
     guest(
         [
             read("issue", repository=APP, number=7),
@@ -335,7 +349,8 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest)
 
 @MAC
 @NEEDS_NODE
-@pytest.mark.spec("SSH approval")
+@pytest.mark.spec("Live Dispatcher assignment feed")
+@pytest.mark.spec("Operator terminal approval")
 def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
     world,
     guest,
@@ -347,7 +362,19 @@ def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
     run = world.investigate("--ssh")
     run.child.until(b"cancels it)")
     assert rows("interactive_trial") == []
-    phone = Terminal(attached(["approve"]))
+    from agent_dispatcher import overview
+
+    status = overview.dispatcher_status()
+    (job,) = status["interactive_jobs"]
+    assert job["assignment_id"] == run.assignment and job["phase"] == "approval"
+    assert job["address"] == "t9" and job["request"]
+    assert (
+        overview.with_children(status, [{"name": job["child"], "address": "t9"}])[
+            "interactive_jobs"
+        ][0]["address"]
+        == "t9"
+    )
+    phone = Terminal(attached(["approve", job["request"]]))
     try:
         phone.until(b"[y/N]")
         assert f"Issue: {APP}#7\r\n".encode() in phone.shown
@@ -360,6 +387,8 @@ def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
     assert run.child.report(seconds=15) == 0, run.child.shown
     assert world.kept(run.assignment)["issue"] == {"repository": APP, "number": 7}
     assert len(rows("interactive_trial")) == 1
+    (final,) = overview.dispatcher_status()["interactive_jobs"]
+    assert final["phase"] == "completed" and final["result"] and not final.get("request")
     assert world.operator.shown() == dialogs, "no dialog was opened"
 
 
@@ -439,6 +468,16 @@ def test_a_result_that_cannot_be_kept_names_no_host_path_to_the_guest(world, gue
     assert str(results).encode() in run.child.shown, "the operator is told where"
 
 
+def stop_job(world):
+    from agent_runtime import interactive_jobs
+
+    (job,) = controls.operator_request("status")["interactive_jobs"]
+    assert job["phase"] == "investigating"
+    with pytest.raises(controls.ControlError):
+        interactive_jobs.stop("another-assignment")
+    interactive_jobs.stop(job["assignment_id"])
+
+
 def pause(world):
     controls.operator_request("pause")
 
@@ -450,7 +489,10 @@ def edit_the_issue(world):
 
 @MAC
 @NEEDS_NODE
-@pytest.mark.parametrize("end", [pause, edit_the_issue], ids=["paused", "issue-changed"])
+@pytest.mark.spec("Operate one investigation in Herdr")
+@pytest.mark.parametrize(
+    "end", [pause, edit_the_issue, stop_job], ids=["paused", "issue-changed", "stopped"]
+)
 def test_a_session_that_ended_is_served_nothing_and_keeps_no_proposal(world, guest, end):
     guest(
         [
@@ -465,7 +507,7 @@ def test_a_session_that_ended_is_served_nothing_and_keeps_no_proposal(world, gue
     run = world.investigate()
     settled((guest.root / "waiting").exists)
     end(world)
-    if end is pause:  # the supervisor sees it by itself
+    if end in (pause, stop_job):  # the supervisor sees it by itself
         settled((guest.root / "stopped").exists)
     (guest.root / "go").write_text("")
     status = run.child.report(seconds=30)
@@ -478,6 +520,16 @@ def test_a_session_that_ended_is_served_nothing_and_keeps_no_proposal(world, gue
     assert all("failed" in answer for answer in late), late
     assert "no result is retained" in world.kept(run.assignment)
     assert states(run.assignment) == ["stopped"]
+    if end is stop_job:
+        assert controls.operator_request("status")["interactive_jobs"][0]["phase"] == "cancelled"
+
+
+@MAC
+@pytest.mark.spec("Start and review in Dispatcher")
+def test_a_changed_queue_selection_opens_nothing(world, guest, capsys):
+    assert cli.main(["triage-interactive", "--investigate", "--issue", "acme/app#8"]) == 2
+    assert "candidate changed" in capsys.readouterr().err
+    assert rows("interactive_trial") == []
 
 
 @MAC

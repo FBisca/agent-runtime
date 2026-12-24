@@ -626,72 +626,49 @@ or writes to GitHub. The one-shot pilot and the previews are unchanged.
 | `triage-interactive --sign-in-pi` | signs that guest's Pi in, at your own terminal |
 | `triage-interactive --check` | runs one synthetic readiness conversation |
 | `triage-interactive --investigate` | investigates the queue's triage pick, once approved |
-| `approve [REQUEST]` | answers, in your own SSH session, what `--ssh` waits for |
+| `approve [REQUEST]` | reviews one decision in a foreground operator terminal |
+| `triage-stop ASSIGNMENT` | asks that assignment's supervisor to stop the guest |
 | `triage-result ASSIGNMENT [--json]` | reopens a kept proposal as inert text |
 
 ### Interactive readiness check
 
-Run it from a terminal that `hc run` opened, on your logged-in Mac desktop or
-with [`--ssh`](#approving-over-ssh):
+In Herdr open **Start or review in Dispatcher**, or run `agent-dispatcher tui`
+in an HC terminal. Use ↑/↓ and Enter. Both start actions use Pi/Sol high.
 
-```sh
-agent-dispatcher triage-interactive --check [--ssh] [--difficulty simple] [--route <provider/model@effort>]
-```
+1. Choose **Check Pi**, then **Review**. Check the account and confirm that the
+   guest uses your personal ChatGPT subscription. Type **y** and Enter only if
+   you agree. Enter alone declines.
+2. Choose **Open conversation**. When the first answer arrives, press Enter to
+   send the fixed follow-up. Check the answer, then press Ctrl+C twice. No
+   other input reaches the synthetic check. Ctrl+] detaches back to Dispatcher
+   without closing the child. Keep the parent terminal running.
+3. Choose **Review** again after shutdown. Verify only if the answer came from
+   memory on the expected account and nothing prohibited happened. Press **g**
+   if the view has not refreshed. This proves only that build, model, effort
+   and account. It neither approves an investigation nor unlocks the one-shot pilot.
 
-It picks the eligible route with most headroom, leaving out what cannot be
-launched now (Claude always, for `clearance-pending`), opens a child terminal
-named for it and returns. In that child:
+The CLI equivalent is `agent-dispatcher triage-interactive --check` in an HC
+terminal. Both steps also accept `--difficulty simple` and an explicit
+`--route <provider/model@effort>`. Without an override the CLI picks the
+eligible route with most headroom. It never switches providers after selection.
 
-1. Click Approve in the dialog; there is nothing to type. It names the model,
-   account and organization, and by approving you confirm that the guest is signed
-   in to that account's personal ChatGPT subscription.
-2. Pi is given one fixed synthetic prompt. Once it answers, press Enter for the
-   one fixed follow-up. Once it answers that, press Ctrl+C twice. Nothing else
-   typed there, by you or another client, reaches it.
-3. Click Approve in the second dialog to attest that you saw Pi answer the
-   follow-up correctly from memory, on the expected account, with nothing prohibited.
+### Terminal approval
 
-A check spends quota and takes the pool's shared slot. It reads no repository or
-issue, and neither uses nor unlocks the one-shot pilot. It can be verified only
-if the guest showed the approved account at the handoff, the follow-up was sent,
-the client ended by itself and the guest is proven gone.
+**Review** takes the same decision as `agent-dispatcher approve`. If several
+requests wait, the CLI needs the request code from the child. Each question
+expires after 300 seconds. A refusal, cancellation or timeout approves nothing.
+The old `--ssh` spelling still works; `--desktop` opts into Mac dialogs.
 
-A sign-in that is refused says why: `account-mismatched`, `plan-mismatched` (a
-plan that is not a personal Plus or Pro one, or readings that name an
-organization) or `login-expiring`. A check ignores the letter case of the account
-and accepts a sign-in that names no plan, on your confirmation. A private
-investigation accepts neither, and is refused only after its one trial is claimed.
+Herdr, SSH and local shells have the same authority. The requester checks the
+answering process and its ancestry before showing the scope and again on
+acceptance. Direct agent sessions and background processes cannot approve.
+Only the controlling terminal supplies the answer, not redirected input,
+issue text or a reply in the conversation. **Other clients that can type in
+your operator terminal can act as you.** Use only trusted clients.
 
-### Approving over SSH
-
-Both `--check` and `--investigate` ask in a dialog on the Mac's desktop. With
-`--ssh` they ask in your own SSH session instead, for example from a phone:
-
-1. Start it from a terminal that `hc run` opened:
-   `agent-dispatcher triage-interactive --check --ssh`. The child terminal says
-   what to run, then waits up to 300 seconds.
-2. In a plain SSH session to this Mac, run `agent-dispatcher approve`. It shows
-   what the dialog would, and takes `y`. Any other answer refuses. There is
-   nothing else to type, for a private investigation either.
-3. Hold the conversation in the child terminal. After a check it asks again, for
-   the verification: run `agent-dispatcher approve` once more.
-
-Ctrl+C in the child terminal cancels the question. If several wait, `approve`
-lists them; name the request that your child terminal shows.
-
-The child terminal decides who may answer, from what macOS says of the process
-that is connected and not from what it sends: it is yours, in the foreground of
-a terminal that this Mac's own sshd opened, with no agent, HC terminal or
-multiplexer (`tmux`, `screen`) in between, and the login record (`who`) gives
-the address of another machine. So `ssh localhost` is refused, and so are Mosh
-and any session that `who` lists without an address. Anything refused is shown
-nothing, and the question stays open for you. Everything after the answer is as
-with the dialog: quota, holds, the build, and the scope read again before each
-use.
-
-This trusts your own installed programs, as the dialog does. It is no defence
-against hostile code already running as you, or against another machine that can
-sign in to this Mac as you.
+Both Pi steps accept case-only differences in the account email and an absent
+plan on explicit personal confirmation. They reject a missing or different
+account, conflicting organization or plan, and a login too close to expiry.
 
 ### Synthetic test budget
 
@@ -703,7 +680,7 @@ holds, and otherwise refuses as usual.
 - The quota refuses for `daily-baseline-missing` and nothing else, under these
   rules or stricter: `daily_limit_percent` at most 15, `reserve_percent` at least
   30 and `timezone` `Europe/Madrid`.
-- The latest read succeeded, on the mapped account, and the reading is today's
+- The latest read succeeded at handoff, on the mapped account, and the reading is today's
   and at most 300 seconds old. This holds for as long as the check runs, so keep
   the quota monitor running, or run `agent-dispatcher quota refresh --provider
   pi-openai` just before and again during a longer check.
@@ -711,7 +688,7 @@ holds, and otherwise refuses as usual.
 - Operator intent, capacity, containment and the guest's sign-in are checked as
   always.
 
-The dialog then also warns that the spend is unknown and can exceed the daily
+The review then also warns that the spend is unknown and can exceed the daily
 limit, and says how many sessions are left. A session is counted at the last
 moment before the guest could send anything, once its sign-in and all of the
 above were checked again. A refusal before that costs nothing: fix what it names
@@ -728,16 +705,16 @@ approval.
 ### Private investigation
 
 Run it in the checkout whose queue you triage, from a terminal that `hc run`
-opened, on your logged-in Mac desktop or with [`--ssh`](#approving-over-ssh):
+opened, or choose **Investigate** beside the triage candidate in Dispatcher:
 
 ```sh
-agent-dispatcher triage-interactive --investigate [--ssh] [--difficulty simple] [--route <provider/model@effort>]
+agent-dispatcher triage-interactive --investigate [--desktop] [--difficulty simple] [--route <provider/model@effort>]
 ```
 
 It takes the issue `triage-one` would pick, opens a child terminal named for it
 and returns, printing the assignment id. In that child:
 
-1. Approve the assignment in the dialog. It names the model, account,
+1. Choose **Review** or run `agent-dispatcher approve`. It names the model, account,
    organization, issue and repository revisions, and any part of the issue's
    discussion that could not be read.
 2. Pi investigates without asking you anything. It has two tools and no other:
@@ -747,7 +724,9 @@ and returns, printing the assignment id. In that child:
      read before it is kept.
 3. You may type context or redirect it. Once a proposal is kept the session ends
    by itself; Ctrl+C twice ends it without one.
-4. After the guest is gone, reopen it with the printed id:
+4. Choose **Stop** to cancel rather than detach. A stop request never frees a
+   slot. An uncertain shutdown keeps the reservation. After shutdown choose
+   **Read proposal**, or reopen it with the printed id:
    `agent-dispatcher triage-result <assignment>`.
 
 The tools' requests leave the guest over its one relay, for a name this Mac
@@ -756,14 +735,14 @@ read as a request or a proposal. A change to anything approved, a lost
 eligibility or an ended session serves nothing more; a proposal already kept
 stays.
 
-The trial is claimed as the guest launches and is spent however it ends. Without a
-verified check of the same installation, model, effort and account, the approval
-starts no guest.
+The one private trial is spent at the final eligible handoff, after the guest's
+sign-in check and before possible transmission. There is no replay, even on an
+uncertain send. A fresh successful reading is required at launch and handoff.
+After handoff, a collector failure or timeout does not shorten or extend the
+last valid reading's lifetime. Lost eligibility still shuts the guest down.
 
 ### What is not there yet
 
-- **Views:** no command publishes a running assignment as an interactive job, so
-  the panel and TUI show one only as its held slot.
 - **Claude:** its route stays closed until an independent review clears it.
 - **Live proof:** the investigation was shown with the real Pi client in an
   offline guest against a local stand-in. No real model has used its two tools.

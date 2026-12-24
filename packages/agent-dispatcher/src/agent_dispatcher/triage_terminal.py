@@ -12,6 +12,8 @@ the supervisor's to answer (agent_runtime.interactive_triage).
 import hashlib
 import os
 import re
+import select
+import subprocess
 import termios
 import tty
 from contextlib import contextmanager, suppress
@@ -62,6 +64,33 @@ def _as_typed(keyboard: int):
     finally:
         with suppress(termios.error):  # a closed terminal has no settings left to restore
             termios.tcsetattr(keyboard, termios.TCSANOW, before)
+
+
+def attach(address: str, *, keyboard=0):
+    """Ctrl+] detaches this viewer even when an outer hc attach owns Ctrl+\\."""
+    writer, reader = os.openpty()
+    try:
+        tty.setraw(reader)
+        termios.tcsetwinsize(reader, termios.tcgetwinsize(keyboard))
+        with (
+            _as_typed(keyboard),
+            subprocess.Popen(["hc", "attach", address], stdin=reader) as viewer,
+        ):
+            try:
+                while viewer.poll() is None:
+                    if select.select([keyboard], [], [], 0.2)[0]:
+                        keys = os.read(keyboard, 1024)
+                        if not keys:
+                            return
+                        os.write(writer, keys.replace(b"\x1d", b"\x1c"))
+                if viewer.returncode:
+                    raise ValueError("Could not attach; refresh Dispatcher.")
+            finally:
+                if viewer.poll() is None:
+                    viewer.terminate()
+    finally:
+        os.close(reader)
+        os.close(writer)
 
 
 def attend(converse, *, terminal=(0, 1)):

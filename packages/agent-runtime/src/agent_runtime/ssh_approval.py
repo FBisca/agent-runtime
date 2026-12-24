@@ -1,20 +1,9 @@
-"""One question the operator answers from their own SSH session instead of the desktop dialog.
+"""One operator decision from a foreground terminal, including Herdr and SSH.
 
-ask() holds one socket in this user's private temporary directory while its question lives. approve(), run by
-the operator in a plain SSH session, connects to it, shows the text and sends back y or n.
-
-The socket carries the answer and is no authority: whoever may answer is decided here, by the
-asker, from the kernel's own account of the connected process (its user, pid, terminal, foreground
-group and ancestors) and the system's login record. It is read before the text is handed over and
-again once the answer is in. Nothing the process says about itself is used.
-
-HC terminals, multiplexers and agents' shells have a terminal, a parent or a foreground group that
-sshd did not give them. A session opened from this Mac itself would pass all of that, and an HC
-client could open one, so the peer the login record names must be another machine.
+The asker checks the local peer before displaying the scope and again on acceptance.
+A shared operator terminal trusts the clients allowed to type in it, not guest output.
 """
 
-import ctypes
-import errno
 import hashlib
 import json
 import os
@@ -37,9 +26,6 @@ from . import agent_runtime as runtime
 from . import managed_controls as controls
 
 COMMAND = "agent-dispatcher approve"
-WHO = "/usr/bin/who"
-# Where macOS keeps sshd. The system volume is sealed, so only sshd runs from here.
-SSHD = ("/usr/sbin/sshd", "/usr/libexec/sshd-session")
 # <sys/un.h>: who holds the other end of a local socket, as the kernel knows it.
 SOL_LOCAL, LOCAL_PEERCRED, LOCAL_PEERPID = 0, 1, 2
 XUCRED = struct.Struct("=IIh2x16I")
@@ -57,7 +43,7 @@ DENIED = "Interactive triage denied: consent-unverified; "
 
 
 class _Unproven(Exception):
-    """Whoever is connected is not shown to be the operator at their own SSH session."""
+    """Whoever is connected is not shown to be the operator at their own terminal."""
 
 
 class _Process(NamedTuple):
@@ -68,8 +54,6 @@ class _Process(NamedTuple):
     tty: str
     started: str
     args: str
-    # The file it runs, as the kernel has it; `args` is whatever the process wants it to be.
-    program: str
 
 
 def _output(*command: str) -> str:
@@ -94,38 +78,8 @@ def _process(pid: int) -> _Process | None:
     fields = _output(runtime.PS_EXECUTABLE, "-ww", "-o", columns, "-p", str(pid)).split(None, 10)
     if len(fields) != 11:
         return None
-    path = ctypes.create_string_buffer(4096)
-    found = ctypes.CDLL(None).proc_pidpath(pid, path, len(path))
     parent, uid, group, foreground = map(int, fields[:4])
-    started, program = " ".join(fields[5:10]), os.fsdecode(path.value) if found > 0 else ""
-    return _Process(parent, uid, group, foreground, fields[4], started, fields[10], program)
-
-
-def _origin(tty: str) -> str | None:
-    """The address the login record gives for the session on this terminal, or None."""
-    lines = [line.split() for line in _output(WHO).splitlines()]
-    hosts = {line[-1] for line in lines if len(line) > 2 and line[1] == tty}
-    host = hosts.pop() if len(hosts) == 1 else ""
-    return host[1:-1] if host.startswith("(") and host.endswith(")") else None
-
-
-def _is_elsewhere(address: str | None) -> bool:
-    """Whether this is the address of another machine: only this Mac's own can be bound here."""
-    try:
-        found = socket.getaddrinfo(
-            address or "", 0, type=socket.SOCK_DGRAM, flags=socket.AI_NUMERICHOST
-        )
-    except (OSError, UnicodeError):
-        return False
-    for family, kind, _, _, name in found:
-        with socket.socket(family, kind) as probe:
-            try:
-                probe.bind(name)
-            except OSError as error:
-                if error.errno == errno.EADDRNOTAVAIL:
-                    continue
-            return False
-    return bool(found)
+    return _Process(parent, uid, group, foreground, fields[4], " ".join(fields[5:10]), fields[10])
 
 
 def _peer(connection: socket.socket) -> int:
@@ -142,7 +96,7 @@ def _peer(connection: socket.socket) -> int:
 
 
 def _operator_at(connection: socket.socket) -> tuple[int, _Process]:
-    """The connected process, if it is in the foreground of the operator's own SSH session."""
+    """The connected process, if it is in the foreground of the operator's own terminal."""
     pid = _peer(connection)
     answering = one = _process(pid)
     if answering is None or answering.uid != os.getuid():
@@ -151,22 +105,13 @@ def _operator_at(connection: socket.socket) -> tuple[int, _Process]:
         raise _Unproven("it is not in the foreground of a terminal")
     for _ in range(MAX_ANCESTORS):
         if one is None:
-            raise _Unproven("its ancestors cannot all be read")
+            break
         if runtime.cli_of_args(one.args):
             raise _Unproven("it runs under an agent")
-        if one.tty != answering.tty:
-            break
+        if one.parent == 1:
+            return pid, answering
         one = _process(one.parent)
-    # The first ancestor off that terminal is what opened it: the user's half of sshd, whose parent
-    # is the half that runs as root. No other process of this user can have either as its parent.
-    monitor = _process(one.parent) if one else None
-    if not (one and one.program in SSHD and monitor):
-        raise _Unproven("sshd did not open its terminal")
-    if monitor.program not in SSHD or monitor.uid != 0:
-        raise _Unproven("this Mac's own sshd did not open its terminal")
-    if not _is_elsewhere(_origin(answering.tty)):
-        raise _Unproven("the login record does not show a session from another machine")
-    return pid, answering
+    raise _Unproven("its ancestors cannot all be read")
 
 
 def _send(connection: socket.socket, message: dict) -> bytes:
@@ -269,17 +214,28 @@ def _answered(connection: socket.socket, text: str, deadline: float) -> bool | N
     return None
 
 
-def ask(subject: str, text: str, announce: Callable[[str], None], *, seconds: float) -> bool:
-    """Whether the operator, shown `text` in an SSH session of theirs, answers y.
+def ask(
+    subject: str,
+    text: str,
+    announce: Callable[[str], None],
+    *,
+    seconds: float,
+    assignment: str | None = None,
+) -> bool:
+    """Whether the operator, shown `text` in their terminal, answers y.
 
     `announce` is told what to run before anything is waited for. Raises ControlError when nobody
     proven to be the operator answers within `seconds`, or this is interrupted.
     """
     if sys.platform != "darwin":
-        raise controls.ControlError(DENIED + "an SSH approval can only be proven on macOS.")
+        raise controls.ControlError(DENIED + "a terminal approval can only be proven on macOS.")
     deadline = time.monotonic() + seconds
     try:
         with _listening() as (listener, code):
+            if assignment:
+                from . import interactive_jobs
+
+                interactive_jobs.phase(assignment, "approval", code)
             installed = Path(sys.executable).with_name("agent-dispatcher")
             alternative = ""
             if installed.is_file() and str(installed).isprintable():
@@ -287,7 +243,7 @@ def ask(subject: str, text: str, announce: Callable[[str], None], *, seconds: fl
                     f"\nOr for this installation:\n  {shlex.quote(str(installed))} approve\n"
                 )
             announce(
-                f"To answer for {subject}, run this in a plain SSH session to this Mac within "
+                f"To answer for {subject}, run this in a regular Herdr, local or SSH terminal within "
                 f"{seconds:.0f} seconds:\n\n  {COMMAND}\n{alternative}\n"
                 f"(request {code}; Ctrl+C here cancels it)"
             )
@@ -305,11 +261,11 @@ def ask(subject: str, text: str, announce: Callable[[str], None], *, seconds: fl
         ) from error
     except OSError as error:
         raise controls.ControlError(
-            DENIED + f"the SSH approval could not be offered ({error.strerror or error}). "
+            DENIED + f"the terminal approval could not be offered ({error.strerror or error}). "
             "Nothing was approved."
         ) from error
     raise controls.ControlError(
-        DENIED + f"nobody answered over SSH within {seconds:.0f} seconds, so nothing was "
+        DENIED + f"nobody answered within {seconds:.0f} seconds, so nothing was "
         "approved. Run the command again to be asked anew."
     )
 
@@ -370,8 +326,8 @@ def approve(code: str | None = None) -> str:
     Only the controlling terminal is written and read, never standard input or output.
     """
     if sys.platform != "darwin":
-        raise controls.ControlError("An SSH approval can only be given on macOS.")
-    way_out = f" Run {COMMAND} yourself in a plain SSH session to this Mac from another machine."
+        raise controls.ControlError("A terminal approval can only be given on macOS.")
+    way_out = f" Run {COMMAND} in a regular Herdr, local or SSH terminal outside an agent."
     with _pending(code) as connection:
         connection.settimeout(PROOF_SECONDS)
         asked = _receive(connection)

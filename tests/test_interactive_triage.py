@@ -483,8 +483,8 @@ def test_losing_eligibility_cuts_the_detached_channel_and_stops_the_guest_once(
     grant, guest = interactive.review(lambda: now[0]), Guest()
     with interactive.supervise(grant, stop=guest.stop, dial=provider.dial) as held:
         held.starting("triage-guest")
-        connection = held.dial("api.anthropic.com:443")
         held.require("local")
+        connection = held.dial("api.anthropic.com:443")
         # Nothing below comes from the client or a viewer: the supervisor finds it by itself.
         if cause == "issue":
             now[0] = replace(now[0], issue={**SCOPE.issue, "state": "closed"})
@@ -503,6 +503,26 @@ def test_losing_eligibility_cuts_the_detached_channel_and_stops_the_guest_once(
         connection.close()
     assert re.search(reason, held.lost), held.lost
     assert (guest.times, provider.asked) == (1, ["api.anthropic.com:443"])
+
+
+@pytest.mark.spec("Transient collection failure")
+@pytest.mark.parametrize("reason", ["collector-failed", "collector-timeout"])
+def test_a_missed_refresh_never_extends_the_running_window(
+    proven, operator, provider, monkeypatch, reason
+):
+    clock = Clock(monkeypatch)
+    with interactive.supervise(
+        interactive.review(scoped), stop=lambda: None, dial=provider.dial
+    ) as held:
+        held.starting("triage-guest")
+        held.require("local")
+        clock.now += 1
+        controls.publish_observation("claude-code", None, started_at=clock.now, reason=reason)
+        held.dial("api.anthropic.com:443").close()
+        clock.now += 120
+        with pytest.raises(OSError, match="sample-stale|lapsed"):
+            held.dial("api.anthropic.com:443")
+        held.ended()
 
 
 @SPENDING
@@ -536,6 +556,7 @@ def test_a_reused_connection_is_blocked_without_any_further_client_event(
     grant = interactive.review(scoped)
     with interactive.supervise(grant, stop=guest.stop, dial=far_end.dial) as held:
         held.starting("triage-guest")
+        held.require("local")
         with pilot_guest.Relay(relay_command(), held.dial) as relay:
             line, tunnel = through(relay.port, "api.anthropic.com:443")
             assert line == "HTTP/1.1 200 Connection established"
@@ -563,6 +584,9 @@ def test_a_failed_or_uncertain_transmission_is_never_resent_or_relaunched(proven
     with pytest.raises(RuntimeError, match="uncertain"):
         with interactive.supervise(grant, stop=guest.stop, dial=dial) as held:
             held.starting("triage-guest")
+            with pytest.raises(OSError, match="not-handed-over"):
+                held.dial("api.anthropic.com:443")
+            held.require("local")
             with pytest.raises(ConnectionResetError):
                 held.dial("api.anthropic.com:443")
             assert len(dialled) == 1, "the supervisor sent it again"
@@ -1165,6 +1189,7 @@ def claim_the_trial(route, assignment="first"):
         grant = interactive.review(lambda: scope)
         with interactive.supervise(grant, stop=lambda: None, dial=Provider().dial) as held:
             held.starting("triage-guest")
+            held.require("local")
             held.ended()
         return "started"
     except controls.ControlError as error:
@@ -1216,12 +1241,12 @@ def test_the_one_private_trial_is_claimed_once_and_stays_spent(proven, operator,
 
 
 @VERIFICATION
-def test_a_trial_that_never_got_its_guest_is_still_spent(proven, operator):
+def test_a_trial_that_never_got_its_guest_can_be_approved_again(proven, operator):
     grant = interactive.review(scoped)
     with pytest.raises(RuntimeError, match="no guest came up"):
         with interactive.supervise(grant, stop=lambda: None):
             raise RuntimeError("no guest came up")
     assert states(ID) == ["never-started"]
 
-    assert "trial-spent" in claim_the_trial("claude-code", "later")
+    assert claim_the_trial("claude-code", "later") == "started"
     prove(operator, Provider())  # a readiness check is no private trial and may still run

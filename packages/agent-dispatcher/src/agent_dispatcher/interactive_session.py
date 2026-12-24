@@ -2,9 +2,8 @@
 investigate the one issue the queue picks.
 
 `--check` and `--investigate` open a verified child of the operator's terminal and return. The
-child, its own command, asks for the approval and holds the session. With `--ssh` it asks in the
-operator's own SSH session, where `approve` answers, instead of in a dialog on the Mac's desktop. An
-investigation's reads and its proposal pass between the guest's two tools and this host; nothing is
+child, its own command, asks for the approval and holds the session. Use a regular terminal for approval unless
+--desktop was requested. An investigation's reads and its proposal pass between the guest's two tools and this host; nothing is
 read from the terminal.
 """
 
@@ -32,7 +31,7 @@ SESSION = (
     "you may add context meanwhile. Ctrl+C twice ends it without one."
 )
 INSTRUCTIONS = "Approve the assignment in the dialog. " + SESSION
-OVER_SSH = "run agent-dispatcher approve in a plain SSH session to this Mac to approve it"
+IN_TERMINAL = "run agent-dispatcher approve in an operator terminal"
 # All the guest is told of a failure that is not about its proposal.
 NOT_KEPT = (
     "not-retained: the host could not keep the proposal; nothing in it needs changing. The person "
@@ -51,6 +50,7 @@ def command(args) -> int:
             file=sys.stderr,
         )
         return 2
+    args.ssh = not (args.desktop or args.prepare_pi or args.sign_in_pi)
     try:
         if args.ssh:
             controls.ssh_boundary()  # before anything is opened that could not be approved
@@ -69,10 +69,12 @@ def command(args) -> int:
                 _open_check(args, launcher)
             elif args.investigate:
                 _open_investigation(args, launcher)
-            elif args.issue:
-                _investigate(args, launcher, refusals)
             else:
-                _attend(args, launcher)
+                with controls.interactive_boundary().jobs.attending(args.attend):
+                    if args.issue:
+                        _investigate(args, launcher, refusals)
+                    else:
+                        _attend(args, launcher)
         except (*refusals, OSError) as error:
             raise controls.ControlError(str(error)) from error
     except (PreviewError, controls.ControlError) as error:
@@ -82,7 +84,7 @@ def command(args) -> int:
 
 
 def approve(args) -> int:
-    """Answer the approval that waits for this SSH session."""
+    """Answer the approval that waits for this terminal."""
     try:
         boundary = controls.ssh_boundary()
         try:
@@ -96,7 +98,7 @@ def approve(args) -> int:
 
 
 def _asked(args) -> dict:
-    """Where the runtime asks: nothing for its dialog, or who prints how to answer over SSH."""
+    """Where the runtime asks: nothing for its dialog, or who prints how to answer at the terminal."""
     return {"ssh": lambda line: print(line, flush=True)} if args.ssh else {}
 
 
@@ -111,7 +113,15 @@ def _open(route: dict, job: dict, *extra: str) -> dict:
     """Open the child that attends `job` on `route`."""
     attend = ["triage-interactive", "--attend", job["assignment_id"], "--difficulty", route["tier"]]
     program = [sys.executable, "-P", "-m", "agent_dispatcher.cli", *attend, *extra]
-    return triage_terminal.launch(job, [*program, "--route", triage_routes.name_of(route)])
+    jobs = controls.interactive_boundary().jobs
+    jobs.register(job, triage_terminal.child_name(job))
+    try:
+        opened = triage_terminal.launch(job, [*program, "--route", triage_routes.name_of(route)])
+    except Exception:
+        jobs.phase(job["assignment_id"], "failed")
+        raise
+    jobs.opened(job["assignment_id"], opened["address"])
+    return opened
 
 
 def _open_check(args, launcher) -> None:
@@ -127,8 +137,8 @@ def _open_check(args, launcher) -> None:
         "route": route["provider"],
         "phase": "preparing",
     }
-    opened = _open(route, job, *(["--ssh"] if args.ssh else []))
-    how = f"{OVER_SSH}, and" if args.ssh else "approve it and"
+    opened = _open(route, job, *([] if args.ssh else ["--desktop"]))
+    how = f"{IN_TERMINAL}, and" if args.ssh else "approve it and"
     print(
         f"Readiness check opened in {opened['child']} at {opened['address']}: {how} hold the "
         "conversation there."
@@ -141,6 +151,10 @@ def _open_investigation(args, launcher) -> None:
 
     route = _route(args, launcher)
     selected = cli.selection(Path.cwd())
+    if args.issue and (not selected or args.issue != f"{selected[0]}#{selected[1]}"):
+        raise controls.ControlError(
+            "The triage candidate changed. Refresh Dispatcher before starting."
+        )
     if selected is None:
         print("Candidate: none")
         return
@@ -152,9 +166,9 @@ def _open_investigation(args, launcher) -> None:
         "route": route["provider"],
         "phase": "preparing",
     }
-    extra = ["--ssh"] if args.ssh else []
+    extra = [] if args.ssh else ["--desktop"]
     opened = _open(route, job, "--issue", f"{repository}#{number}", *extra)
-    how = OVER_SSH if args.ssh else "approve it there"
+    how = IN_TERMINAL if args.ssh else "approve it there"
     print(
         f"Investigation of {repository}#{number} opened in {opened['child']} at "
         f"{opened['address']}: {how}. Afterwards, agent-dispatcher triage-result "
@@ -169,6 +183,7 @@ def _attend(args, launcher) -> None:
     grant = interactive.review_check(
         route["provider"], route["model"], route["effort"], args.attend, **_asked(args)
     )
+    interactive.jobs.phase(args.attend, "investigating")
     print(CHECK_SESSION if args.ssh else CHECK_INSTRUCTIONS, flush=True)
     reservation = triage_terminal.attend(lambda terminal: launcher.check(grant, terminal=terminal))
     interactive.verify_check(reservation, **_asked(args))
@@ -190,6 +205,8 @@ def _investigate(args, launcher, refusals) -> None:
     if not number.isdecimal():
         raise controls.ControlError("--issue takes owner/repository#number")
     root = Path.cwd()
+    jobs = controls.interactive_boundary().jobs
+    jobs.phase(args.attend, "collecting")
     grant = interactive_consent.review(
         root, args.attend, repository, int(number), route, **_asked(args)
     )
@@ -221,6 +238,7 @@ def _investigate(args, launcher, refusals) -> None:
             reason = str(error) if isinstance(error, triage.Refused) else NOT_KEPT
             return {"accepted": False, "refused": reason}
         kept.append(args.attend)
+        jobs.retained(args.attend)
         return {"accepted": True}
 
     names = ", ".join(name for name, _ in scope["revisions"])
@@ -229,6 +247,7 @@ def _investigate(args, launcher, refusals) -> None:
         f"Repositories you may read: {names}."
     )
     reopen = f"the proposal is kept: agent-dispatcher triage-result {args.attend}"
+    jobs.phase(args.attend, "investigating")
     print(SESSION if args.ssh else INSTRUCTIONS, flush=True)
     try:
         triage_terminal.attend(

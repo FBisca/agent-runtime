@@ -78,14 +78,23 @@ def interactive_boundary():
     return interactive_triage
 
 
+def stop_job(assignment: str) -> str:
+    runtime = runtime_boundary()
+    try:
+        interactive_boundary().jobs.stop(assignment)
+    except runtime.ControlError as error:
+        raise ControlError(str(error)) from error
+    return "stop requested; waiting for verified shutdown"
+
+
 def ssh_boundary():
-    """The runtime's question that the operator answers from their own SSH session."""
+    """The runtime's question that the operator answers from their own foreground terminal."""
     runtime_boundary()
     try:
         from agent_runtime import ssh_approval
     except ImportError as error:
         raise ControlError(
-            "The installed runtime cannot take an approval over SSH; upgrade agent-runtime and "
+            "The installed runtime cannot take a terminal approval; upgrade agent-runtime and "
             "agent-dispatcher together and retry."
         ) from error
     return ssh_approval
