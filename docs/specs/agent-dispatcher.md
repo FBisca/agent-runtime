@@ -961,3 +961,18 @@ Every agent of a run SHALL be able to tell the operator what it does, what it de
 #### Scenario: S3
 - WHEN an agent changes the words of a question it already asked
 - THEN the change is refused, so an answer always belongs to the question that was read
+
+### Requirement: Team drawn in Dispatcher
+Dispatcher SHALL show the team of a run under that run, and take the operator's answer to what one of its agents asks without ending the run.
+
+#### Scenario: S1
+- WHEN a run goes on and its agents told what they do
+- THEN each agent stands under the run with its state, and one line leads to the decisions with their reasoning, the concerns and the pull requests
+
+#### Scenario: S2
+- WHEN an agent of a running team waits for an answer
+- THEN the question stands under Needs you, with what the agent recommends and why
+
+#### Scenario: S3
+- WHEN the operator answers it
+- THEN the answer is kept for that agent, and nothing is started

@@ -41,7 +41,9 @@ RUNNING_PHASES = (*WORKING_PHASES, "approval")
 TRIAGE_NEEDS = {"approval": "triage_approval", "blocked": "triage_blocked"}
 # A proposal that was not applied to its issue, or not wholly, and what each need of a run is called.
 HELD = "triage_held"
-RUN_NEEDS = (*TRIAGE_NEEDS.values(), HELD)
+# A question an agent of a run put to the operator, and waits on.
+QUESTION = "run_question"
+RUN_NEEDS = (*TRIAGE_NEEDS.values(), HELD, QUESTION)
 # The phases of a run that ended by itself or was stopped, with nothing left to settle.
 ENDED = ("completed", "failed", "cancelled")
 # While in these a job accounts for its own slot. An outcome is published once its supervisor has
@@ -311,11 +313,12 @@ def names(repos) -> dict[Path, str]:
 
 
 def dispatcher_status() -> dict:
-    from . import interactive_result  # which imports modules that import this one
+    from . import interactive_result, team_board  # which import modules that import this one
 
     try:
         status = controls.request("status")
         for job in status.get("interactive_jobs", ()):
+            job["board"] = team_board.read(job["assignment_id"])
             if job.get("result"):
                 job["update"] = interactive_result.update_of(job["assignment_id"])
                 job["asks"] = interactive_result.asks(job["assignment_id"])
@@ -433,13 +436,25 @@ def triage_needs(status: dict) -> list[dict]:
     # Without an address its start was cut off, or it is about to have one.
     again = {(job["repository"], job["number"]) for job in running if job.get("address")}
     found += [(HELD, job) for of, job in latest.items() if of not in again and is_held(job)]
-    return [
-        {
-            **need(kind, job["repository"], ticket=f"#{job['number']}"),
-            "assignment_id": job["assignment_id"],
-        }
-        for kind, job in found
+    return [_run_need(kind, job) for kind, job in found] + [
+        {**_run_need(QUESTION, job, asked["since"]), "question": asked["id"]}
+        for job in running
+        for asked in open_questions(job)
     ]
+
+
+def open_questions(job: dict) -> list[dict]:
+    """What the run's agents asked and wait for; a run that is over waits for nothing."""
+    board = job.get("board") if job["phase"] in RUNNING_PHASES else None
+    return [asked for asked in board["questions"] if asked["answer"] is None] if board else []
+
+
+def _run_need(kind: str, job: dict, since: float | None = None) -> dict:
+    when = None if since is None else datetime.fromtimestamp(since, timezone.utc).isoformat()
+    return {
+        **need(kind, job["repository"], ticket=f"#{job['number']}", since=when),
+        "assignment_id": job["assignment_id"],
+    }
 
 
 def is_held(job: dict) -> bool:
