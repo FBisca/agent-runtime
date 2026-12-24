@@ -49,11 +49,11 @@ The overview SHALL report what it could read when a part of it fails.
 The overview SHALL carry a `needs_you` list of only what is stuck until the operator acts, each item naming its project.
 
 #### Scenario: what only the operator can do
-- WHEN a ticket of an active plan is the operator's own step, neither the lead nor any worker of the plan is working, and the plan last moved two minutes ago
-- THEN `needs_you` holds an item with its project, plan and ticket, and the time since the plan last moved
+- WHEN a ticket of an active plan is the operator's own step, its lead is not working, and every ticket in progress waits for a merge or an answer
+- THEN `needs_you` holds an item with its project, plan and ticket
 
 #### Scenario: the plan moves on without the operator
-- WHEN a ticket of an active plan is the operator's own step while its lead or a worker is working, or the plan moved in the last two minutes
+- WHEN a ticket of an active plan is the operator's own step while its lead is working or another ticket is in progress
 - THEN `needs_you` holds no item for it
 
 #### Scenario: the lead did not act

@@ -83,9 +83,9 @@ A project you fold stays folded the next time you start the screen.
 
 **Needs you** lists only what is stuck without you: a held slot at once, a decision
 or a stopped driver once it is two minutes old and the lead isn't working, and a
-step that is yours once nothing else in its plan has moved for two minutes. Until
-then the plan's line counts it, as in `1 step for you`. A pull request to merge and
-a plan file that doesn't load show on the plan's own row instead.
+step that is yours once no other ticket of its plan is getting on. Until then the
+plan's line counts it, as in `1 step for you`. A pull request to merge and a plan
+file that doesn't load show on the plan's own row instead.
 
 | Key | Does |
 |---|---|

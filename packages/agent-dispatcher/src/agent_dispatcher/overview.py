@@ -252,14 +252,9 @@ def stuck(shown: dict, items: list) -> list[tuple]:
     are one question."""
     asked = {item["ticket"] for item in items if item["kind"] == "needs_you"}
     since = {row["ticket"]: row["since"] for row in shown["asking"]}
-    # A driver logs as it goes, so a gone one stopped when its plan last moved, and a step of the
-    # operator's holds the plan up from then at the earliest.
+    # A driver logs as it goes, so a gone one stopped when its plan last moved.
     return [
-        (
-            kind,
-            ticket,
-            since.get(ticket, None if kind == "lead_pending" else shown["last_activity"]),
-        )
+        (kind, ticket, shown["last_activity"] if kind == "driver_gone" else since.get(ticket))
         for kind, ticket in ((item["kind"], item["ticket"]) for item in items)
         if kind in STUCK and not (kind == "lead_pending" and ticket in asked)
     ]
@@ -282,17 +277,16 @@ def overdue(since: str | None, now: datetime) -> bool:
 def for_operator(shown: dict, items: list, live: dict | None, now: datetime) -> list[tuple]:
     """The items that hold the plan up, with the lead's state written on the plan.
 
-    A working lead takes care of its own, and a step of the operator's can wait while a worker of
-    the plan still has work."""
+    A working lead takes care of its own, and a step of the operator's can wait while another
+    ticket gets on. The log's times cannot tell that: a driver with nothing to do logs too."""
     lead = shown["lead"]
     state = lead_state(lead, live)
-    building = any(agent["status"] == "working" for agent in shown["agents"])
+    begun = ((shown["tickets"] or {}).get("by_state") or {}).get("IN PROGRESS", 0)
+    moving = begun > len(shown["awaiting_merge"]) + len(shown["asking"])
     held = [
         item
         for item in items
-        if state != "working"
-        and overdue(item[2], now)
-        and not (item[0] == "needs_you" and building)
+        if state != "working" and (overdue(item[2], now) if item[0] in LEADS else not moving)
     ]
     if state == "idle" and any(item[0] in LEADS for item in held):
         state = "stopped"
