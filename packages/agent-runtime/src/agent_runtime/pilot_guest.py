@@ -128,9 +128,16 @@ def report():
         ("session", [*worker, "--output-format", "stream-json", "--verbose"], b"x", session),
     )
     found = dict.fromkeys(("login", "session"))
+    # The client is stopped once it has answered, maybe as it begins to renew its sign-in. In a
+    # folder of its own, the lock that leaves cannot hold up the client that does the work.
+    working = os.environ["CLAUDE_CONFIG_DIR"]
+    os.environ["CLAUDE_CONFIG_DIR"] = "/tmp/asked"
+    os.mkdir("/tmp/asked", 0o700)
+    carry_login("/login", "/tmp/asked")
     for name, arguments, given, answer in questions:
         with suppress(Exception):  # the host refuses what is not reported
             found[name] = asked(arguments, given, answer)
+    os.environ["CLAUDE_CONFIG_DIR"] = working
     print("report " + json.dumps(found), flush=True)
 
 def keep(approved, attest=False):
