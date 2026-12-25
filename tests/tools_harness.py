@@ -205,6 +205,7 @@ class Processes:
 
 
 ANCESTORS = Processes.above()
+PS = lib.PS_EXECUTABLE  # a test that puts its own in place of it is asked, not this
 
 
 @contextmanager
@@ -213,7 +214,7 @@ def ps_in_process():
     real = subprocess.Popen
 
     def popen(argv, *args, **kwargs):
-        if isinstance(argv, list) and argv[:1] == [lib.PS_EXECUTABLE]:
+        if isinstance(argv, list) and argv[:1] == [PS]:
             answer = Processes.ps(argv, real)
             if answer is not None:
                 return Answered(argv, *answer)
