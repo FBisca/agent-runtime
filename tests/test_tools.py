@@ -566,6 +566,7 @@ class ProfileTests(InProcessToolCase):
             json.loads((self.dir / "overlay").read_text()), {"ANTHROPIC_MODEL": "profile-model"}
         )
 
+    @pytest.mark.timeout(60)  # it waits out the startup window of launch after launch
     def test_S18_private_references_and_failures_within_startup_window(self):
         """S18: references stay private; diagnostics and exits inside the startup window fail launch."""
         path = self.config(
