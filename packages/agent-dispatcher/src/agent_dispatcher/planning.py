@@ -86,6 +86,8 @@ class Run:
     goal: str = ""
     tickets: int = 0
     revisions: dict = field(default_factory=dict)
+    # Whether a prompt it began with was; a run kept without this was made before any was judged.
+    unvalidated: bool = True
 
     @property
     def folder(self) -> Path:
@@ -170,7 +172,7 @@ def listed(kind: str = "planning") -> list[dict]:
                 "plan": run.plan,
                 "goal": run.goal,
                 "tickets": run.tickets,
-                "unvalidated": prompts.unvalidated(kind),
+                "unvalidated": run.unvalidated,
                 "board": board,
             }
         )
@@ -233,6 +235,7 @@ def start(checkout: Path, repository: str, number: int, cli: str, triaged: str =
     issue = _gh("issue", "view", str(number), "-R", repository, "--json", ISSUE)
     found = interactive_result.render(interactive_result.reopen(triaged)) if triaged else ""
     run = Run(f"planning-{secrets.token_hex(6)}", repository, number, _line(issue["title"]), cli)
+    run.unvalidated = prompts.unvalidated("planning")
     _kept(run)
     (run.folder / "issue.json").write_text(json.dumps(issue), encoding="utf-8")
     if found:
