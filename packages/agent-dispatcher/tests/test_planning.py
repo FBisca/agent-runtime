@@ -49,11 +49,13 @@ else:
     session = folder / ("2026-12-25_" + given("--session-id") + ".jsonl")
 folder.mkdir(parents=True, exist_ok=True)
 
-def keep(role, content, stop=None, **more):
+def keep(role, content, stop=None, why=None, **more):
     kind = role if who == "claude" else "message"
     message = {{"role": role, "content": content}}
     if stop:
         message["stop_reason" if who == "claude" else "stopReason"] = stop
+    if why:
+        message["errorMessage"] = why
     with open(session, "a") as file:
         file.write(json.dumps({{"type": kind, "message": message, **more}}) + "\\n")
 
@@ -94,9 +96,7 @@ if turn.get("deaf"):
 if turn.get("error") and who == "claude":
     keep("assistant", text(turn["said"]), "stop_sequence", isApiErrorMessage=True)
 elif turn.get("error"):
-    keep("assistant", [], "error")
-    session.write_text(session.read_text().replace('"stopReason"', '"errorMessage": '
-        + json.dumps(turn["said"]) + ', "stopReason"'))
+    keep("assistant", [], "error", turn["said"])
 else:
     answer(turn["said"])
 for pause, typed, said in turn.get("typed", ()):  # by whoever sits at the terminal
