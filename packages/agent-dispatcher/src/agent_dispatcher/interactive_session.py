@@ -176,7 +176,11 @@ def _open_investigation(args, launcher) -> None:
     from . import cli  # which imports this module
 
     route = _route(args, launcher)
-    selected = cli.selection(Path.cwd(), args.issue)
+    selected = cli.selection(Path.cwd(), args.issue, args.any)
+    if args.any and not selected:
+        raise controls.ControlError(
+            f"{args.issue} is not open in a configured repository. Choose an issue again."
+        )
     if args.issue and not selected:
         raise controls.ControlError(
             f"The triage candidate changed: {args.issue} is not next, or is closed or has a "

@@ -675,6 +675,22 @@ def test_a_changed_queue_selection_opens_nothing(world, guest, capsys):
 
 
 @MAC
+@pytest.mark.spec("Choose any open issue")
+def test_only_the_operators_own_choice_opens_a_paused_issue(world, guest, monkeypatch, capsys):
+    ((rows,),) = world.investigation.answers[f"repos/{APP}/issues?state=open&per_page=100"]
+    next(row for row in rows if row["number"] == 7)["labels"] = [{"name": "blocked"}]
+    world.investigation.publish()
+    monkeypatch.setenv("HC_TERMINAL_ID", "t3")
+    start = ["triage-interactive", "--investigate", "--issue"]
+    assert cli.main([*start, f"{APP}#7"]) == 2
+    assert "candidate changed" in capsys.readouterr().err
+    assert cli.main([*start, f"{APP}#404", "--any"]) == 2
+    assert "is not open in a configured repository" in capsys.readouterr().err
+    assert cli.main([*start, f"{APP}#7", "--any"]) == 0
+    assert f"Investigation of {APP}#7 opened" in capsys.readouterr().out
+
+
+@MAC
 @pytest.mark.spec("One issue triage selection")
 @pytest.mark.parametrize("commented", [False, True], ids=["nothing-new", "a-comment-meanwhile"])
 def test_an_investigated_issue_is_passed_over_until_someone_says_more(

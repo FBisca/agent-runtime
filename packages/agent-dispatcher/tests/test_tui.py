@@ -305,7 +305,8 @@ def test_the_screen_shows_the_dispatcher_needs_and_plans_by_project_in_order(wor
     assert shown(screen, "OpenAI").endswith("  no reading")
     assert shown(screen, "#986") == "app #986  verify"
     assert lines.index("→ Next issue") < lines.index("8 verify · 32 triage")
-    assert "Actions" not in " ".join(lines), "nothing to investigate and no check offered"
+    actions = [line for line in lines if line.startswith(("↳", "▸"))]
+    assert actions == ["↳ Choose an issue  [i]"], "nothing to investigate and no check offered"
     assert shown(screen, "plan-b · T2") == "plan-b · T2  asks you 6m"
 
 

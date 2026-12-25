@@ -523,5 +523,9 @@ def test_planning_without_a_place_starts_nothing(home, monkeypatch, capsys):
     on_github(home)
     places.path().write_text("sandbox:\n  app: {}\n")
     assert cli.main(["plan", "acme/app#7"]) == 2
-    assert "planning has no place yet" in capsys.readouterr().err
+    said = capsys.readouterr().err
+    assert "planning has no place yet" in said and "not there" not in said
+    places.path().unlink()
+    assert cli.main(["plan", "acme/app#7"]) == 2
+    assert "the file is not there yet and planning has no place yet" in capsys.readouterr().err
     assert planning.runs() == []

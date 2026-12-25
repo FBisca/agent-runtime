@@ -41,9 +41,12 @@ def render_text(proposal: dict) -> str:
     return "\n".join(lines)
 
 
-def selection(root: Path, named: str | None = None) -> tuple[str, int] | None:
+def selection(
+    root: Path, named: str | None = None, any_open: bool = False
+) -> tuple[str, int] | None:
     """The one issue the queue picks for triage, as (repository, number). With `named`, that issue,
-    if it is the one picked, or one that waits for triage and was already investigated."""
+    if it is the one picked, or one that waits for triage and was already investigated. With
+    `any_open` too, whatever its state: the operator chose it among all of them."""
     from . import interactive_result  # which imports modules that import this one
 
     snapshot, investigated = read_snapshot(root), interactive_result.investigated()
@@ -54,7 +57,8 @@ def selection(root: Path, named: str | None = None) -> tuple[str, int] | None:
         rows += [
             row
             for row in proposal["rows"]
-            if (row["repository"].casefold(), row["number"]) in investigated
+            if any_open
+            or (row["repository"].casefold(), row["number"]) in investigated
             and row["reason"] in ("investigated", "no-status")
         ]
         first = next((r for r in rows if f"{r['repository']}#{r['number']}" == named), None)
@@ -334,7 +338,7 @@ def overview_command(_args: argparse.Namespace) -> int:
 def tui_command(args: argparse.Namespace) -> int:
     from . import tui  # loads the orchestrator, like the overview it draws
 
-    return tui.run(debug=args.debug)
+    return tui.run(debug=args.debug, pick=args.pick)
 
 
 def interactive_command(args: argparse.Namespace) -> int:
@@ -423,6 +427,7 @@ def _interactive_parsers(commands) -> None:
         help="open a child terminal that investigates the queue's triage pick, once approved",
     )
     interactive.add_argument("--issue", help=argparse.SUPPRESS)  # the attending child's
+    interactive.add_argument("--any", action="store_true", help=argparse.SUPPRESS)  # Dispatcher's
     interactive.add_argument(
         "--difficulty", choices=tuple(triage_routes.APPROVED), default=triage_routes.DEFAULT_TIER
     )
@@ -509,6 +514,11 @@ def command_parser() -> argparse.ArgumentParser:
     )
     screen.add_argument(
         "--debug", action="store_true", help="also offer each agent's synthetic readiness check"
+    )
+    screen.add_argument(
+        "--pick",
+        action="store_true",
+        help="only choose an open issue, then close: for a Herdr popup",
     )
     triage = commands.add_parser(
         "triage-one", help="report local evidence for one triage candidate", allow_abbrev=False

@@ -34,6 +34,7 @@ from agent_orchestrator import workbench, workbench_needs
 from . import (
     controls,
     interactive_result,
+    issue_list,
     overview,
     planning,
     prompts,
@@ -190,6 +191,9 @@ class View:
     data: Any = None
     failure: str | None = None
     loading: bool = False
+    # What the operator typed to find an issue, and the one repository they look at.
+    typed: str = ""
+    only: str = ""
 
 
 def width_of(char: str) -> int:
@@ -524,13 +528,17 @@ def run_command(argv: list[str], timeout: float, *, cwd=None) -> str:
     return result.stdout
 
 
-def start_agent(provider: str, workspace: str, issue: str | None, opened=None) -> str:
+def start_agent(
+    provider: str, workspace: str, issue: str | None, opened=None, any_open: bool = False
+) -> str:
     """Open the child that checks this provider's route or investigates `issue` on it.
 
     It names the route, so a limit does not refuse it here: its Review names the limit and asks.
-    `opened` is told the assignment of an investigation whose choice is its approval.
+    `opened` is told the assignment of an investigation whose choice is its approval; `any_open`
+    says that the operator chose the issue among every open one.
     """
     step = ["--investigate", "--issue", issue] if issue else ["--check"]
+    step += ["--any"] if any_open else []
     route = triage_routes.name_of(triage_routes.built_in(provider))
     command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "triage-interactive"]
     said = run_command([*command, *step, "--route", route], 120, cwd=workspace)
@@ -587,13 +595,18 @@ def update_client(provider: str, version: str) -> str:
     return "installed"
 
 
-def consequence(offered: list[str]) -> str:
+def consequence(offered: list[str], ordinary: bool = True) -> str:
     """What choosing one of these agents for an issue approves, said before it is chosen."""
     to = " or ".join(f"{COMPANIES[provider]} ({AGENTS[provider]})" for provider in offered)
     personal = " Pi must use your personal ChatGPT plan." if "pi-openai" in offered else ""
+    then = (
+        "Dispatcher then adds labels and a Next step to the issue."
+        if ordinary
+        else "It is past triage or paused, so what the agent proposes waits for your word."
+    )
     return (
         f"Choosing {'one' if len(offered) > 1 else AGENTS[offered[0]]} approves it: this issue, related issues and your repositories’ code go to "
-        f"{to}.{personal} Dispatcher then adds labels and a Next step to the issue."
+        f"{to}.{personal} {then}"
     )
 
 
@@ -930,11 +943,18 @@ class Screen:
     error back on it; `keep` marks work that leaving must not cut short. `terminal` takes the bytes
     that report the program status; `clock` is the time every duration and the lead's grid read;
     `folds` is the file that keeps the folded projects for the next start; `debug` also offers
-    each agent's check.
+    each agent's check; `pick` only lets the operator choose an issue, and is `over` once its run
+    needs nothing more from here.
     """
 
     def __init__(
-        self, start, terminal, clock=time.time, folds: Path | None = None, debug: bool = False
+        self,
+        start,
+        terminal,
+        clock=time.time,
+        folds: Path | None = None,
+        debug: bool = False,
+        pick: bool = False,
     ):
         self.start, self.terminal, self.clock = start, terminal, clock
         self.answer: dict | None = None
@@ -955,7 +975,8 @@ class Screen:
         self.debug = debug
         # The actions whose agents are listed.
         self.menus: set[str] = set()
-        self.views = [View()]
+        self.pick, self.over = pick, False
+        self.views = [View("issues" if pick else "main")]
         # The repositories whose plans the operator folded.
         self.folds = folds
         self.folded = read_folds(folds) if folds else set()
@@ -989,7 +1010,7 @@ class Screen:
         view = self.views[-1]
         # Triage reads GitHub and the code for a minute or more, so the timer never starts it.
         # A job's own view reads once the overview has verified its address anew.
-        if queue or view.kind not in ("triage", "job"):
+        if queue or view.kind not in ("triage", "job", "issues"):
             self._load(view)
 
     def _read_queue(self) -> None:
@@ -1094,6 +1115,8 @@ class Screen:
             self.queue_failure = str(error) or type(error).__name__
         else:
             self.queue, self.queue_failure = answer, None
+        if self.views[0].kind == "issues":  # which needs to know the workspace first
+            self._load(self.views[0])
 
     def _load(self, view: View) -> None:
         """The read an opened screen needs of its own."""
@@ -1112,6 +1135,8 @@ class Screen:
         elif view.kind == "triage":
             view.picked = None
             work = partial(read_triage, view.target[0], partial(setattr, view, "picked"))
+        elif view.kind == "issues" and view.data is None and (workspace := self._workspace()):
+            work = partial(issue_list.read, workspace)
         else:
             return
         view.loading = True
@@ -1198,10 +1223,10 @@ class Screen:
         self.views.append(view)
         self._load(view)
 
-    def _choose(self, label: str, provider: str, workspace: str, issue: str) -> None:
+    def _choose(self, label: str, provider: str, workspace: str, issue: str, **how) -> None:
         """Start an investigation whose choice is also the operator's approval of it."""
         found: list[str] = []
-        work = partial(start_agent, provider, workspace, issue, opened=found.append)
+        work = partial(start_agent, provider, workspace, issue, opened=found.append, **how)
 
         def opened():
             if found:
@@ -1210,12 +1235,12 @@ class Screen:
 
         self._start(label, work, opened)
 
-    def _begin(self, label: str, provider: str, workspace: str, issue: str | None) -> None:
+    def _begin(self, label: str, provider: str, workspace: str, issue: str | None, **how) -> None:
         """Start an agent; past a limit, or without an issue, only its Review approves it."""
         if issue and not limits_on(self._status() or {}, provider):
-            self._choose(label, provider, workspace, issue)
+            self._choose(label, provider, workspace, issue, **how)
         else:
-            self._start(label, partial(start_agent, provider, workspace, issue))
+            self._start(label, partial(start_agent, provider, workspace, issue, **how))
 
     def _reply(self, job: dict, workspace: str) -> None:
         """Take the operator's answer to what a proposal asks, and go on with it."""
@@ -1253,6 +1278,8 @@ class Screen:
                 self.outcomes.append(
                     {"label": label, "text": said, "failed": True, "running": False}
                 )
+            else:
+                self.over = self.pick
             self.refresh()
 
         self.start(partial(answer_choice, start, over), done)
@@ -1316,7 +1343,11 @@ class Screen:
         if view.kind == "planned":
             return self._planned_card(view, room)
         if view.kind == "triage":
-            return self._triage_rows(view, room)
+            return self._triage_rows(view, room) + self._other_issue(room, "Choose another issue")
+        if view.kind == "issues":
+            return self._issue_rows(view, room)
+        if view.kind == "issue":
+            return self._issue_card(view.data, room)
         inner, needs = room - 4, self._needs()
         need_rows = [row for item in needs for row in self._need_rows(inner, item)]
         top = card(
@@ -1760,9 +1791,127 @@ class Screen:
             rows += self._menu_rows(
                 room, "Investigate", issue_name(candidate), workspace, installed, issue
             )
+            if "Investigate" in self.menus:
+                rows += self._other_issue(room, "Choose another issue", "  ")
+        else:
+            rows += self._other_issue(room, "Choose an issue")
         if self.debug:
             rows += self._menu_rows(room, "Check", "synthetic data", workspace, installed)
         return rows
+
+    # Any open issue
+
+    def _other_issue(self, room: int, said: str, indent: str = "") -> list[Row]:
+        """What opens the list of every open issue."""
+        line = phrase(room, (f"{indent}↳ ", "work"), (said, "head"), right="[i]", tail="dim")
+        return [Row(line, ("issues",), partial(self._open, View("issues")), enters=True)]
+
+    def _issue_rows(self, view: View, room: int) -> list[Row]:
+        if why := view.failure or self.queue_failure:
+            return wrapped(room, f"the issues were not read: {why}", "need")
+        if view.data is None:
+            if self.queue and not self._workspace():
+                return wrapped(room, self.queue["way_out"], "dim")
+            return [Row(Line("reading the open issues…", style="dim"))]
+        rows, repository = [], ""
+        for issue in issue_list.matching(view.data, view.typed, view.only):
+            if issue["repository"] != repository:
+                repository = issue["repository"]
+                space = [Row(Line())] if rows else []
+                rows += [*space, Row(Line(repository.rpartition("/")[2], style="work head"))]
+            parts = (f"{'#' + str(issue['number']):<6}", "dim"), (issue["title"], "")
+            line = phrase(room, *parts, right=issue["word"], tail=issue["style"])
+            act = partial(self._open, View("issue", (issue_name(issue),), data=issue))
+            rows.append(Row(line, ("issue", repository, issue["number"]), act))
+        return rows or wrapped(room, "No open issue matches.", "dim")
+
+    def _told(self, room: int, issue: dict, most: int) -> list[Row]:
+        """What an issue says of itself, in at most so many lines of its text."""
+        facts = (*issue["labels"], issue["word"], issue_list.age(issue, self.clock()))
+        rows = wrapped(room, issue["title"], "head")
+        rows += wrapped(room, " · ".join(filter(None, facts)), "dim")
+        said = wrapped(room, issue["said"])
+        if len(said) > most:
+            cut = said[most - 1].line
+            said = [*said[: most - 1], Row(cut._replace(left=f"{cut.left[: room - 1]}…"))]
+        return [*rows, *([Row(Line())] if said else []), *said]
+
+    def _issue_card(self, issue: dict, room: int) -> list[Row]:
+        """One issue of the list, and the agents that can plan or investigate it."""
+        rows, workspace = [*self._told(room, issue, 8), Row(Line())], self._workspace()
+        status, installed = self._status(), self._installed()
+        if status is None or self.agents is None or not workspace:
+            return [*rows, Row(Line("reading which agents can start…", style="dim"))]
+        target, named = issue_name(issue), f"{issue['repository']}#{issue['number']}"
+        if issue["plan_with"] and any(plan["live"] for plan in status.get("planning", ())):
+            rows += wrapped(room, "Another plan is being written.", "dim")
+        else:
+            for provider in issue["plan_with"]:
+                work = partial(start_plan, provider, workspace, named, "")
+                label = f"Plan with {AGENTS[provider]}, {target}"
+                start = partial(self._start, label, work, self._planned)
+                line = phrase(room, ("↳ ", "work"), (f"Plan with {AGENTS[provider]}", "head"))
+                rows.append(Row(line, ("plan", provider, named), self._chosen(start)))
+        if not installed:
+            return [*rows, *wrapped(room, "No agent is prepared to investigate.", "dim")]
+        plain = [name for name in installed if not self._busy(name) and not limits_on(status, name)]
+        if plain:
+            rows += wrapped(room, consequence(plain, issue["ordinary"]), "dim")
+        for provider in installed:
+            rows += self._agent_rows(
+                room, "Investigate", target, workspace, provider, named, any_open=True
+            )
+        return rows
+
+    def _chosen(self, start):
+        """`start`, after which the main screen shows how it goes; a popup stays to say it."""
+        if self.starting:
+            return None
+
+        def begin():
+            start()
+            if not self.pick:
+                del self.views[1:]
+
+        return begin
+
+    def _planned(self) -> None:
+        """A plan was asked for: a popup has nothing more to do once its terminal is open."""
+        self.over = self.pick and not self.outcomes[-1]["failed"]
+
+    def _under(self, view: View) -> dict | None:
+        """The issue on the selected row of the list, or its first."""
+        found = issue_list.matching(view.data or [], view.typed, view.only)
+        key = view.selected
+        same = (i for i in found if ("issue", i["repository"], i["number"]) == key)
+        return next(same, found[0] if found else None)
+
+    def _repositories(self, view: View) -> list[str]:
+        return sorted({issue["repository"] for issue in view.data or ()}, key=str.casefold)
+
+    def _find(self, view: View, key: str) -> bool:
+        """A key on the list, where letters are only typed; False when it asks to leave."""
+        if key in ("up", "down", "enter"):
+            self._move(-1 if key == "up" else 1) if key != "enter" else self._enter()
+            return True
+        if key == "escape" and not view.typed:
+            if len(self.views) == 1:
+                return False
+            self.views.pop()
+            return True
+        if key in ("\t", "right", "left"):
+            every = ["", *self._repositories(view)]
+            view.only = every[(every.index(view.only) + (-1 if key == "left" else 1)) % len(every)]
+        elif key == "escape":
+            view.typed = ""
+        elif key == "backspace":
+            view.typed = view.typed[:-1]
+        elif len(key) == 1 and key.isprintable():
+            view.typed += key
+        view.selected, view.lost, view.top, view.pinned = None, False, 0, True
+        if first := self._under(view):  # so that Enter right after typing means the first match
+            view.selected = ("issue", first["repository"], first["number"])
+        return True
 
     def _menu_rows(self, room, menu, target, workspace, installed, issue=None) -> list[Row]:
         """One action, which opens to the agents that can do it."""
@@ -1779,20 +1928,27 @@ class Screen:
             rows += self._agent_rows(room, menu, target, workspace, provider, issue)
         return rows
 
-    def _agent_rows(self, room, menu, target, workspace, provider, issue) -> list[Row]:
+    def _agent_rows(
+        self, room, menu, target, workspace, provider, issue, any_open=False
+    ) -> list[Row]:
         """What starts one assignment. Past a limit it is another row, so that a limit that comes
         up under the cursor is never passed by a key meant for the plain one."""
         status, agent = self._status() or {}, AGENTS[provider]
+        # The list of every issue has no menu above its agents that says what they would do.
+        before, verb = ("↳ ", f"{menu} with ") if any_open else ("  ↳ ", "")
         if self._busy(provider):
-            return [Row(fit(room, f"  ↳ {agent}", "conversation open", "dim"))]
+            return [Row(fit(room, f"{before}{verb}{agent}", "conversation open", "dim"))]
         held = limits_on(status, provider)
         said = f"{agent} is held: {', '.join(held)}. “Anyway” is for that one run and asks first."
         rows = wrapped(room, said, "dim", "  ") if held else []
         name = f"{agent} anyway" if held else agent
         key = ("start", workspace, provider, issue, bool(held))
         label = f"{menu} with {name}, {target}"
-        start = None if self.starting else partial(self._begin, label, provider, workspace, issue)
-        return [*rows, Row(phrase(room, ("  ↳ ", "work"), (name, "head")), key, start)]
+        start = partial(self._begin, label, provider, workspace, issue)
+        if any_open:
+            start = self._chosen(partial(start, any_open=True))
+        line = phrase(room, (before, "work"), (f"{verb}{name}", "head"))
+        return [*rows, Row(line, key, None if self.starting else start)]
 
     def _update_row(self, room: int, provider: str, has: str, newest: str) -> Row:
         """What installs a newer client in the agent's guest."""
@@ -2101,7 +2257,37 @@ class Screen:
     def _head(self, view: View, room: int) -> list[Line]:
         if view.kind in ("main", "triage", "plan"):
             return []  # their card carries the title, and scrolls with what it holds
+        if view.kind == "issues":
+            return self._find_head(view, room)
         return [fit(room, f"‹ {view.target[0]}", "", "head"), Line()]
+
+    def _find_head(self, view: View, room: int) -> list[Line]:
+        typed = (
+            (view.typed, "head"),
+            ("▏", "work"),
+            ("" if view.typed else "number or words", "dim"),
+        )
+        parts, issues = [], view.data or []
+        for name in ("", *self._repositories(view)):
+            count = len(issue_list.matching(issues, "", name))
+            style = "work head" if name == view.only else "dim"
+            parts += [(f"{name.rpartition('/')[2] or 'all'} {count}", style), ("   ", "")]
+        return [
+            Line("Choose an issue", style="head"),
+            phrase(room, ("> ", "work head"), *typed),
+            phrase(room, *(parts if issues else [])),
+            Line(),
+        ]
+
+    def _find_foot(self, view: View, room: int, height: int) -> list[Line]:
+        """The selected issue under the list, where the terminal has room for both."""
+        issue = self._under(view)
+        if not issue or height < 30:
+            return []
+        # Always as many lines, so that moving through the list never moves the list.
+        told = [row.line for row in self._told(room, issue, 3)][:7]
+        edge = Line("─" * room, style="dim")
+        return [edge, *told, *[Line()] * (7 - len(told)), edge]
 
     def _foot(self, room: int, height: int) -> list[Line]:
         said = []
@@ -2115,7 +2301,7 @@ class Screen:
         kind = self.views[-1].kind
         hints = [hint for _, hint, _ in self._offered().values()]
         if kind == "main" and self._workspace():
-            hints.append("t triage")
+            hints += ["t triage", "i issues"]
         keys = {
             "main": ("↑↓ move", "→ open", "← fold", "g refresh", "q quit"),
             "plan": ("↑↓ move", "→ open", "← back", "q quit"),
@@ -2124,12 +2310,23 @@ class Screen:
             "job": ("↑↓ scroll", "← back", "q quit"),
             "team": ("↑↓ move", "← back", "q quit"),
             "planned": ("↑↓ move", "← back", "q quit"),
-            "triage": ("↑↓ scroll", "g again", "← back", "q quit"),
+            "triage": ("↑↓ move", "g again", "← back", "q quit"),
+            "issues": ("↑↓ move", "tab repository", "↵ choose", "esc back"),
+            "issue": ("↑↓ move", "↵ start", "← back", "q quit"),
         }[kind]
+        if kind == "issues":
+            view = self.views[-1]
+            return [
+                *(row.line for row in said[: max(height // 2, 1)]),
+                *self._find_foot(view, room, height),
+                keys_line(room, *keys),
+            ]
+        # A narrow screen gives the commands that need a workspace a line of their own.
+        lines = [hints[:3], hints[3:]] if cells("".join(hints)) + 4 * len(hints) > room else [hints]
         return [
             *(row.line for row in said[: max(height // 2, 1)]),
             Line(reading, style="dim"),
-            *([keys_line(room, *hints, controls=True)] if hints else []),
+            *(keys_line(room, *line, controls=True) for line in lines if line),
             keys_line(room, *keys),
         ]
 
@@ -2167,14 +2364,14 @@ class Screen:
     def press(self, key: str) -> bool:
         """Does what `key` does on the screen as drawn; False when it asks to leave."""
         self.notice = ""
+        if self.views[-1].kind == "issues":
+            return self._find(self.views[-1], key)
         if key == "q":
             return False
         if key in ("up", "down"):
             self._move(-1 if key == "up" else 1)
         elif key in ("enter", "right"):
-            row = self._selected_row()
-            if row and row.open and (key == "enter" or row.enters):
-                row.open()
+            self._enter(only_more=key == "right")
         elif key in ("escape", "left") and len(self.views) > 1:
             self.views.pop()
         elif key == "left":
@@ -2183,10 +2380,17 @@ class Screen:
             self.refresh(queue=True)
         elif key == "t" and len(self.views) == 1 and (workspace := self._workspace()):
             self._open(View("triage", (workspace,)))
+        elif key == "i" and self.views[-1].kind in ("main", "triage") and self._workspace():
+            self._open(View("issues"))
         elif key in self._offered():
             label, _, work = self._offered()[key]
             self._act(label, work)
         return True
+
+    def _enter(self, only_more: bool = False) -> None:
+        row = self._selected_row()
+        if row and row.open and (row.enters or not only_more):
+            row.open()
 
     def _selected_row(self) -> Row | None:
         """The row a key acts on; None when it is gone, or out of sight and only brought back."""
@@ -2278,6 +2482,9 @@ KEYS = {
     curses.KEY_LEFT: "left",
     curses.KEY_RIGHT: "right",
     curses.KEY_ENTER: "enter",
+    curses.KEY_BACKSPACE: "backspace",
+    127: "backspace",
+    8: "backspace",
     10: "enter",
     13: "enter",
     27: "escape",
@@ -2346,15 +2553,19 @@ def loop(window, screen: Screen, results: queue.SimpleQueue) -> None:
             name = KEYS.get(key) or (chr(key) if key < 256 else "")
             if not screen.press(name):
                 return
+        if screen.over:
+            return
 
 
-def run(debug: bool = False) -> int:
+def run(debug: bool = False, pick: bool = False) -> int:
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print(NO_TERMINAL, file=sys.stderr)
         return 2
     results: queue.SimpleQueue = queue.SimpleQueue()
     terminal = partial(os.write, sys.stdout.fileno())
-    screen = Screen(background(results), terminal, folds=folds_path(), debug=debug)
+    if pick:  # Herdr already lists the Dispatcher; a popup beside it is not another one
+        terminal = lambda _said: None  # noqa: E731
+    screen = Screen(background(results), terminal, folds=folds_path(), debug=debug, pick=pick)
     try:
         try:
             with triage_terminal.undisturbed():

@@ -76,7 +76,10 @@ def place(step: str, repository: str) -> Place:
     """Where this step of this repository runs, or a refusal that says what to change."""
     steps, sandboxes = settings()
     if step not in steps:
-        raise Refused(f"{path()}: {step} has no place yet — add under steps: {step}: sandbox")
+        there = "" if path().exists() else "the file is not there yet and "
+        raise Refused(
+            f"{path()}: {there}{step} has no place yet — add under steps: {step}: sandbox"
+        )
     if steps[step].kind != "sandbox":
         return steps[step]
     short = repository.rpartition("/")[2]

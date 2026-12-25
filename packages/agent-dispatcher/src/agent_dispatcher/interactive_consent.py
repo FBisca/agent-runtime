@@ -10,7 +10,6 @@ from pathlib import Path
 
 from . import controls, interactive_result, triage_consent, triage_evidence, triage_sources
 from .discovery import PreviewError
-from .queue import route as step_of
 
 # Where a repository keeps its instructions for agents. Only the published revision's counts.
 RULES = "AGENTS.md"
@@ -21,14 +20,12 @@ class Refused(PreviewError):
 
 
 def _issue(checkout: Path, repository: str, number: int) -> dict:
-    """What the selected issue reads as now, refused unless it is still eligible for triage."""
+    """What the selected issue reads as now, refused once it is closed. Which issue may be
+    investigated was settled when it was picked, by the queue or by the operator."""
     read = triage_evidence.read_thread(checkout, repository, number)
     stamp = read[1]
-    if stamp.state != "open" or step_of(set(stamp.labels))[0] != "triage":
-        raise Refused(
-            f"{repository}#{number} is closed or no longer eligible for triage — run "
-            "agent-dispatcher run-once --dry-run to see what is"
-        )
+    if stamp.state != "open":
+        raise Refused(f"{repository}#{number} is closed — choose another issue in Dispatcher")
     return reads_as(read)
 
 

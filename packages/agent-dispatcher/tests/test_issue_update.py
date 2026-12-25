@@ -345,6 +345,17 @@ def test_an_issue_is_not_given_a_second_status(github, word):
     assert (done["state"], made.writes) == ("held", []) and "status:building" in done["reason"]
 
 
+@pytest.mark.spec("Choose any open issue")
+@pytest.mark.parametrize("had", ["blocked", "status:verify", "needs-decision"])
+def test_an_issue_past_triage_changes_only_by_the_operators_word(github, had):
+    made = github(labels=("bug", had))
+    done = applied(labels=["bug"])
+    assert (done["state"], made.writes) == ("held", []) and "past triage or paused" in done[
+        "reason"
+    ]
+    assert issue_update.apply(HERE, proposal(labels=["bug"]), None)["state"] == "updated"
+
+
 @pytest.mark.parametrize("private", [False, None], ids=["public", "not-said"])
 def test_a_public_issue_waits_for_the_operator(github, private):
     made = github()
