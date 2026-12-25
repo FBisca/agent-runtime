@@ -384,8 +384,8 @@ def test_the_second_signal_does_not_cut_the_clean_up_short(signals):
 @pytest.mark.parametrize(
     ("said", "live"),
     [
-        ((0, '{"name": "plan-app-7-pi-db", "state": "live"}'), True),
-        ((0, '{"name": "plan-app-7-pi-db", "state": "exited"}'), False),
+        ((0, '{"name": "planning-0123456789ab", "state": "live"}'), True),
+        ((0, '{"name": "planning-0123456789ab", "state": "exited"}'), False),
         ((3, '{"error": {"kind": "not_found"}}'), False),
         ((1, "busy"), True),
         (subprocess.TimeoutExpired("hc", 15), True),
@@ -460,6 +460,7 @@ def test_only_the_operator_starts_a_run_and_one_at_a_time(home, monkeypatch, cap
     assert ran[0][-2:] == ["--run", started.id]
     name = ran[0][ran[0].index("--name") + 1]
     assert re.fullmatch("plan-app-7-pi-[0-9a-f]{2}", name)
+    assert (started.folder / "name").read_text() == name
     assert "hc attach t1" in capsys.readouterr().out
     assert cli.main(["plan", "acme/app#8"]) == 2
     assert "one runs at a time" in capsys.readouterr().err
@@ -478,6 +479,17 @@ def waiting(phase="planning", terminal="t1"):
     run.save()
     (run.folder / "terminal").write_text(terminal)
     return run
+
+
+@pytest.mark.parametrize("kept", ["plan-app-7-pi-3f", None], ids=["named", "from-before"])
+def test_a_run_is_known_by_the_name_its_terminal_was_opened_with(home, monkeypatch, kept):
+    run = waiting()
+    if kept:
+        (run.folder / "name").write_text(kept)
+    listed = json.dumps({"name": kept or run.id, "state": "live"})
+    done = subprocess.CompletedProcess([], 0, listed, "")
+    monkeypatch.setattr(planning.subprocess, "run", lambda *_said, **_how: done)
+    assert planning.lives(run)
 
 
 def test_a_run_whose_terminal_is_gone_is_shown_as_failed_and_can_be_set_aside(home, monkeypatch):

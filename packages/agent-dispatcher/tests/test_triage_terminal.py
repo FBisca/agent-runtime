@@ -103,6 +103,7 @@ def test_a_launched_assignment_is_this_terminals_child_named_by_task_issue_and_a
     )
 
 
+@CHILD
 @pytest.mark.parametrize(
     ("run", "name"),
     [("triage", "triage"), ("check", "check"), ("planning", "plan"), ("building", "build")],
