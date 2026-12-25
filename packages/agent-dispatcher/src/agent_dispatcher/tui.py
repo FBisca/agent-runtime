@@ -715,6 +715,9 @@ def goes_on(assignment: str) -> bool:
     return any(job["assignment_id"] == assignment for job in jobs)
 
 
+UNVALIDATED = "The instructions of its agents are not validated on live runs yet."
+
+
 def plan_look(run: dict) -> tuple[str, str, str]:
     """How a team's run is marked; a build that is over leaves a pull request, not a plan."""
     built = run["assignment_id"].startswith("building-") and run["phase"] == "ready"
@@ -1443,6 +1446,7 @@ class Screen:
         rows += wrapped(inner, plan["note"], "dim") if plan["note"] else []
         if plan["tickets"]:
             rows += wrapped(inner, counted(plan["tickets"], "ticket"), "dim")
+        rows += wrapped(inner, UNVALIDATED, "need") if plan.get("unvalidated") else []
         actions, built = [], name.startswith("building-")
         if plan["phase"] == "ready" and not built:
             actions += self._build_rows(inner, plan)

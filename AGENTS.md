@@ -42,6 +42,13 @@ instructions; this repo's are in `.orchestrate/config.yaml` and the sections bel
 Name the file, not how to find it; refuse a pointer that resolves to nothing or several files.
 `packages/agent-orchestrator/tests/test_driver_pointers.py` holds this rule.
 
+## A prompt is unvalidated until live runs are evaluated
+
+Mark every new or changed agent prompt as unvalidated, and call it that wherever its results are shown.
+It becomes validated only when real agents ran it on real work and those results were evaluated; a
+scripted model or a stand-in validates nothing. Dispatcher's prompts carry the mark in their first line
+(`packages/agent-dispatcher/src/agent_dispatcher/prompts.py`), and a change to the text removes it.
+
 ## Testing
 
 - **Unit:** In-process, isolated, deterministic; mock external dependencies.

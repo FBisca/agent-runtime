@@ -1031,6 +1031,21 @@ The screen SHALL show each plan a team writes with its team, its questions and i
 - WHEN a plan is no longer wanted
 - THEN the operator stops it while it goes on, and sets it aside once it is over
 
+### Requirement: Prompts marked until they are validated
+Every prompt of Dispatcher's own agents SHALL say in its first line whether live runs with real agents were evaluated for it, and count as unvalidated until then.
+
+#### Scenario: S1
+- WHEN a prompt is new, has no mark, or changed after it was validated
+- THEN it is unvalidated
+
+#### Scenario: S2
+- WHEN a plan or a build is opened and a prompt of its step is unvalidated
+- THEN its card says so
+
+#### Scenario: S3
+- WHEN an agent is given its prompt
+- THEN the mark is not part of it
+
 ### Requirement: A plan built by a team of agents
 A run SHALL build one approved plan without a person present, in the plan's place, and end with one pull request to the default branch that waits for the owner, or with why there is none. It SHALL never merge into the default branch.
 

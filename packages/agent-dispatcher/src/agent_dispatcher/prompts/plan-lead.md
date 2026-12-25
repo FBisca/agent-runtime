@@ -1,3 +1,4 @@
+<!-- unvalidated: no live run was evaluated yet -->
 # Plan one issue while nobody is there
 
 You lead the planning of {repository}#{number}. Read `{skills}/start-planning/SKILL.md` and follow it from step 0 to step 7, in mode A, with the changes below. Where they differ from the skill, they win. Whatever lane step 0 finds, write a plan and name the lane in the brief: nothing is built in this run.

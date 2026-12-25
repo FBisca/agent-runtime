@@ -22,7 +22,6 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import date
-from importlib import resources
 from pathlib import Path
 from typing import ClassVar
 
@@ -33,6 +32,7 @@ from . import (
     interactive_result,
     places,
     plan_check,
+    prompts,
     run_place,
     team_board,
     triage,
@@ -170,6 +170,7 @@ def listed(kind: str = "planning") -> list[dict]:
                 "plan": run.plan,
                 "goal": run.goal,
                 "tickets": run.tickets,
+                "unvalidated": prompts.unvalidated(kind),
                 "board": board,
             }
         )
@@ -530,10 +531,7 @@ def _issue(run: Run) -> str:
 
 
 def _prompt(name: str, words: dict[str, str]) -> str:
-    text = resources.files("agent_dispatcher").joinpath("prompts", name).read_text(encoding="utf-8")
-    for word, value in words.items():
-        text = text.replace(f"{{{word}}}", value)
-    return text
+    return prompts.text(name, words)
 
 
 def _line(text) -> str:
