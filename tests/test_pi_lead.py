@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_mcp_server import FakeCli, Session
-from tools_harness import ToolCase, raw
+from tools_harness import ServedCli, ServedSession, ToolCase, raw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "packages" / "agent-runtime" / "src"))
 import pytest
@@ -240,7 +240,7 @@ class PiLeadTests(ToolCase):
 
     def setUp(self):
         super().setUp()
-        self.pi = FakeCli("pi")
+        self.pi = ServedCli("pi")
         self.addCleanup(self.pi.close)
         self.config = self.dir / "config"
         (self.config / "agent-runtime").mkdir(parents=True)
@@ -281,7 +281,7 @@ class PiLeadTests(ToolCase):
             "HC_SCOPE": "pi",
             "AGENT_RUNTIME_DISPATCH": "1",
         }
-        session = Session(env, new_cli=True)
+        session = ServedSession(env, new_cli=True)
         self.addCleanup(session.close)
         session.handshake()
         return session
@@ -305,7 +305,11 @@ class PiLeadTests(ToolCase):
 
     @pytest.mark.spec("Pi session identity")
     def test_S1_pi_lead_is_identified_as_pi_with_a_stable_generation(self):
-        """agent-runtime/P2-S1: the lead is Pi, not Claude, and a reconnect keeps the same team."""
+        """agent-runtime/P2-S1: the lead is Pi, not Claude, and a reconnect keeps the same team.
+
+        A real Pi process above real servers; the other tests stand in for both."""
+        self.pi = FakeCli("pi")
+        self.addCleanup(self.pi.close)
         session = self.pi_session(self.lead_replies())
         result, text = self.call(session, "list", {})
         self.assertFalse(result["isError"], text)
@@ -325,7 +329,7 @@ class PiLeadTests(ToolCase):
         first = self.pi_session(self.lead_replies())
         self.call(first, "list", {})
         old = self.teams()[0]
-        other = FakeCli("pi")
+        other = ServedCli("pi")
         self.addCleanup(other.close)
         second = self.pi_session(self.lead_replies(), cli=other)
         result, text = self.call(second, "list", {})
@@ -580,6 +584,8 @@ class PiLeadTests(ToolCase):
             "HC_SCOPE": "pi",
             "PI_CODING_AGENT": "true",
         }
+        self.pi = FakeCli("pi")
+        self.addCleanup(self.pi.close)
         session = Session(env, new_cli=self.pi)
         self.addCleanup(session.close)
         session.handshake()

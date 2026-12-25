@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 from agent_dispatcher import building, cli, controls, places, planning, run_place, team_board
 from agent_dispatcher.discovery import PreviewError
+from agent_runtime import agent_runtime
 from test_plan_check import BRIEF, PLAN
 
 pytestmark = [
@@ -734,8 +735,11 @@ def test_only_the_operator_starts_a_run_and_one_at_a_time(home, monkeypatch, cap
     monkeypatch.setattr(planning.shutil, "which", lambda _name: "/x")
     monkeypatch.setattr(planning, "_gh", lambda *_a: {"title": "Last row"})
     monkeypatch.setattr(planning, "_signed_in", lambda _provider: True)  # whoever runs this
-    assert cli.main(["plan", "acme/app#7"]) == 2, "no person is at this terminal"
     boundary = controls.runtime_boundary()
+    with monkeypatch.context() as under_an_agent:
+        under_an_agent.setattr(agent_runtime, "ps_entry", lambda _pid: (1, "claude"))
+        assert cli.main(["plan", "acme/app#7"]) == 2, "no person is at this terminal"
+    assert not planning.runs()
     monkeypatch.setattr(boundary, "require_operator", lambda: None)
     real = subprocess.run
 

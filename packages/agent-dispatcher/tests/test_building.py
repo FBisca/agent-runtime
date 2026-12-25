@@ -54,7 +54,7 @@ def build(home, tmp_path, monkeypatch, request):  # noqa: F811
     monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("STAND_INS", str(world))
     monkeypatch.delenv("AGENT_RUNTIME_HOME", raising=False)
-    monkeypatch.setattr(building, "LOOK_SECONDS", 0.2)
+    monkeypatch.setattr(building, "LOOK_SECONDS", 0.05)
     monkeypatch.setattr(planning, "WAIT_SECONDS", 0.1)
     monkeypatch.setattr(building, "WAITS", ("--idle-interval", "0", "--settle-seconds", "0"))
     (world / "origin").symlink_to(home / "work/app.git")

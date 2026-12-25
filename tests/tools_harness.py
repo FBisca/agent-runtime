@@ -205,6 +205,7 @@ class Processes:
 
 
 ANCESTORS = Processes.above()
+PS = lib.PS_EXECUTABLE  # a test that puts its own in place of it is asked, not this
 
 
 @contextmanager
@@ -213,7 +214,7 @@ def ps_in_process():
     real = subprocess.Popen
 
     def popen(argv, *args, **kwargs):
-        if isinstance(argv, list) and argv[:1] == [lib.PS_EXECUTABLE]:
+        if isinstance(argv, list) and argv[:1] == [PS]:
             answer = Processes.ps(argv, real)
             if answer is not None:
                 return Answered(argv, *answer)
@@ -249,24 +250,34 @@ class Answered(FakeHcProcess):
         self.args, self.pid, self.returncode, self.out, self.err = argv, 0, code, out, ""
 
 
+class ServedCli:
+    """What `FakeCli` is to `Session`: one CLI that several served sessions run under."""
+
+    pids = itertools.count(10_000_000)  # above any real one
+
+    def __init__(self, program="codex"):
+        self.pid = next(self.pids)
+        Processes.clis[self.pid] = (program, "started %d" % self.pid)
+
+    def close(self):
+        Processes.clis.pop(self.pid, None)
+
+
 class ServedSession(Session):
     """The server's own loop in this process: its pipes, its thread per call and its cancellations, without
     starting a program. `new_cli` gives it a CLI of its own above it, as `Session` does."""
 
-    pids = itertools.count(10_000_000)  # above any real one
-
-    def __init__(self, env, new_cli=False):
-        cli = next(self.pids) if new_cli else None
-        if cli:
-            Processes.clis[cli] = ("codex", "started %d" % cli)
+    def __init__(self, env, new_cli: "bool | ServedCli" = False):
+        own = ServedCli() if new_cli is True else None  # it ends with this session
+        cli = own or new_cli or None
         (asked, ask), (answered, answer) = os.pipe(), os.pipe()
-        self.proc = Served(open(ask, "w"), open(answered), io.StringIO(), cli)
+        self.proc = Served(open(ask, "w"), open(answered), io.StringIO(), own)
         self.next_id = 0
 
         def serve():
             with open(asked) as stdin, open(answer, "w") as stdout:
                 self.proc.returncode = mcp_server.serve(
-                    stdin, stdout, dict(env, **{CLI: str(cli or "")})
+                    stdin, stdout, dict(env, **{CLI: str(cli.pid if cli else "")})
                 )
 
         self.proc.thread = threading.Thread(target=serve, daemon=True)
@@ -289,7 +300,8 @@ class Served:
         self.thread.join(timeout)
         if self.thread.is_alive():
             raise subprocess.TimeoutExpired("server", timeout or 0)
-        Processes.clis.pop(self.cli, None)
+        if self.cli:
+            self.cli.close()
         return self.returncode
 
     def poll(self):
@@ -368,7 +380,9 @@ class ToolCase(unittest.TestCase):
 
     in_process = False  # `InProcessToolCase`: the request handling alone, without the server's loop
 
-    def start(self, replies=None, env=None, new_cli: bool | FakeCli = False, process=False):
+    def start(
+        self, replies=None, env=None, new_cli: bool | FakeCli | ServedCli = False, process=False
+    ):
         replies = dict(replies or {})
         replies.setdefault("get:t0", {"out": raw("lead", None)})
         replies.setdefault("get:t1", {"out": raw("worker", "t0", address="t1")})
