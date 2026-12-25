@@ -18,6 +18,7 @@ import pytest  # noqa: E402
 from agent_runtime import (  # noqa: E402
     agent_runtime as lib,
 )
+from dispatch_harness import DEAD_GENERATION
 from hook_harness import (  # noqa: E402
     CONTEXT,
     HOOKS,
@@ -470,7 +471,7 @@ class LeadContextTests(HookStoreCase):
             self.last_wait(store, team, "completed", 0)
 
         def other_generation(generation):
-            store, team = self.team("999:other")
+            store, team = self.team(DEAD_GENERATION)
             self.worker(store, team)
 
         def superseded(generation):  # the hook's team exists but a newer team for the lead does too

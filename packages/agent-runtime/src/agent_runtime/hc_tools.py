@@ -1441,7 +1441,10 @@ def call(name, arguments, env, ctx):
         return result(NO_TARGET, True)
     try:
         try:
-            return call_dispatch(name, arguments, env, ctx)
+            if name == "receive_events":  # it can wait for minutes, and what is above it can change
+                return call_dispatch(name, arguments, env, ctx)
+            with lib.one_look():
+                return call_dispatch(name, arguments, env, ctx)
         except (
             sqlite3.Error,
             OSError,
