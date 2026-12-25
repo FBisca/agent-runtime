@@ -53,7 +53,10 @@ analyze | build | run | test)
   command="$1"
   shift
   if [ "$command" = build ]; then
-    [ $# -gt 0 ] || exec "$flutter" build
+    case "$1" in
+    aar | apk | appbundle | bundle | ios | ios-framework | ipa | swift-package | web) ;;
+    *) exec "$flutter" build "$@" ;;
+    esac
     command="$1"
     shift
     exec "$flutter" build "$command" --no-pub "$@"

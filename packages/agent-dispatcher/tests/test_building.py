@@ -320,6 +320,47 @@ def test_nothing_built_is_no_pull_request_even_where_one_was_opened(build, owner
     assert run.phase == "failed" and "nothing was built" in run.note, run.note
 
 
+@pytest.fixture
+def lead(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(planning, "WAIT_SECONDS", 0.01)
+    monkeypatch.setattr(team_board, "_require_operator", lambda: None)
+    run = building.Build(BUILD, REPOSITORY, 7, "", "pi")
+    return building.Lead(run, team_board.Board(BUILD), None)  # ty: ignore[invalid-argument-type]
+
+
+def test_a_question_left_open_by_a_stopped_build_is_asked_once(lead):
+    asked = {"question": "Is the key there?", "recommendation": "Look.", "why": "It is needed."}
+    row = {"tell": "question", "id": "Q1", "agent": "lead", **asked}
+    assert team_board.Board(BUILD).tell(row)["kept"]
+    threading.Timer(0.1, team_board.answer, (BUILD, "Q1", "Yes, it is.")).start()
+    assert lead.ask(**asked) == "Yes, it is."
+
+
+def test_a_decision_whose_reason_cannot_be_shown_is_still_listed(lead):
+    secret = "ghp_" + "a1B2" * 9
+    lead._noted("T1", ["retry"], {"action": "retry", "reason": f"The key is {secret}."}, "x")
+    board = team_board.read(BUILD)
+    assert board is not None
+    (row,) = board["decisions"]
+    assert row["choice"] == "T1: retry" and row["why"].startswith("not shown: ")
+
+
+def test_a_ticket_that_its_owner_merged_early_is_a_build_that_is_done(build, monkeypatch):
+    real = building._supervised
+
+    def merged(run, *looked):
+        whole = real(run, *looked)
+        run.pull = ""  # the driver saw it merged before this program looked
+        return whole
+
+    monkeypatch.setattr(building, "_supervised", merged)
+    monkeypatch.setattr(building, "_done", lambda _desk, ledger: bool(ledger.get("tasks")))
+    monkeypatch.setattr(building, "_states", lambda _desk, _ledger: {"T1": ("COMPLETE", "")})
+    run = build(PLAN, ONE)
+    assert run.phase == "ready" and run.pull.endswith("/pull/1"), run.note
+
+
 def test_a_driver_that_outlived_its_run_is_ended_and_no_other_program(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
     run = building.Build(BUILD, REPOSITORY, 7, "", "pi")
@@ -328,6 +369,8 @@ def test_a_driver_that_outlived_its_run_is_ended_and_no_other_program(tmp_path, 
     try:
         kept = {"pid": program.pid, "began": "another moment"}
         (run.folder / "driver.json").write_text(json.dumps(kept))
+        building._left(run)
+        (run.folder / "driver.json").write_text('{"pid": 1')
         building._left(run)
         assert program.poll() is None, "the number is another program's by now"
         kept["began"] = building._began(program.pid)
