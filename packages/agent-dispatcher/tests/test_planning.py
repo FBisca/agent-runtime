@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from pathlib import Path
 import pytest
 from agent_dispatcher import building, cli, controls, places, planning, run_place, team_board
 from agent_dispatcher.discovery import PreviewError
+from agent_runtime import agent_runtime
 from test_plan_check import BRIEF, PLAN
 
 pytestmark = [
@@ -112,7 +114,7 @@ for pause, typed, said in turn.get("typed", ()):  # by whoever sits at the termi
         keep("assistant", [], "aborted")
     else:
         keep("user", typed if who == "claude" else text(typed))
-    time.sleep(0.5)
+    time.sleep(0.2)
     if said:
         answer(said)
 if "code" in turn:
@@ -148,23 +150,40 @@ def published(folder: Path, files: dict[str, str]) -> Path:
     return folder
 
 
+BUILT: list[Path] = []
+
+
+def built(tmp_path_factory):
+    """The operator's repositories, made once: each test starts from a copy. No fixture, so that a file
+    which borrows `home` needs no other name."""
+    if BUILT:
+        return BUILT[0]
+    home = (tmp_path_factory.mktemp("built") / "home").resolve()
+    published(home / "work/app", {"src/export.py": "x = 1\n", "a.png": "picture"})
+    config = "repos:\n  app: ../app\n"
+    published(home / "work/plans", {".orchestrate/config.yaml": config, "app/old/plan.yaml": "x\n"})
+    skills = {f"skills/{name}/SKILL.md": name for name in planning.SKILLS}
+    published(home / "work/skills", skills)
+    BUILT.append(home)
+    return home
+
+
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def home(tmp_path_factory, tmp_path, monkeypatch):
     home = (tmp_path / "home").resolve()
+    made = built(tmp_path_factory)
+    shutil.copytree(made, home, symlinks=True)
+    for kept in home.glob("work/*/.git/config"):  # each names the one behind it by its path
+        kept.write_text(kept.read_text().replace(str(made), str(home)))
     monkeypatch.setenv("HOME", str(home))
     for name in ("STATE", "DATA", "CONFIG"):
         monkeypatch.setenv(f"XDG_{name}_HOME", str(home / name.lower()))
     monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
     for name in ("CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR"):
         monkeypatch.delenv(name, raising=False)
-    published(home / "work/app", {"src/export.py": "x = 1\n", "a.png": "picture"})
     settings = home / "work/app/.orchestrate/config.yaml"  # on this Mac alone, not published
     settings.parent.mkdir()
     settings.write_text("plans:\n  dir: ~/work/plans/app\narchive:\n  mode: discard\n")
-    config = "repos:\n  app: ../app\n"
-    published(home / "work/plans", {".orchestrate/config.yaml": config, "app/old/plan.yaml": "x\n"})
-    skills = {f"skills/{name}/SKILL.md": name for name in planning.SKILLS}
-    published(home / "work/skills", skills)
     (home / ".claude/skills").mkdir(parents=True)
     for name in planning.SKILLS:
         (home / ".claude/skills" / name).symlink_to(home / "work/skills/skills" / name)
@@ -174,9 +193,14 @@ def home(tmp_path, monkeypatch):
     return home
 
 
-@pytest.fixture(params=["claude", "pi"])
+# For a test of how a client's session is started or read. What a plan is held to is the same for both.
+either_client = pytest.mark.parametrize("plan", ["claude", "pi"], indirect=True)
+
+
+@pytest.fixture
 def plan(home, tmp_path, monkeypatch, request):
     """Hold a run whose agents take these turns, and return it with what each turn was given."""
+    client = getattr(request, "param", "claude")
     programs = tmp_path / "programs"
     programs.mkdir()
     monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
@@ -185,10 +209,10 @@ def plan(home, tmp_path, monkeypatch, request):
         (programs / "turns.json").write_text(json.dumps(turns))
         for each in programs.glob("turn-*"):
             each.unlink()
-        program = programs / request.param
+        program = programs / client
         program.write_text(STAND_IN.format(python=sys.executable))
         program.chmod(0o700)
-        run = planning.Run("planning-0123456789ab", REPOSITORY, 7, "Last row", request.param)
+        run = planning.Run("planning-0123456789ab", REPOSITORY, 7, "Last row", client)
         run = held or run
         run.save()
         issue = {"title": "Last row", "url": "https://example.com/7", "body": "It is lost."}
@@ -236,6 +260,7 @@ WRITTEN = {"files": files(), "said": f"All agents are stopped.\nPLAN {SLUG}"}
 REVIEWED = {"said": f"I read it.\n{json.dumps([CONCERN])}"}
 
 
+@either_client
 def test_a_plan_is_corrected_reviewed_and_waits_for_the_owner(plan):
     unsaid = BRIEF.replace("Rejected: an empty file. ", "")
     run, given = plan({"files": files(unsaid), "said": f"PLAN {SLUG}"}, WRITTEN, REVIEWED)
@@ -342,23 +367,25 @@ def test_a_plan_takes_answers_only_while_it_waits_for_them(plan, monkeypatch):
         planning.answer(run.id, "D1", 0)
 
 
+@either_client
 @pytest.mark.parametrize(
     "typed",
     [
-        [(0.3, "Which file is that?", "It is src/export.py."), (2, "Go on", f"PLAN {SLUG}")],
-        [(0.3, "[Request interrupted by user]", ""), (2, "Go on", f"PLAN {SLUG}")],
-        [(0.3, "(meanwhile) Which file?", "It is x.py."), (2, "Go on", f"PLAN {SLUG}")],
+        [(0.1, "Which file is that?", "It is src/export.py."), (1, "Go on", f"PLAN {SLUG}")],
+        [(0.1, "[Request interrupted by user]", ""), (1, "Go on", f"PLAN {SLUG}")],
+        [(0.1, "(meanwhile) Which file?", "It is x.py."), (1, "Go on", f"PLAN {SLUG}")],
     ],
     ids=["asks", "interrupts", "asks-meanwhile"],
 )
 def test_whoever_types_into_the_session_is_not_cut_off(plan, typed):
     """What the lead answers them is no plan, and it is not told so: they are talking to it."""
     said = {"files": files(), "said": "I read the code first.", "typed": typed}
-    planning.SETTLE_SECONDS = 0.8  # they type before the first answer counts as the end
+    planning.SETTLE_SECONDS = 0.6  # they type before the first answer counts as the end
     run, given = plan(said, REVIEWED)
     assert (run.phase, len(given)) == ("ready", 2), run.note
 
 
+@either_client
 @pytest.mark.parametrize(
     "typed",
     [(0.1, "Which file?", "It is src/export.py."), (0.1, "[Request interrupted by user]", "")],
@@ -372,6 +399,7 @@ def test_whoever_typed_and_left_does_not_hold_the_run_up(plan, monkeypatch, type
     assert (run.phase, len(given)) == ("ready", 3), "its answer went back to the lead"
 
 
+@either_client
 def test_a_lead_that_waits_for_its_helper_is_not_done(plan, monkeypatch):
     """The runtime wakes it with a line of its own when the helper has reported."""
     monkeypatch.setenv("HC_TERMINAL_ID", "t0")
@@ -387,6 +415,7 @@ def test_a_lead_that_waits_for_its_helper_is_not_done(plan, monkeypatch):
     assert (run.phase, len(given)) == ("ready", 2), run.note
 
 
+@pytest.mark.parametrize("plan", ["pi"], indirect=True)  # only its session begins with one
 def test_a_message_before_the_first_prompt_makes_nobody_a_person(plan):
     run, given = plan({"said": "Done.", "early": True}, WRITTEN, REVIEWED)
     assert (run.phase, len(given)) == ("ready", 3), "the first answer went back to the lead"
@@ -469,21 +498,39 @@ def test_a_question_waits_for_the_owner_and_the_answer_goes_on(plan, monkeypatch
     assert "The owner answered your question: Keep it." in given[1][0][-1]
 
 
+OVERLOADED = [{"said": "The model is overloaded", "error": True}]
+
+
 @pytest.mark.parametrize(
-    ("turns", "why"),
+    ("plan", "turns", "why"),
     [
-        ([{"said": "The model is overloaded", "error": True}], "The model is overloaded"),
-        ([{"said": "x", "code": 3}], "it ended with code 3"),
-        ([{"said": "I am done."}] * planning.ROUNDS, "your last line must be PLAN"),
-        ([{"said": "PLAN 2026-12-25-nothing"}] * planning.ROUNDS, "is no folder in"),
-        ([WRITTEN, *[{"said": "Fine."}] * 2], "its review could not be read"),
-        ([WRITTEN, *[{"said": f"{json.dumps([CONCERN])} Bye."}] * 2], "its review could not be"),
-        ([{"said": "x", "deaf": True}], "it took longer than"),
+        ("claude", OVERLOADED, "The model is overloaded"),
+        ("pi", OVERLOADED, "The model is overloaded"),
+        ("claude", [{"said": "x", "code": 3}], "it ended with code 3"),
+        ("claude", [{"said": "I am done."}] * planning.ROUNDS, "your last line must be PLAN"),
+        ("claude", [{"said": "PLAN 2026-12-25-nothing"}] * planning.ROUNDS, "is no folder in"),
+        ("claude", [WRITTEN, *[{"said": "Fine."}] * 2], "its review could not be read"),
+        (
+            "claude",
+            [WRITTEN, *[{"said": f"{json.dumps([CONCERN])} Bye."}] * 2],
+            "its review could not be",
+        ),
+        ("claude", [{"said": "x", "deaf": True}], "it took longer than"),
     ],
-    ids=["model", "code", "no-plan", "no-folder", "no-review", "review-not-last", "deaf"],
+    ids=[
+        "model",
+        "model-pi",
+        "code",
+        "no-plan",
+        "no-folder",
+        "no-review",
+        "review-not-last",
+        "deaf",
+    ],
+    indirect=["plan"],
 )
 def test_a_run_that_fails_says_why_and_keeps_no_plan_as_ready(plan, turns, why, monkeypatch):
-    monkeypatch.setattr(planning, "TURN_SECONDS", 2 if "longer" in why else 60)
+    monkeypatch.setattr(planning, "TURN_SECONDS", 1 if "longer" in why else 60)
     monkeypatch.setattr(planning, "END_SECONDS", 0.2)
     run, _ = plan(*turns)
     assert run.phase == "failed" and why in run.note
@@ -695,8 +742,11 @@ def test_only_the_operator_starts_a_run_and_one_at_a_time(home, monkeypatch, cap
     monkeypatch.setattr(planning.shutil, "which", lambda _name: "/x")
     monkeypatch.setattr(planning, "_gh", lambda *_a: {"title": "Last row"})
     monkeypatch.setattr(planning, "_signed_in", lambda _provider: True)  # whoever runs this
-    assert cli.main(["plan", "acme/app#7"]) == 2, "no person is at this terminal"
     boundary = controls.runtime_boundary()
+    with monkeypatch.context() as under_an_agent:
+        under_an_agent.setattr(agent_runtime, "ps_entry", lambda _pid: (1, "claude"))
+        assert cli.main(["plan", "acme/app#7"]) == 2, "no person is at this terminal"
+    assert not planning.runs()
     monkeypatch.setattr(boundary, "require_operator", lambda: None)
     real = subprocess.run
 
@@ -738,7 +788,7 @@ def test_pi_plans_only_where_it_is_signed_in(home, monkeypatch, said, starts):
 
 def test_a_session_that_shows_nothing_says_that_it_may_need_somebody(plan, monkeypatch):
     monkeypatch.setattr(planning, "SILENT_SECONDS", 0.3)
-    monkeypatch.setattr(planning, "TURN_SECONDS", 2)
+    monkeypatch.setattr(planning, "TURN_SECONDS", 1)
     monkeypatch.setattr(planning, "END_SECONDS", 0.2)
     seen, tell = [], team_board.Board.tell
     monkeypatch.setattr(
@@ -812,7 +862,7 @@ def test_a_plan_that_is_being_built_is_not_sent_back(sent_back):
     ("turns", "phases"),
     [
         ([WRITTEN, REVIEWED], ("set aside", "ready")),
-        ([{"said": "The model is overloaded", "error": True}], ("ready", "failed")),
+        (OVERLOADED, ("ready", "failed")),
     ],
     ids=["whole", "failed"],
 )

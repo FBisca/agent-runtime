@@ -33,7 +33,9 @@ def line(env, cli="claude", hc=None):
     return app.format_line(app.resolve(env, cli, hc or hc_failing))
 
 
-app.ps_entry = lambda pid, timeout=0.2: None  # tests never read the real process tree
+@pytest.fixture(autouse=True)
+def no_real_process_tree(monkeypatch):
+    monkeypatch.setattr(app, "ps_entry", lambda pid, timeout=0.2: None)
 
 
 def run_main(*argv, env=None):

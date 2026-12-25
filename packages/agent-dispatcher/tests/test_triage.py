@@ -18,6 +18,7 @@ import pytest
 from agent_dispatcher import (
     cli,
     controls,
+    discovery,
     triage,
     triage_consent,
     triage_evidence,
@@ -353,8 +354,9 @@ def rehearse(sources, argv):
 @pytest.mark.spec("Inactive live triage boundary")
 @pytest.mark.spec("Legacy triage separation")
 def test_a_rehearsal_from_selection_to_shutdown_leaves_only_one_local_proposal(
-    rehearsal, pool, sources, started, worker
+    rehearsal, pool, sources, started, worker, monkeypatch
 ):
+    monkeypatch.setattr(discovery, "subprocess", subprocess)  # it counts the programs that start
     code = f"code:acme/app@{sources.revision}:src/export.py:1-3"
     files = tree(sources.repo), tree(sources.home), set(tree(pool))
     before = rows()
