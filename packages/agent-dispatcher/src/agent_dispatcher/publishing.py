@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from agent_orchestrator import config
 
-from . import plan_card, prompts, team_board, triage_evidence
+from . import plan_card, plan_concerns, prompts, team_board, triage_evidence
 from .discovery import PreviewError
 
 PLANNED, REVIEW = "status:ready-to-plan", "status:plan-review"
@@ -277,11 +277,14 @@ def _body(run) -> str:
         lines += ["", "## Questions", "", *(_asked(each, said["answers"]) for each in said["asks"])]
     if words := _remarks(run):
         lines += ["", "## What the owner asked to change", "", *(f"> {_inert(x)}" for x in words)]
-    if concerns := board.get("concerns"):
+    if concerns := plan_concerns.rows(run.folder, board) if board else []:
         lines += ["", "## The reviewer's concerns", ""]
         for each in concerns:
             about, concern, better = (_inert(each[x]) for x in ("about", "concern", "suggestion"))
-            lines.append(f"- **{about}** {concern} Suggested: {better}")
+            came = each["came"] or {}
+            how = f" Settled: {_inert(came['how'])}" if plan_concerns.settled(each) else ""
+            still = " **Still open.**" if came and not how else ""
+            lines.append(f"- **{about}** {concern} Suggested: {better}{how}{still}")
     body = "\n".join([*lines, ""])
     if triage_evidence.SENSITIVE_TEXT.search(body):
         raise Trouble("the plan's summary may hold a secret, so it was not published")

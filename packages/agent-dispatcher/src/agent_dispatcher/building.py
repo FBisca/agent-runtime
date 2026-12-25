@@ -27,12 +27,12 @@ from pathlib import Path
 from typing import ClassVar
 
 import yaml
-from agent_orchestrator import config, contracts
+from agent_orchestrator import config, contracts, events
 from agent_orchestrator import plan as contract
 from agent_orchestrator.driver.book import worker_name
 from agent_orchestrator.driver.state import split_status, state_layout
 
-from . import planning, prompts, publishing, run_place, team_board
+from . import plan_card, planning, prompts, publishing, run_place, team_board
 from .places import Refused
 from .planning import Failed, _git, _line
 
@@ -65,6 +65,17 @@ CHOOSE = """git() {
   fi
 }
 """
+# What the owner reads for what the board says of a ticket; the rest is said as it is.
+WORDS = {
+    "is built": "done",
+    "waits for a decision": "is decided",
+    "waits for": "later",
+    "skipped": "left out",
+    "blocked": "stuck",
+    "is yours": "yours to do",
+    "passed; waits": "goes in",
+    "its checks run": "is tested",
+}
 GATES = {
     None: "builds",
     "reported": "checks what was handed in",
@@ -76,6 +87,11 @@ GATES = {
     "awaiting-merge": "passed; waits to be merged",
     "requested": "waits for a decision",
     "decided": "goes on with a decision",
+}
+UNSHOWN = {
+    "question": "The agent that leads the build needs your decision. How should it go on?",
+    "recommendation": "Open its terminal to read what it asks.",
+    "why": "Its own words could not be shown here: they were empty, or may hold a secret.",
 }
 PULL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)")
 
@@ -90,12 +106,24 @@ class Build(planning.Run):
     ready: bool = False  # its copy, its place and its approval are made
     pull: str = ""  # the pull request that waits for the owner
     asked: dict = field(default_factory=dict)  # how often each ticket needed a decision
+    proof: dict = field(default_factory=dict)  # how what it built was checked
 
     COMMAND: ClassVar[str] = "build"
     BUSY: ClassVar[str] = "another plan is being built; one runs at a time"
 
     def work(self) -> None:
         _build(self)
+
+    def told(self, board: dict | None) -> dict:
+        """What it changes for people, how far each step is, and once it is done what was checked."""
+        card = plan_card.kept(self.folder) or {}
+        return {
+            "change": card.get("change") or self.goal,
+            **{name: card.get(name, "") for name in ("today", "after")},
+            "steps": _steps(card.get("steps", {}), board),
+            "checks": checks(self, card) if self.phase == "ready" else [],
+            "pull": self.pull if self.phase == "ready" else "",
+        }
 
     def close(self) -> None:
         """What a run that failed or was stopped has done so far stays, so that it can go on."""
@@ -150,6 +178,8 @@ def start(name: str) -> Build:
     planning._kept(run)
     for each in ("plan.yaml", "brief.md", "issue.json", "checkout"):
         shutil.copyfile(plan.folder / each, run.folder / each)
+    if (plan.folder / "card.json").exists():
+        shutil.copyfile(plan.folder / "card.json", run.folder / "card.json")
     planning.opened(run)
     return run
 
@@ -199,6 +229,7 @@ def _build(run: Build) -> None:
     done = any(state == "COMPLETE" for state, _ in _states(desk, _ledger(desk)).values())
     if not run.pull and not (done and _pulls(_ledger(desk))):
         raise Failed("nothing was built, so there is no pull request")
+    run.proof = _proof(desk, _ledger(desk), "" if run.trunk else run.pull)
     if run.trunk:
         run.pull = _opened(run, desk)
         _told(board, run, run.pull, _title(run), run.main, "open")
@@ -505,9 +536,11 @@ def _persons(desk: Desk) -> list[tuple[str, str]]:
 def _handed(run: Build, desk: Desk, lead: "Lead", ticket: str, needs: str) -> None:
     """A ticket of the plan that only a person can do: ask for it, and note that it is done."""
     said = lead.ask(
-        question=f"{ticket} is yours to do: {needs}",
-        recommendation="Do it, then say here what you did.",
-        why="The tickets after it wait for it.",
+        {
+            "question": f"{lead.step(ticket)} is yours to do: {needs}",
+            "recommendation": "Do it, then say here what you did.",
+            "why": "The tickets after it wait for it.",
+        }
     )
     _orchestrated(desk, "complete", str(desk.plan), ticket, "--note", _line(said))
 
@@ -528,24 +561,27 @@ class Lead:
         ticket, menu = task["packet"]["unit"].upper(), contracts.menu_actions(request)
         run.asked[ticket] = run.asked.get(ticket, 0) + 1
         run.enter("building", f"decides about {ticket}")
-        said, told = "", ""
-        if run.asked[ticket] > DECIDES:
-            told = self.ask(
-                question=_line(f"{ticket} does not get further: {request['reason']}"),
-                recommendation="Say how it should go on, or that it is to be left out.",
-                why=f"It needed a decision {run.asked[ticket]} times.",
-            )
+        told, stuck, unread = "", run.asked[ticket] > DECIDES, []
         said = self._turn(
             f"{ticket} asks for a decision.\n\n```json\n{json.dumps(request, indent=1)}\n```\n"
-            + (f"\nThe owner said: {told}\n" if told else "")
+            + ("\nIt was decided too often already: ask the owner now.\n" if stuck else "")
         )
-        for _ in range(planning.ROUNDS):
+        left = planning.ROUNDS
+        while left:
+            left -= 1
             answer = _last_object(said)
             action = answer.get("action")
-            if {"question", "recommendation", "why"} <= set(answer):
-                fields = ("question", "recommendation", "why")
-                told = self.ask(**{each: _line(str(answer[each])) for each in fields})
+            if "question" in answer and not action:
+                try:
+                    told = self.ask(answer, unread)
+                except plan_card.Refused as error:
+                    left += 1  # no more often than a question may be sent back
+                    said = self._turn(f"Your question was not passed on: {error}. Ask it again.")
+                    continue
                 said = self._turn(f"The owner answered: {told}\nNow decide.")
+            elif stuck and not told:
+                told = self.ask(self._further(ticket, request))
+                said = self._turn(f"The owner said: {told}\nNow decide.")
             elif action not in menu or not str(answer.get("reason") or "").strip():
                 said = self._turn(
                     f"That is no decision: choose one of {', '.join(menu)}, with a reason."
@@ -554,11 +590,7 @@ class Lead:
                 if (
                     action in OWNERS
                 ):  # whatever they said before: this they are asked in these words
-                    told = self.ask(
-                        question=f"Leave {ticket} out of what is built?",
-                        recommendation="Say yes to leave it out; with anything else it stays.",
-                        why=_line(str(answer["reason"])),
-                    )
+                    told = self.ask(self._without(ticket, str(answer["reason"])))
                     if not YES.fullmatch(told):
                         said = self._turn(f"It stays. The owner said: {told}\nChoose again.")
                         continue
@@ -597,27 +629,77 @@ class Lead:
         if not kept["kept"]:  # then at least that it was decided
             self._board.tell(told | {"why": _line(f"not shown: {kept['refused']}")})
 
-    def ask(self, question: str, recommendation: str, why: str) -> str:
-        """Put a question to the owner and wait for the answer."""
-        waiting = [row for row in team_board.waiting(self._run.id) if row["question"] == question]
-        if waiting:  # asked before the run was stopped
-            name = waiting[0]["id"]
+    def step(self, ticket: str) -> str:
+        """The ticket by the name its owner knows."""
+        named = (plan_card.kept(self._run.folder) or {}).get("steps", {})
+        return named.get(ticket) or f"Step {ticket[1:]}"
+
+    def _further(self, ticket: str, request: dict) -> dict:
+        """What to ask about a ticket that does not get further, where the lead asked nothing."""
+        return {
+            "question": _line(f"{self.step(ticket)} does not get further: {request['reason']}"),
+            "recommendation": "Say how it should go on, or that it is to be left out.",
+            "why": f"It needed a decision {self._run.asked[ticket]} times.",
+        }
+
+    def _without(self, ticket: str, reason: str) -> dict:
+        """The question whether to leave a ticket out, in words that need nothing of the plan."""
+        step = self.step(ticket)
+        said = {
+            "title": "Leave a step out?",
+            "example": [f"Step: {step}", "The agents could not finish it"],
+            "question": f'Leave out "{step}"?',
+            "options": [
+                {"short": "leave", "says": "Leave it out", "why": reason},
+                {
+                    "short": "keep",
+                    "says": "Keep it and try another way",
+                    "why": "The steps after it may need it.",
+                },
+            ],
+        }
+        try:
+            plan_card.ask(said, "Q", "agent")
+        except plan_card.Refused:  # the reason stays whole under Read decisions
+            said["options"][0]["why"] = "The agent that leads the build found no way to finish it."
+        return said
+
+    def ask(self, said: dict, unread: list[str] | None = None) -> str:
+        """Put a question to the owner and wait for the answer. One they could not follow is refused
+        while `unread`, which counts those, has room; without it, it is asked as it is."""
+        run = self._run
+        waits = [
+            each for each in team_board.waiting(run.id) if each["question"] == said["question"]
+        ]
+        name = f"Q{len((team_board.read(run.id) or {}).get('questions', ())) + 1}"
+        if waits:  # asked before the run was stopped
+            name, told = waits[0]["id"], waits[0]
         else:
-            name = f"Q{len((team_board.read(self._run.id) or {}).get('questions', ())) + 1}"
-            told = {"question": question, "recommendation": recommendation, "why": why}
-            kept = self._board.tell({"tell": "question", "id": name, "agent": "lead", **told})
-            if not kept["kept"]:
-                raise Failed(f"a question could not be shown: {kept['refused']}")
-        asked = {"question": question, "recommendation": recommendation, "why": why}
-        answer = planning._answered(self._run, self._board, name, asked)
+            try:
+                told = plan_card.put(run.folder, said, name)
+            except plan_card.Refused as error:
+                if unread is not None and len(unread) < plan_card.TRIES:
+                    unread.append(str(error))
+                    raise
+                told = {k: _line(str(v)) for k, v in plan_card.as_it_is(said).items()}
+            asked = {"tell": "question", "id": name, "agent": "lead"}
+            if not self._board.tell({**asked, **told})["kept"]:  # empty, or it may hold a secret
+                told = UNSHOWN
+                kept = self._board.tell({**asked, **told})
+                if not kept["kept"]:
+                    raise Failed(f"a question could not be shown: {kept['refused']}")
+        answer = planning._answered(run, self._board, name, told)
         self._run.enter("building", "goes on with your answer")
         return answer
 
     def _turn(self, message: str) -> str:
+        whole = ""
         if self._agent is None:
-            message = f"{self._instructions()}\n\n{message}"
-        assert self._agent is not None
-        return self._agent.turn(message, lambda said: bool(_last_object(said)))
+            whole = f"{self._instructions()}\n\n{message}"
+            assert self._agent is not None
+            if not self._agent.resumed:  # by a build that goes on, whose lead knows them
+                message = whole
+        return self._agent.turn(message, lambda said: bool(_last_object(said)), whole)
 
     def _instructions(self) -> str:
         """Open the lead's own place, where it can read all of the run and write none of it."""
@@ -722,8 +804,86 @@ def _introduced(run: Build, desk: Desk) -> None:
         _said("pr", "edit", run.pull, "--body", f"{ours}\n\n{held}")
 
 
+def _steps(names: dict[str, str], board: dict | None) -> list[dict]:
+    """Each ticket by its plain name, and how far it is in a word or two."""
+    found = []
+    for agent in board["agents"] if board else ():
+        if not re.fullmatch(r"T\d+[A-Za-z]?", agent["name"]):
+            continue
+        said = agent["doing"].partition(" · ")[0]
+        said = next((word for begins, word in WORDS.items() if said.startswith(begins)), said)
+        name = names.get(agent["name"]) or f"Step {agent['name'][1:]}"
+        found.append({"name": name, "state": agent["state"], "says": said})
+    return found
+
+
+def _proof(desk: Desk, ledger: dict, own: str = "") -> dict:
+    """What the orchestrator kept of how the tickets that are built were checked. `own` is the pull
+    request of a build's only ticket: that one is built, and waits for the owner to merge it."""
+    states = _states(desk, ledger)
+    done = {name for name, (state, _) in states.items() if state == "COMPLETE"}
+    tasks = {t["packet"]["unit"].upper(): t for t in ledger.get("tasks", {}).values()}
+    done |= {name for name, task in tasks.items() if own and task.get("pr") == own}
+    last, problems, notes = {}, 0, {}
+    for row in events.read(desk.kept[1] / "events.jsonl"):
+        if row["kind"] == "review" and (unit := str(row.get("unit")).upper()) in done:
+            last[unit] = row.get("verdict")
+            found = len(row.get("findings") or ())
+            problems += found if last[unit] == "block" else 0
+            notes[unit] = found if last[unit] == "pass" else 0
+    built = done & set(tasks)  # a person's own ticket has no agent, no review and no test
+    return {
+        "done": len(done),
+        "left": [name for name, (state, _) in states.items() if state == "SKIPPED"],
+        "problems": problems,
+        "notes": sum(notes.values()),  # what the last review left as too small to stop it
+        "reviewed": bool(built) and all(last.get(name) == "pass" for name in built),
+        "tested": bool(built) and all(tasks[name].get("ci_state") == "green" for name in built),
+    }
+
+
+def checks(run: Build, card: dict) -> list[list]:
+    """What was checked before it waits for its owner: whether each is well, and what it says."""
+    proof, names = run.proof, card.get("steps", {})
+    found = []
+    if proof:
+        left = [names.get(each) or f"Step {each[1:]}" for each in proof["left"]]
+        whole = "The one step is in" if proof["done"] == 1 else f"All {proof['done']} steps are in"
+        found.append([not left, f"Left out: {', '.join(left)}" if left else whole])
+        fixed = {0: "no problem found", 1: "1 problem, fixed"}
+        many = fixed.get(proof["problems"], f"{proof['problems']} problems, all fixed")
+        if small := proof.get("notes"):
+            left_so = f"{small} small remarks left as they are"
+            left_so = "1 small remark left as it is" if small == 1 else left_so
+            many = f"{many}, {left_so}" if proof["problems"] else left_so
+        passed = f"Another agent checked it: {many}"
+        missing = "Not every step was passed by another agent"
+        found.append([proof["reviewed"], passed if proof["reviewed"] else missing])
+        tests = "GitHub's tests passed on each step"
+        found.append(
+            [
+                proof["tested"],
+                tests if proof["tested"] else "Not every step has a passed test on GitHub",
+            ]
+        )
+    return [*found, [False, card.get("live") or "Nothing is live until you merge it"]]
+
+
+def _summary(run: Build) -> list[str]:
+    """The first thing its owner reads in the pull request."""
+    card, inert = plan_card.kept(run.folder) or {}, publishing._inert
+    lines = [f"**{inert(card.get('change') or run.goal)}**", ""]
+    for name in ("today", "after"):
+        lines += [f"**{name.capitalize()}:** {inert(card[name])}", ""] if card.get(name) else []
+    return [
+        *lines,
+        *(f"- {'✓' if well else '!'} {inert(said)}" for well, said in checks(run, card)),
+    ]
+
+
 def _body(run: Build, desk: Desk) -> str:
-    lines = [run.goal, "", f"For {run.repository}#{run.number}."]
+    inert = publishing._inert
+    lines = [*_summary(run), "", f"For {run.repository}#{run.number}."]
     if run.unvalidated:
         lines += ["", prompts.SAID]
     ledger = _ledger(desk)
@@ -732,14 +892,16 @@ def _body(run: Build, desk: Desk) -> str:
         lines += ["", "## Tickets", ""]
         for each in desk.model.tickets:
             state = "left out" if states[each.id][0] == "SKIPPED" else pulls.get(each.id, "done")
-            lines.append(f"- {each.id} {_line(each.delivers)}: {state}")
+            lines.append(f"- {each.id} {inert(_line(each.delivers))}: {state}")
     planned = (team_board.read(run.of) or {}).get("decisions", ())
     if yours := [each for each in planned if each["yours"]]:
         lines += ["", "## Your calls", ""]
-        lines += [f"- {each['id']} {each['choice']} Why: {each['why']}" for each in yours]
+        lines += [
+            f"- {each['id']} {inert(each['choice'])} Why: {inert(each['why'])}" for each in yours
+        ]
     if built := (team_board.read(run.id) or {}).get("decisions", ()):
         lines += ["", "## Decided while it was built", ""]
-        lines += [f"- {each['choice']}. Why: {each['why']}" for each in built]
+        lines += [f"- {inert(each['choice'])}. Why: {inert(each['why'])}" for each in built]
     return "\n".join(lines)
 
 

@@ -19,7 +19,7 @@ from .interactive_result import Unavailable
 
 LINE_CHARS, NAME_CHARS = 600, 120
 # How many of each kind a board holds: above any plan so far, and quick to draw.
-ROWS = 40
+ROWS = 80
 
 
 def _name(value) -> bool:

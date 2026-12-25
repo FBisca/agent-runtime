@@ -287,14 +287,35 @@ the next question, and none is needed: what you skip stays as planned.
 
 An answer changes nothing by itself. When one differs from the plan, **Send back** stands
 first and its text is written already, to send as it is or to add to. **Build it anyway**
-builds the plan without your answers. A concern of the reviewer's that needs no choice of
-yours is only counted: send the plan back, and the planner settles it or says why not.
+builds the plan without your answers.
+
+What the reviewer raises and needs no choice of yours is settled before you see the plan:
+the planner changes the plan or says why not, once, and the reviewer, which can't change the
+plan, says whether that settles it. The card says in one line how many are open. Those stand
+in the brief, for the agents that build the plan and those that review their work.
 Once a plan has a build, or is being planned again, its questions take no more answers.
 
 The planner writes this card and Dispatcher returns one that a person could not follow: a
 line that is too long, more than five questions, one of the plan's own numbers, or what
 looks like a file or a name from the code. Whether a question is clear, only you can say. After four tries a whole plan is
 shown without its card. **Read plan** and **Read decisions** hold everything else.
+
+## Reading a triage, a build and a question in seconds
+
+Everything an agent hands you opens the same way: one short screen first, the details behind it.
+
+- **A triage that is done** shows the problem in one sentence, one case today and after, who it
+  affects and how sure it is. It asks at most three questions, and only what you alone can
+  decide. Your answer is kept on this Mac and goes to the next triage and the next plan of that
+  issue. A proposal is never lost for its card: one you could not follow goes back to the agent
+  twice, and is then kept without it. **Read proposal** holds everything else.
+- **A build that goes on** shows its steps by the names its plan gave them, and whether it needs
+  you. Once it is done it shows which steps are in, what another agent found, whether GitHub's
+  tests passed on each step, and what your merge does. The pull request begins with the same.
+- **A question of an agent that plans or builds** shows an example first and two or three
+  answers, the suggested one first. The agent waits until you choose one or write your own. One
+  you could not follow goes back to it twice, and is then asked as it is, under **Read
+  decisions**.
 
 ## Writing to an agent
 
@@ -313,10 +334,13 @@ Claude Code:
 
 ## Sending a plan back
 
-**Send back** on a plan that waits asks what must be different. The same agent
-then writes the plan again in a new session, with your words, the old plan and
-its reviewer's concerns. The old plan stays until the new one is whole, so nothing
-is lost when that run fails; it can't be built meanwhile.
+**Send back** on a plan that waits asks what must be different. The same conversation
+then goes on with your words, and changes only what they need; its reviewer reads
+what changed. The old plan stays until the new one is whole, so nothing is lost
+when that run fails; it can't be built meanwhile. A conversation that is gone, as
+one of a plan that an older Dispatcher wrote, begins anew with the plan and your words.
+
+A build that you stopped goes on the same way, with the conversation of its lead.
 
 ```sh
 agent-dispatcher plan --again planning-0123456789ab --say "Count the rows first."

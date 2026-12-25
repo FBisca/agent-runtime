@@ -10,9 +10,20 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
-from agent_dispatcher import building, cli, controls, places, planning, run_place, team_board
+from agent_dispatcher import (
+    building,
+    cli,
+    controls,
+    places,
+    plan_card,
+    plan_concerns,
+    planning,
+    run_place,
+    team_board,
+)
 from agent_dispatcher.discovery import PreviewError
 from agent_runtime import agent_runtime
 from test_plan_check import BRIEF, PLAN
@@ -77,7 +88,7 @@ def answer(said):
         keep("assistant", text(said), "stop")
 
 if turn.get("mute"):
-    time.sleep(60)
+    sys.exit(turn["code"]) if "code" in turn else time.sleep(60)
 if turn.get("early") and who == "pi":
     with open(session, "a") as file:
         file.write(json.dumps({{"type": "custom_message", "content": "x"}}) + "\\n")
@@ -246,6 +257,8 @@ CARD = {
     "today": "12 rows give 11",
     "after": "12 rows give 12",
     "affects": "everyone who exports",
+    "live": "with the next export",
+    "steps": {"T1": "Keep the last row"},
     "asks": [{"about": "D1", **ASK}],
 }
 
@@ -258,15 +271,36 @@ def files(brief=BRIEF, contract=PLAN, card=CARD):
 
 WRITTEN = {"files": files(), "said": f"All agents are stopped.\nPLAN {SLUG}"}
 REVIEWED = {"said": f"I read it.\n{json.dumps([CONCERN])}"}
+SOUND = {"said": "[]"}
+
+
+def settles(brief=BRIEF, how=None, **more):
+    said = {"C1": "A scenario covers it now."} if how is None else how
+    return {
+        "files": {**files(brief, **more), "settled.json": json.dumps(said)},
+        "said": f"PLAN {SLUG}",
+    }
+
+
+def told(run, folder=None):
+    """The brief as its planner wrote it, without what Dispatcher says is open."""
+    said = ((folder or run.folder) / "brief.md").read_text()
+    return plan_concerns.SECTION.sub("", said)
+
+
+def judges(settled=True, why="S2 covers it."):
+    return {"said": json.dumps([{"id": "C1", "settled": settled, "why": why}])}
 
 
 @either_client
 def test_a_plan_is_corrected_reviewed_and_waits_for_the_owner(plan):
     unsaid = BRIEF.replace("Rejected: an empty file. ", "")
-    run, given = plan({"files": files(unsaid), "said": f"PLAN {SLUG}"}, WRITTEN, REVIEWED)
+    run, given = plan(
+        {"files": files(unsaid), "said": f"PLAN {SLUG}"}, WRITTEN, REVIEWED, settles(), judges()
+    )
     assert (run.phase, run.note) == ("ready", "waits for you")
     assert (run.plan, run.tickets) == (SLUG, 1)
-    assert (run.folder / "brief.md").read_text() == BRIEF
+    assert told(run) == BRIEF
     board = team_board.read(run.id)
     assert board is not None
     assert [(row["name"], row["state"]) for row in board["agents"]] == [
@@ -324,7 +358,7 @@ def test_a_plan_that_was_whole_is_not_lost_while_its_card_is_corrected(plan):
     broken = {"files": files("# Nothing\n", card={}), "said": f"PLAN {SLUG}"}
     run, _ = plan(*[bad] * (planning.ROUNDS - 1), broken, REVIEWED)
     assert run.phase == "ready", run.note
-    assert (run.folder / "brief.md").read_text() == BRIEF
+    assert told(run) == BRIEF
 
 
 @pytest.mark.spec("A plan is read in seconds")
@@ -332,7 +366,7 @@ def test_a_whole_plan_is_not_lost_when_its_planner_cannot_go_on(plan):
     bad = {"files": files(card={}), "said": f"PLAN {SLUG}"}
     run, _ = plan(bad, {"said": "usage limit", "error": True}, REVIEWED)
     assert run.phase == "ready", run.note
-    assert (run.folder / "brief.md").read_text() == BRIEF
+    assert told(run) == BRIEF
 
 
 @pytest.mark.spec("A plan is read in seconds")
@@ -381,7 +415,7 @@ def test_whoever_types_into_the_session_is_not_cut_off(plan, typed):
     """What the lead answers them is no plan, and it is not told so: they are talking to it."""
     said = {"files": files(), "said": "I read the code first.", "typed": typed}
     planning.SETTLE_SECONDS = 0.6  # they type before the first answer counts as the end
-    run, given = plan(said, REVIEWED)
+    run, given = plan(said, SOUND)
     assert (run.phase, len(given)) == ("ready", 2), run.note
 
 
@@ -395,7 +429,7 @@ def test_whoever_typed_and_left_does_not_hold_the_run_up(plan, monkeypatch, type
     monkeypatch.setattr(planning, "PERSON_SECONDS", 1)
     monkeypatch.setattr(planning, "TURN_SECONDS", 8)
     typed = {"said": "I read.", "typed": [typed]}
-    run, given = plan(typed, WRITTEN, REVIEWED)
+    run, given = plan(typed, WRITTEN, SOUND)
     assert (run.phase, len(given)) == ("ready", 3), "its answer went back to the lead"
 
 
@@ -411,13 +445,13 @@ def test_a_lead_that_waits_for_its_helper_is_not_done(plan, monkeypatch):
     monkeypatch.setattr(planning, "_dismissed", lambda: None)
     woken = [(1.5, "agent-runtime: 1 event: gather complete; call receive_events", f"PLAN {SLUG}")]
     waits = {"files": files(), "said": "I wait for gather.", "typed": woken}
-    run, given = plan(waits, REVIEWED)
+    run, given = plan(waits, SOUND)
     assert (run.phase, len(given)) == ("ready", 2), run.note
 
 
 @pytest.mark.parametrize("plan", ["pi"], indirect=True)  # only its session begins with one
 def test_a_message_before_the_first_prompt_makes_nobody_a_person(plan):
-    run, given = plan({"said": "Done.", "early": True}, WRITTEN, REVIEWED)
+    run, given = plan({"said": "Done.", "early": True}, WRITTEN, SOUND)
     assert (run.phase, len(given)) == ("ready", 3), "the first answer went back to the lead"
 
 
@@ -465,7 +499,7 @@ def test_the_lead_works_on_copies_of_what_is_published(plan, home):
 
 
 def test_the_reviewer_cannot_write_the_plan(plan):
-    run, given = plan(WRITTEN, REVIEWED)
+    run, given = plan(WRITTEN, SOUND)
     lead, reviewer = (json.loads(Path(g[1]["AGENT_RUNTIME_PLACE"]).read_text()) for g in given)
     desk = str(run.folder.resolve() / "desk")
     assert lead["work"] == [desk] and f"{desk}/work/app" in lead["read"]
@@ -476,7 +510,7 @@ def test_the_reviewer_cannot_write_the_plan(plan):
 
 @pytest.mark.parametrize("said_more", [False, True])
 def test_a_question_waits_for_the_owner_and_the_answer_goes_on(plan, monkeypatch, said_more):
-    asked = {"question": "Delete the old column?", "recommendation": "No.", "why": "It is final."}
+    asked: dict[str, Any] = {**ASK, "question": "Delete the old column?"}
     monkeypatch.setattr(team_board, "_require_operator", lambda: None)
     seen = []
 
@@ -492,10 +526,12 @@ def test_a_question_waits_for_the_owner_and_the_answer_goes_on(plan, monkeypatch
     # What an agent calls its question never decides which answer it waits for.
     asked |= {"id": "x", "tell": "agent"} if said_more else {}
     stopped = {"files": {"question.json": json.dumps(asked)}, "said": "I stopped."}
-    run, given = plan(*[stopped] * (planning.ROUNDS + 1), WRITTEN, REVIEWED)
+    refused = plan_card.TRIES if said_more else 0  # then it is asked as it is
+    run, given = plan(*[stopped] * (planning.ROUNDS + 1 + refused), WRITTEN, REVIEWED)
     assert run.phase == "ready", "a question uses up no round"
     assert [row[0] for row in seen] == ["Delete the old column?"] * (planning.ROUNDS + 1)
-    assert "The owner answered your question: Keep it." in given[1][0][-1]
+    assert "The owner answered your question: Keep it." in given[1 + refused][0][-1]
+    assert ("was not passed on" in given[1][0][-1]) is bool(refused)
 
 
 OVERLOADED = [{"said": "The model is overloaded", "error": True}]
@@ -580,12 +616,12 @@ def test_the_copies_hold_only_what_is_published_and_share_no_file(plan, home):
     seen = {}
     looked = planning.Agent.turn
 
-    def turn(self, message, over):
+    def turn(self, message, over, anew=""):
         copy = self._run.folder / "desk/work/app"
         seen["mine"] = subprocess.run(["git", "cat-file", "-e", mine], cwd=copy).returncode
         packed = copy.glob(".git/objects/**/*")
         seen["links"] = {file.stat().st_nlink for file in packed if file.is_file()}
-        return looked(self, message, over)
+        return looked(self, message, over, anew)
 
     planning.Agent.turn = turn
     try:
@@ -600,7 +636,7 @@ def test_the_reviewer_reads_the_very_plan_that_was_checked(plan):
     later = {"files": {f"../desk/work/plans/app/{SLUG}/brief.md": "changed"}, **REVIEWED}
     run, given = plan(WRITTEN, later)
     message = given[1][0][-1]
-    assert (run.phase, (run.folder / "brief.md").read_text()) == ("ready", BRIEF)
+    assert (run.phase, told(run)) == ("ready", BRIEF)
     assert str(run.folder.resolve() / "given/plan/plan.yaml") in message
 
 
@@ -819,13 +855,13 @@ def test_a_plan_sent_back_is_planned_again_with_what_the_owner_said(sent_back, h
     assert run.id != old.id and planning.load(old.id).phase == "ready", "until this one is whole"
     desk = planning._desk(run, home / "work/app")
     said = planning._prompt("plan-lead.md", desk.words)
-    before = run.folder / "given" / "before"
+    before = run.room / "given" / "before"
     assert str(before) in said and not re.search(r"\{\w+\}", said)
-    assert (before / "brief.md").read_text() == BRIEF and (before / "plan.yaml").read_text() == PLAN
+    assert told(run, before) == BRIEF and (before / "plan.yaml").read_text() == PLAN
     remarks = (before / "remarks.md").read_text()
     assert "Count the rows first." in remarks and CONCERN["concern"] in remarks
     assert before.parent in desk.read, "the lead cannot change what the owner said"
-    assert "The loop stops" in (run.folder / "given/issue.md").read_text()
+    assert "The loop stops" in (run.room / "given/issue.md").read_text()
 
 
 def test_a_first_plan_is_told_of_no_other(plan):
@@ -965,3 +1001,182 @@ def test_planning_without_a_place_starts_nothing(home, monkeypatch, capsys):
     assert cli.main(["plan", "acme/app#7"]) == 2
     assert "the file is not there yet and planning has no place yet" in capsys.readouterr().err
     assert planning.runs() == []
+
+
+# What the reviewer raised, settled before the owner reads it ----------------------------------------
+
+BETTER = BRIEF.replace("The export drops", "Every export drops")
+SETTLES = pytest.mark.spec("Concerns settled before the owner reads the plan")
+
+
+def came(run):
+    (shown,) = [each for each in planning.listed() if each["assignment_id"] == run.id]
+    return [(row["id"], row["came"]) for row in shown["board"]["concerns"]]
+
+
+@SETTLES
+@either_client
+def test_the_planner_settles_a_concern_and_the_reviewer_says_whether_it_did(plan):
+    run, given = plan(WRITTEN, REVIEWED, settles(BETTER), judges())
+    assert run.phase == "ready", run.note
+    ((_, said),) = came(run)
+    assert said == {"settled": True, "how": "A scenario covers it now.", "why": "S2 covers it."}
+    assert (run.folder / "brief.md").read_text() == BETTER, "nothing is open, so nothing is added"
+    asked, judged = given[2][0], given[3][0]
+    assert CONCERN["concern"] in asked[-1] and "A scenario covers it now." in judged[-1]
+    named = given[0][0][given[0][0].index("--session-id") + 1]
+    assert named in asked and named not in judged, "each goes on in its own conversation"
+    assert not re.search(r"\{\w+\}", asked[-1] + judged[-1])
+
+
+@SETTLES
+@pytest.mark.parametrize(
+    ("turns", "brief", "why"),
+    [
+        ([settles(BETTER), judges(False, "S2 is about another case.")], BETTER, "another case"),
+        (
+            [settles(BETTER), {"said": "Looks good."}, {"said": "[]"}, {"said": "[]"}],
+            BETTER,
+            "Nobody",
+        ),
+        ([settles("# Nothing\n")] * planning.ROUNDS, BRIEF, "could not settle"),
+        ([settles(BETTER, how={"C2": "x"})] * planning.ROUNDS, BRIEF, "could not settle"),
+        ([settles(BETTER, card={})] * planning.ROUNDS, BRIEF, "could not settle"),
+        ([{"said": "usage limit", "error": True}], BRIEF, "could not settle"),
+    ],
+    ids=["not settled", "not judged", "no plan", "not said", "no card", "no planner"],
+)
+def test_what_is_not_settled_goes_into_the_brief_and_the_plan_still_waits(plan, turns, brief, why):
+    run, _ = plan(WRITTEN, REVIEWED, *turns)
+    assert run.phase == "ready", run.note
+    ((_, said),) = came(run)
+    assert not said["settled"] and why in said["why"]
+    kept = (run.folder / "brief.md").read_text()
+    before, section, after = kept.partition("## Open concerns\n" + plan_concerns.OPEN)
+    assert before + after[after.index("## Decision log") :] == brief
+    assert CONCERN["concern"] in after[: after.index("## Decision log")] and section
+    (shown,) = planning.listed()
+    assert shown["card"] is not None
+
+
+@SETTLES
+def test_a_decision_does_not_leave_the_log_while_concerns_are_settled(plan):
+    gone = BRIEF.replace("D1", "D2")
+    card = {**CARD, "asks": [{"about": "D2", **ASK}]}
+    run, given = plan(WRITTEN, REVIEWED, settles(gone, card=card), settles(BETTER), judges())
+    assert run.phase == "ready", run.note
+    assert "D1 left the log" in given[3][0][-1]
+    assert [row["id"] for row in (team_board.read(run.id) or {})["decisions"]] == ["D1"]
+
+
+@SETTLES
+def test_what_the_owner_has_to_choose_is_asked_and_not_settled_for_them(plan):
+    run, given = plan(WRITTEN, {"said": json.dumps([{**CONCERN, "ask": ASK}])})
+    assert run.phase == "ready" and len(given) == 2
+    assert plan_concerns.ASKED in (run.folder / "brief.md").read_text()
+    (shown,) = planning.listed()
+    assert plan_card.gaps(shown["card"], shown["board"]["concerns"]) == 0
+    remarks = planning._remarks(run.id, "Rename the title.")
+    assert "Only the owner may choose here" in remarks
+    plan_card.pick(run.folder / "answers.json", "C1", 1)
+    assert "Only the owner may choose" not in planning._remarks(run.id, "As I answered.")
+
+
+@SETTLES
+def test_a_concern_that_ends_the_round_in_an_unknown_way_costs_no_plan(plan, monkeypatch):
+    def broken(*_said):
+        raise subprocess.TimeoutExpired("git", 1)
+
+    monkeypatch.setattr(planning, "_rechecked", broken)
+    run, _ = plan(WRITTEN, REVIEWED, settles(BETTER))
+    assert run.phase == "ready", run.note
+    assert [each["settled"] for _, each in came(run)] == [False]
+
+
+@pytest.mark.parametrize("level", ["##", "###"])
+def test_the_decision_log_stays_whatever_its_heading(level):
+    brief = f"# A\n\n## What\nx\n\n{level} Decision log\n- **D1 Keep it.**\n"
+    row = {"id": "C1", "about": "S1", "concern": "x.", "suggestion": "y.", "came": None}
+    once = plan_concerns.in_brief(brief, [row], None)
+    assert once.index("## Open concerns") < once.index("Decision log")
+    assert plan_concerns.in_brief(once, [row], None) == once
+    assert plan_concerns.without(once) == brief
+
+
+# A plan that was sent back goes on in the same conversation -------------------------------------------
+
+GOES_ON = pytest.mark.spec("A plan sent back goes on where it was")
+
+
+@GOES_ON
+@either_client
+def test_a_plan_sent_back_goes_on_in_the_same_conversations(plan, sent_back):
+    old, first = sent_back, json.loads((sent_back.folder / "sessions.json").read_bytes())
+    run = planning.again(old.id, "Count the rows first.")
+    run, given = plan(settles(BETTER), SOUND, held=run)
+    assert run.phase == "ready", run.note
+    lead, reviewer = given[0], given[1]
+    assert first[run.cli]["lead"] in lead[0] and first[run.cli]["reviewer"] in reviewer[0]
+    if run.cli == "claude":
+        assert "--resume" in lead[0] and "--resume" in reviewer[0]
+    assert "This is the same conversation" in lead[0][-1]
+    assert "start-planning/SKILL.md" not in lead[0][-1], "it is not told the whole process again"
+    assert not re.search(r"\{\w+\}", lead[0][-1] + reviewer[0][-1])
+    assert Path(lead[2]).parent == old.folder.resolve(), "the paths it knows still hold"
+    assert (run.folder / "brief.md").read_text() == BETTER
+    assert (old.folder / "brief.md").read_text() != BETTER
+    assert not {each.name for each in old.folder.iterdir()} & {"desk", "given", "review"}
+    assert "## Open concerns" not in (run.folder / "brief.md").read_text()
+    third = planning.again(run.id, "And the header.")
+    assert third.root == old.id
+
+
+@GOES_ON
+def test_the_planner_finds_its_plan_and_card_where_it_left_them(plan, sent_back):
+    run = planning.again(sent_back.id, "Leave it as it is.")
+    run, _ = plan({"said": f"PLAN {SLUG}"}, SOUND, held=run)
+    assert run.phase == "ready", run.note
+    assert (run.folder / "brief.md").read_text() == BRIEF, "without what was open before"
+    (shown,) = [each for each in planning.listed() if each["assignment_id"] == run.id]
+    assert [ask["id"] for ask in shown["card"]["asks"]] == ["D1"]
+
+
+@GOES_ON
+@either_client
+def test_an_answer_of_before_does_not_end_the_new_turn(plan, sent_back):
+    run = planning.again(sent_back.id, "Count the rows first.")
+    slow = {"said": "Which rows?", "typed": [[0.05, "all of them", f"PLAN {SLUG}"]]}
+    run, given = plan({**settles(BETTER), **slow}, SOUND, held=run)
+    assert run.phase == "ready" and len(given) == 2, run.note
+    assert (run.folder / "brief.md").read_text() == BETTER
+
+
+@GOES_ON
+@pytest.mark.parametrize("gone", [True, False], ids=["gone", "cannot be opened"])
+@either_client
+def test_a_conversation_that_is_lost_begins_anew(plan, sent_back, home, gone):
+    turns = [WRITTEN, SOUND]
+    if gone:
+        for each in [*home.rglob("*.jsonl")]:
+            each.unlink()
+    else:
+        turns = [{"mute": True, "code": 1}, WRITTEN, SOUND]
+    run = planning.again(sent_back.id, "Count the rows first.")
+    run, given = plan(*turns, held=run)
+    assert run.phase == "ready", run.note
+    told = given[-2][0]
+    assert "start-planning/SKILL.md" in told[-1] and "**Sent back.**" in told[-1]
+
+
+@GOES_ON
+@either_client
+def test_a_reviewer_that_goes_on_beside_a_new_planner_is_told_where_all_is(plan, sent_back, home):
+    kept = json.loads((sent_back.folder / "sessions.json").read_bytes())
+    (cli,) = kept
+    for each in home.rglob(f"*{kept[cli]['lead']}.jsonl"):
+        each.unlink()
+    run, given = plan(WRITTEN, SOUND, held=planning.again(sent_back.id, "Count the rows first."))
+    assert run.phase == "ready", run.note
+    lead, reviewer = given[0][0][-1], given[1][0][-1]
+    assert "start-planning/SKILL.md" in lead and "This is the same conversation" in reviewer
+    assert not re.search(r"\{\w+\}", reviewer)

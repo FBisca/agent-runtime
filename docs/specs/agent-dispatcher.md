@@ -1095,7 +1095,7 @@ The screen SHALL show each plan a team writes with its team, its questions and i
 
 #### Scenario: S5
 - WHEN the operator sends a whole plan back and says what must be different
-- THEN another run plans the issue again with those words, that plan and its concerns, and the old plan is set aside once the new one is whole, and not built meanwhile; nothing is sent back without words, or while the plan has a build
+- THEN another run goes on with those words, that plan and what is open about it, and the old plan is set aside once the new one is whole, and not built meanwhile; nothing is sent back without words, or while the plan has a build
 
 ### Requirement: A plan is read in seconds
 A plan that waits SHALL open with what changes for people, one case before and after, and at most five questions, each with an example and the answer that is planned, in words that need neither the plan nor the code.
@@ -1109,12 +1109,83 @@ A plan that waits SHALL open with what changes for people, one case before and a
 - THEN it is kept, the next question is shown, and nothing is built or sent back by it; a plan that has a build or is planned again takes no answer
 
 #### Scenario: S3
-- WHEN an answer differs from the plan, or the reviewer raised a concern that asks the operator nothing
+- WHEN an answer differs from the plan, or an older Dispatcher left a concern that nobody tried to settle
 - THEN sending the plan back stands first, with the answers as its text, and a build says that it leaves them out
 
 #### Scenario: S4
 - WHEN the reviewer raises what people who use the product would notice
 - THEN it can ask the operator beside the plan's own questions, under its own name
+
+### Requirement: Concerns settled before the owner reads the plan
+What the reviewer raises and needs no choice of the owner SHALL be settled once by the planner before the plan waits, and what is still open SHALL be in the brief, for the agents that build the plan and those that review the work.
+
+#### Scenario: S1
+- WHEN the reviewer raised concerns that ask the owner nothing
+- THEN the planner settles them or says why not, in the same conversation, and the reviewer, which cannot change the plan, says of each whether it is settled
+
+#### Scenario: S2
+- WHEN a concern is not settled, or nobody could say so
+- THEN the brief names it before its decisions, and the owner reads in one line how many are open
+
+#### Scenario: S3
+- WHEN the round fails, or leaves a plan that is not whole, has no card or lost a decision
+- THEN the plan stays as the reviewer read it, and waits for the owner
+
+#### Scenario: S4
+- WHEN a concern needs a choice of the owner
+- THEN they are asked, and the planner does not settle it for them
+
+### Requirement: A plan sent back goes on where it was
+A plan that is sent back SHALL go on in the conversations of the agents that wrote and read it, where they left their work.
+
+#### Scenario: S1
+- WHEN the owner sends a plan back
+- THEN the same conversations open at the same paths, with the owner's words and what is still open, and only what these need is changed
+
+#### Scenario: S2
+- WHEN a conversation is gone or cannot be opened
+- THEN that agent begins anew, with the plan and the owner's words
+
+#### Scenario: S3
+- WHEN a build that was stopped goes on
+- THEN the agent that leads it does so in its own conversation
+
+### Requirement: A triage is read in seconds
+A triage that is done SHALL open with the problem in one sentence, one case today and after, who it affects and how sure it is, and at most three questions that only the operator can decide, in words that need neither the issue nor the code.
+
+#### Scenario: S1
+- WHEN the card of a triage is too long, asks too much or holds what looks like a file or code
+- THEN it goes back to its agent twice, and then the proposal is kept without it
+
+#### Scenario: S2
+- WHEN the operator answers one of its questions
+- THEN the answer is kept, changes nothing on GitHub by itself, and is given to the next triage and the next plan of that issue as the owner's word
+
+#### Scenario: S3
+- WHEN a plan of the issue was started since
+- THEN its questions take no answer there, and the screen says where to give one
+
+### Requirement: A build is read in seconds
+A build SHALL open with what it changes for people and how far each step is, by a plain name, and once it is done with what was checked and what a merge does. Its pull request SHALL begin with the same.
+
+#### Scenario: S1
+- WHEN a build goes on
+- THEN its steps are shown by the names its plan gave them, with whether it needs the operator
+
+#### Scenario: S2
+- WHEN a build is done
+- THEN it says which steps are in or left out, what another agent found and whether GitHub's tests passed, each as the orchestrator kept it
+
+### Requirement: A question is read in seconds
+What an agent asks while it plans or builds SHALL be shown with an example first and two or three answers, the suggested one first, in words that need neither the plan nor the code.
+
+#### Scenario: S1
+- WHEN a question cannot be followed that way
+- THEN it goes back to its agent twice, and is then asked as it is
+
+#### Scenario: S2
+- WHEN the operator picks an answer, or writes one
+- THEN the same run goes on with it, and one that is over says that it was not sent
 
 ### Requirement: Plans and status on GitHub
 Where an issue's repository has the label `status:plan-review` and its plans are in a private repository on GitHub, the Dispatcher SHALL show each plan as one pull request there and keep the issue's status label true to its newest run.

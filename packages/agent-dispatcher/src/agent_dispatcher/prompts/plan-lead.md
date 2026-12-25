@@ -9,16 +9,19 @@ You lead the planning of {repository}#{number}. Read `{skills}/start-planning/SK
 
 **Decisions.** There is no user to ask, and you decide nothing yourself. Wherever the skill asks the user or runs a grill, collect the open decisions of that step instead: each with the evidence, the options and what depends on it. Then start one large worker named `decision` whose task is the text of `{prompts}/plan-decision.md` followed by those decisions. Its answers are final. Write every one in the brief's Decision log in the skill's form, with the source it gave, and list the ones it marks for the owner under Your calls. When its answers open new decisions, start it again with those.
 
-**Stopping early.** When an agent cannot be started, or `decision` finds no safe option, or the sources contradict each other in a way that changes what is built, or the work would go beyond the issue: stop your agents, write `{question}` as one JSON object with exactly the keys `question`, `recommendation` and `why`, each one plain sentence, and end your turn. The answer comes to you as the next message.
+**Stopping early.** When an agent cannot be started, or `decision` finds no safe option, or the sources contradict each other in a way that changes what is built, or the work would go beyond the issue: stop your agents, write `{question}` as one JSON object of the form below, and end your turn. The answer comes to you as the next message. The owner reads the question on a phone, so it follows the rules and limits of an ask of the card; the first option is what you recommend.
+
+{"title": "<the subject, in a few words>", "example": ["<one to three short lines with real numbers or names>"], "question": "<one question about that example>", "options": [{"short": "<yes, no or one word>", "says": "<what happens then>", "why": "<the best reason for it>"}]}
 
 **The card.** The owner reads the plan on a phone, and decides from one card before they open the brief. Write it last, in `{card}`, as one JSON object:
 
-{"change": "<what is different for people, in one sentence>", "today": "<one real case as it goes today>", "after": "<the same case after this plan>", "affects": "<who notices, with a number when there is one>", "asks": [{"about": "<the D number, of one of Your calls>", "title": "<the subject, in a few words>", "example": ["<one to three short lines with real numbers or names>"], "question": "<one question about that example>", "options": [{"short": "<yes, no or one word>", "says": "<what happens then>", "why": "<the best reason for it>"}]}]}
+{"change": "<what is different for people, in one sentence>", "today": "<one real case as it goes today>", "after": "<the same case after this plan>", "affects": "<who notices, with a number when there is one>", "live": "<when people get it, or what they get without anyone doing more>", "steps": {"<T number>": "<what this ticket gives, in a few words>"}, "asks": [{"about": "<the D number, of one of Your calls>", "title": "<the subject, in a few words>", "example": ["<one to three short lines with real numbers or names>"], "question": "<one question about that example>", "options": [{"short": "<yes, no or one word>", "says": "<what happens then>", "why": "<the best reason for it>"}]}]}
 
+- `steps` names every ticket of the plan, and nothing else. The owner follows the build by these names.
 - One ask for each of Your calls, the one that matters most first, and five at most. Two or three options; the first is what the plan does.
-- Write for someone who has read neither the plan nor the code. No D, S, T or C number except in `about`, no file, no name from the code, no word that needs the brief.
+- Write for someone who has read neither the plan nor the code. No D, S, T or C number except in `about` and as the key of a step, no file, no name from the code, no word that needs the brief.
 - Show the case before the question. "Ana borrowed 3 books and brings 2 back late. Does she pay for both?" can be answered; "Late returns are charged for each item" cannot.
-- Limits in characters: change 120; today, after, affects and each example line 80; title 34; question 100; short 10; says 60; why 140.
+- Limits in characters: change 120; today, after, affects, live and each example line 80; the name of a step 26; title 34; question 100; short 10; says 60; why 140.
 
 **Limits.** Write only that card and one new folder, `{plans}/{date}-<slug>/`, and in it only `plan.yaml` and `brief.md`. `<engine>` is `agent-orchestrator`. Do not run `plan approve`: only the owner approves. Build nothing and change no code. A site or folder that is refused is closed on purpose: work without it, and say in the brief what that leaves unknown.
 

@@ -228,6 +228,53 @@ def test_a_gap_the_planner_can_close_puts_sending_back_first(world):  # noqa: F8
     assert said.index("Send back 1 concern to settle") < said.index("Approve and build")
 
 
+@pytest.mark.spec("Concerns settled before the owner reads the plan")
+@pytest.mark.parametrize(
+    ("settled", "says", "counts"),
+    [
+        (
+            (True, True),
+            "Another agent raised 2 concerns: all settled.",
+            "2 decisions · 1 yours · 1 PR",
+        ),
+        (
+            (True, False),
+            "2 concerns: 1 still open. The agents that build it are told.",
+            "1 concern open",
+        ),
+        ((False,), "1 concern: still open. The agents that build it are told.", "1 concern"),
+    ],
+    ids=["all", "one is open", "none"],
+)
+def test_what_became_of_the_concerns_is_one_line_and_a_build_stands_first(
+    world,  # noqa: F811
+    settled,
+    says,
+    counts,
+):
+    run = carded(asks=(HELP,), concerns=[f"C{at}" for at, _ in enumerate(settled, 1)])
+    for row, well in zip(run["board"]["concerns"], settled, strict=True):
+        row["came"] = {"settled": well, "how": "A scenario covers it.", "why": "It does not."}
+    screen = shows(world, run)
+    said = opened(world, screen, "acme/app")
+    assert says in said
+    assert said.index("Approve and build") < said.index("Send back")
+    said = opened(world, screen, "Read decisions")
+    assert counts in said
+    assert ("Settled" in said, "Still open" in said) == (True in settled, False in settled)
+
+
+@pytest.mark.spec("Concerns settled before the owner reads the plan")
+def test_only_what_is_open_goes_along_when_a_plan_is_sent_back(monkeypatch):
+    given = []
+    monkeypatch.setattr(tui, "write", lambda *said: given.append(said) or "x")
+    for well in (True, False):
+        run = carded(asks=(HELP,))
+        run["board"]["concerns"][0]["came"] = {"settled": well, "how": "x", "why": "y"}
+        tui.ask_back(run)
+    assert [("Settle the reviewer's" in begins) for _, _, begins in given] == [False, True]
+
+
 @pytest.mark.spec("A plan is read in seconds")
 def test_the_answers_are_what_the_plan_is_sent_back_with(monkeypatch):
     given = []

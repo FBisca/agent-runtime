@@ -20,6 +20,7 @@ import termios
 import time
 from contextlib import contextmanager
 from types import SimpleNamespace
+from typing import Any
 
 import interactive_agents
 import pytest
@@ -74,7 +75,7 @@ NODE = node_binary()  # asked before any test narrows HOME and PATH
 APP = "acme/app"
 BODY = "Synthetic body: `drop_last_row` loses a row."
 PHRASE = "approve acme/app#7"
-PROPOSAL = {
+PROPOSAL: dict[str, Any] = {
     "outcome": "proposal",
     "labels": ["bug"],
     "next_step": "Have a specialist reproduce the export with two rows.",
@@ -82,6 +83,15 @@ PROPOSAL = {
     "missing_checks": ["The export was not reproduced; no test ran."],
     "open_questions": ["Should an empty export still write the header row?"],
     "handoff": "A test specialist should reproduce the dropped row.",
+    "card": {
+        "problem": "An export loses its last row.",
+        "case": "Ana exports 2 loans",
+        "today": "the file holds 1 loan",
+        "after": "the file holds 2 loans",
+        "affects": "not counted yet",
+        "proof": "read in the code, not tried out",
+        "asks": [],
+    },
 }
 
 # The stand-in guest's client: it takes its task, loads the extension its guest program carries and
@@ -383,7 +393,7 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
     }
     assert offered == {
         "triage_read": {"read"}.union(*interactive_evidence.READS.values()),
-        "triage_propose": triage.FIELDS | interactive_result.ADDED,
+        "triage_propose": triage.FIELDS | interactive_result.ADDED | {interactive_result.CARD},
     }
     # The operator approved this very scope, and nothing was copied by hand afterwards.
     shown = world.operator.shown()[-1]
@@ -402,6 +412,7 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
         "missing_checks": PROPOSAL["missing_checks"],
         "open_questions": PROPOSAL["open_questions"],
         "handoff": PROPOSAL["handoff"],
+        "card": {**PROPOSAL["card"], "unvalidated": True},
         "gaps": [{"source": "code", "repository": APP, "reason": "source-omitted"}],
         "complete": False,
     }
@@ -419,6 +430,40 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
         allowed = "mcp__triage__triage_read,mcp__triage__triage_propose"
         assert command[command.index("--allowedTools") + 1] == allowed
         assert {"--strict-mcp-config", "--disable-slash-commands"} <= set(command)
+
+
+@MAC
+@pytest.mark.spec("A triage is read in seconds")
+def test_a_card_nobody_could_read_goes_back_twice_and_then_costs_no_proposal(world, guest):
+    poor = propose(card={**PROPOSAL["card"], "today": "`export()` drops it"})
+    guest([read("issue", repository=APP, number=7), poor, poor, poor])
+
+    run = world.investigate()
+
+    assert run.child.report(seconds=30) == 0, run.child.shown
+    _, first, second, last = answers(guest.root)
+    assert "today" in first["refused"] and "today" in second["refused"]
+    assert last == {"accepted": True} and world.kept(run.assignment)["card"] is None
+
+
+@MAC
+@pytest.mark.spec("A triage is read in seconds")
+def test_a_proposal_held_back_for_its_card_is_kept_when_the_session_ends(world, guest, monkeypatch):
+    sent = guest.root / "sent"
+    monkeypatch.setattr(issue_update, "send", lambda *_asked: sent.touch())
+    poor = propose(card={**PROPOSAL["card"], "today": "`export()` drops it"})
+    guest([read("issue", repository=APP, number=7), poor])
+
+    run = world.investigate()
+    settled(lambda: len(answers(guest.root)) == 2)
+    run.child.type(b"\x03")
+
+    assert run.child.report(seconds=30) == 0, run.child.shown
+    kept = world.kept(run.assignment)
+    assert kept["card"] is None and kept["next_step"] == PROPOSAL["next_step"]
+    assert not sent.exists(), "whoever ended it did not ask for it to be written on the issue"
+    (job,) = overview.dispatcher_status()["interactive_jobs"]
+    assert job["update"]["state"] == "held"
 
 
 @MAC

@@ -332,6 +332,7 @@ def dispatcher_status() -> dict:
                 job["update"] = interactive_result.update_of(job["assignment_id"])
                 job["asks"] = interactive_result.asks(job["assignment_id"])
                 job["answered"] = interactive_result.answered(job["assignment_id"])
+                job["card"] = interactive_result.card_of(job["assignment_id"])
                 job["plan_with"] = planning.offered(job["repository"])
         status["building"] = planning.listed("building")
         status["planning"] = planning.listed()

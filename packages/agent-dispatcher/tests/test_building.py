@@ -79,7 +79,7 @@ def build(home, tmp_path, monkeypatch, request):  # noqa: F811
             for file in ("SKILL.md", "rules.md"):
                 (own / file).write_text(name)
 
-    def held(contract, tickets, *turns, name=BUILD):
+    def held(contract, tickets, *turns, name=BUILD, card=None):
         (world / "tickets.json").write_text(json.dumps(tickets))
         (programs / "turns.json").write_text(json.dumps(turns))
         run = building.Build(name, REPOSITORY, 7, "Last row", client)
@@ -89,6 +89,8 @@ def build(home, tmp_path, monkeypatch, request):  # noqa: F811
             "An export holds every row.",
         )
         run.save()
+        if card:
+            (run.folder / "card.json").write_text(json.dumps(card))
         for file, text in (("plan.yaml", contract), ("brief.md", BRIEF)):
             (run.folder / file).write_text(text)
         issue = {"title": "Last row", "url": "https://example.com/7", "body": "", "comments": []}
@@ -213,7 +215,7 @@ def test_only_a_clear_yes_of_the_owner_leaves_a_ticket_out(build, owner):
     asked = owner("No, never leave it out.", "Yes.")
     apart = TWO.replace("    blocked_by: [T1]\n", "")
     run = build(apart, {**BOTH, "T1": STUCK["T1"]}, SKIP, SKIP)
-    assert asked == ["Leave T1 out of what is built?"] * 2
+    assert asked == ['Leave out "Step 1"?'] * 2
     assert run.phase == "ready", run.note
     board = team_board.read(run.id)
     assert board is not None
@@ -236,11 +238,12 @@ def test_a_ticket_of_a_person_waits_for_them_and_the_build_goes_on(build, owner)
     mine = TWO.replace("    size: small\n    difficulty: simple\n", "    owner: Ana\n", 1)
     run = build(mine, BOTH)
     assert run.phase == "ready", run.note
-    assert len(asked) == 1 and asked[0].startswith("T1 is yours to do")
+    assert len(asked) == 1 and asked[0].startswith("Step 1 is yours to do")
     assert [each["baseRefName"] for each in pulls().values()] == ["trunk/keep-last-row", "main"]
 
 
-def test_a_build_that_failed_goes_on_from_where_it_stood(build, goes_on):
+@pytest.mark.spec("A plan sent back goes on where it was")
+def test_a_build_that_failed_goes_on_from_where_it_stood(build, goes_on, tmp_path):
     said = {"said": "I cannot say."}
     run = build(TWO, {**BOTH, "T2": {**BOTH["T2"], "blocked": [1]}}, *[said] * 5, RETRY)
     assert (run.phase, run.note) == ("failed", "nobody could decide about T2")
@@ -248,6 +251,15 @@ def test_a_build_that_failed_goes_on_from_where_it_stood(build, goes_on):
     run = goes_on()
     assert run.phase == "ready", run.note
     assert len(pulls()) == 3 and pulls()["3"]["baseRefName"] == "main"
+    turns = (tmp_path / "programs").glob("turn-*")
+    first, *_, last = [
+        json.loads(each.read_text())[0]
+        for each in sorted(turns, key=lambda each: int(each.name.partition("-")[2]))
+    ]
+    told = "# Answer what the build of a plan asks"
+    assert told in first[-1] and told not in last[-1], "its lead knows its task"
+    named = "--session-id"
+    assert first[first.index(named) + 1] in last, "in the conversation it had"
 
 
 def test_a_trunk_that_holds_other_work_is_left_alone(build, home):  # noqa: F811
@@ -345,7 +357,7 @@ def test_a_question_left_open_by_a_stopped_build_is_asked_once(lead):
     row = {"tell": "question", "id": "Q1", "agent": "lead", **asked}
     assert team_board.Board(BUILD).tell(row)["kept"]
     threading.Timer(0.1, team_board.answer, (BUILD, "Q1", "Yes, it is.")).start()
-    assert lead.ask(**asked) == "Yes, it is."
+    assert lead.ask(asked) == "Yes, it is."
 
 
 def test_a_decision_whose_reason_cannot_be_shown_is_still_listed(lead):
