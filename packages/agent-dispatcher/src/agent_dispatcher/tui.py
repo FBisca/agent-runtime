@@ -721,7 +721,7 @@ def ask_back(plan: dict) -> str:
     if plan.get("card"):
         concerns = plan["board"]["concerns"] if plan["board"] else []
         quiet = plan_concerns.unasked(concerns, plan["card"])
-        left = sum(1 for row in quiet if not plan_concerns.settled(row))
+        left = plan_concerns.left(quiet)
         answers = plan_card.words(plan["card"], left)
     draft = _carried(plan["assignment_id"], answers)
     said = (
@@ -836,8 +836,8 @@ def team_counts(board: dict) -> str:
     decided, yours = board["decisions"], [row for row in board["decisions"] if row["yours"]]
     parts = [counted(len(decided), "decision")] if decided else []
     parts += [f"{len(yours)} yours"] if yours else []
-    if concerns := board["concerns"]:
-        left = sum(1 for row in concerns if not plan_concerns.settled(row))
+    if concerns := [row for row in board["concerns"] if not plan_concerns.noted(row)]:
+        left = plan_concerns.left(concerns)
         some = f"{counted(left, 'concern')}{' open' if left < len(concerns) else ''}"
         parts += [some] if left else []
     parts += [counted(len(board["pull_requests"]), "PR")] if board["pull_requests"] else []
@@ -2028,9 +2028,11 @@ class Screen:
             key = ("reply", job["assignment_id"], row["id"])
             questions.append(Row(line, key, reply, enters=True))
         for row in board["concerns"]:
-            told(concerns, "Concern", f"{row['about']}: {row['concern']}", "head")
+            note = plan_concerns.noted(row)
+            label = "Note" if note else "Concern"
+            told(concerns, label, f"{row['about']}: {row['concern']}", "head")
             told(concerns, "Suggests", row["suggestion"])
-            if came := row.get("came"):
+            if (came := row.get("came")) and not note:
                 label = "Settled" if came["settled"] else "Still open"
                 told(concerns, label, came["how"] if came["settled"] else came["why"])
             told(concerns, "Agent", row["agent"])

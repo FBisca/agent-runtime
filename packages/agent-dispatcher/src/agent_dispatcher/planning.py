@@ -412,7 +412,7 @@ def _remarks(name: str, said: str) -> str:
     card = plan_card.kept(folder)
     answered = card["answers"] if card else {}
     for each in plan_concerns.rows(folder, team_board.read(name)):
-        if plan_concerns.settled(each):
+        if plan_concerns.settled(each) or plan_concerns.noted(each):
             continue
         lines += ["", f"- **{each['about']}** {each['concern']} Suggested: {each['suggestion']}"]
         if plan_concerns.owners(each, card) and each["id"] not in answered:
@@ -591,9 +591,9 @@ def _plan(run: Run) -> None:
     written = _corrected(run, board, desk, checkout, lead, Task(begins, whole))
     _shown(run, board, written)
     run.enter("reviewing", "another agent reads the plan and cannot change it")
-    reviewer, asks, gaps = _reviewed(run, board, desk, written.checked.ids)
+    reviewer, asks, weighs = _reviewed(run, board, desk, written.checked.ids)
     came = {}
-    if gaps:
+    if gaps := [name for name, severity in weighs.items() if severity == BLOCKER]:
         written, came = _settling(run, board, desk, checkout, (lead, reviewer), written, gaps)
     card = written.card
     if card:
@@ -604,7 +604,8 @@ def _plan(run: Run) -> None:
         (run.folder / WRITTEN_CARD).write_text(written.given, encoding="utf-8")
     rows = (team_board.read(run.id) or {}).get("concerns", [])
     for row in plan_concerns.unasked(rows, card):
-        unasked = {"settled": False, "how": "", "why": plan_concerns.CHOICE}
+        why = plan_concerns.NOTE if weighs.get(row["id"]) == "note" else plan_concerns.CHOICE
+        unasked = {"settled": False, "how": "", "why": why}
         came.setdefault(row["id"], unasked)
     plan_concerns.keep(run.folder, came)
     brief = run.folder / "brief.md"
@@ -683,7 +684,7 @@ def _settling(  # noqa: PLR0913 - what one round between the two needs
     written: Written,
     gaps: list[str],
 ) -> tuple[Written, dict[str, dict]]:
-    """Have the planner settle what needs no choice of the owner, once, and the reviewer say whether
+    """Have the planner settle what stops the plan and needs no choice of the owner, once, and the reviewer say whether
     it did. Whatever goes wrong here costs nothing: the plan was whole, and stays; what nobody said
     is settled is open."""
     lead, reviewer = agents
@@ -1058,9 +1059,9 @@ def _answered(run: Run, board: team_board.Board, name: str, asked: dict) -> str:
 
 def _reviewed(
     run: Run, board: team_board.Board, desk: Desk, ids: frozenset[str]
-) -> tuple["Agent", list[dict], list[str]]:
+) -> tuple["Agent", list[dict], dict[str, str]]:
     """Let another agent read the plan where nothing of it can be written, and keep its concerns.
-    Returns it, what it asks the owner about them, and which of them ask nothing."""
+    Returns it, what it asks the owner about them, and how much each of them weighs."""
     own = run.room / "review"
     own.mkdir(mode=0o700)
     read = [desk.cwd, run.room / "given"]
@@ -1091,8 +1092,19 @@ def _reviewed(
             if len(_last_list(more) or ()) == len(_last_list(said) or ()):
                 asks = {**asks, **_raised(more, ids)[0]}
     raised = (_last_list(said) or [])[:8]
-    gaps = [f"C{at}" for at, each in enumerate(raised, 1) if not each.get("ask")]
-    return reviewer, [asks[each] for each in sorted(asks)], gaps
+    weighs = {f"C{at}": _weighs(each) for at, each in enumerate(raised, 1)}
+    return reviewer, [asks[each] for each in sorted(asks)], weighs
+
+
+BLOCKER = "blocker"
+
+
+def _weighs(raised: dict) -> str:
+    """How much a concern weighs. One that does not say so clearly is looked at by the planner."""
+    if raised.get("ask"):
+        return "choice"
+    severity = raised.get("severity")
+    return severity if severity in ("choice", "note") else BLOCKER
 
 
 WHOLE = (
@@ -1112,13 +1124,16 @@ def _raised(said: str, ids: frozenset[str]) -> tuple[dict[str, dict], str]:
     return asks, wrong
 
 
+ASIDE = ("ask", "severity")  # what the board does not hold: they are kept beside it
+
+
 def _concerns(board: team_board.Board, said: str) -> str:
     """Keep what the reviewer raised; what is wrong with its answer, or ""."""
     found = _last_list(said)
     if found is None:
         return "Your answer did not end with a JSON array of objects."
     for at, each in enumerate(found[:8], 1):
-        fields = {name: _line(value) for name, value in each.items() if name != "ask"}
+        fields = {name: _line(value) for name, value in each.items() if name not in ASIDE}
         if isinstance(about := fields.get("about"), str):
             fields["about"] = about[: team_board.NAME_CHARS].strip()
         kept = board.tell({**fields, "tell": "concern", "id": f"C{at}", "agent": "reviewer"})
