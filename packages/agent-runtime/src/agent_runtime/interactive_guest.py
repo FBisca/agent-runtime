@@ -67,7 +67,8 @@ def ask(tool, arguments):
 
 def serve_tools(ready, events):
     # The client's one MCP server, a process of its own until the VM ends.
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from http.server import BaseHTTPRequestHandler
+    from socketserver import ThreadingTCPServer
 
     # The client moves a longer result to a file, which it has no tool to read, unless told this.
     whole = {"anthropic/maxResultSizeChars": 500000}
@@ -122,7 +123,10 @@ def serve_tools(ready, events):
                 time.sleep(CLOSING_SECONDS)  # for the client to say so on the screen
                 os.write(events, ACCEPTED)
 
-    server = ThreadingHTTPServer(("127.0.0.1", SERVER_PORT), Tools)
+    class Server(ThreadingTCPServer):  # an HTTPServer looks its own name up first, which can hang
+        allow_reuse_address = daemon_threads = True
+
+    server = Server(("127.0.0.1", SERVER_PORT), Tools)
     os.close(ready)
     server.serve_forever()
 
