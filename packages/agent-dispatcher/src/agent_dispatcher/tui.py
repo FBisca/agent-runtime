@@ -36,6 +36,7 @@ from . import (
     interactive_result,
     overview,
     planning,
+    prompts,
     quota,
     reading,
     team_board,
@@ -713,9 +714,6 @@ def goes_on(assignment: str) -> bool:
         return run.phase not in planning.OVER and planning.lives(run)
     jobs = overview.triage_jobs(controls.request("status"), overview.RUNNING_PHASES)
     return any(job["assignment_id"] == assignment for job in jobs)
-
-
-UNVALIDATED = "The instructions of its agents are not validated on live runs yet."
 
 
 def plan_look(run: dict) -> tuple[str, str, str]:
@@ -1446,7 +1444,7 @@ class Screen:
         rows += wrapped(inner, plan["note"], "dim") if plan["note"] else []
         if plan["tickets"]:
             rows += wrapped(inner, counted(plan["tickets"], "ticket"), "dim")
-        rows += wrapped(inner, UNVALIDATED, "need") if plan.get("unvalidated") else []
+        rows += wrapped(inner, prompts.SAID, "need") if plan.get("unvalidated") else []
         actions, built = [], name.startswith("building-")
         if plan["phase"] == "ready" and not built:
             actions += self._build_rows(inner, plan)

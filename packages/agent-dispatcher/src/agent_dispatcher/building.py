@@ -32,7 +32,7 @@ from agent_orchestrator import plan as contract
 from agent_orchestrator.driver.book import worker_name
 from agent_orchestrator.driver.state import split_status, state_layout
 
-from . import planning, run_place, team_board
+from . import planning, prompts, run_place, team_board
 from .places import Refused
 from .planning import Failed, _git, _line
 
@@ -144,6 +144,7 @@ def start(name: str) -> Build:
         f"building-{secrets.token_hex(6)}", plan.repository, plan.number, plan.title, plan.cli,
         plan=plan.plan, goal=plan.goal, tickets=plan.tickets, of=name,
     )  # fmt: skip
+    run.unvalidated = plan.unvalidated or prompts.unvalidated("building")
     planning._kept(run)
     for each in ("plan.yaml", "brief.md", "issue.json", "checkout"):
         shutil.copyfile(plan.folder / each, run.folder / each)
@@ -160,7 +161,7 @@ def again(name: str) -> Build:
         raise Refused("only a build that failed or was stopped can go on")
     planning.may_start("building", run.repository, run.cli)
     run.phase, run.note, run.began, run.ended = "starting", "", time.time(), None
-    run.asked = {}
+    run.asked, run.unvalidated = {}, run.unvalidated or prompts.unvalidated("building")
     planning._kept(run)
     planning.opened(run)
     return run
@@ -720,6 +721,8 @@ def _introduced(run: Build, desk: Desk) -> None:
 
 def _body(run: Build, desk: Desk) -> str:
     lines = [run.goal, "", f"For {run.repository}#{run.number}."]
+    if run.unvalidated:
+        lines += ["", prompts.SAID]
     ledger = _ledger(desk)
     states, pulls = _states(desk, ledger), _pulls(ledger)
     if run.trunk:
