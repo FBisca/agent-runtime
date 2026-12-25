@@ -258,6 +258,35 @@ agent-dispatcher places --prepare             # once per release: install the sa
 agent-dispatcher places --check my-web-app    # prove it, for Claude and for Pi
 ```
 
+## Watching a plan or a build
+
+Each run has a terminal of its own, which Herdr shows under Dispatcher's:
+`plan-<repository>-<issue>-<agent>` or `build-…`. It holds the real Claude or Pi
+session of the agent that leads it. The agents that one starts stand under it,
+each with its own session.
+
+- You can read along and type into it. While you talk to it, it is not cut off;
+  tell it to go on when you are done. After ten silent minutes the run goes on.
+- Closing the session (Ctrl+C twice) before its result ends the run.
+- A question for you closes the session until you answer in Dispatcher. The same
+  conversation then opens again.
+- The run goes on when you quit Dispatcher.
+- A build's terminal shows one line per step between two decisions of its lead:
+  the work itself is in the sessions under it.
+- Pi uses its login on this Mac here, not the one of triage's guest:
+  `pi auth login openai-codex`, once.
+
+## Sending a plan back
+
+**Send back** on a plan that waits asks what must be different. The same agent
+then writes the plan again in a new session, with your words, the old plan and
+its reviewer's concerns. The old plan stays until the new one is whole, so nothing
+is lost when that run fails; it can't be built meanwhile.
+
+```sh
+agent-dispatcher plan --again planning-0123456789ab --say "Count the rows first."
+```
+
 ## Building a plan
 
 A plan that waits shows **Approve and build** once building has a place. The

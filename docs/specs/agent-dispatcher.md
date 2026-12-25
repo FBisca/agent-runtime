@@ -1035,6 +1035,33 @@ A run SHALL plan one issue without a person present and end with a whole plan th
 - WHEN a turn ends, takes too long, or the run is stopped
 - THEN every agent it started is ended, and the run says what happened
 
+### Requirement: Every step in the agent's own session
+A step that Dispatcher starts SHALL show its agent's own interactive session in its terminal, never a report of a hidden one, with Claude as with Pi.
+
+#### Scenario: S1
+- WHEN an agent that plans, reviews a plan or decides for a build has a turn
+- THEN the run's terminal is its client's, with its keys and its screen, until it has answered; the next turn opens the same conversation again
+
+#### Scenario: S2
+- WHEN the operator types into that session, or interrupts it
+- THEN the turn does not end with an answer to them that is no result, and goes on until there is one, or the operator has been silent for ten minutes
+
+#### Scenario: S3
+- WHEN an agent has answered without a result while an agent it started still works
+- THEN the turn goes on, since the runtime wakes it with that one's report
+
+#### Scenario: S4
+- WHEN a run is started from a terminal
+- THEN its terminal stands under that one in Herdr, leads agents of its own, says there whether it works, waits for the operator or is over, and goes on when the other one ends
+
+#### Scenario: S5
+- WHEN a session is closed before its result, its model fails for good, or nothing begins in it
+- THEN the run says so
+
+#### Scenario: S6
+- WHEN Pi has no login on this Mac for the models that plan and build
+- THEN nothing starts, and the refusal names the command that signs it in
+
 ### Requirement: Plans drawn in Dispatcher
 The screen SHALL show each plan a team writes with its team, its questions and its decisions, and offer what the operator can do with it.
 
@@ -1053,6 +1080,10 @@ The screen SHALL show each plan a team writes with its team, its questions and i
 #### Scenario: S4
 - WHEN a plan is no longer wanted
 - THEN the operator stops it while it goes on, and sets it aside once it is over
+
+#### Scenario: S5
+- WHEN the operator sends a whole plan back and says what must be different
+- THEN another run plans the issue again with those words, that plan and its concerns, and the old plan is set aside once the new one is whole, and not built meanwhile; nothing is sent back without words, or while the plan has a build
 
 ### Requirement: Prompts marked until they are validated
 Every prompt of the agents that plan and build SHALL say in its first line whether live runs with real agents were evaluated for it, and count as unvalidated until then.

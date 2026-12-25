@@ -13,6 +13,7 @@ import hashlib
 import os
 import re
 import select
+import signal
 import subprocess
 import tempfile
 import termios
@@ -57,6 +58,20 @@ def launch(job: dict, program: list[str], *, env=None, cwd=None) -> dict:
             "`hc run` opened, and check `hc ls` before trying again."
         ) from error
     return {**job, "address": address, "child": name}
+
+
+def lead(name: str, program: list[str], cwd) -> str:
+    """Open `program` as an agent team's lead under this terminal, where it goes on when this one ends;
+    its address, or nothing where it cannot stand under this one."""
+    if not os.environ.get("HC_TERMINAL_ID"):
+        return ""
+    boundary, calls = controls.child_boundary()
+    try:
+        return boundary.open_lead(name, program, str(cwd), dict(os.environ), calls.Context())
+    except boundary.CommandNotStarted:
+        return ""
+    except calls.ToolError as error:
+        raise controls.ControlError(str(error)) from error
 
 
 def status_report(state: str) -> bytes:
@@ -111,6 +126,42 @@ def attach(address: str, *, keyboard=0):
     finally:
         os.close(reader)
         os.close(writer)
+
+
+# What a client that was ended may have left on: its keyboard modes, mouse, paste, colours, hidden
+# cursor and second screen.
+LEFT_ON = "\x1b[<u\x1b[>4;0m" + "".join(
+    f"\x1b[?{mode}l" for mode in (1000, 1002, 1003, 1004, 1006, 2004, 1047)
+)
+RESTORED = f"{LEFT_ON}\x1b[?25h\x1b[0m\r\n".encode()
+
+
+@contextmanager
+def lent(*, keyboard=0, screen=1):
+    """Lend this terminal to a program: call what this gives with the id of its process group, which
+    then has the keyboard and the screen. Afterwards both are this program's again, as they were."""
+    if not os.isatty(keyboard):
+        yield lambda _group: None
+        return
+    before = termios.tcgetattr(keyboard)
+    # From behind the other program, taking the terminal back would otherwise stop this one.
+    handler = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+
+    def lend(group: int) -> None:
+        with suppress(OSError):  # it may have ended already
+            os.tcsetpgrp(keyboard, group)
+            os.killpg(group, signal.SIGCONT)  # it may have asked for a key before it could have one
+
+    with suppress(termios.error):  # what was typed before was not meant for this program
+        termios.tcflush(keyboard, termios.TCIFLUSH)
+    try:
+        yield lend
+    finally:
+        with suppress(OSError, termios.error):  # a closed terminal has nothing left to restore
+            os.tcsetpgrp(keyboard, os.getpgrp())
+            termios.tcsetattr(keyboard, termios.TCSANOW, before)
+            os.write(screen, RESTORED)
+        signal.signal(signal.SIGTTOU, handler)
 
 
 @contextmanager

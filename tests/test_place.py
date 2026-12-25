@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from agent_runtime import place
 
-pytestmark = [pytest.mark.unit, pytest.mark.spec("Agents stay in their place")]
+pytestmark = [pytest.mark.integration, pytest.mark.spec("Agents stay in their place")]
 
 
 @pytest.fixture
