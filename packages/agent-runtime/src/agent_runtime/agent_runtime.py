@@ -9,6 +9,8 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 HC_TIMEOUT_SECONDS = 2
@@ -51,8 +53,29 @@ PS_TIMEOUT_SECONDS = 1.0
 PS_EXECUTABLE = "/bin/ps"
 
 
+# What the current look at the process table has read: pid -> (ppid, args). None outside a look.
+_LOOK: ContextVar[dict[int, tuple[int, str]] | None] = ContextVar("look", default=None)
+
+
+@contextmanager
+def one_look():
+    """Ask for each process's parent and program once inside this block. One tool call walks the same
+    ancestors for the host, the role, the generation and the ownership, at a `ps` per hop.
+
+    A start time is always read afresh: it is what proves that a pid is still the same process. So is a
+    lookup that failed. A look inside a look starts over, for a proof that must rest on the present."""
+    token = _LOOK.set({})
+    try:
+        yield
+    finally:
+        _LOOK.reset(token)
+
+
 def real_ps_entry(pid: int, timeout: float = PS_TIMEOUT_SECONDS) -> tuple[int, str] | None:
     """(ppid, args) of one process via ps, or None on any failure."""
+    look = _LOOK.get()
+    if look is not None and pid in look:
+        return look[pid]
     try:
         result = subprocess.run(
             [PS_EXECUTABLE, "-o", "ppid=,args=", "-p", str(pid)],
@@ -64,9 +87,12 @@ def real_ps_entry(pid: int, timeout: float = PS_TIMEOUT_SECONDS) -> tuple[int, s
         if result.returncode != 0:
             return None
         ppid, _, args = result.stdout.strip().partition(" ")
-        return int(ppid), args.strip()
+        entry = int(ppid), args.strip()
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
+    if look is not None:
+        look[pid] = entry
+    return entry
 
 
 # The seam the tests replace: the process-tree lookup, typed so a replacement has the same shape.

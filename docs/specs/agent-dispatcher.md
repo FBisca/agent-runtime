@@ -41,6 +41,10 @@ The dispatcher SHALL consider every open issue in the current repository and its
 - WHEN a later page repeats an issue and includes a new issue alongside a pull request
 - THEN the resulting issue set includes each open issue once and no pull request
 
+#### Scenario: independent reads
+- WHEN a repository takes longer than its neighbours to answer
+- THEN other repositories can be read concurrently and the complete snapshot combines results in workspace order
+
 #### Scenario: a mapped checkout cannot be resolved uniquely
 - WHEN a mapped checkout cannot be resolved uniquely
 - THEN the command refuses with the offending map entry and remedy
@@ -809,7 +813,11 @@ Dispatcher SHALL let the operator choose any open issue of the configured reposi
 
 #### Scenario: S5
 - WHEN `agent-dispatcher tui --pick` runs, as in a Herdr popup
-- THEN it shows only this list, closes once every run started from it is approved or its plan is under way, and otherwise stays to say what is left
+- THEN it reads the issues once without scanning projects, shows only this list, closes once every run started from it is approved or its plan is under way, and otherwise stays to say what is left
+
+#### Scenario: reopening the list
+- WHEN the operator reopens the list in the same workspace
+- THEN they can search the previous rows while GitHub refreshes, but cannot open one until the read succeeds, and a vanished selection is never replaced by another issue
 
 ### Requirement: Agent menus
 Dispatcher SHALL list the agents of an action under that action.

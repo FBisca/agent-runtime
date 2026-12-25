@@ -134,8 +134,12 @@ A driven plan SHALL show on the terminal screen and in the panel what its lead d
 - THEN the border around the dispatcher, Needs you and Next is amber, and dim otherwise
 
 #### Scenario: a run under way
-- WHEN a triage run is under way
-- THEN the screen reads the runs every few seconds and the projects no more often than without one
+- WHEN an investigation, plan or build is under way
+- THEN the screen checks the runs within half a second when the previous read has finished, without scanning projects more often
+
+#### Scenario: a slow project scan
+- WHEN Dispatcher opens or the operator runs a command while a project scan is pending
+- THEN the controls and runs update independently, the next frame acknowledges a command without claiming success, and late results cannot undo a newer update or allow a duplicate start
 
 #### Scenario: a message beside the screen
 - WHEN the system writes to the error output while the screen is drawn or a conversation is shown

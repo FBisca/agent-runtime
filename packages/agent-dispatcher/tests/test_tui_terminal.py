@@ -248,6 +248,7 @@ def test_a_fold_that_cannot_be_saved_still_folds_and_says_why(tmp_path):
     screen = tui.Screen(
         lambda *_, **__: None, lambda _: None, folds=tmp_path / "file" / "folded.json"
     )
+    screen.scanned = True  # this fixture supplies the completed project scan
     screen.answer = {
         "dispatcher": None,
         "needs_you": [],

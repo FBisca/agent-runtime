@@ -54,7 +54,12 @@ def process_generation(pid):
 
 
 def verify_generation(address, generation):
-    """Prove the exact process incarnation belongs to the dedicated terminal."""
+    """Prove the exact process incarnation belongs to the dedicated terminal, on the processes of now."""
+    with runtime.one_look():
+        return _verified_generation(address, generation)
+
+
+def _verified_generation(address, generation):
     match = re.fullmatch(r"([0-9]+):(.+)", generation) if isinstance(generation, str) else None
     terminal = runtime.terminal_identity(address)
     if (
