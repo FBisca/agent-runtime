@@ -143,7 +143,8 @@ class SpawnCleanupTests(event_helpers.HcCase):
 
     @pytest.mark.spec("Spawn failure cleanup")
     def test_cancel_during_address_read_removes_the_terminal(self):
-        lead = self.start({"get:w1": {"out": raw("w1", "t0"), "sleep": 30}}, ENV)
+        hangs = {"get:w1": {"out": raw("w1", "t0"), "sleep": 30}}
+        lead = self.start(hangs, ENV, process=True)  # the cancellation kills a real `hc`
         write = lambda m: (lead.proc.stdin.write(json.dumps(m) + "\n"), lead.proc.stdin.flush())  # noqa: E731
         write(
             {
