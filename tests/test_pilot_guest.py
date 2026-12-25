@@ -390,6 +390,8 @@ def test_the_guest_reports_what_its_client_says_of_the_command_about_to_run(
 RENEWS = r"""
 import os
 kept = os.environ["CLAUDE_CONFIG_DIR"]
+if not os.path.exists(kept + "/.credentials.json"):
+    sys.exit("signed out")
 if "--print" in sys.argv:
     os.mkdir(kept + "/.oauth_refresh.lock")
 """
