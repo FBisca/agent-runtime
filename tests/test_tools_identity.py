@@ -183,7 +183,7 @@ class OneLookTests(ToolCase):
             "ls": {"out": '{"terminals": []}'},
             "get:w1": {"out": raw("w1", "t0", address="t1")},
         }
-        session = self.start(replies, dict(self.ENV))
+        session = self.start(replies, dict(self.ENV), new_cli=True)
         parents, starts, popen = [], [], subprocess.Popen
 
         def asking(argv, *args, **kwargs):
