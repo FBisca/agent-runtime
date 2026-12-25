@@ -5,6 +5,7 @@ import os
 import signal
 import sys
 import threading
+import time
 
 import pytest
 import stand_ins
@@ -98,6 +99,14 @@ def again(name=BUILD):
     return planning.load(name)
 
 
+@pytest.fixture
+def goes_on(monkeypatch):
+    """Go on with the build as the operator's press does, and return it as it ended."""
+    monkeypatch.setattr(planning, "may_start", lambda *_step: None)
+    monkeypatch.setattr(planning, "opened", lambda run: run)
+    return lambda: again(building.again(BUILD).id)
+
+
 def pulls():
     return stand_ins.read("pulls.json", {})
 
@@ -155,6 +164,7 @@ def test_the_lead_decides_for_a_ticket_that_is_stuck_and_says_why(build):
     assert board is not None
     (row,) = board["decisions"]
     assert (row["choice"], row["why"]) == ("T1: retry", "The checkout is sound.")
+    assert row["source"] == "the lead of the build"
     (pull,) = pulls().values()
     assert "T1: retry. Why: The checkout is sound." in pull["body"]
     place = json.loads((run_place.folder(f"{run.id}-lead") / "place" / "place.json").read_text())
@@ -183,17 +193,29 @@ def owner(monkeypatch):
     over.set()
 
 
-def test_only_the_owner_leaves_a_ticket_out(build, owner):
-    asked = owner("Leave it out.")
-    skip = {"action": "skip", "reason": "It cannot be built."}
-    question = {"question": "Leave T1 out?", "recommendation": "Yes.", "why": "It is stuck."}
-    run = build(
-        TWO, {**BOTH, "T1": STUCK["T1"]}, decides(**skip), decides(**question), decides(**skip)
-    )
-    assert asked == ["Leave T1 out?"]
+SKIP = decides(action="skip", reason="It cannot be built.")
+
+
+def test_only_a_clear_yes_of_the_owner_leaves_a_ticket_out(build, owner):
+    asked = owner("No, never leave it out.", "Yes.")
+    apart = TWO.replace("    blocked_by: [T1]\n", "")
+    run = build(apart, {**BOTH, "T1": STUCK["T1"]}, SKIP, SKIP)
+    assert asked == ["Leave T1 out of what is built?"] * 2
+    assert run.phase == "ready", run.note
     board = team_board.read(run.id)
     assert board is not None
     assert [(row["choice"], row["source"]) for row in board["decisions"]] == [("T1: skip", "you")]
+    assert "left out" in pulls()["2"]["body"]
+
+
+@pytest.mark.parametrize(
+    ("contract", "note"),
+    [(PLAN, "nothing was built"), (TWO, "T1 was left out, and T2 cannot be built without it")],
+)
+def test_a_build_without_what_was_left_out_says_so(build, owner, contract, note):
+    owner("yes")
+    run = build(contract, {**BOTH, **STUCK}, SKIP)
+    assert run.phase == "failed" and note in run.note, run.note
 
 
 def test_a_ticket_of_a_person_waits_for_them_and_the_build_goes_on(build, owner):
@@ -205,14 +227,12 @@ def test_a_ticket_of_a_person_waits_for_them_and_the_build_goes_on(build, owner)
     assert [each["baseRefName"] for each in pulls().values()] == ["trunk/keep-last-row", "main"]
 
 
-def test_a_build_that_failed_goes_on_from_where_it_stood(build):
+def test_a_build_that_failed_goes_on_from_where_it_stood(build, goes_on):
     said = {"said": "I cannot say."}
     run = build(TWO, {**BOTH, "T2": {**BOTH["T2"], "blocked": [1]}}, *[said] * 5, RETRY)
     assert (run.phase, run.note) == ("failed", "nobody could decide about T2")
     assert [each["state"] for each in pulls().values()] == ["MERGED"]
-    run.phase = "starting"
-    run.save()
-    run = again()
+    run = goes_on()
     assert run.phase == "ready", run.note
     assert len(pulls()) == 3 and pulls()["3"]["baseRefName"] == "main"
 
@@ -231,16 +251,94 @@ def test_a_trunk_that_holds_other_work_is_left_alone(build, home):  # noqa: F811
     ("setup", "phase"),
     [
         ("git sparse-checkout set --no-cone '/*' '!/a.png' && test ! -e a.png", "ready"),
-        ("git config --worktree core.fsmonitor ./theirs", "failed"),
         ("echo no network; exit 3", "failed"),
     ],
-    ids=["chooses its files", "changes Git's settings", "fails"],
+    ids=["chooses its files", "fails"],
 )
 def test_a_checkout_is_set_up_in_the_sandbox(build, home, setup, phase):  # noqa: F811
     settings = home / "work/app/.orchestrate/config.yaml"
     settings.write_text(settings.read_text() + f"worktree:\n  setup: {json.dumps(setup)}\n")
     run = build(PLAN, ONE)
     assert run.phase == phase, run.note
+
+
+def test_a_setup_that_was_cut_short_is_done_again(build, home, goes_on, tmp_path):  # noqa: F811
+    settings, once = home / "work/app/.orchestrate/config.yaml", tmp_path / "once"
+    setup = f"test -e {once} || {{ touch {once}; sleep 60; }}; touch made-by-setup"
+    settings.write_text(settings.read_text() + f"worktree:\n  setup: {json.dumps(setup)}\n")
+
+    def stop():
+        while not once.exists():
+            time.sleep(0.05)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=stop, daemon=True).start()
+    run = build(PLAN, ONE)
+    assert run.phase == "stopped", run.note
+    run = goes_on()
+    assert run.phase == "ready", run.note
+    assert list(run.folder.glob("desk/**/keep-last-row-t1/made-by-setup"))
+
+
+def test_a_build_whose_last_step_failed_goes_on_with_that_step(build, goes_on, monkeypatch):
+    real, refused = building._said, []
+
+    def said(*args, cwd=None):
+        if args[:2] == ("pr", "create") and not refused:
+            refused.append(args)
+            raise building.Failed("GitHub refused pr create: no connection")
+        return real(*args, cwd=cwd)
+
+    monkeypatch.setattr(building, "_said", said)
+    run = build(TWO, BOTH)
+    assert (run.phase, len(pulls())) == ("failed", 2)
+    run = goes_on()
+    assert run.phase == "ready", run.note
+    assert pulls()["3"]["baseRefName"] == "main"
+
+
+def test_a_lost_connection_to_github_only_delays_a_merge(build, monkeypatch):
+    real, lost = building._said, []
+
+    def said(*args, cwd=None):
+        if len(lost) < 3:
+            lost.append(args)
+            raise building.Failed("GitHub did not answer pr view")
+        return real(*args, cwd=cwd)
+
+    monkeypatch.setattr(building, "_said", said)
+    run = build(TWO, BOTH)
+    assert run.phase == "ready", run.note
+
+
+def test_a_merge_that_stays_due_ends_the_build(build, monkeypatch):
+    monkeypatch.setattr(building, "merge", lambda *_ticket: False)
+    monkeypatch.setattr(building, "MERGE_SECONDS", 1)
+    run = build(TWO, BOTH)
+    assert run.phase == "failed" and "GitHub does not merge" in run.note
+
+
+def test_a_ticket_that_went_on_by_itself_needs_no_decision(tmp_path, monkeypatch):
+    file, turns = tmp_path / "request.json", []
+    request = {"status": "open", "reason": "stuck", "menu": ["retry"], "kind": "blocked"}
+    file.write_text(json.dumps(request))
+
+    def turn(_lead, message):
+        turns.append(message)
+        file.write_text(json.dumps(request | {"status": "resolved"}))  # as the driver closes it
+        return RETRY["said"]
+
+    def refused(*_decision):
+        raise building.Failed("t1 has no open request")
+
+    monkeypatch.setattr(building.Lead, "_turn", turn)
+    monkeypatch.setattr(building.Lead, "_decide", refused)
+    monkeypatch.setattr(building.contracts, "menu_actions", lambda _request: ["retry"])
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    run = building.Build(BUILD, REPOSITORY, 7, "", "pi")
+    lead = building.Lead(run, team_board.Board(BUILD), None)  # ty: ignore[invalid-argument-type]
+    lead.settle("t1", {"request": {"path": str(file)}, "packet": {"unit": "t1"}})
+    assert len(turns) == 1 and run.phase == "building"
 
 
 @pytest.fixture
@@ -310,3 +408,10 @@ def test_a_plan_is_built_once_and_only_when_it_waits_for_the_owner(home, monkeyp
         building.start(PLANNED)
     run.enter("failed", "x")
     assert building.again(run.id).phase == "starting"
+    run.began = 1.0
+    run.enter("building")
+    monkeypatch.setattr(planning, "lives", lambda _run: True)
+    with pytest.raises(places.Refused, match="can go on"):
+        building.again(run.id)
+    monkeypatch.setattr(planning, "lives", lambda _run: False)
+    assert building.again(run.id).phase == "starting", "its terminal vanished"

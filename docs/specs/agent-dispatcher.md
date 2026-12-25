@@ -1052,19 +1052,23 @@ A run SHALL build one approved plan without a person present, in the plan's plac
 
 #### Scenario: S5
 - WHEN a ticket cannot go on by itself
-- THEN an agent that can change nothing of the run decides with a reason that stands on the board and in the pull request; it asks the owner where no action is safe, and only the owner leaves a ticket out
+- THEN an agent that can change nothing of the run decides with a reason that stands on the board and in the pull request; it asks the owner where no action is safe, and only a clear yes of the owner leaves a ticket out
+
+#### Scenario: S9
+- WHEN GitHub does not answer, or a due merge waits for a conflict to be solved
+- THEN the build waits, and ends only when that merge stays due for half an hour
 
 #### Scenario: S6
 - WHEN a ticket is a person's
 - THEN the run asks them for it, notes their answer, and goes on
 
 #### Scenario: S7
-- WHEN a build failed or was stopped
-- THEN its agents are ended, what it did is kept, and the operator can let it go on from there
+- WHEN a build failed, was stopped, or its terminal vanished
+- THEN its agents are ended, what it did is kept, and the operator can let it go on from there, also when only its last step is left
 
 #### Scenario: S8
 - WHEN a ticket's checkout is set up
-- THEN the repository's own setup runs in the sandbox, and one that changes more of Git's settings than which files are checked out stops the ticket
+- THEN the repository's own setup runs in the sandbox, where it can choose which files are checked out and change nothing else of Git's settings; one that failed or was cut short starts no agent
 
 ### Requirement: Builds drawn in Dispatcher
 The screen SHALL show each build as it shows a plan, with its tickets and pull requests, and offer what the operator can do with it.

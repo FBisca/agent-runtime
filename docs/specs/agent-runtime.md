@@ -570,6 +570,10 @@ An agent started in a place SHALL reach only what the place opens, whichever CLI
 - WHEN an agent writes agent settings, skills, hooks, Git's configuration or a worktree's `.git` link in a work folder, or makes a folder with agent settings elsewhere to move it in
 - THEN it is refused, while commits in the folder and in its worktrees work
 
+#### Scenario: what a reviewer is shown
+- WHEN an agent moves what Git keeps as published, replaces a commit, or gives another one the name of a published branch
+- THEN it is refused, so that a reviewer sees every commit of the branch
+
 #### Scenario: a folder to read
 - WHEN an agent writes to a folder the place opens only to read, also one inside a work folder
 - THEN its commands and its file tools are both refused

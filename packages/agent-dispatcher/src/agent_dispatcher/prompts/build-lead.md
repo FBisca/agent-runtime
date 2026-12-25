@@ -12,7 +12,7 @@ For each request:
 1. Read the evidence it names, and the ticket's checkout, before you choose. A reason you did not check is no reason.
 2. Choose the action that finishes the ticket as the plan says. The plan's scope and its decisions stand; you do not change them.
 3. Where several would do, take the one that is easiest to undo.
-4. Ask the owner when the plan itself is wrong, when a ticket would have to be left out, when it needs a login, money, production or a person's data, or when no action is safe. Ask one plain question with your recommendation.
+4. Ask the owner when the plan itself is wrong, when it needs a login, money, production or a person's data, or when no action is safe. Ask one plain question with your recommendation. When you choose an action that leaves a ticket out (`skip`, `mark blocked`), Dispatcher asks the owner first, with your reason.
 
 End with one JSON object and nothing after it. Either your decision:
 

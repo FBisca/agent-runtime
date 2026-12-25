@@ -43,6 +43,19 @@ KEPT = (
     ".git/worktrees/*/commondir",
     ".git/worktrees/*/config.worktree",
     ".git/worktrees/*/gitdir",
+    # What Git shows as published, or shows in place of a commit: it decides what a reviewer sees. A
+    # short name such as `origin/main` is looked for in four other places first.
+    ".git/FETCH_HEAD",
+    ".git/logs/refs/remotes",
+    ".git/origin",
+    ".git/packed-refs",
+    ".git/refs/agent-orchestrator",
+    ".git/refs/heads/origin",
+    ".git/refs/origin",
+    ".git/refs/remotes",
+    ".git/refs/replace",
+    ".git/refs/tags/origin",
+    ".git/shallow",
 )
 # The operator's own plugins a run keeps. Any other could start programs outside the sandbox, as one
 # that lints each changed file by the repository's own rules does.

@@ -43,12 +43,27 @@ CLASSES = {  # what each class of ticket runs on, with the efforts the orchestra
     "claude": {"small": "claude-haiku-5-5", **planning.MODELS["claude"]},
     "pi": {"small": "openai-codex/gpt-6.1-luna", **planning.MODELS["pi"]},
 }
-WORKERS, LOOK_SECONDS, SETUP_SECONDS = 2, 5.0, 1_500
+WORKERS, LOOK_SECONDS = 2, 5.0
+SETUP_SECONDS = 280  # the driver ends a setup after 300, and nothing it left would be told
 WAITS: tuple[str, ...] = ()  # the driver's own waits, where they are not its usual ones
-# How often the lead decides for one ticket before its owner is asked, and how often GitHub may refuse
-# a merge that was due.
-DECIDES, REFUSALS = 4, 5
+DECIDES = 4  # how often the lead decides for one ticket before its owner is asked
+# How long a merge that is due may wait: for GitHub, or for the driver, which has a conflict solved.
+MERGE_SECONDS = 1_800
 OWNERS = ("skip", "mark blocked")  # what leaves a part of the plan out is the owner's to say
+YES = re.compile(r"\s*(yes|ok|okay|yes,? leave it out|leave it out)[.!]?\s*", re.IGNORECASE)
+# A checkout is made with its file choice switched on, so that the setup only writes the choice: the
+# switch is one of Git's settings, and those stay closed.
+CHOOSE = """git() {
+  if [ "$1 $2" = "sparse-checkout set" ]; then
+    [ "$3" = --no-cone ] || { echo "only sparse-checkout set --no-cone works here"; return 1; }
+    shift 3
+    printf '%s\\n' "$@" > "$(command git rev-parse --git-path info/sparse-checkout)" &&
+      command git sparse-checkout reapply
+  else
+    command git "$@"
+  fi
+}
+"""
 GATES = {
     None: "builds",
     "reported": "checks what was handed in",
@@ -61,8 +76,6 @@ GATES = {
     "requested": "waits for a decision",
     "decided": "goes on with a decision",
 }
-# What the operator's setup may leave in a worktree's own Git settings: which files are checked out.
-SPARSE = {"core.sparsecheckout", "core.sparsecheckoutcone", "index.sparse"}
 PULL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)")
 
 
@@ -139,7 +152,9 @@ def start(name: str) -> Build:
 def again(name: str) -> Build:
     """Go on with a build that failed or was stopped, from where it stood."""
     run = planning.load(name)
-    if not isinstance(run, Build) or run.phase not in ("failed", "stopped"):
+    # One whose terminal vanished still says that it goes on.
+    gone = run.phase not in planning.OVER and not planning.lives(run)
+    if not isinstance(run, Build) or not (run.phase in ("failed", "stopped") or gone):
         raise Refused("only a build that failed or was stopped can go on")
     planning.may_start("building", run.repository, run.cli)
     run.phase, run.note, run.began, run.ended = "starting", "", time.time(), None
@@ -162,17 +177,19 @@ def _build(run: Build) -> None:
     desk = _desk(run)
     lead = Lead(run, board, desk)
     shown: dict[str, dict] = {}
-    while True:
+    while not _done(desk, _ledger(desk)):  # a run that goes on may have only its last step left
         run.enter("building")
         with _driver(run, desk) as driver:
             whole = _supervised(run, board, desk, lead, driver, shown)
         if whole:
             break
-        left = _persons(run, desk)
+        left = _persons(desk)
         if not left:
             break
         for ticket, needs in left:
             _handed(run, desk, lead, ticket, needs)
+    if not _pulls(_ledger(desk)):
+        raise Failed("nothing was built, so there is no pull request")
     if run.trunk:
         run.pull = _opened(run, desk)
         _told(board, run, run.pull, _title(run), run.main, "open")
@@ -206,6 +223,10 @@ def _desk(run: Build) -> Desk:
         run.revisions["skills"] = planning._skills(given / "skills", SKILLS)
         (given / "issue.md").write_text(planning._issue(run), encoding="utf-8")
         _settings(run, code, plan.parent.parent)
+    if not plan.is_file():  # the orchestrator drops it with its last ticket
+        plan.parent.mkdir(exist_ok=True)
+        for each in ("plan.yaml", "brief.md"):
+            shutil.copyfile(run.folder / each, plan.parent / each)
     try:
         model = contract.load(plan, repo=code, state_dir=str(state), verify=False)
     except contract.PlanError as error:
@@ -227,6 +248,10 @@ def _desk(run: Build) -> Desk:
         )  # fmt: skip
         run.ready = True
         run.save()
+    elif (run.folder / "setup.sh").is_file():
+        for tree in desk.trees.glob("*/.git"):  # one whose setup was cut short is made afresh
+            if not (run.folder / "set-up" / tree.parent.name).exists():
+                _git("worktree", "remove", "--force", str(tree.parent), cwd=code)
     return desk
 
 
@@ -268,40 +293,40 @@ def _trunk(run: Build, code: Path) -> None:
     """Publish the run's trunk, as it is on the default branch now."""
     start = _git("rev-parse", f"origin/{run.main}", cwd=code)
     there = _git("ls-remote", "origin", f"refs/heads/{run.base}", cwd=code).partition("\t")[0]
-    if there and there != start:
+    if there and there not in (start, run.revisions.get("trunk")):
         raise Failed(f"{run.base} is on GitHub already with other work; delete it there first")
     if not there:
+        run.revisions["trunk"] = start
+        run.save()
         _git("push", "-q", "--no-verify", "origin", f"{start}:refs/heads/{run.base}", cwd=code)
     _git("fetch", "-q", "--no-tags", "origin", cwd=code)
 
 
 def setup(name: str) -> int:
     """Make the checkout this starts in ready for its ticket, in the run's sandbox: the installers it
-    starts are other people's programs. The one thing it may do that an agent may not is choose which
-    files a worktree holds; anything else it left in Git's settings stops the ticket."""
+    starts are other people's programs. One thing it may do that an agent may not: unpack a package
+    that holds agent settings of its own, in the run's home."""
     run = planning.load(name)
     file = run_place.folder(run.id) / "place" / "place.json"
     said = json.loads(file.read_bytes())
     listed = json.loads((file.parent / "commands.json").read_bytes())
-    denied = listed["filesystem"]["denyWrite"]
-    own = re.compile(r"\.git/worktrees/[^/]+/config\.worktree(/\*\*)?$")
-    listed["filesystem"]["denyWrite"] = [each for each in denied if not own.search(each)]
+    denied, packages = listed["filesystem"]["denyWrite"], f"{said['environment']['HOME']}/**/"
+    listed["filesystem"]["denyWrite"] = [x for x in denied if not x.startswith(packages)]
     opened = file.parent / "setup.json"
     opened.write_text(json.dumps(listed), encoding="utf-8")
     at = said["sandbox"].index("--settings") + 1
     said["sandbox"][at] = str(opened)
     root = os.environ.get("ORCHESTRATE_MAIN_ROOT", "")
     told = (run.folder / "setup.sh").read_text(encoding="utf-8")
-    command = f"export ORCHESTRATE_MAIN_ROOT={shlex.quote(root)}\n{told}"
+    if "sparse-checkout" in told:
+        _git("sparse-checkout", "set", "--no-cone", "/*")
+    command = f"export ORCHESTRATE_MAIN_ROOT={shlex.quote(root)}\n{CHOOSE}{told}"
     done = run_place.run_in(said, command, Path.cwd(), SETUP_SECONDS)
     print(done.stdout[-4000:])
-    common = Path(_git("rev-parse", "--path-format=absolute", "--git-common-dir"))
-    for each in common.glob("worktrees/*/config.worktree"):
-        names = _git("config", "--file", str(each), "--name-only", "--list").splitlines()
-        if each.is_symlink() or not set(names) <= SPARSE:
-            each.unlink()
-            print("the setup changed Git's own settings, so this checkout is not used")
-            return 1
+    if not done.returncode:
+        whole = run.folder / "set-up" / Path.cwd().name
+        whole.parent.mkdir(exist_ok=True)
+        whole.touch()
     return done.returncode
 
 
@@ -367,24 +392,26 @@ def _supervised(  # noqa: PLR0913 - what one look needs
     shown: dict,
 ) -> bool:
     """Look after the driver until every ticket is built (True), or until it stops for a person."""
-    refused: dict[str, int] = {}
+    due: dict[str, float] = {}  # since when each merge is
     while True:
         over = driver.poll()  # before the look, so that the last one sees all it wrote
         ledger = _ledger(desk)
         _show(run, board, desk, ledger, shown)
         for name, task in ledger.get("tasks", {}).items():
             gate = task.get("gate")
+            if gate != "awaiting-merge":
+                due.pop(name, None)
             if gate == "requested" and over is None:
                 lead.settle(name, task)
             elif gate == "awaiting-merge" and task.get("pr"):
                 if not run.trunk:
                     run.pull = task["pr"]
                     return True
-                head = task.get("reviewed_commit") or (task.get("report") or {}).get("head") or ""
-                if over is None and not merge(run, task["pr"], head):
-                    refused[name] = refused.get(name, 0) + 1
-                    if refused[name] >= REFUSALS:
-                        raise Failed(f"GitHub does not merge {task['pr']} into {run.base}")
+                head = task.get("reviewed_commit") or ""
+                since = due.setdefault(name, time.monotonic())
+                merged = over is not None or merge(run, task["pr"], head)
+                if not merged and time.monotonic() - since > MERGE_SECONDS:
+                    raise Failed(f"GitHub does not merge {task['pr']} into {run.base}")
         if over is not None:
             return _ended(run, desk, ledger, over)
         time.sleep(LOOK_SECONDS)
@@ -405,16 +432,24 @@ def _states(desk: Desk, ledger: dict) -> dict[str, tuple[str, str]]:
     }
 
 
+def _done(desk: Desk, ledger: dict) -> bool:
+    return all(state in ("COMPLETE", "SKIPPED") for state, _ in _states(desk, ledger).values())
+
+
 def _ended(run: Build, desk: Desk, ledger: dict, code: int) -> bool:
     """What a driver that ended by itself has left: nothing (True), or something for a person."""
     states = _states(desk, ledger)
     blocked = [f"{name}: {why}" for name, (state, why) in states.items() if state == "BLOCKED"]
     if blocked:
         raise Failed(_line(f"it is blocked at {'; '.join(blocked)}"))
-    if all(state in ("COMPLETE", "SKIPPED") for state, _ in states.values()):
+    if _done(desk, ledger):
         return True
-    if code == 0 and _persons(run, desk):
+    if code == 0 and _persons(desk):
         return False
+    if out := [name for name, (state, _) in states.items() if state == "SKIPPED"]:
+        left = [name for name, (state, _) in states.items() if state not in ("SKIPPED", "COMPLETE")]
+        said = f"{', '.join(out)} was left out, and {', '.join(left)} cannot be built without it"
+        raise Failed(_line(said))
     raise Failed(_line(f"the orchestrator stopped with code {code}: {_last(run)}"))
 
 
@@ -427,7 +462,7 @@ def _last(run: Build) -> str:
     return last
 
 
-def _persons(run: Build, desk: Desk) -> list[tuple[str, str]]:
+def _persons(desk: Desk) -> list[tuple[str, str]]:
     """The tickets that wait for a person now, each with what it needs."""
     states = _states(desk, _ledger(desk))
     return [(name, why) for name, (state, why) in states.items() if state == "needs you"]
@@ -453,12 +488,8 @@ class Lead:
 
     def settle(self, name: str, task: dict) -> None:
         """Answer one open request of the driver's."""
-        run = self._run
-        try:
-            request = json.loads(Path(task["request"]["path"]).read_bytes())
-        except (OSError, ValueError, KeyError, TypeError):
-            return  # the driver has booked it and not written it yet
-        if request.get("status") != "open":
+        run, request = self._run, _request(task)
+        if not request:
             return
         ticket, menu = task["packet"]["unit"].upper(), contracts.menu_actions(request)
         run.asked[ticket] = run.asked.get(ticket, 0) + 1
@@ -485,15 +516,28 @@ class Lead:
                 said = self._turn(
                     f"That is no decision: choose one of {', '.join(menu)}, with a reason."
                 )
-            elif action in OWNERS and not told:
-                said = self._turn(f"Only the owner can choose {action}. Ask them, or choose again.")
             else:
+                if (
+                    action in OWNERS
+                ):  # whatever they said before: this they are asked in these words
+                    told = self.ask(
+                        question=f"Leave {ticket} out of what is built?",
+                        recommendation="Say yes to leave it out; with anything else it stays.",
+                        why=_line(str(answer["reason"])),
+                    )
+                    if not YES.fullmatch(told):
+                        said = self._turn(f"It stays. The owner said: {told}\nChoose again.")
+                        continue
                 try:
                     self._decide(ticket, answer)
                 except Failed as error:
+                    if not _request(task):  # its agent went on by itself meanwhile
+                        run.enter("building")
+                        return
                     said = self._turn(f"{error}\nCorrect it.")
                     continue
-                self._noted(ticket, menu, answer, bool(told))
+                source = "the lead of the build" + (", with your answer" if told else "")
+                self._noted(ticket, menu, answer, "you" if action in OWNERS else source)
                 run.enter("building")
                 return
         raise Failed(f"nobody could decide about {ticket}")
@@ -503,7 +547,7 @@ class Lead:
         args = ("decide", str(self._desk.plan), ticket.lower(), "--json", "-")
         _orchestrated(self._desk, *args, given=json.dumps(kept))
 
-    def _noted(self, ticket: str, menu: list[str], answer: dict, owners: bool) -> None:
+    def _noted(self, ticket: str, menu: list[str], answer: dict, source: str) -> None:
         held = (team_board.read(self._run.id) or {}).get("decisions", ())
         others = ", ".join(each for each in menu if each != answer["action"])
         self._board.tell(
@@ -513,7 +557,7 @@ class Lead:
                 "choice": _line(f"{ticket}: {answer['action']}"),
                 "rejected": _line(others or "nothing else was possible"),
                 "why": _line(str(answer["reason"])),
-                "source": "you" if owners else "the lead of the build",
+                "source": source,
                 "yours": False,
             }
         )
@@ -559,6 +603,15 @@ class Lead:
         return planning._prompt("build-lead.md", words)
 
 
+def _request(task: dict) -> dict:
+    """The driver's request for this ticket while it is open, or nothing."""
+    try:
+        request = json.loads(Path(task["request"]["path"]).read_bytes())
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}  # the driver has booked it and not written it yet
+    return request if request.get("status") == "open" else {}
+
+
 def _last_object(said: str) -> dict:
     """The object that ends an answer, whatever is said before it."""
     for at in (at for at, sign in enumerate(said) if sign == "{"):
@@ -573,7 +626,10 @@ def _last_object(said: str) -> dict:
 
 
 def _said(*args: str, cwd: Path | None = None) -> str:
-    said = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, timeout=120)
+    try:
+        said = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired as error:
+        raise Failed(f"GitHub did not answer {' '.join(args[:2])}") from error
     if said.returncode:
         raise Failed(f"GitHub refused {' '.join(args[:2])}: {said.stderr.strip()[-300:]}")
     return said.stdout
@@ -582,9 +638,13 @@ def _said(*args: str, cwd: Path | None = None) -> str:
 def merge(run: Build, url: str, head: str) -> bool:
     """Merge one ticket's reviewed commit into the run's own trunk; False when GitHub does not do it
     now. What goes into the default branch only the owner merges, whatever asks for it."""
-    seen = json.loads(_said("pr", "view", url, "--json", "baseRefName,headRefOid,state,isDraft"))
     view = ("repo", "view", run.repository, "--json", "defaultBranchRef")
-    default = json.loads(_said(*view))["defaultBranchRef"]["name"]
+    try:
+        shown = _said("pr", "view", url, "--json", "baseRefName,headRefOid,state,isDraft")
+        default = json.loads(_said(*view))["defaultBranchRef"]["name"]
+    except Failed:  # a lost connection; the next look asks again
+        return False
+    seen = json.loads(shown)
     into = seen["baseRefName"]
     if into in (*NEVER, default, run.main) or not into.startswith(TRUNK) or into != run.base:
         raise Refused(f"{url} goes into {into}: only you merge that")

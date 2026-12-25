@@ -30,12 +30,35 @@ PREPARE = "agent-dispatcher places --prepare"
 VARIABLES = {"CI": "true", "NODE_USE_ENV_PROXY": "1", "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0"}
 # Where a tool finds the run's copy of what it downloaded before. Dart cannot check a site's
 # certificate in the sandbox: that takes a service of this Mac through which data could leave.
-CACHES = {".pub-cache": "PUB_CACHE"}
+CACHES = {".pub-cache": "PUB_CACHE", "mongodb-binaries": "MONGOMS_DOWNLOAD_DIR"}
 # What a copied tool needs once, to find that cache where it is now. Flutter would ask the network.
 SETTLE = {
     "flutter": "cd packages/flutter_tools && "
     "../../bin/cache/dart-sdk/bin/dart pub get --offline --example"
 }
+# Flutter also asks the network before each command it runs, for news about its packages. This stands
+# before the copied one, and takes them from the cache.
+OFFLINE = """#!/bin/sh
+flutter="{program}"
+case "$1" in
+pub)
+  case "$2" in
+  get | add | remove | upgrade | downgrade) exec "$flutter" "$@" --offline ;;
+  esac
+  ;;
+analyze | assemble | build | drive | run | test)
+  if [ -f pubspec.yaml ] && ! [ .dart_tool/package_config.json -nt pubspec.yaml ]; then
+    "$flutter" pub get --offline || exit
+  fi
+  command="$1"
+  shift
+  exec "$flutter" "$command" --no-pub "$@"
+  ;;
+esac
+exec "$flutter" "$@"
+"""
+# MongoDB makes a socket in this Mac's shared `/tmp` unless it is told not to.
+MONGOD = '#!/bin/sh\nexec "{program}" --nounixsocket "$@"\n'
 SCRATCH = ("home", "tmp", "copies")
 # What the sandbox itself is started with: some programs it starts by name, outside itself.
 OUTER = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": "/tmp"}  # its socket needs a short one
@@ -141,6 +164,12 @@ def _created(
     (home / ".gitconfig").write_text(_git_identity(), encoding="utf-8")
     copies = [_copied(each, copied) for each in where.copies]
     engine = _engine(own / ENGINE)
+    for each in copies:
+        if each.name == "flutter":
+            _program(engine / "flutter", OFFLINE.format(program=each / "bin" / "flutter"))
+        for server in each.glob("mongod-*") if each.name == "mongodb-binaries" else ():
+            real = server.rename(server.with_name(f"real-{server.name}"))
+            _program(server, MONGOD.format(program=real))
     programs = [
         engine,
         *(each / "bin" for each in copies if (each / "bin").is_dir()),
@@ -221,10 +250,14 @@ def _removed(folder: Path) -> None:
 def _engine(folder: Path) -> Path:
     """A folder with this Dispatcher's own plan checker, so that agents run the same one."""
     folder.mkdir(mode=0o700)
-    program = folder / "agent-orchestrator"
-    program.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I -m agent_orchestrator "$@"\n')
-    program.chmod(0o700)
+    checker = f'#!/bin/sh\nexec "{sys.executable}" -I -m agent_orchestrator "$@"\n'
+    _program(folder / "agent-orchestrator", checker)
     return folder
+
+
+def _program(file: Path, text: str) -> None:
+    file.write_text(text, encoding="utf-8")
+    file.chmod(0o700)
 
 
 def _python() -> list[Path]:

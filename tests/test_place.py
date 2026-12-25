@@ -170,6 +170,9 @@ def test_what_this_mac_obeys_is_kept_in_a_work_folder(made, tmp_path):
     for name in (".git/config", ".git/hooks", "**/.claude/**", ".pi", ".mcp.json", "*/**/.git"):
         assert f"{work}/{name}" in denied
     assert f"{work}/.git" not in denied, "its commits are kept there"
+    # else a commit could be shown to its reviewer as published, or not be shown at all
+    published = ("refs/remotes", "refs/replace", "refs/tags/origin", "origin", "packed-refs")
+    assert {f"{work}/.git/{name}" for name in (*published, "FETCH_HEAD")} <= set(denied)
     assert f"{tmp_path}/scratch/**/.git/config" not in denied, "a run may clone there"
 
 
