@@ -567,8 +567,12 @@ An agent started in a place SHALL reach only what the place opens, whichever CLI
 - THEN permission mode, settings and trust options given earlier are replaced by the place's, commands run in the sandbox with an environment free of logins, and the agent's own environment keeps only the names it needs
 
 #### Scenario: what this Mac would run or obey later
-- WHEN an agent writes agent settings, skills, hooks, Git's configuration or a worktree's `.git` link in a work folder, or makes a folder with agent settings elsewhere to move it in
+- WHEN an agent writes agent settings, skills, hooks, Git's configuration or a worktree's `.git` link in a work folder, or itself makes a folder with agent settings elsewhere to move it in
 - THEN it is refused, while commits in the folder and in its worktrees work
+
+#### Scenario: what a reviewer is shown
+- WHEN an agent moves what Git keeps as published, replaces a commit, or gives another one the name of a published branch
+- THEN it is refused
 
 #### Scenario: a folder to read
 - WHEN an agent writes to a folder the place opens only to read, also one inside a work folder

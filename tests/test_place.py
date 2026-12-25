@@ -170,13 +170,56 @@ def test_what_this_mac_obeys_is_kept_in_a_work_folder(made, tmp_path):
     for name in (".git/config", ".git/hooks", "**/.claude/**", ".pi", ".mcp.json", "*/**/.git"):
         assert f"{work}/{name}" in denied
     assert f"{work}/.git" not in denied, "its commits are kept there"
+    # else a commit could be shown to its reviewer as published, or not be shown at all
+    published = ("refs/remotes", "refs/replace", "refs/tags/origin", "origin", "packed-refs")
+    assert {
+        f"{work}/.git/{name}" for name in (*published, "FETCH_HEAD", "logs/HEAD", "logs/refs/heads")
+    } <= set(denied)
     assert f"{tmp_path}/scratch/**/.git/config" not in denied, "a run may clone there"
+
+
+@pytest.mark.integration
+def test_a_quiet_repository_keeps_no_logs_and_still_works(tmp_path):
+    def git(*args):
+        said = ["git", "-c", "user.name=A", "-c", "user.email=a@b.c", "-C", str(tmp_path), *args]
+        return subprocess.run(said, check=True, capture_output=True, text=True).stdout
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    place.quiet(tmp_path)
+    (tmp_path / "a").write_text("a")
+    git("add", "a")
+    git("commit", "-q", "-m", "two")
+    (tmp_path / "a").write_text("b")
+    git("stash")
+    git("stash", "pop")
+    assert not (tmp_path / ".git/logs/HEAD").exists()
+    assert not (tmp_path / ".git/logs/refs/heads").exists()
+
+
+def test_an_agent_without_a_team_gets_no_tools_for_one(made):
+    said = loaded(made(team=False))
+    assert said["servers"] == {}
+    assert not [
+        each for each in place.claude_settings(said)["permissions"]["allow"] if "mcp" in each
+    ]
+    assert "builtin:mcp" not in place.arguments(said, "pi", ["pi", "go"])
 
 
 def test_a_work_folder_that_is_a_worktree_keeps_its_own_link(made, tmp_path):
     (tmp_path / "work" / ".git").write_text("gitdir: /elsewhere\n")
     denied = place._commands(loaded(made()))["filesystem"]["denyWrite"]
     assert f"{tmp_path}/work/.git" in denied
+
+
+def test_a_worktree_made_later_is_pinned_from_the_start(made, tmp_path):
+    """Pi's list is written once, before the run's worktrees exist."""
+    (tmp_path / "work" / ".git").mkdir()
+    file = made(work=[tmp_path / "work", tmp_path / "work.trees" / "t1"])
+    denied = json.loads((file.parent / "commands.json").read_text())["filesystem"]["denyWrite"]
+    assert f"{tmp_path}/work.trees/t1/.git" in denied and f"{tmp_path}/work/.git" not in denied
+    entry = tmp_path / "work" / ".git" / "worktrees" / "t1"
+    assert {f"{entry}/{name}" for name in ("commondir", "gitdir", "config.worktree")} <= set(denied)
 
 
 def test_options_given_earlier_cannot_open_the_place(made):

@@ -1,0 +1,80 @@
+"""Builds on the operator's screen: how one is approved, how far it is, and what waits after it."""
+
+import pytest
+from agent_dispatcher import overview, planning, tui
+from test_plan_screen import RUN, plan, seen
+from test_team_screen import BOARD, opened
+from test_tui import answer as answered
+from test_tui import status, world  # noqa: F401
+
+pytestmark = [pytest.mark.spec("Builds drawn in Dispatcher")]
+BUILD = "building-0123456789ab"
+TEAM = {
+    **BOARD,
+    "agents": [{"name": "T1", "state": "working", "doing": "in review · The rows", "since": 1.0}],
+    "questions": [],
+}
+
+
+def build(phase="building", **over):
+    return plan(phase, assignment_id=BUILD, board=TEAM, note="", **over)
+
+
+def shows(world, plans=(), builds=()):  # noqa: F811
+    said = {**status(), "planning": list(plans), "building": list(builds), "interactive_jobs": []}
+    world.queue = {"queue": {"workspace": "/work", "next": None, "triage": None, "by_step": {}}}
+    world.agents = {"claude-code": None, "pi-openai": None}
+    world.overview = answered(needs=overview.run_needs(said, {}), dispatcher=said)
+    return world.screen()
+
+
+@pytest.fixture
+def ran(monkeypatch):
+    commands = []
+    monkeypatch.setattr(tui, "run_command", lambda argv, *_a, **_k: commands.append(argv[4:]) or "")
+    return commands
+
+
+def test_one_press_approves_a_plan_and_builds_it(world, ran):  # noqa: F811
+    screen = shows(world, [plan("ready", can_build=True)])
+    opened(world, screen, "acme/app")
+    opened(world, screen, "Approve and build")
+    assert ran == [["build", RUN]]
+
+
+@pytest.mark.parametrize("over", [{}, {"can_build": False}])
+def test_nothing_is_built_where_building_has_no_place(world, over):  # noqa: F811
+    screen = shows(world, [plan("ready", **over)])
+    assert "Approve and build" not in opened(world, screen, "acme/app")
+
+
+def test_a_second_build_waits_for_the_first(world):  # noqa: F811
+    screen = shows(world, [plan("ready", can_build=True, number=8)], [build()])
+    said = opened(world, screen, "#8")
+    assert "once the other build is over" in said and "Approve and build" not in said
+
+
+def test_a_plan_that_is_built_leads_to_its_build_and_waits_no_more(world):  # noqa: F811
+    screen = shows(world, [plan("ready", build=BUILD)], [build()])
+    assert not overview.run_needs({"planning": [plan("ready", build=BUILD)]}, {})
+    said = seen(screen)
+    assert "building" in said and "T1" in said and "in review" in said
+    opened(world, screen, "#7")
+    assert "Stop" in opened(world, screen, "Open its build")
+
+
+def test_a_built_plan_leaves_a_pull_request_that_waits(world):  # noqa: F811
+    screen = shows(world, builds=[build("ready")])
+    assert "PR waits" in seen(screen)
+    said = opened(world, screen, "acme/app")
+    assert "Read decisions" in said and "Read plan" not in said and "Go on" not in said
+
+
+def test_a_build_that_failed_goes_on_or_is_set_aside(world, ran, monkeypatch):  # noqa: F811
+    aside = []
+    monkeypatch.setattr(planning, "set_aside", lambda name: aside.append(name) or "x")
+    screen = shows(world, builds=[build("failed")])
+    opened(world, screen, "#7")
+    opened(world, screen, "Go on")
+    opened(world, screen, "Set aside")
+    assert ran == [["build", BUILD]] and aside == [BUILD]

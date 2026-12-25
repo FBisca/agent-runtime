@@ -1031,6 +1031,60 @@ The screen SHALL show each plan a team writes with its team, its questions and i
 - WHEN a plan is no longer wanted
 - THEN the operator stops it while it goes on, and sets it aside once it is over
 
+### Requirement: A plan built by a team of agents
+A run SHALL build one approved plan without a person present, in the plan's place, and end with one pull request to the default branch that waits for the owner, or with why there is none. It SHALL never merge into the default branch.
+
+#### Scenario: S1
+- WHEN the operator approves a plan that waits for them
+- THEN that very plan is approved for the orchestrator, whose driver builds it on a copy of what is published now; a plan has one build, and one build runs at a time
+
+#### Scenario: S2
+- WHEN the plan is one small ticket
+- THEN its reviewed pull request with passing checks goes to the default branch and waits for the owner
+
+#### Scenario: S3
+- WHEN the plan is anything larger
+- THEN each ticket's pull request goes into a trunk of the run's own, is merged there once it is reviewed and its checks pass, and one pull request then takes the trunk to the default branch
+
+#### Scenario: S4
+- WHEN a pull request goes anywhere but into the run's own trunk, or its commit is not the reviewed one
+- THEN the run does not merge it, whatever asks for it
+
+#### Scenario: S5
+- WHEN a ticket cannot go on by itself
+- THEN an agent that can change nothing of the run, and reach none of its agents, decides with a reason that stands on the board and in the pull request; it asks the owner where no action is safe, and only a clear yes of the owner leaves a ticket out
+
+#### Scenario: S9
+- WHEN GitHub does not answer, or a due merge waits for a conflict to be solved
+- THEN the build waits, and ends only when that merge stays due for half an hour
+
+#### Scenario: S6
+- WHEN a ticket is a person's
+- THEN the run asks them for it, notes their answer, and goes on
+
+#### Scenario: S7
+- WHEN a build failed, was stopped, or its terminal vanished
+- THEN its agents are ended, what it did is kept, and the operator can let it go on from there, also when only its last step is left
+
+#### Scenario: S8
+- WHEN a ticket's checkout is set up
+- THEN the repository's own setup runs in the sandbox, where it can choose which files are checked out and change nothing else of Git's settings; one that failed or was cut short starts no agent
+
+### Requirement: Builds drawn in Dispatcher
+The screen SHALL show each build as it shows a plan, with its tickets and pull requests, and offer what the operator can do with it.
+
+#### Scenario: S1
+- WHEN a plan waits for the operator and building has a place
+- THEN one press approves and builds it, and its card then leads to that build
+
+#### Scenario: S2
+- WHEN a build goes on
+- THEN its row shows each ticket and how far it is, and its questions stand under Needs you
+
+#### Scenario: S3
+- WHEN a build is over
+- THEN its pull request waits under Needs you, and one that failed can go on or be set aside
+
 ### Requirement: A place for every step
 Each step SHALL run only in the place that the operator's own file, outside every repository, gives it.
 

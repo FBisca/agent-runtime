@@ -211,6 +211,7 @@ steps:
 sandbox:
   my-web-app:
     tools: [node, pnpm]
+    copies: [~/.cache/mongodb-binaries]   # its tests start a database
     sites: [registry.npmjs.org]
     local_ports: true
   my-mobile-app:
@@ -230,13 +231,28 @@ sandbox:
 `agent-dispatcher places` shows what the file means on this Mac. A missing or
 wrong value stops the step and names itself; no step moves elsewhere by itself.
 A step may name this machine, as in `building: sandbox on mac`. Another machine
-is refused until Dispatcher can start work there. Nothing starts planning or
-building yet.
+is refused until Dispatcher can start work there.
 
 ```sh
 agent-dispatcher places --prepare             # once per release: install the sandbox
 agent-dispatcher places --check my-web-app    # prove it, for Claude and for Pi
 ```
+
+## Building a plan
+
+A plan that waits shows **Approve and build** once building has a place. The
+press approves that plan; a team then builds it in a terminal of its own.
+
+- One small ticket ends in one pull request to the default branch.
+- Anything larger gets a trunk, `trunk/<plan>`. Each ticket's pull request is
+  merged there once it is reviewed and its checks pass, so those checks must run
+  for pull requests into any branch. One pull request then takes the trunk to the
+  default branch.
+- Dispatcher never merges into the default branch.
+- The repository's `worktree.setup` runs in the sandbox. `git sparse-checkout set
+  --no-cone` works only in that line itself, not in a script it calls.
+- A question of the build stands under Needs you. A build that failed or was
+  stopped keeps its work: **Go on** continues it, **Set aside** drops it.
 
 Each run gets a home folder of its own for its commands, so no tool finds your
 settings or caches, and its own copy of each of its `copies` (macOS shares the

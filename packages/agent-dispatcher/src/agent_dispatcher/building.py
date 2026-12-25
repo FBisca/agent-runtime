@@ -1,0 +1,780 @@
+"""Build an approved plan with the orchestrator, in the plan's own place on this Mac, up to one pull
+request that waits for its owner.
+
+This program holds the run, in a terminal of its own. The orchestrator's driver runs beside it on a
+copy of the published repository: it starts one agent per ticket and one that reviews it, both in the
+sandbox, and pushes what they commit. A plan of one small ticket ends in one pull request to the
+default branch. Any other gets a trunk: each ticket's pull request goes into it once it is reviewed
+and its checks pass, and one pull request then takes the trunk to the default branch.
+
+Nothing here merges into the default branch. That is the owner's, and `merge` refuses it.
+"""
+
+import contextlib
+import json
+import os
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Generator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import ClassVar
+
+import yaml
+from agent_orchestrator import config, contracts
+from agent_orchestrator import plan as contract
+from agent_orchestrator.driver.book import worker_name
+from agent_orchestrator.driver.state import split_status, state_layout
+
+from . import planning, run_place, team_board
+from .places import Refused
+from .planning import Failed, _git, _line
+
+TRUNK = "trunk/"
+# Whatever a repository calls its default branch, these are never merged into.
+NEVER = ("main", "master", "develop", "production", "release")
+SKILLS = ("orchestrate", "tdd")
+CLASSES = {  # what each class of ticket runs on, with the efforts the orchestrator chooses
+    "claude": {"small": "claude-haiku-5-5", **planning.MODELS["claude"]},
+    "pi": {"small": "openai-codex/gpt-6.1-luna", **planning.MODELS["pi"]},
+}
+WORKERS, LOOK_SECONDS = 2, 5.0
+SETUP_SECONDS = 280  # the driver ends a setup after 300, and nothing it left would be told
+WAITS: tuple[str, ...] = ()  # the driver's own waits, where they are not its usual ones
+DECIDES = 4  # how often the lead decides for one ticket before its owner is asked
+# How long a merge that is due may wait: for GitHub, or for the driver, which has a conflict solved.
+MERGE_SECONDS = 1_800
+OWNERS = ("skip", "mark blocked")  # what leaves a part of the plan out is the owner's to say
+YES = re.compile(r"\s*(yes|ok|okay|yes,? leave it out|leave it out)[.!]?\s*", re.IGNORECASE)
+# A checkout is made with its file choice switched on, so that the setup only writes the choice: the
+# switch is one of Git's settings, and those stay closed.
+CHOOSE = """git() {
+  if [ "$1 $2" = "sparse-checkout set" ]; then
+    [ "$3" = --no-cone ] || { echo "only sparse-checkout set --no-cone works here"; return 1; }
+    shift 3
+    printf '%s\\n' "$@" > "$(command git rev-parse --git-path info/sparse-checkout)" &&
+      command git sparse-checkout reapply
+  else
+    command git "$@"
+  fi
+}
+"""
+GATES = {
+    None: "builds",
+    "reported": "checks what was handed in",
+    "reviewing": "in review",
+    "reviewed": "reviewed",
+    "ready-for-ci": "its checks run on GitHub",
+    "fix-pending": "gets corrections",
+    "redo-pending": "starts again",
+    "awaiting-merge": "passed; waits to be merged",
+    "requested": "waits for a decision",
+    "decided": "goes on with a decision",
+}
+PULL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)")
+
+
+@dataclass
+class Build(planning.Run):
+    """One run that builds the plan of a planning run."""
+
+    of: str = ""  # that planning run
+    main: str = ""  # the default branch
+    base: str = ""  # where the tickets' pull requests go: a trunk, or the default branch itself
+    ready: bool = False  # its copy, its place and its approval are made
+    pull: str = ""  # the pull request that waits for the owner
+    asked: dict = field(default_factory=dict)  # how often each ticket needed a decision
+
+    COMMAND: ClassVar[str] = "build"
+    BUSY: ClassVar[str] = "another plan is being built; one runs at a time"
+
+    def work(self) -> None:
+        _build(self)
+
+    def close(self) -> None:
+        """What a run that failed or was stopped has done so far stays, so that it can go on."""
+        _left(self)
+        if self.phase == "set aside" or (self.phase == "ready" and self.trunk):
+            run_place.close(self.id)
+            run_place.close(f"{self.id}-lead")
+            for name in ("desk", "given", "lead"):
+                run_place._removed(self.folder / name)
+
+    @property
+    def trunk(self) -> bool:
+        return self.base.startswith(TRUNK)
+
+
+@dataclass
+class Desk:
+    """Where the run's own files are."""
+
+    code: Path  # its copy of the repository; the orchestrator puts each ticket's checkout beside it
+    plan: Path
+    state: Path
+    given: Path
+    model: contract.Plan
+
+    @property
+    def trees(self) -> Path:
+        return self.code.parent / f"{self.code.name}.worktrees"
+
+    @property
+    def kept(self) -> tuple[Path, Path]:
+        """The orchestrator's record of the run, and its folder."""
+        return state_layout(self.state, self.plan, self.code, self.model.slug)
+
+
+def start(name: str) -> Build:
+    """Approve the plan of this planning run and open the terminal that builds it. Only the operator
+    does this, and starting it is the approval."""
+    plan = planning.load(name)
+    if not isinstance(plan, planning.Run) or isinstance(plan, Build) or plan.phase != "ready":
+        raise Refused("only a plan that waits for you can be built")
+    if earlier := of(name):
+        raise Refused(f"this plan has a build already, {earlier.id}; continue it or set it aside")
+    planning.may_start("building", plan.repository, plan.cli)
+    run = Build(
+        f"building-{secrets.token_hex(6)}", plan.repository, plan.number, plan.title, plan.cli,
+        plan=plan.plan, goal=plan.goal, tickets=plan.tickets, of=name,
+    )  # fmt: skip
+    planning._kept(run)
+    for each in ("plan.yaml", "brief.md", "issue.json", "checkout"):
+        shutil.copyfile(plan.folder / each, run.folder / each)
+    planning.opened(run)
+    return run
+
+
+def again(name: str) -> Build:
+    """Go on with a build that failed or was stopped, from where it stood."""
+    run = planning.load(name)
+    # One whose terminal vanished still says that it goes on.
+    gone = run.phase not in planning.OVER and not planning.lives(run)
+    if not isinstance(run, Build) or not (run.phase in ("failed", "stopped") or gone):
+        raise Refused("only a build that failed or was stopped can go on")
+    planning.may_start("building", run.repository, run.cli)
+    run.phase, run.note, run.began, run.ended = "starting", "", time.time(), None
+    run.asked = {}
+    planning._kept(run)
+    planning.opened(run)
+    return run
+
+
+def of(name: str) -> Build | None:
+    """The build of this planning run that the operator has not set aside."""
+    for run in planning.runs("building"):
+        if isinstance(run, Build) and run.of == name and run.phase != "set aside":
+            return run
+    return None
+
+
+def _build(run: Build) -> None:
+    board = team_board.Board(run.id)
+    _left(run)
+    desk = _desk(run)
+    lead = Lead(run, board, desk)
+    shown: dict[str, dict] = {}
+    while not _done(desk, _ledger(desk)):  # a run that goes on may have only its last step left
+        run.enter("building")
+        with _driver(run, desk) as driver:
+            whole = _supervised(run, board, desk, lead, driver, shown)
+        if whole:
+            break
+        left = _persons(desk)
+        if not left:
+            break
+        for ticket, needs in left:
+            _handed(run, desk, lead, ticket, needs)
+    done = any(state == "COMPLETE" for state, _ in _states(desk, _ledger(desk)).values())
+    if not run.pull and not (done and _pulls(_ledger(desk))):
+        raise Failed("nothing was built, so there is no pull request")
+    if run.trunk:
+        run.pull = _opened(run, desk)
+        _told(board, run, run.pull, _title(run), run.main, "open")
+    else:
+        _introduced(run, desk)
+    run.enter("ready", "its pull request waits for you")
+
+
+# What the run works on ---------------------------------------------------------------------------
+
+
+def _desk(run: Build) -> Desk:
+    """The run's copy of what is published, its place, and the plan approved in it. All of it is made
+    once; a run that goes on uses what it has."""
+    source = planning._top(Path((run.folder / "checkout").read_text(encoding="utf-8")))
+    code = run.folder / "desk" / planning._under_home(source)
+    given, state = run.folder / "given", run.folder / "state"
+    plan = run.folder / "plans" / run.plan / "plan.yaml"
+    if not run.ready:
+        run.enter("preparing", "copies the repository and opens its place")
+        run_place.close(run.id)
+        for each in ("desk", "given", "plans", "state"):
+            run_place._removed(run.folder / each)
+        run_place._removed(run_place.folder(run.id))
+        for each in (given, state, plan.parent):
+            each.mkdir(parents=True, mode=0o700)
+        for each in ("plan.yaml", "brief.md"):
+            shutil.copyfile(run.folder / each, plan.parent / each)
+        run.revisions["code"] = planning._copied(source, code, whole=True)
+        _joined(run, source, code)
+        run.revisions["skills"] = planning._skills(given / "skills", SKILLS)
+        (given / "issue.md").write_text(planning._issue(run), encoding="utf-8")
+        _settings(run, code, plan.parent.parent)
+    if not plan.is_file():  # the orchestrator drops it with its last ticket
+        plan.parent.mkdir(exist_ok=True)
+        for each in ("plan.yaml", "brief.md"):
+            shutil.copyfile(run.folder / each, plan.parent / each)
+    try:
+        model = contract.load(plan, repo=code, state_dir=str(state), verify=False)
+    except contract.PlanError as error:
+        raise Failed(f"the plan cannot be built: {error}") from error
+    desk = Desk(code, plan, state, given, model)
+    if not run.ready:
+        tickets = [each for each in model.tickets if _agents(each)]
+        small = len(model.tickets) == 1 and model.tickets[0].size == "small"
+        run.base = run.main if small else TRUNK + model.slug
+        run.save()
+        if run.trunk:
+            _trunk(run, code)
+        trees = [desk.trees / worker_name(model.slug, each.id[1:]) for each in tickets]
+        read = [given, plan.parent, state, code / ".orchestrate"]
+        run_place.create(run.id, "building", run.repository, [code, *trees], read)
+        _orchestrated(
+            desk, "plan", "approve", str(plan), "--base", f"origin/{run.base}",
+            "--reason", f"approved in Dispatcher, from {run.of}",
+        )  # fmt: skip
+        run.ready = True
+        run.save()
+    elif (run.folder / "setup.sh").is_file():
+        for tree in desk.trees.glob("*/.git"):  # one whose setup was cut short is made afresh
+            if not (run.folder / "set-up" / tree.parent.name).exists():
+                _git("worktree", "remove", "--force", "--force", str(tree.parent), cwd=code)
+    return desk
+
+
+def _agents(ticket) -> bool:
+    return ticket.owner.strip().lower() == "agent"
+
+
+def _joined(run: Build, source: Path, code: Path) -> None:
+    """Give the copy the way to GitHub that its driver pushes by. Its agents have no login for it."""
+    where = _git("remote", "get-url", "origin", cwd=source)
+    _git("remote", "add", "origin", where, cwd=code)
+    named = re.match(
+        r"ref: refs/heads/(\S+)\tHEAD", _git("ls-remote", "--symref", "origin", "HEAD", cwd=code)
+    )
+    if not named:
+        raise Failed("GitHub does not say which branch is the default one")
+    run.main = named[1]
+    _git("fetch", "-q", "--no-tags", "origin", cwd=code)
+    # A worktree then keeps which files it holds in settings of its own, not in the shared ones.
+    _git("config", "extensions.worktreeConfig", "true", cwd=code)
+
+
+def _settings(run: Build, code: Path, plans: Path) -> None:
+    """The repository's own settings, with its plans in this run and its setup in the sandbox."""
+    file = code / config.CONFIG_PATH
+    said = yaml.safe_load(file.read_text(encoding="utf-8")) if file.is_file() else None
+    said = said if isinstance(said, dict) else {}
+    said["plans"] = {**(said.get("plans") or {}), "dir": str(plans)}
+    said["archive"] = {"mode": "discard"}
+    if setup := (said.get("worktree") or {}).get("setup"):
+        (run.folder / "setup.sh").write_text(setup + "\n", encoding="utf-8")
+        ours = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "build", "--setup", run.id]
+        said["worktree"]["setup"] = shlex.join(ours)
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(yaml.safe_dump(said, sort_keys=False), encoding="utf-8")
+
+
+def _trunk(run: Build, code: Path) -> None:
+    """Publish the run's trunk, as it is on the default branch now."""
+    start = _git("rev-parse", f"origin/{run.main}", cwd=code)
+    there = _git("ls-remote", "origin", f"refs/heads/{run.base}", cwd=code).partition("\t")[0]
+    if there and there not in (start, run.revisions.get("trunk")):
+        raise Failed(f"{run.base} is on GitHub already with other work; delete it there first")
+    if not there:
+        run.revisions["trunk"] = start
+        run.save()
+        _git("push", "-q", "--no-verify", "origin", f"{start}:refs/heads/{run.base}", cwd=code)
+    _git("fetch", "-q", "--no-tags", "origin", cwd=code)
+
+
+def setup(name: str) -> int:
+    """Make the checkout this starts in ready for its ticket, in the run's sandbox: the installers it
+    starts are other people's programs. One thing it may do that an agent may not: unpack a package
+    that holds agent settings of its own, in the run's home."""
+    run = planning.load(name)
+    file = run_place.folder(run.id) / "place" / "place.json"
+    said = json.loads(file.read_bytes())
+    listed = json.loads((file.parent / "commands.json").read_bytes())
+    denied, packages = listed["filesystem"]["denyWrite"], f"{said['environment']['HOME']}/**/"
+    listed["filesystem"]["denyWrite"] = [x for x in denied if not x.startswith(packages)]
+    opened = file.parent / "setup.json"
+    opened.write_text(json.dumps(listed), encoding="utf-8")
+    at = said["sandbox"].index("--settings") + 1
+    said["sandbox"][at] = str(opened)
+    root = os.environ.get("ORCHESTRATE_MAIN_ROOT", "")
+    told = (run.folder / "setup.sh").read_text(encoding="utf-8")
+    if "sparse-checkout" in told:
+        _git("sparse-checkout", "set", "--no-cone", "/*")
+    command = f"export ORCHESTRATE_MAIN_ROOT={shlex.quote(root)}\n{CHOOSE}{told}"
+    done = run_place.run_in(said, command, Path.cwd(), SETUP_SECONDS)
+    print(done.stdout[-4000:])
+    if not done.returncode:
+        whole = run.folder / "set-up" / Path.cwd().name
+        whole.parent.mkdir(exist_ok=True)
+        whole.touch()
+    return done.returncode
+
+
+# The orchestrator -------------------------------------------------------------------------------
+
+
+def _command(desk: Desk, *args: str) -> list[str]:
+    where = ["--repo", str(desk.code), "--state-dir", str(desk.state)]
+    return [sys.executable, "-P", "-m", "agent_orchestrator", *args, *where]
+
+
+def _orchestrated(desk: Desk, *args: str, given: str = "") -> str:
+    said = subprocess.run(
+        _command(desk, *args), cwd=desk.code, input=given, capture_output=True, text=True,
+        timeout=300,
+    )  # fmt: skip
+    if said.returncode:
+        raise Failed(f"{args[0]} was refused: {(said.stderr or said.stdout).strip()[-600:]}")
+    return said.stdout
+
+
+@contextlib.contextmanager
+def _driver(run: Build, desk: Desk) -> Generator[subprocess.Popen]:
+    """The orchestrator's driver, ended with this. It holds the login, so it runs outside the sandbox;
+    the place it is given is where every agent it starts runs."""
+    from agent_runtime import place
+
+    routes = run.folder / "routes.json"
+    models = CLASSES[run.cli]
+    listed = [{"class": k, "backend": run.cli, "model": models[k]} for k in models]
+    review = {"step": "reviewer", "backend": run.cli, "model": models[planning.LARGE]}
+    routes.write_text(
+        json.dumps({"version": 1, "routes": listed, "steps": [{**review, "effort": "high"}]}),
+        encoding="utf-8",
+    )
+    command = _command(
+        desk, "run", str(desk.plan), "--publish", "--base", f"origin/{run.base}",
+        "--max-workers", str(WORKERS), "--cli", run.cli, "--routes-file", str(routes), *WAITS,
+    )  # fmt: skip
+    env = {
+        **os.environ,
+        place.VARIABLE: str(run_place.folder(run.id) / "place" / "place.json"),
+        "AGENT_RUNTIME_TDD_SKILL": str(desk.given / "skills" / "tdd" / "SKILL.md"),
+    }
+    with open(run.folder / "driver.log", "a", encoding="utf-8") as log:
+        driver = subprocess.Popen(
+            command, cwd=desk.code, env=env, stdin=subprocess.DEVNULL, stdout=log,
+            stderr=subprocess.STDOUT, start_new_session=True,
+        )  # fmt: skip
+        try:
+            said = {"pid": driver.pid, "began": _began(driver.pid)}
+            (run.folder / "driver.json").write_text(json.dumps(said), encoding="utf-8")
+            yield driver
+        finally:
+            planning._end(driver)
+            planning._dismissed()
+
+
+def _began(program: int) -> str:
+    asked = ["ps", "-o", "lstart=", "-p", str(program)]
+    return subprocess.run(asked, capture_output=True, text=True, timeout=15).stdout.strip()
+
+
+def _left(run: Build) -> None:
+    """End a driver that outlived the program which looked after it. Its number may be another
+    program's by now, so it has to have begun at the same moment."""
+    try:
+        kept = json.loads((run.folder / "driver.json").read_bytes())
+    except FileNotFoundError:
+        return
+    for sign in (signal.SIGTERM, signal.SIGKILL):
+        for _ in range(50):
+            if not kept["began"] or _began(kept["pid"]) != kept["began"]:
+                return
+            with contextlib.suppress(OSError):
+                os.killpg(kept["pid"], sign)
+            time.sleep(0.1)
+
+
+def _supervised(  # noqa: PLR0913 - what one look needs
+    run: Build,
+    board: team_board.Board,
+    desk: Desk,
+    lead: "Lead",
+    driver: subprocess.Popen,
+    shown: dict,
+) -> bool:
+    """Look after the driver until every ticket is built (True), or until it stops for a person."""
+    due: dict[str, float] = {}  # since when each merge is
+    while True:
+        over = driver.poll()  # before the look, so that the last one sees all it wrote
+        ledger = _ledger(desk)
+        _show(run, board, desk, ledger, shown)
+        for name, task in ledger.get("tasks", {}).items():
+            gate = task.get("gate")
+            if gate != "awaiting-merge":
+                due.pop(name, None)
+            if gate == "requested" and over is None:
+                lead.settle(name, task)
+                due.clear()  # nothing was merged while the lead or the owner thought
+            elif gate == "awaiting-merge" and task.get("pr"):
+                if not run.trunk:
+                    run.pull = task["pr"]
+                    return True
+                head = task.get("reviewed_commit") or ""
+                since = due.setdefault(name, time.monotonic())
+                merged = over is not None or merge(run, task["pr"], head)
+                if not merged and time.monotonic() - since > MERGE_SECONDS:
+                    raise Failed(f"GitHub does not merge {task['pr']} into {run.base}")
+        if over is not None:
+            return _ended(run, desk, ledger, over)
+        time.sleep(LOOK_SECONDS)
+
+
+def _ledger(desk: Desk) -> dict:
+    try:  # its writer replaces the file whole
+        return json.loads(desk.kept[0].read_bytes())
+    except FileNotFoundError:
+        return {}
+
+
+def _states(desk: Desk, ledger: dict) -> dict[str, tuple[str, str]]:
+    kept = ledger.get("ticket_status") or {}
+    return {
+        each.id: (split_status(kept.get(each.id))[0], split_status(kept.get(each.id))[1] or "")
+        for each in desk.model.tickets
+    }
+
+
+def _done(desk: Desk, ledger: dict) -> bool:
+    return all(state in ("COMPLETE", "SKIPPED") for state, _ in _states(desk, ledger).values())
+
+
+def _ended(run: Build, desk: Desk, ledger: dict, code: int) -> bool:
+    """What a driver that ended by itself has left: nothing (True), or something for a person."""
+    states = _states(desk, ledger)
+    blocked = [f"{name}: {why}" for name, (state, why) in states.items() if state == "BLOCKED"]
+    if blocked:
+        raise Failed(_line(f"it is blocked at {'; '.join(blocked)}"))
+    if _done(desk, ledger):
+        return True
+    if code == 0 and _persons(desk):
+        return False
+    if out := [name for name, (state, _) in states.items() if state == "SKIPPED"]:
+        left = [name for name, (state, _) in states.items() if state not in ("SKIPPED", "COMPLETE")]
+        said = f"{', '.join(out)} was left out, and {', '.join(left)} cannot be built without it"
+        raise Failed(_line(said))
+    raise Failed(_line(f"the orchestrator stopped with code {code}: {_last(run)}"))
+
+
+def _last(run: Build) -> str:
+    """Why the driver stopped, in its own words: its last line lists its errors."""
+    said = (run.folder / "driver.log").read_text(encoding="utf-8", errors="replace").splitlines()
+    last = next((line for line in reversed(said) if line.strip()), "it said nothing")
+    with contextlib.suppress(ValueError, AttributeError):
+        last = "; ".join(json.loads(last).get("errors") or ["it gave no reason"])
+    return last
+
+
+def _persons(desk: Desk) -> list[tuple[str, str]]:
+    """The tickets that wait for a person now, each with what it needs."""
+    states = _states(desk, _ledger(desk))
+    return [(name, why) for name, (state, why) in states.items() if state == "needs you"]
+
+
+def _handed(run: Build, desk: Desk, lead: "Lead", ticket: str, needs: str) -> None:
+    """A ticket of the plan that only a person can do: ask for it, and note that it is done."""
+    said = lead.ask(
+        question=f"{ticket} is yours to do: {needs}",
+        recommendation="Do it, then say here what you did.",
+        why="The tickets after it wait for it.",
+    )
+    _orchestrated(desk, "complete", str(desk.plan), ticket, "--note", _line(said))
+
+
+class Lead:
+    """Who answers what the driver asks: an agent that can read the run and change nothing of it, and
+    the owner where it should not decide."""
+
+    def __init__(self, run: Build, board: team_board.Board, desk: Desk):
+        self._run, self._board, self._desk = run, board, desk
+        self._agent: planning.Agent | None = None
+
+    def settle(self, name: str, task: dict) -> None:
+        """Answer one open request of the driver's."""
+        run, request = self._run, _request(task)
+        if not request:
+            return
+        ticket, menu = task["packet"]["unit"].upper(), contracts.menu_actions(request)
+        run.asked[ticket] = run.asked.get(ticket, 0) + 1
+        run.enter("building", f"decides about {ticket}")
+        said, told = "", ""
+        if run.asked[ticket] > DECIDES:
+            told = self.ask(
+                question=_line(f"{ticket} does not get further: {request['reason']}"),
+                recommendation="Say how it should go on, or that it is to be left out.",
+                why=f"It needed a decision {run.asked[ticket]} times.",
+            )
+        said = self._turn(
+            f"{ticket} asks for a decision.\n\n```json\n{json.dumps(request, indent=1)}\n```\n"
+            + (f"\nThe owner said: {told}\n" if told else "")
+        )
+        for _ in range(planning.ROUNDS):
+            answer = _last_object(said)
+            action = answer.get("action")
+            if {"question", "recommendation", "why"} <= set(answer):
+                fields = ("question", "recommendation", "why")
+                told = self.ask(**{each: _line(str(answer[each])) for each in fields})
+                said = self._turn(f"The owner answered: {told}\nNow decide.")
+            elif action not in menu or not str(answer.get("reason") or "").strip():
+                said = self._turn(
+                    f"That is no decision: choose one of {', '.join(menu)}, with a reason."
+                )
+            else:
+                if (
+                    action in OWNERS
+                ):  # whatever they said before: this they are asked in these words
+                    told = self.ask(
+                        question=f"Leave {ticket} out of what is built?",
+                        recommendation="Say yes to leave it out; with anything else it stays.",
+                        why=_line(str(answer["reason"])),
+                    )
+                    if not YES.fullmatch(told):
+                        said = self._turn(f"It stays. The owner said: {told}\nChoose again.")
+                        continue
+                try:
+                    self._decide(ticket, answer)
+                except Failed as error:
+                    if not _request(task):  # its agent went on by itself meanwhile
+                        run.enter("building")
+                        return
+                    said = self._turn(f"{error}\nCorrect it.")
+                    continue
+                source = "the lead of the build" + (", with your answer" if told else "")
+                self._noted(ticket, menu, answer, "you" if action in OWNERS else source)
+                run.enter("building")
+                return
+        raise Failed(f"nobody could decide about {ticket}")
+
+    def _decide(self, ticket: str, answer: dict) -> None:
+        kept = {k: answer[k] for k in ("action", "reason", "answer") if answer.get(k)}
+        args = ("decide", str(self._desk.plan), ticket.lower(), "--json", "-")
+        _orchestrated(self._desk, *args, given=json.dumps(kept))
+
+    def _noted(self, ticket: str, menu: list[str], answer: dict, source: str) -> None:
+        held = (team_board.read(self._run.id) or {}).get("decisions", ())
+        others = ", ".join(each for each in menu if each != answer["action"])
+        self._board.tell(
+            {
+                "tell": "decision",
+                "id": f"B{len(held) + 1}",
+                "choice": _line(f"{ticket}: {answer['action']}"),
+                "rejected": _line(others or "nothing else was possible"),
+                "why": _line(str(answer["reason"])),
+                "source": source,
+                "yours": False,
+            }
+        )
+
+    def ask(self, question: str, recommendation: str, why: str) -> str:
+        """Put a question to the owner and wait for the answer."""
+        name = f"Q{len((team_board.read(self._run.id) or {}).get('questions', ())) + 1}"
+        told = {"question": question, "recommendation": recommendation, "why": why}
+        kept = self._board.tell({"tell": "question", "id": name, "agent": "lead", **told})
+        if not kept["kept"]:
+            raise Failed(f"a question could not be shown: {kept['refused']}")
+        self._run.enter("asking", "waits for your answer")
+        while (answer := self._board.answer_to(name)) is None:
+            time.sleep(planning.WAIT_SECONDS)
+        self._run.enter("building", "goes on with your answer")
+        return answer
+
+    def _turn(self, message: str) -> str:
+        if self._agent is None:
+            message = f"{self._instructions()}\n\n{message}"
+        assert self._agent is not None
+        return self._agent.turn(message)
+
+    def _instructions(self) -> str:
+        """Open the lead's own place, where it can read all of the run and write none of it."""
+        run, desk = self._run, self._desk
+        own, name = run.folder / "lead", f"{run.id}-lead"
+        own.mkdir(exist_ok=True, mode=0o700)
+        file = run_place.folder(name) / "place" / "place.json"
+        if not file.is_file():
+            desk.trees.mkdir(exist_ok=True)
+            read = [desk.code, desk.trees, desk.given, desk.plan.parent, desk.state]
+            file = run_place.create(name, "building", run.repository, [own], read, team=False)
+        self._agent = planning.Agent(run, self._board, "lead", file, own, alone=True)
+        words = {
+            "plan": str(desk.plan.parent),
+            "code": str(desk.code),
+            "trees": str(desk.trees),
+            "state": str(desk.kept[1]),
+            "issue": str(desk.given / "issue.md"),
+            "skills": str(desk.given / "skills"),
+        }
+        return planning._prompt("build-lead.md", words)
+
+
+def _request(task: dict) -> dict:
+    """The driver's request for this ticket while it is open, or nothing."""
+    try:
+        request = json.loads(Path(task["request"]["path"]).read_bytes())
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}  # the driver has booked it and not written it yet
+    return request if request.get("status") == "open" else {}
+
+
+def _last_object(said: str) -> dict:
+    """The object that ends an answer, whatever is said before it."""
+    for at in (at for at, sign in enumerate(said) if sign == "{"):
+        with contextlib.suppress(ValueError):
+            found, end = json.JSONDecoder().raw_decode(said, at)
+            if isinstance(found, dict) and not said[end:].strip("` \n"):
+                return found
+    return {}
+
+
+# GitHub -----------------------------------------------------------------------------------------
+
+
+def _said(*args: str, cwd: Path | None = None) -> str:
+    try:
+        said = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired as error:
+        raise Failed(f"GitHub did not answer {' '.join(args[:2])}") from error
+    if said.returncode:
+        raise Failed(f"GitHub refused {' '.join(args[:2])}: {said.stderr.strip()[-300:]}")
+    return said.stdout
+
+
+def merge(run: Build, url: str, head: str) -> bool:
+    """Merge one ticket's reviewed commit into the run's own trunk; False when GitHub does not do it
+    now. What goes into the default branch only the owner merges, whatever asks for it."""
+    view = ("repo", "view", run.repository, "--json", "defaultBranchRef")
+    try:
+        shown = _said("pr", "view", url, "--json", "baseRefName,headRefOid,state,isDraft")
+        default = json.loads(_said(*view))["defaultBranchRef"]["name"]
+    except Failed:  # a lost connection; the next look asks again
+        return False
+    seen = json.loads(shown)
+    into = seen["baseRefName"]
+    if into in (*NEVER, default, run.main) or not into.startswith(TRUNK) or into != run.base:
+        raise Refused(f"{url} goes into {into}: only you merge that")
+    if seen["state"] == "MERGED":
+        return True
+    if seen["state"] != "OPEN" or seen["isDraft"] or not head or seen["headRefOid"] != head:
+        return False
+    try:
+        _said("pr", "merge", url, "--squash", "--match-head-commit", head)
+    except Failed:
+        return False
+    return True
+
+
+def _title(run: Build) -> str:
+    return _line(run.goal or run.title)[:200]
+
+
+def _opened(run: Build, desk: Desk) -> str:
+    """The one pull request that takes the trunk to the default branch."""
+    asked = ["pr", "list", "-R", run.repository, "--head", run.base, "--base", run.main]
+    if there := json.loads(_said(*asked, "--state", "open", "--json", "url")):
+        return there[0]["url"]
+    body = _body(run, desk)
+    made = ["pr", "create", "-R", run.repository, "--head", run.base, "--base", run.main]
+    found = PULL.search(_said(*made, "--title", _title(run), "--body", body, cwd=desk.code))
+    if not found:
+        raise Failed("GitHub did not say which pull request it opened")
+    return found[0]
+
+
+def _introduced(run: Build, desk: Desk) -> None:
+    """Say in a single ticket's pull request what the owner needs to judge it."""
+    held = json.loads(_said("pr", "view", run.pull, "--json", "body"))["body"] or ""
+    ours = _body(run, desk)
+    if ours.splitlines()[0] not in held:
+        _said("pr", "edit", run.pull, "--body", f"{ours}\n\n{held}")
+
+
+def _body(run: Build, desk: Desk) -> str:
+    lines = [run.goal, "", f"For {run.repository}#{run.number}."]
+    ledger = _ledger(desk)
+    states, pulls = _states(desk, ledger), _pulls(ledger)
+    if run.trunk:
+        lines += ["", "## Tickets", ""]
+        for each in desk.model.tickets:
+            state = "left out" if states[each.id][0] == "SKIPPED" else pulls.get(each.id, "done")
+            lines.append(f"- {each.id} {_line(each.delivers)}: {state}")
+    planned = (team_board.read(run.of) or {}).get("decisions", ())
+    if yours := [each for each in planned if each["yours"]]:
+        lines += ["", "## Your calls", ""]
+        lines += [f"- {each['id']} {each['choice']} Why: {each['why']}" for each in yours]
+    if built := (team_board.read(run.id) or {}).get("decisions", ()):
+        lines += ["", "## Decided while it was built", ""]
+        lines += [f"- {each['choice']}. Why: {each['why']}" for each in built]
+    return "\n".join(lines)
+
+
+# What the operator sees -------------------------------------------------------------------------
+
+
+def _pulls(ledger: dict) -> dict[str, str]:
+    """Each ticket's newest pull request."""
+    found = {}
+    for task in ledger.get("tasks", {}).values():
+        if url := task.get("pr") or (task.get("report") or {}).get("pr"):
+            found[task["packet"]["unit"].upper()] = url
+    return found
+
+
+def _show(run: Build, board: team_board.Board, desk: Desk, ledger: dict, shown: dict) -> None:
+    """Tell the board how far each ticket is; only what changed is written."""
+    states, pulls = _states(desk, ledger), _pulls(ledger)
+    gates = {t["packet"]["unit"].upper(): t.get("gate") for t in ledger.get("tasks", {}).values()}
+    for each in desk.model.tickets:
+        state, why = states[each.id]
+        if state == "COMPLETE":
+            now, doing = "done", "is built"
+        elif state in ("SKIPPED", "BLOCKED"):
+            now, doing = "failed", f"{state.lower()}: {why}"
+        elif state == "needs you":
+            now, doing = "waiting", f"is yours: {why}"
+        elif each.id in gates:
+            gate = gates[each.id]
+            now = "waiting" if gate in ("requested", "awaiting-merge") else "working"
+            doing = GATES.get(gate, "goes on")
+        else:
+            now, doing = "waiting", "waits for " + (", ".join(each.blocked_by) or "its turn")
+        told = {"tell": "agent", "name": each.id, "state": now}
+        told["doing"] = _line(f"{doing} · {each.delivers}")
+        if shown.get(each.id) != told and board.tell(told)["kept"]:
+            shown[each.id] = told
+        if url := pulls.get(each.id):
+            row = (url, "merged" if state == "COMPLETE" else "open")
+            if shown.get(f"{each.id} pull") != row:
+                _told(board, run, url, each.delivers, run.base, row[1])
+                shown[f"{each.id} pull"] = row
+
+
+def _told(  # noqa: PLR0913 - one row of the board
+    board: team_board.Board, run: Build, url: str, title: str, into: str, state: str
+) -> None:
+    if found := PULL.fullmatch(url):
+        row = {"repository": run.repository, "number": int(found[1]), "title": _line(title)}
+        board.tell({"tell": "pull_request", **row, "into": into, "state": state})

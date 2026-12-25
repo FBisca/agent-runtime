@@ -66,6 +66,25 @@ def test_a_runs_commands_get_a_home_and_copies_of_their_own(mac):
     assert not any(str(own / "place").startswith(folder) for folder in said["write"])
 
 
+def test_flutter_takes_its_packages_from_the_cache_in_every_command(mac, tmp_path):
+    real = mac / "tools/flutter/bin/flutter"
+    real.write_text('#!/bin/sh\necho "$*"\n')
+    real.chmod(0o700)
+    opened()
+    program = run_place.folder("building-1") / "engine" / "flutter"
+
+    def said(*args):
+        done = run_place.subprocess.run([program, *args], cwd=tmp_path, capture_output=True)
+        return done.stdout.decode().splitlines()
+
+    assert said("test", "a b") == ["test --no-pub a b"]
+    assert said("build", "apk", "--debug") == ["build apk --no-pub --debug"]
+    assert said("pub", "get") == ["pub get --offline"]
+    assert said("--version") == ["--version"]
+    (tmp_path / "pubspec.yaml").write_text("name: app\n")
+    assert said("analyze") == ["pub get --offline", "analyze --no-pub"], "its packages changed"
+
+
 def test_a_copied_tool_that_cannot_find_its_packages_opens_no_run(mac, monkeypatch):
     monkeypatch.setattr(run_place, "run", lambda *said: settled(said, 1))
     for _ in range(2):  # the second try is not stopped by what the first one left

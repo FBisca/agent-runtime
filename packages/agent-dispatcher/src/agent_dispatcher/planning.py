@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from importlib import resources
 from pathlib import Path
+from typing import ClassVar
 
 from agent_orchestrator import config
 
@@ -40,7 +41,7 @@ from . import (
 from .discovery import PreviewError
 from .places import Refused
 
-RUN = re.compile(r"planning-[0-9a-f]{12}")
+RUN = re.compile(r"(planning|building)-[0-9a-f]{12}")
 LARGE, MEDIUM = "large", "medium"
 MODELS = {
     "claude": {LARGE: "claude-opus-5-6", MEDIUM: "claude-sonnet-5-6"},
@@ -69,6 +70,9 @@ class Failed(PreviewError):
 class Run:
     """What this Mac keeps of one run, for the screen and for the step after it."""
 
+    COMMAND: ClassVar[str] = "plan"  # what holds it in its terminal
+    BUSY: ClassVar[str] = "another plan is being written; one runs at a time"
+
     id: str
     repository: str
     number: int
@@ -85,7 +89,7 @@ class Run:
 
     @property
     def folder(self) -> Path:
-        return _runs() / self.id
+        return _runs(self.id.partition("-")[0]) / self.id
 
     def save(self) -> None:
         self.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -99,33 +103,50 @@ class Run:
         with contextlib.suppress(OSError):  # its terminal may be gone
             print(f"{time.strftime('%H:%M')}  {phase}{f': {note}' if note else ''}", flush=True)
 
+    def work(self) -> None:
+        """Take the run to its end."""
+        _plan(self)
 
-def _runs() -> Path:
-    return run_place.folder("runs").parents[1] / "planning"
+    def close(self) -> None:
+        """What is dropped once the run is over: its copies."""
+        _cleared(self)
+
+
+def _class(kind: str) -> type[Run]:
+    if kind == "planning":
+        return Run
+    from . import building  # which is written on top of this module
+
+    return building.Build
+
+
+def _runs(kind: str = "planning") -> Path:
+    return run_place.folder("runs").parents[1] / kind
 
 
 def load(run: str) -> Run:
-    if not RUN.fullmatch(run):
-        raise Refused(f"{run!r} is no planning run")
+    named = RUN.fullmatch(run)
+    if not named:
+        raise Refused(f"{run!r} is no run of a team")
     try:
-        return Run(**json.loads((_runs() / run / "run.json").read_bytes()))
+        return _class(named[1])(**json.loads((_runs(named[1]) / run / "run.json").read_bytes()))
     except (OSError, ValueError, TypeError) as error:
         raise Refused(f"{run} is not kept on this Mac") from error
 
 
-def runs() -> list[Run]:
-    """Every run this Mac keeps, the newest first."""
+def runs(kind: str = "planning") -> list[Run]:
+    """Every run of this kind that this Mac keeps, the newest first."""
     found = []
-    for each in _runs().glob("planning-*/run.json"):
+    for each in _runs(kind).glob(f"{kind}-*/run.json"):
         with contextlib.suppress(Refused):
             found.append(load(each.parent.name))
     return sorted(found, key=lambda run: -run.began)
 
 
-def listed() -> list[dict]:
+def listed(kind: str = "planning") -> list[dict]:
     """Every run the operator has not set aside, as the screen shows a run of the Dispatcher."""
     found = []
-    for run in runs():
+    for run in runs(kind):
         if run.phase == "set aside":
             continue
         live = run.phase not in OVER and (lives(run) or time.time() - run.began < OPEN_SECONDS)
@@ -155,10 +176,10 @@ def listed() -> list[dict]:
     return found
 
 
-def offered(repository: str) -> list[str]:
-    """The agents that can plan for this repository now; none where planning has no sandbox."""
+def offered(repository: str, step: str = "planning") -> list[str]:
+    """The agents that can do this step for this repository now; none where it has no sandbox."""
     try:
-        if places.place("planning", repository).kind != "sandbox":
+        if places.place(step, repository).kind != "sandbox":
             return []
     except Refused:
         return []
@@ -207,6 +228,20 @@ def _terminal(run: Run) -> str:
 def start(checkout: Path, repository: str, number: int, cli: str, triaged: str = "") -> Run:
     """Open the terminal that plans this issue, with what a triage run found. Only the operator
     starts one."""
+    may_start("planning", repository, cli)
+    issue = _gh("issue", "view", str(number), "-R", repository, "--json", ISSUE)
+    found = interactive_result.render(interactive_result.reopen(triaged)) if triaged else ""
+    run = Run(f"planning-{secrets.token_hex(6)}", repository, number, _line(issue["title"]), cli)
+    _kept(run)
+    (run.folder / "issue.json").write_text(json.dumps(issue), encoding="utf-8")
+    if found:
+        (run.folder / "triage.md").write_text(found, encoding="utf-8")
+    (run.folder / "checkout").write_text(str(checkout.resolve()), encoding="utf-8")
+    return opened(run)
+
+
+def may_start(step: str, repository: str, cli: str) -> None:
+    """Refuse a start that is not the operator's own, or that has nowhere to run."""
     runtime = controls.runtime_boundary()
     try:
         runtime.require_operator()
@@ -214,23 +249,25 @@ def start(checkout: Path, repository: str, number: int, cli: str, triaged: str =
         raise Refused(str(error)) from error
     if cli not in MODELS or not shutil.which(cli):
         raise Refused(f"{cli} is not installed on this Mac")
-    if places.place("planning", repository).kind != "sandbox":
-        raise Refused("planning runs only in a sandbox")
+    if places.place(step, repository).kind != "sandbox":
+        raise Refused(f"{step} runs only in a sandbox")
     run_place.sandbox()
-    issue = _gh("issue", "view", str(number), "-R", repository, "--json", ISSUE)
-    found = interactive_result.render(interactive_result.reopen(triaged)) if triaged else ""
-    run = Run(f"planning-{secrets.token_hex(6)}", repository, number, _line(issue["title"]), cli)
-    _runs().mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(_runs() / "start.lock", "w") as lock:  # so that two starts do not both pass
+
+
+def _kept(run: Run) -> None:
+    """Keep a run that starts, unless another of its kind goes on."""
+    kind = run.folder.parent
+    kind.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(kind / "start.lock", "w") as lock:  # so that two starts do not both pass
         fcntl.flock(lock, fcntl.LOCK_EX)
-        _settled()
+        _settled(kind.name)
         run.save()
-    (run.folder / "issue.json").write_text(json.dumps(issue), encoding="utf-8")
-    if found:
-        (run.folder / "triage.md").write_text(found, encoding="utf-8")
-    (run.folder / "checkout").write_text(str(checkout.resolve()), encoding="utf-8")
-    command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "plan", "--run", run.id]
-    opened = subprocess.run(
+
+
+def opened(run: Run) -> Run:
+    """The run, held from now on by a terminal of its own."""
+    command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", run.COMMAND, "--run", run.id]
+    said = subprocess.run(
         ["hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--name", run.id[:32]]
         + ["--cwd", str(run.folder), "--", *command],
         capture_output=True,
@@ -238,23 +275,23 @@ def start(checkout: Path, repository: str, number: int, cli: str, triaged: str =
         timeout=30,
     )
     try:
-        terminal = json.loads(opened.stdout)["address"]
+        terminal = json.loads(said.stdout)["address"]
     except (ValueError, KeyError, TypeError) as error:
         run.enter("failed", "its terminal did not open")
-        raise Failed((opened.stderr or opened.stdout).strip()[-300:]) from error
+        raise Failed((said.stderr or said.stdout).strip()[-300:]) from error
     (run.folder / "terminal").write_text(terminal, encoding="utf-8")
     return run
 
 
-def _settled() -> None:
+def _settled(kind: str = "planning") -> None:
     """Refuse while a run goes on; where one ended without it, note that and drop its copies."""
-    for each in runs():
+    for each in runs(kind):
         if each.phase not in OVER:
             if lives(each) or time.time() - each.began < OPEN_SECONDS:
-                raise Refused("another plan is being written; one runs at a time")
+                raise Refused(each.BUSY)
             each.enter("failed", "its terminal closed")
         if any((each.folder / name).exists() for name in COPIES):
-            _cleared(each)
+            each.close()
 
 
 ISSUE = "title,body,comments,url"
@@ -279,14 +316,14 @@ def lives(run: Run) -> bool:
 
 
 def hold(name: str) -> int:
-    """Plan to the end. What a refusal says is kept with the run, for the screen."""
+    """Take a run to its end. What a refusal says is kept with the run, for the screen."""
     run = load(name)
     if run.phase != "starting":
         raise Refused(f"{name} was started already")
     for each in (signal.SIGTERM, signal.SIGHUP):  # a closed terminal says the second
         signal.signal(each, _stopped)
     try:
-        _plan(run)
+        run.work()
     except PreviewError as error:
         run.enter("failed", _line(str(error)))
     except (KeyboardInterrupt, SystemExit):
@@ -298,7 +335,7 @@ def hold(name: str) -> int:
         for each in (signal.SIGTERM, signal.SIGHUP):  # hc says both, and this must end
             signal.signal(each, signal.SIG_IGN)
         _dismissed()
-        _cleared(run)
+        run.close()
     return 0 if run.phase == "ready" else 1
 
 
@@ -432,7 +469,7 @@ def _top(folder: Path) -> Path:
     return Path(_git("rev-parse", "--show-toplevel", cwd=folder))
 
 
-def _copied(source: Path, copy: Path) -> str:
+def _copied(source: Path, copy: Path, whole: bool = False) -> str:
     """A copy of what is published on the default branch, and of nothing else that the operator's
     own repository holds. It shares no file with that one and has no way back to it."""
     revision = _git("ls-remote", "origin", "HEAD", cwd=source).split("\t")[0]
@@ -440,9 +477,9 @@ def _copied(source: Path, copy: Path) -> str:
     copy.parent.mkdir(parents=True, exist_ok=True)
     _git("init", "-q", str(copy))
     _git("fetch", "-q", "--no-tags", str(source), revision, cwd=copy)
-    _git(
-        "sparse-checkout", "set", "--no-cone", "/*", *(f"!*.{kind}" for kind in PICTURES), cwd=copy
-    )
+    if not whole:
+        kinds = (f"!*.{kind}" for kind in PICTURES)
+        _git("sparse-checkout", "set", "--no-cone", "/*", *kinds, cwd=copy)
     _git("checkout", "-q", "--detach", revision, cwd=copy)
     ours, theirs = source / config.CONFIG_PATH, copy / config.CONFIG_PATH
     if ours.is_file():  # a repository may keep its settings on this Mac alone
@@ -451,17 +488,17 @@ def _copied(source: Path, copy: Path) -> str:
     return revision
 
 
-def _skills(into: Path) -> str:
-    """The planning skills as they are published now, whatever the operator's own copy holds."""
-    installed = Path.home() / ".claude" / "skills" / SKILLS[0]
+def _skills(into: Path, names: tuple[str, ...] = SKILLS) -> str:
+    """These skills as they are published now, whatever the operator's own copy holds."""
+    installed = Path.home() / ".claude" / "skills" / names[0]
     if not installed.is_dir():
-        raise Refused(f"the {SKILLS[0]} skill is not installed in ~/.claude/skills")
+        raise Refused(f"the {names[0]} skill is not installed in ~/.claude/skills")
     source = _top(installed.resolve())
     _git("fetch", "-q", "origin", "HEAD", cwd=source)
     revision = _git("rev-parse", "FETCH_HEAD", cwd=source)
     root = installed.resolve().parent.relative_to(source)
     into.mkdir()
-    for name in SKILLS:
+    for name in names:
         listed = _git("ls-tree", "-r", "--name-only", revision, f"{root}/{name}/", cwd=source)
         for path in listed.splitlines():
             target = into / Path(path).relative_to(root)
@@ -561,7 +598,7 @@ def _reviewed(run: Run, board: team_board.Board, desk: Desk) -> None:
     own = run.folder / "review"
     own.mkdir(mode=0o700)
     read = [desk.cwd, run.folder / "given"]
-    file = run_place.create(f"{run.id}-review", "planning", run.repository, [own], read)
+    file = run_place.create(f"{run.id}-review", "planning", run.repository, [own], read, team=False)
     words = {**desk.words, "plan": str(run.folder / "given" / "plan")}
     reviewer = Agent(run, board, "reviewer", file, own)
     said = reviewer.turn(_prompt("plan-review.md", words))
@@ -603,10 +640,18 @@ class Agent:
     """One agent this program starts itself. A turn is one run of its program, which ends with its
     answer; the next turn goes on with the same conversation."""
 
-    def __init__(self, run: Run, board: team_board.Board, name: str, file: Path, cwd: Path):
+    def __init__(  # noqa: PLR0913 - each is one thing the agent is
+        self,
+        run: Run,
+        board: team_board.Board,
+        name: str,
+        file: Path,
+        cwd: Path,
+        alone: bool = False,  # it starts no agent, and the ones of this terminal are not its own
+    ):
         self._run, self._board, self._name = run, board, name
         self._file, self._cwd, self._model = file, cwd, MODELS[run.cli][LARGE]
-        self._session = ""
+        self._session, self._alone = "", alone
         self._doing = "starts"
         self._log = run.folder / f"{name}.jsonl"
 
@@ -614,7 +659,9 @@ class Agent:
         from agent_runtime import pi_mcp, place
 
         env = {**os.environ, place.VARIABLE: str(self._file)}
-        if self._run.cli == "pi":  # which finds the runtime's tools in its own settings only
+        if (
+            self._run.cli == "pi" and not self._alone
+        ):  # which finds the runtime's tools in its own settings only
             try:
                 pi_mcp.ensure(env)
             except pi_mcp.PiMcpError as error:
@@ -639,7 +686,8 @@ class Agent:
             late = threading.Timer(TURN_SECONDS, lambda: (slow.set(), _end(child)))
             late.start()
             helpers = threading.Thread(target=self._helpers, args=[over], daemon=True)
-            helpers.start()
+            if not self._alone:
+                helpers.start()
             try:
                 for line in child.stdout:
                     log.write(line)
@@ -654,8 +702,9 @@ class Agent:
                 late.cancel()
                 _end(child)
                 over.set()
-                helpers.join()
-                _dismissed()
+                if not self._alone:
+                    helpers.join()
+                    _dismissed()
         if code or failed or not said or slow.is_set():
             self._tell("failed")
             why = f"it took longer than {TURN_SECONDS} seconds" if slow.is_set() else failed

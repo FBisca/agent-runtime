@@ -76,6 +76,7 @@ NEEDS = {
     "triage_held": ("proposal waits", "proposal waits"),
     "run_question": ("asks you", "asks you"),
     "plan_ready": ("plan waits", "plan waits"),
+    "build_ready": ("PR waits", "PR waits"),
 }
 # What a lead that will not act left behind; the operator's own step has no such line.
 UNDONE = {
@@ -117,6 +118,7 @@ PLAN_LOOKS = {
     "starting": ("●", "starts", "work"),
     "preparing": ("●", "preparing", "work"),
     "planning": ("●", "planning", "work"),
+    "building": ("●", "building", "work"),
     "reviewing": ("●", "in review", "work"),
     "asking": ("!", "asks you", "need"),
     "ready": ("✓", "plan waits", "need"),
@@ -545,6 +547,12 @@ def start_plan(provider: str, workspace: str, issue: str, triaged: str) -> str:
     return "opened; it waits for you when the plan is whole"
 
 
+def start_build(run: str) -> str:
+    """Approve this plan and let a team build it, or let a build go on; the choice is the approval."""
+    run_command([sys.executable, "-P", "-m", "agent_dispatcher.cli", "build", run], 120)
+    return "opened; its pull request waits for you when it is built"
+
+
 def answer_choice(start: dict, over: threading.Event) -> str:
     """Approve the run the operator chose once it asks; what is left for them to do, or "".
 
@@ -705,6 +713,16 @@ def goes_on(assignment: str) -> bool:
         return run.phase not in planning.OVER and planning.lives(run)
     jobs = overview.triage_jobs(controls.request("status"), overview.RUNNING_PHASES)
     return any(job["assignment_id"] == assignment for job in jobs)
+
+
+def plan_look(run: dict) -> tuple[str, str, str]:
+    """How a team's run is marked; a build that is over leaves a pull request, not a plan."""
+    built = run["assignment_id"].startswith("building-") and run["phase"] == "ready"
+    return ("✓", "PR waits", "need") if built else PLAN_LOOKS[run["phase"]]
+
+
+def work_on(run: str):
+    return partial(start_build, run)
 
 
 def counted(number: int, word: str) -> str:
@@ -1001,7 +1019,8 @@ class Screen:
         """Whether a run is under way, or may be: one was just started, or the last try to read
         them failed."""
         running = overview.triage_jobs(status, overview.RUNNING_PHASES)
-        plans = any(plan["live"] for plan in status.get("planning", ()))
+        teams = (*status.get("planning", ()), *status.get("building", ()))
+        plans = any(run["live"] for run in teams)
         return bool(running) or plans or self.starting == "listing" or "error" in status
 
     def _loaded(self, answer, error) -> None:
@@ -1137,7 +1156,8 @@ class Screen:
 
     def _job(self, assignment_id: str) -> dict | None:
         status = self._status() or {}
-        jobs = (*status.get("interactive_jobs", ()), *status.get("planning", ()))
+        teams = (*status.get("planning", ()), *status.get("building", ()))
+        jobs = (*status.get("interactive_jobs", ()), *teams)
         return next((job for job in jobs if job["assignment_id"] == assignment_id), None)
 
     def _projects(self) -> list[dict]:
@@ -1304,7 +1324,8 @@ class Screen:
             self._dispatcher_rows(inner),
             section(inner, "? Needs you", "need", need_rows, str(len(needs))),
             section(inner, "◷ Triage runs", "work", self._run_rows(inner), "→ to open"),
-            section(inner, "◷ Plans", "work", self._planned_rows(inner), "→ to open"),
+            section(inner, "◷ Plans", "work", self._planned_rows(inner, "planning"), "→ to open"),
+            section(inner, "◷ Builds", "work", self._planned_rows(inner, "building"), "→ to open"),
             section(inner, "→ Next issue", "next", self._queue_rows(inner)),
             section(inner, "Actions", "work", self._action_rows(inner), "Enter to run"),
             waiting=bool(needs),
@@ -1393,11 +1414,11 @@ class Screen:
             rows += [self._job_row(room, job) for job in earlier] if opened else []
         return rows
 
-    def _planned_rows(self, room: int) -> list[Row]:
-        """Every plan a team writes or wrote, with the team under one that goes on."""
+    def _planned_rows(self, room: int, step: str) -> list[Row]:
+        """Every plan a team writes or builds, with the team under one that goes on."""
         rows = []
-        for plan in (self._status() or {}).get("planning", ()):
-            mark, word, style = PLAN_LOOKS[plan["phase"]]
+        for plan in (self._status() or {}).get(step, ()):
+            mark, word, style = plan_look(plan)
             since = plan["ended_at"] or plan["began_at"]
             right = f"{word} {spelled(self.clock() - since):>{8 if room >= 50 else 0}}"
             name = (job_name(plan), "")
@@ -1415,15 +1436,16 @@ class Screen:
         if plan is None:
             return wrapped(room, "This plan is no longer listed.", "dim")
         name = plan["assignment_id"]
-        mark, word, style = PLAN_LOOKS[plan["phase"]]
+        mark, word, style = plan_look(plan)
         title = phrase(inner, (f"{mark} {word}", f"{style} head"), right=job_name(plan), tail="dim")
         rows = wrapped(inner, triage_consent.inert(plan["title"]), "head")
         rows += quoted(inner, plan["goal"]) if plan["goal"] else []
         rows += wrapped(inner, plan["note"], "dim") if plan["note"] else []
         if plan["tickets"]:
             rows += wrapped(inner, counted(plan["tickets"], "ticket"), "dim")
-        actions = []
-        if plan["phase"] == "ready":
+        actions, built = [], name.startswith("building-")
+        if plan["phase"] == "ready" and not built:
+            actions += self._build_rows(inner, plan)
             read = partial(planning.brief, name)
             actions.append(self._read_row(inner, "plan", plan["plan"], read, "markdown"))
         if plan["board"]:
@@ -1440,6 +1462,10 @@ class Screen:
             act = partial(self._act, "stop", partial(planning.stop, name))
             actions.append(Row(line, ("stop", name), act))
         else:
+            if built and plan["phase"] in ("failed", "stopped"):
+                line = action_line(inner, "Go on", issue_name(plan))
+                start = None if self.starting else partial(self._start, "Go on", work_on(name))
+                actions.append(Row(line, ("again", name), start))
             line = action_line(inner, "Set aside", issue_name(plan))
             act = partial(self._act, "set aside", partial(planning.set_aside, name))
             actions.append(Row(line, ("aside", name), act))
@@ -1452,6 +1478,21 @@ class Screen:
             section(inner, "Actions", "work", actions, "Enter to run"),
             waiting=plan["phase"] in ("ready", "asking"),
         )
+
+    def _build_rows(self, room: int, plan: dict) -> list[Row]:
+        """The approval of a whole plan, which starts its build; or where that build is."""
+        name = plan["assignment_id"]
+        if made := self._job(plan.get("build") or ""):
+            view = View("planned", (job_name(made), made["assignment_id"]))
+            line = action_line(room, "Open its build", plan_look(made)[1])
+            return [Row(line, ("built", name), partial(self._open, view), enters=True)]
+        if not plan.get("can_build"):
+            return []
+        if any(run["live"] for run in (self._status() or {}).get("building", ())):
+            return wrapped(room, "It can be built once the other build is over.", "dim")
+        label = "Approve and build"
+        start = None if self.starting else partial(self._start, label, work_on(name))
+        return [Row(action_line(room, label, issue_name(plan)), ("build", name), start)]
 
     def _plan_menu(self, room: int, job: dict) -> list[Row]:
         """The agents that can plan the issue of this triage run, where planning has a place."""
@@ -1810,7 +1851,7 @@ class Screen:
         if kind == overview.QUESTION and (job := self._job(item["assignment_id"])):
             row = self._team_row(room, job, "")
             return [row._replace(line=line, key=("asked", job["assignment_id"], item["question"]))]
-        if kind == overview.PLANNED and (job := self._job(item["assignment_id"])):
+        if kind in (overview.PLANNED, overview.BUILT) and (job := self._job(item["assignment_id"])):
             view = View("planned", (job_name(job), job["assignment_id"]))
             key = ("plan ready", job["assignment_id"])
             return [Row(line, key, partial(self._open, view), enters=True)]
