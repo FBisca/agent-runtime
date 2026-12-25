@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import traceback
 import unittest
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -129,6 +130,11 @@ class FakeHcProcess:
                 self.returncode = (
                     exit.code if isinstance(exit.code, int) else int(exit.code is not None)
                 )
+            except (
+                Exception
+            ):  # as a program that crashes: it failed, and whoever started it goes on
+                err.write(traceback.format_exc())
+                self.returncode = 1
             finally:
                 sys.argv = saved
         self.args, self.pid = argv, 0

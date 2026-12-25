@@ -4,6 +4,7 @@ import builtins
 import io
 import subprocess
 import sys
+import traceback
 from functools import partial
 from types import SimpleNamespace
 
@@ -25,5 +26,8 @@ def ran(script, command):
         if isinstance(code, str):
             complained.write(code)
             code = 1
+    except Exception:  # a program that crashes has failed, and whoever started it goes on
+        complained.write(traceback.format_exc())
+        code = 1
     out, err = (text.getvalue().encode() for text in (said, complained))
     return subprocess.CompletedProcess(command, code, out, err)
