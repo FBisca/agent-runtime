@@ -68,15 +68,17 @@ def _said(body: str) -> str:
 
 
 def matching(issues: list[dict], typed: str, repository: str = "") -> list[dict]:
-    """The issues that hold every word typed; a title says more than a label, so it comes first."""
+    """The issues that hold every word typed: the very number first, then a title, then a label."""
     words = typed.casefold().split()
 
     def holds(*parts) -> bool:
         text = " ".join(map(str, parts)).casefold()
         return all(word in text for word in words)
 
-    def named(issue) -> bool:
-        return holds(f"#{issue['number']}", issue["title"])
+    def rank(issue) -> int:
+        if typed.strip().removeprefix("#") == str(issue["number"]):
+            return 0
+        return 1 if holds(f"#{issue['number']}", issue["title"]) else 2
 
     found = [
         issue
@@ -84,7 +86,9 @@ def matching(issues: list[dict], typed: str, repository: str = "") -> list[dict]
         if (not repository or issue["repository"] == repository)
         and holds(f"#{issue['number']}", issue["title"], *issue["labels"], issue["word"])
     ]
-    return sorted(found, key=lambda issue: (issue["repository"].casefold(), not named(issue)))
+    return sorted(
+        found, key=lambda issue: (bool(rank(issue)), issue["repository"].casefold(), rank(issue))
+    )
 
 
 def age(issue: dict, now: float) -> str:
