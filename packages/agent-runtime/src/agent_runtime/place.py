@@ -348,16 +348,24 @@ def _kept(place):
 
 def _links(place):
     """Every `.git` below a work folder: in a worktree it is a file that names the folder Git takes
-    its settings from. The work folder's own `.git` holds its commits, unless it is such a file. The
-    entry of each worktree is named in full, for a pattern would let the entry itself be swapped."""
-    own = [f"{folder}/.git" for folder in place["work"] if os.path.isfile(f"{folder}/.git")]
-    entries = [
-        str(entry / name)
+    its settings from. The work folder's own `.git` holds its commits, unless it is such a file, or
+    is still to be made beside a repository of this run. The entry of each worktree is named in full,
+    for a pattern would let the entry itself be swapped."""
+    main = any(os.path.isdir(f"{folder}/.git") for folder in place["work"])
+    links = (f"{folder}/.git" for folder in place["work"])
+    own = [link for link in links if not os.path.isdir(link) and (main or os.path.isfile(link))]
+    entries = {
+        entry
         for folder in place["work"]
-        for entry in Path(folder).glob(".git/worktrees/*")
-        for name in ("commondir", "gitdir", "config.worktree")
-    ]
-    return [*own, *entries, *(f"{folder}/*/**/.git" for folder in place["work"])]
+        if f"{folder}/.git" not in own
+        for entry in (
+            *Path(folder).glob(".git/worktrees/*"),
+            *(Path(folder, ".git/worktrees", Path(each).parent.name) for each in own),
+        )
+    }
+    names = ("commondir", "gitdir", "config.worktree")
+    pinned = sorted(str(entry / name) for entry in entries for name in names)
+    return [*own, *pinned, *(f"{folder}/*/**/.git" for folder in place["work"])]
 
 
 def _folders(folders):

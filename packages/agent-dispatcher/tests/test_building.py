@@ -1,0 +1,312 @@
+"""A whole build with stand-in agents and a made-up GitHub: the real driver, places and Git."""
+
+import json
+import os
+import signal
+import sys
+import threading
+
+import pytest
+import stand_ins
+from agent_dispatcher import building, places, planning, run_place, team_board
+from test_plan_check import BRIEF, PLAN
+from test_planning import STAND_IN, home  # noqa: F401 - the same repositories and settings
+
+pytestmark = [pytest.mark.integration, pytest.mark.spec("A plan built by a team of agents")]
+REPOSITORY, PLANNED = "acme/app", "planning-0123456789ab"
+BUILD = "building-0123456789ab"
+TWO = PLAN.replace("satisfies: [S1, S2]", "satisfies: [S1]").replace(
+    "tests/test_export.py", "tests/test_one.py"
+)
+TWO += """\
+  - id: T2
+    delivers: An empty export with its header row.
+    satisfies: [S2]
+    paths: [src/export.py, tests/test_two.py]
+    size: small
+    difficulty: simple
+    blocked_by: [T1]
+"""
+ONE = {"T1": {"satisfies": ["S1", "S2"], "test": "tests/test_export.py"}}
+BOTH = {
+    "T1": {"satisfies": ["S1"], "test": "tests/test_one.py"},
+    "T2": {"satisfies": ["S2"], "test": "tests/test_two.py"},
+}
+
+
+@pytest.fixture(params=["claude", "pi"])
+def build(home, tmp_path, monkeypatch, request):  # noqa: F811
+    """Hold a build of this plan, and return it as it ended."""
+    programs, world = tmp_path / "programs", tmp_path / "world"
+    for each in (programs, world):
+        each.mkdir()
+    monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("STAND_INS", str(world))
+    monkeypatch.delenv("AGENT_RUNTIME_HOME", raising=False)
+    monkeypatch.setattr(building, "LOOK_SECONDS", 0.2)
+    monkeypatch.setattr(planning, "WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(building, "WAITS", ("--idle-interval", "0", "--settle-seconds", "0"))
+    (world / "origin").symlink_to(home / "work/app.git")
+    listed = {
+        "gh": stand_ins.program("gh", "github"),
+        "agent-runtime": stand_ins.program("agent-runtime", "runtime"),
+        "sandbox": '#!/bin/sh\nexec /bin/bash -c "$4"\n',  # --settings <file> -c <command>
+        request.param: STAND_IN.format(python=sys.executable),
+    }
+    for name, text in listed.items():
+        (programs / name).write_text(text)
+        (programs / name).chmod(0o700)
+    monkeypatch.setattr(run_place, "sandbox", lambda: [str(programs / "sandbox")])
+    (home / ".gitconfig").write_text("[user]\n\tname = Ana\n\temail = ana@example.com\n")
+    places.path().write_text(
+        "steps:\n  planning: sandbox\n  building: sandbox\nsandbox:\n  app: {}\n"
+    )
+    for name in building.SKILLS:
+        own = home / ".claude/skills" / name
+        if not own.exists():
+            own.mkdir()
+            for file in ("SKILL.md", "rules.md"):
+                (own / file).write_text(name)
+
+    def held(contract, tickets, *turns, name=BUILD):
+        (world / "tickets.json").write_text(json.dumps(tickets))
+        (programs / "turns.json").write_text(json.dumps(turns))
+        run = building.Build(name, REPOSITORY, 7, "Last row", request.param)
+        run.of, run.plan, run.goal = (
+            PLANNED,
+            "2026-12-25-keep-last-row",
+            "An export holds every row.",
+        )
+        run.save()
+        for file, text in (("plan.yaml", contract), ("brief.md", BRIEF)):
+            (run.folder / file).write_text(text)
+        issue = {"title": "Last row", "url": "https://example.com/7", "body": "", "comments": []}
+        (run.folder / "issue.json").write_text(json.dumps(issue))
+        (run.folder / "checkout").write_text(str(home / "work/app"))
+        return again(name)
+
+    return held
+
+
+def again(name=BUILD):
+    before = {each: signal.getsignal(each) for each in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        planning.hold(name)
+    finally:
+        for each, handler in before.items():
+            signal.signal(each, handler)
+    return planning.load(name)
+
+
+def pulls():
+    return stand_ins.read("pulls.json", {})
+
+
+def on(branch):
+    origin = stand_ins.world() / "origin"
+    return stand_ins.git(origin, "ls-tree", "-r", "--name-only", branch).splitlines()
+
+
+def test_a_small_ticket_ends_in_one_pull_request_that_the_owner_merges(build):
+    run = build(PLAN, ONE)
+    assert (run.phase, run.note) == ("ready", "its pull request waits for you")
+    (pull,) = pulls().values()
+    assert (pull["baseRefName"], pull["state"], pull["isDraft"]) == ("main", "OPEN", False)
+    assert run.pull == pull["url"]
+    assert "For acme/app#7." in pull["body"] and "T1 is done" in pull["body"]
+    assert "tests/test_export.py" not in on("main")
+
+
+def test_a_larger_plan_goes_through_a_trunk_into_one_pull_request(build):
+    run = build(TWO, BOTH)
+    assert run.phase == "ready", run.note
+    one, two, last = pulls().values()
+    trunk = "trunk/keep-last-row"
+    assert [(each["baseRefName"], each["state"]) for each in (one, two, last)] == [
+        (trunk, "MERGED"),
+        (trunk, "MERGED"),
+        ("main", "OPEN"),
+    ]
+    assert (last["head"], run.pull) == (trunk, last["url"])
+    assert {"tests/test_one.py", "tests/test_two.py"} <= set(on(trunk))
+    assert not {"tests/test_one.py", "tests/test_two.py"} & set(on("main"))
+    assert one["url"] in last["body"] and two["url"] in last["body"]
+    board = team_board.read(run.id)
+    assert board is not None
+    assert [(row["name"], row["state"]) for row in board["agents"]] == [
+        ("T1", "done"),
+        ("T2", "done"),
+    ]
+    assert [row["state"] for row in board["pull_requests"]] == ["merged", "merged", "open"]
+
+
+def decides(**answer):
+    return {"said": f"I read it.\n{json.dumps(answer)}"}
+
+
+RETRY = decides(action="retry", reason="The checkout is sound.")
+STUCK = {"T1": {**ONE["T1"], "blocked": [1]}}
+
+
+def test_the_lead_decides_for_a_ticket_that_is_stuck_and_says_why(build):
+    run = build(PLAN, STUCK, RETRY)
+    assert run.phase == "ready", run.note
+    board = team_board.read(run.id)
+    assert board is not None
+    (row,) = board["decisions"]
+    assert (row["choice"], row["why"]) == ("T1: retry", "The checkout is sound.")
+    (pull,) = pulls().values()
+    assert "T1: retry. Why: The checkout is sound." in pull["body"]
+    place = json.loads((run_place.folder(f"{run.id}-lead") / "place" / "place.json").read_text())
+    assert place["work"] == [str(run.folder / "lead")]
+    assert str(run.folder / "desk/work/app") in place["read"], "it changes nothing it reads"
+
+
+@pytest.fixture
+def owner(monkeypatch):
+    """Answer each question of the build, once it is asked."""
+    monkeypatch.setattr(team_board, "_require_operator", lambda: None)
+    asked, over = [], threading.Event()
+
+    def answered(*answers):
+        def work():
+            left = list(answers)
+            while left and not over.wait(0.05):
+                for row in team_board.waiting(BUILD):
+                    asked.append(row["question"])
+                    team_board.answer(BUILD, row["id"], left.pop(0))
+
+        threading.Thread(target=work, daemon=True).start()
+        return asked
+
+    yield answered
+    over.set()
+
+
+def test_only_the_owner_leaves_a_ticket_out(build, owner):
+    asked = owner("Leave it out.")
+    skip = {"action": "skip", "reason": "It cannot be built."}
+    question = {"question": "Leave T1 out?", "recommendation": "Yes.", "why": "It is stuck."}
+    run = build(
+        TWO, {**BOTH, "T1": STUCK["T1"]}, decides(**skip), decides(**question), decides(**skip)
+    )
+    assert asked == ["Leave T1 out?"]
+    board = team_board.read(run.id)
+    assert board is not None
+    assert [(row["choice"], row["source"]) for row in board["decisions"]] == [("T1: skip", "you")]
+
+
+def test_a_ticket_of_a_person_waits_for_them_and_the_build_goes_on(build, owner):
+    asked = owner("I made the key.")
+    mine = TWO.replace("    size: small\n    difficulty: simple\n", "    owner: Ana\n", 1)
+    run = build(mine, BOTH)
+    assert run.phase == "ready", run.note
+    assert len(asked) == 1 and asked[0].startswith("T1 is yours to do")
+    assert [each["baseRefName"] for each in pulls().values()] == ["trunk/keep-last-row", "main"]
+
+
+def test_a_build_that_failed_goes_on_from_where_it_stood(build):
+    said = {"said": "I cannot say."}
+    run = build(TWO, {**BOTH, "T2": {**BOTH["T2"], "blocked": [1]}}, *[said] * 5, RETRY)
+    assert (run.phase, run.note) == ("failed", "nobody could decide about T2")
+    assert [each["state"] for each in pulls().values()] == ["MERGED"]
+    run.phase = "starting"
+    run.save()
+    run = again()
+    assert run.phase == "ready", run.note
+    assert len(pulls()) == 3 and pulls()["3"]["baseRefName"] == "main"
+
+
+def test_a_trunk_that_holds_other_work_is_left_alone(build, home):  # noqa: F811
+    origin = home / "work/app.git"
+    tree = stand_ins.git(origin, "rev-parse", "main^{tree}")
+    theirs = stand_ins.git(origin, "commit-tree", tree, "-p", "main", "-m", "theirs")
+    stand_ins.git(origin, "update-ref", "refs/heads/trunk/keep-last-row", theirs)
+    run = build(TWO, BOTH)
+    assert run.phase == "failed" and "with other work" in run.note
+    assert stand_ins.git(origin, "rev-parse", "trunk/keep-last-row") == theirs
+
+
+@pytest.mark.parametrize(
+    ("setup", "phase"),
+    [
+        ("git sparse-checkout set --no-cone '/*' '!/a.png' && test ! -e a.png", "ready"),
+        ("git config --worktree core.fsmonitor ./theirs", "failed"),
+        ("echo no network; exit 3", "failed"),
+    ],
+    ids=["chooses its files", "changes Git's settings", "fails"],
+)
+def test_a_checkout_is_set_up_in_the_sandbox(build, home, setup, phase):  # noqa: F811
+    settings = home / "work/app/.orchestrate/config.yaml"
+    settings.write_text(settings.read_text() + f"worktree:\n  setup: {json.dumps(setup)}\n")
+    run = build(PLAN, ONE)
+    assert run.phase == phase, run.note
+
+
+@pytest.fixture
+def ticket(monkeypatch):
+    """A pull request as GitHub describes it, and what was asked of GitHub."""
+    calls = []
+    seen = {"baseRefName": "trunk/one", "headRefOid": "abc", "state": "OPEN", "isDraft": False}
+
+    def said(*args, cwd=None):
+        calls.append(args)
+        return json.dumps(seen | {"defaultBranchRef": {"name": seen.get("default", "main")}})
+
+    monkeypatch.setattr(building, "_said", said)
+    return seen, calls
+
+
+def merged(run_base, head="abc"):
+    run = building.Build(BUILD, REPOSITORY, 7, "", "pi", base=run_base, main="main")
+    return building.merge(run, stand_ins.URL + "1", head)
+
+
+@pytest.mark.parametrize(
+    ("into", "base", "default"),
+    [
+        ("main", "main", "main"),
+        ("main", "trunk/one", "main"),
+        ("trunk/one", "trunk/one", "trunk/one"),
+        ("production", "production", "main"),
+        ("trunk/two", "trunk/one", "main"),
+        ("feat/one", "feat/one", "main"),
+    ],
+)
+def test_nothing_but_the_runs_own_trunk_is_merged_into(ticket, into, base, default):
+    seen, calls = ticket
+    seen |= {"baseRefName": into, "default": default}
+    with pytest.raises(places.Refused, match="only you merge that"):
+        merged(base)
+    assert not [call for call in calls if call[:2] == ("pr", "merge")]
+
+
+@pytest.mark.parametrize("over", [{"headRefOid": "new"}, {"isDraft": True}, {"state": "CLOSED"}])
+def test_only_the_commit_that_was_reviewed_is_merged(ticket, over):
+    seen, calls = ticket
+    assert merged("trunk/one")
+    assert calls[-1][:2] == ("pr", "merge") and calls[-1][-2:] == ("--match-head-commit", "abc")
+    del calls[:]
+    seen |= over
+    assert not merged("trunk/one")
+    assert not [call for call in calls if call[:2] == ("pr", "merge")]
+
+
+def test_a_plan_is_built_once_and_only_when_it_waits_for_the_owner(home, monkeypatch):  # noqa: F811
+    opened = []
+    monkeypatch.setattr(planning, "may_start", lambda *step: opened.append(step))
+    monkeypatch.setattr(planning, "opened", lambda run: opened.append(run.id) or run)
+    plan = planning.Run(PLANNED, REPOSITORY, 7, "Last row", "pi", "planning")
+    plan.save()
+    with pytest.raises(places.Refused, match="waits for you"):
+        building.start(PLANNED)
+    for name in ("plan.yaml", "brief.md", "issue.json", "checkout"):
+        (plan.folder / name).write_text(name)
+    plan.enter("ready")
+    run = building.start(PLANNED)
+    assert opened == [("building", REPOSITORY, "pi"), run.id]
+    assert (run.folder / "plan.yaml").read_text() == "plan.yaml"
+    with pytest.raises(places.Refused, match="has a build already"):
+        building.start(PLANNED)
+    run.enter("failed", "x")
+    assert building.again(run.id).phase == "starting"

@@ -303,6 +303,27 @@ def plan_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def build_command(args: argparse.Namespace) -> int:
+    from . import building, planning
+
+    try:
+        if args.setup:
+            return building.setup(args.setup)
+        if args.run:
+            return planning.hold(args.run)
+        if not args.plan:
+            for run in planning.runs("building"):
+                print(f"{run.id}  {run.phase:<10} {run.repository}#{run.number} {run.title}")
+            return 0
+        begin = building.again if args.plan.startswith("building-") else building.start
+        run = begin(args.plan)
+    except (PreviewError, controls.ControlError, ValueError) as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+    print(f"Building {run.plan} as {run.id}. Watch it: hc attach {planning._terminal(run)}")
+    return 0
+
+
 def overview_command(_args: argparse.Namespace) -> int:
     from . import overview  # loads the orchestrator, which no other command needs
 
@@ -361,6 +382,7 @@ PARSED_COMMANDS = {
     "overview": overview_command,
     "places": places_command,
     "plan": plan_command,
+    "build": build_command,
     "queue": queue_command,
     "quota": quota_command,
     "reconcile": reconcile_command,
@@ -437,6 +459,34 @@ def _interactive_parsers(commands) -> None:
     )
 
 
+def _team_parsers(commands) -> None:
+    """The steps a team of agents takes: a plan, and the build of one."""
+    plan = commands.add_parser(
+        "plan",
+        help="let a team of agents plan one issue in the sandbox, up to your approval",
+        allow_abbrev=False,
+    )
+    plan.add_argument("issue", nargs="?", metavar="OWNER/NAME#NUMBER", help="none lists the runs")
+    plan.add_argument("--agent", choices=("claude", "pi"), default="claude")
+    plan.add_argument(
+        "--triage",
+        default="",
+        metavar="RUN",
+        help="the triage run whose findings the plan starts from",
+    )
+    plan.add_argument("--run", help=argparse.SUPPRESS)
+    build = commands.add_parser(
+        "build",
+        help="approve a plan and let a team build it in the sandbox, up to one pull request for you",
+        allow_abbrev=False,
+    )
+    build.add_argument(
+        "plan", nargs="?", metavar="RUN", help="a planning run, or a build to go on with"
+    )
+    build.add_argument("--run", help=argparse.SUPPRESS)
+    build.add_argument("--setup", help=argparse.SUPPRESS)
+
+
 def command_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="agent-dispatcher", allow_abbrev=False)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -491,20 +541,7 @@ def command_parser() -> argparse.ArgumentParser:
         help="let Claude and Pi try to leave its sandbox, with made-up secrets and no login",
     )
     mode.add_argument("--prepare", action="store_true", help="install the pinned sandbox")
-    plan = commands.add_parser(
-        "plan",
-        help="let a team of agents plan one issue in the sandbox, up to your approval",
-        allow_abbrev=False,
-    )
-    plan.add_argument("issue", nargs="?", metavar="OWNER/NAME#NUMBER", help="none lists the runs")
-    plan.add_argument("--agent", choices=("claude", "pi"), default="claude")
-    plan.add_argument(
-        "--triage",
-        default="",
-        metavar="RUN",
-        help="the triage run whose findings the plan starts from",
-    )
-    plan.add_argument("--run", help=argparse.SUPPRESS)
+    _team_parsers(commands)
     route = commands.add_parser(
         "triage-route",
         help="preview which model would investigate, without reserving or spending",

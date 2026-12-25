@@ -177,7 +177,10 @@ def _created(
 
 def run(file: Path, command: str, folder: Path, timeout: int = 120) -> subprocess.CompletedProcess:
     """Run one command of Dispatcher's own in a run's place, as its agents' commands run."""
-    said = json.loads(file.read_bytes())
+    return run_in(json.loads(file.read_bytes()), command, folder, timeout)
+
+
+def run_in(said: dict, command: str, folder: Path, timeout: int) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(
             [*said["sandbox"], "-c", f". '{said['shell']}'\n{command}"],

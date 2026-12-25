@@ -179,6 +179,16 @@ def test_a_work_folder_that_is_a_worktree_keeps_its_own_link(made, tmp_path):
     assert f"{tmp_path}/work/.git" in denied
 
 
+def test_a_worktree_made_later_is_pinned_from_the_start(made, tmp_path):
+    """Pi's list is written once, before the run's worktrees exist."""
+    (tmp_path / "work" / ".git").mkdir()
+    file = made(work=[tmp_path / "work", tmp_path / "work.trees" / "t1"])
+    denied = json.loads((file.parent / "commands.json").read_text())["filesystem"]["denyWrite"]
+    assert f"{tmp_path}/work.trees/t1/.git" in denied and f"{tmp_path}/work/.git" not in denied
+    entry = tmp_path / "work" / ".git" / "worktrees" / "t1"
+    assert {f"{entry}/{name}" for name in ("commondir", "gitdir", "config.worktree")} <= set(denied)
+
+
 def test_options_given_earlier_cannot_open_the_place(made):
     said = loaded(made())
     given = [
