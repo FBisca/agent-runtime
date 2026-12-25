@@ -283,7 +283,8 @@ Claude Code:
 
 - **Enter** sends. `\` and then Enter starts a new line, as Option+Enter does, and
   Shift+Enter where the terminal tells it apart.
-- A paste never sends by itself, however many lines it has.
+- A paste never sends by itself, however many lines it has. An Enter that arrives at once with
+  the text before it is taken for one of a paste, so press Enter again to send.
 - The arrows go through the whole text. Option with an arrow or a letter, Ctrl+A, Ctrl+E,
   Ctrl+W, Ctrl+U and Ctrl+K work as in a shell, and Ctrl+_ undoes.
 - **Esc** leaves. What you wrote is there when you open the box again, until Dispatcher

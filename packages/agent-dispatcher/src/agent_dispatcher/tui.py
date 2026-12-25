@@ -688,14 +688,21 @@ def page(text: str, language: str) -> None:
 def ask(assignment: str, agent: str, company: str) -> str:
     """Show what a proposal asks and read the operator's answer; "" when they give none."""
     kept = interactive_result.reopen(assignment)
-    parts = [f"{kept['issue']['repository']}#{kept['issue']['number']} asks you"]
-    parts += [triage_consent.inert(line) for line in interactive_result.asked(kept)]
-    parts.append(
+    title = f"{kept['issue']['repository']}#{kept['issue']['number']} asks you"
+    said = (
         f"Your answer goes to {company} with the issue and your repositories’ code, and "
         f"{agent} starts again with it. A later run of this issue reads it too. What follows "
         "from it is written on the issue."
     )
-    return write(lambda room: "\n\n".join(textwrap.fill(part, room) for part in parts), assignment)
+
+    def heading(room: int) -> str:
+        asked = [
+            "\n".join(row.line.left for row in quoted(room, line))
+            for line in interactive_result.asked(kept)
+        ]
+        return "\n\n".join([textwrap.fill(title, room), *asked, textwrap.fill(said, room)])
+
+    return write(heading, assignment)
 
 
 def ask_back(plan: dict) -> str:

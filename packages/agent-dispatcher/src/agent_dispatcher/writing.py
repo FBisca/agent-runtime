@@ -1,8 +1,10 @@
 """The box in which the operator writes to an agent, with the keys of Claude Code's own."""
 
 import contextlib
+import ctypes
 import re
 import select
+import signal
 import sys
 import termios
 import textwrap
@@ -15,6 +17,8 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.input.ansi_escape_sequences import ANSI_SEQUENCES
+from prompt_toolkit.input.typeahead import clear_typeahead
+from prompt_toolkit.input.vt100 import Vt100Input
 from prompt_toolkit.key_binding import KeyBindings, merge_key_bindings
 from prompt_toolkit.key_binding.defaults import load_key_bindings
 from prompt_toolkit.keys import Keys
@@ -29,7 +33,7 @@ SAID = "Enter sends. \\ then Enter starts a new line. Esc leaves and keeps your 
 STYLE = Style.from_dict({"rule": "ansibrightblack", "mark": "bold ansicyan", "no": "ansired"})
 MARGIN = 2  # the mark, and the same room under it
 PASTE_PAUSE = 0.2  # what a paste from a terminal that marks none may take between two parts
-BURST = 0.03  # no person presses Enter this soon after another key
+BURST = 0.03  # no person presses Enter this soon after another key, so it is of a paste
 # Shift+Enter, from the terminals that tell it apart: as Option+Enter.
 for sequence in ("\x1b[27;2;13~", "\x1b[13;2u"):
     ANSI_SEQUENCES[sequence] = (Keys.Escape, Keys.ControlM)
@@ -118,8 +122,9 @@ class Box:
         self.refused, self.changed = "", time.monotonic()
 
     def over(self, event, said: str = "") -> None:
-        drafts[self.draft] = self.buffer.text
-        event.app.exit(said)
+        if not event.app.is_done:  # another key that arrived with the one that ended it
+            drafts[self.draft] = self.buffer.text
+            event.app.exit(said)
 
     def enter(self, event) -> None:
         said = plain(self.buffer.text).strip()
@@ -137,12 +142,14 @@ class Box:
                 self.over(event, said)
 
     def _pasted(self, event) -> bool:
-        """Whether this Enter is one of a paste that the terminal did not mark: more follows."""
+        """Whether this Enter is one of a paste that the terminal did not mark: it came at once with
+        the text before it, or more follows. A person may have to press it again, but no paste is
+        sent by itself."""
         queue = event.key_processor.input_queue
         if queue and queue[0].key == Keys.ControlJ:  # the other half of a Windows line end
             queue.popleft()
-        if queue or time.monotonic() - self.changed > BURST:
-            return bool(queue)
+        if queue or time.monotonic() - self.changed < BURST:
+            return True
         return bool(select.select([event.app.input.fileno()], [], [], PASTE_PAUSE)[0])
 
     def new_line(self, _) -> None:
@@ -166,6 +173,9 @@ class Box:
         bound.add(Keys.BracketedPaste)(self.paste)
         bound.add("up")(lambda _: self.words.move(-1))
         bound.add("down")(lambda _: self.words.move(1))
+        bound.add("tab")(lambda _: self.buffer.insert_text(" "))
+        for erases in (("c-o",), ("escape", "#")):  # the library's own, past any undo
+            bound.add(*erases)(lambda _: None)
         bound.add("escape")(self.over)
         bound.add("c-c")(self.clear)
         return bound
@@ -187,17 +197,17 @@ def written(
     What `check` refuses stays in the box, with the reason. What was left or sent before under the
     name `draft` is there again: a text whose use failed is not written twice.
     """
-    box, output, drawn = Box(draft, check), get_app_session().output, [0]
+    box, output, drawn = Box(draft, check), get_app_session().output, [None]
     if isinstance(output, Vt100_Output):
         output = Vt100_Output.from_pty(sys.stdout)
         output.enable_cpr = False  # a late answer to where the cursor is would be taken for keys
 
     def headed(_) -> None:
-        # A new width moves what was drawn before, so all of it is drawn again.
-        columns = output.get_size().columns
-        if columns != drawn[0]:
-            drawn[0] = columns
-            said = heading(columns - 1).replace("\n", "\r\n")
+        # A new size moves what was drawn before, so all of it is drawn again.
+        size = output.get_size()
+        if size != drawn[0]:
+            drawn[0] = size
+            said = heading(size.columns - 1).replace("\n", "\r\n")
             output.write_raw(f"\x1b[H\x1b[J{said}\r\n")
 
     def rule() -> Window:
@@ -217,10 +227,41 @@ def written(
         output=output,
         before_render=headed,
     )
-    app.ttimeoutlen, app.timeoutlen = 0.05, 0.3
+    # The rest of an arrow may come late from a phone; by itself its first byte is Esc.
+    app.ttimeoutlen, app.timeoutlen = 0.2, 0.3
+    # Keys pressed before the box was shown are not for it, nor are those left from another.
+    clear_typeahead(app.input)
     with contextlib.suppress(termios.error, OSError):
-        termios.tcflush(app.input.fileno(), termios.TCIFLUSH)  # keys pressed before it was shown
+        termios.tcflush(app.input.fileno(), termios.TCIFLUSH)
+    if isinstance(app.input, Vt100Input):
+        _escapable(app.input.vt100_parser)
     try:
-        return app.run(pre_run=ready)
+        with _resizes_heard():
+            return app.run(pre_run=ready)
     except EOFError:  # the terminal is gone
         return ""
+
+
+def _escapable(parser) -> None:
+    """Let Ctrl+C end a marked paste whose own end never arrives, which would take every key."""
+    feed = parser.feed
+
+    def fed(data: str) -> None:
+        feed("\x1b[201~" if data == "\x03" and parser._in_bracketed_paste else data)
+
+    parser.feed = fed
+
+
+@contextlib.contextmanager
+def _resizes_heard():
+    """Leave the signal of a new size with whom it was: curses' own handler is none of Python's,
+    so the event loop does not give it back."""
+    api, size = ctypes.pythonapi, signal.SIGWINCH
+    api.PyOS_getsig.restype, api.PyOS_getsig.argtypes = ctypes.c_void_p, (ctypes.c_int,)
+    api.PyOS_setsig.restype = ctypes.c_void_p
+    api.PyOS_setsig.argtypes = (ctypes.c_int, ctypes.c_void_p)
+    before = api.PyOS_getsig(size)
+    try:
+        yield
+    finally:
+        api.PyOS_setsig(size, before)
