@@ -14,7 +14,11 @@ from agent_dispatcher import building, places, planning, run_place, team_board
 from test_plan_check import BRIEF, PLAN
 from test_planning import STAND_IN, home, quick  # noqa: F401 - the same repositories and settings
 
-pytestmark = [pytest.mark.integration, pytest.mark.spec("A plan built by a team of agents")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.spec("A plan built by a team of agents"),
+    pytest.mark.timeout(60),  # each turn starts a program, and a run has many
+]
 REPOSITORY, PLANNED = "acme/app", "planning-0123456789ab"
 BUILD = "building-0123456789ab"
 TWO = PLAN.replace("satisfies: [S1, S2]", "satisfies: [S1]").replace(

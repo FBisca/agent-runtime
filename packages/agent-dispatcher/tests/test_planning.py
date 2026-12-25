@@ -15,7 +15,11 @@ from agent_dispatcher import building, cli, controls, places, planning, run_plac
 from agent_dispatcher.discovery import PreviewError
 from test_plan_check import BRIEF, PLAN
 
-pytestmark = [pytest.mark.integration, pytest.mark.spec("A plan by a team of agents")]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.spec("A plan by a team of agents"),
+    pytest.mark.timeout(60),  # each turn starts a program, and a run has many
+]
 REPOSITORY = "acme/app"
 SLUG = "2026-12-25-keep-last-row"
 CONCERN = {
