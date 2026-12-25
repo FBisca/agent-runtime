@@ -276,6 +276,24 @@ each with its own session.
 - Pi uses its login on this Mac here, not the one of triage's guest:
   `pi auth login openai-codex`, once.
 
+## Reading a plan in seconds
+
+A plan that waits opens with what a person needs to decide: what changes in one sentence,
+one case as it goes today and after, who notices, and the questions. Each question shows an
+example first and two or three answers; the first is what the plan does. An answer leads to
+the next question, and none is needed: what you skip stays as planned.
+
+An answer changes nothing by itself. When one differs from the plan, **Send back** stands
+first and its text is written already, to send as it is or to add to. **Build it anyway**
+builds the plan without your answers. A concern of the reviewer's that needs no choice of
+yours is only counted: send the plan back, and the planner settles it or says why not.
+Once a plan has a build, or is being planned again, its questions take no more answers.
+
+The planner writes this card and Dispatcher returns one that a person could not follow: a
+line that is too long, more than five questions, one of the plan's own numbers, or what
+looks like a file or a name from the code. Whether a question is clear, only you can say. After four tries a whole plan is
+shown without its card. **Read plan** and **Read decisions** hold everything else.
+
 ## Writing to an agent
 
 An answer, and what a plan must change, are written in the same box, with the keys of

@@ -36,6 +36,7 @@ from . import (
     interactive_result,
     issue_list,
     overview,
+    plan_card,
     planning,
     prompts,
     quota,
@@ -52,6 +53,8 @@ REFRESH_SECONDS = 60
 RUNS_SECONDS = 3
 # How often a run that was chosen is looked at until it asks for its approval.
 ANSWER_SECONDS = 1
+# An Enter this soon after a question came up is the one that opened it, pressed twice.
+TWICE_SECONDS = 0.5
 # The phases of a run that has not been approved yet.
 BEFORE_APPROVAL = ("preparing", "collecting", "approval")
 APPROVED = ("investigating", "completed")
@@ -707,21 +710,56 @@ def ask(assignment: str, agent: str, company: str) -> str:
 
 def ask_back(plan: dict) -> str:
     """Read what the operator wants changed in a plan; "" when they say nothing."""
-    title = f"Send back the plan for {issue_name(plan)}"
+    title, answers = f"Send back the plan for {issue_name(plan)}", ""
+    if plan.get("card"):
+        concerns = plan["board"]["concerns"] if plan["board"] else []
+        answers = plan_card.words(plan["card"], plan_card.gaps(plan["card"], concerns))
+    draft = _carried(plan["assignment_id"], answers)
     said = (
         "Say what must be different. The plan is written again with your words, this plan and "
         "its concerns, by the same agent. This plan stays until the new one is whole."
     )
     return write(
         lambda room: "\n\n".join(textwrap.fill(part, room) for part in (title, said)),
-        plan["assignment_id"],
+        draft,
+        answers,
     )
 
 
-def write(heading: Callable[[int], str], draft: str) -> str:
-    """Lend the terminal to the box in which the operator writes, under this heading."""
+# The text that the operator's draft for each plan began with.
+_began: dict[str, str] = {}
+
+
+def _carried(name: str, begins: str) -> str:
+    """The name of the draft that begins with this. What the operator had added after an earlier
+    beginning goes along; one they changed inside is left as it was, under its own name."""
+    from . import writing
+
+    before = _began.get(name, "")
+    if before != begins:
+        said = writing.drafts.get(f"{name} {before}", "")
+        if said.startswith(before) and (added := said[len(before) :].strip()):
+            writing.drafts[f"{name} {begins}"] = f"{begins}\n{added}".strip()
+    _began[name] = begins
+    return f"{name} {begins}"
+
+
+def ask_own(plan: dict, each: dict) -> str:
+    """Read the operator's own answer to a question of the plan's card; "" when they give none."""
+    parts = [f"Your answer for {issue_name(plan)}", *each["example"], each["question"]]
+    parts = [triage_consent.inert(part) for part in parts]
+    return write(
+        lambda room: "\n\n".join(textwrap.fill(part, room) for part in parts),
+        f"{plan['assignment_id']} {each['id']}",
+    )
+
+
+def write(heading: Callable[[int], str], draft: str, begins: str = "") -> str:
+    """Lend the terminal to the box in which the operator writes, under this heading. Where they
+    left no draft, it `begins` with this."""
     from . import writing  # its library is slow to load, and most screens never need it
 
+    writing.drafts[draft] = writing.drafts.get(draft) or begins
     with lent():
         return writing.written(
             lambda room: heading(min(room, reading.WIDTH)) + "\n",
@@ -1018,6 +1056,9 @@ class Screen:
         self.outcomes: list[dict] = []
         # The runs chosen here, whose approval is on its way or given, and what ends the wait.
         self.chosen: dict[str, threading.Event] = {}
+        # What was answered of each plan since the last read began; and when a question last came up.
+        self.picked: dict[str, dict] = {}
+        self.asked_at = float("-inf")
         self.notice = ""
         self.reported: str | None = None
         # A start in flight: its command, then the first overview asked for after it, which lists
@@ -1056,6 +1097,7 @@ class Screen:
     def _read(self, overviewed) -> None:
         self.loading, self.listing = True, self.starting == "listing"
         self.whole = overviewed is overview.overview
+        self.picked.clear()  # this read finds them where they are kept
         self.start(overviewed, self._loaded)
 
     def tick(self, now: float) -> None:
@@ -1106,7 +1148,11 @@ class Screen:
 
     def _spared(self, answer: dict) -> dict:
         """The answer without the approvals that a choice made here gives: what was read before
-        one was given, or before its run went on, still lists it as waiting."""
+        one was given, or before its run went on, still lists it as waiting. In the same way an
+        answer given while this was read stands."""
+        for plan in answer["dispatcher"].get("planning", ()):
+            if plan.get("card"):
+                plan["card"]["answers"].update(self.picked.get(plan["assignment_id"], {}))
         if not self.chosen:
             return answer
         status = dict(answer["dispatcher"])
@@ -1256,6 +1302,8 @@ class Screen:
 
     def _open(self, view: View) -> None:
         self.views.append(view)
+        if view.kind == "ask":
+            self.asked_at = self.clock()
         self._load(view)
 
     def _choose(self, label: str, provider: str, workspace: str, issue: str, **how) -> None:
@@ -1392,6 +1440,8 @@ class Screen:
             return self._team_card(view, room)
         if view.kind == "planned":
             return self._planned_card(view, room)
+        if view.kind == "ask":
+            return self._ask_card(view, room)
         if view.kind == "triage":
             # Above the report, which then opens at its top and scrolls as before.
             other = self._other_issue(room, "Choose another issue")
@@ -1522,21 +1572,19 @@ class Screen:
         name = plan["assignment_id"]
         mark, word, style = plan_look(plan)
         title = phrase(inner, (f"{mark} {word}", f"{style} head"), right=job_name(plan), tail="dim")
-        rows = wrapped(inner, triage_consent.inert(plan["title"]), "head")
-        rows += quoted(inner, plan["goal"]) if plan["goal"] else []
-        rows += wrapped(inner, plan["note"], "dim") if plan["note"] else []
+        said = plan.get("card")
+        if said:
+            rows = self._in_seconds(inner, said)
+        else:
+            rows = wrapped(inner, triage_consent.inert(plan["title"]), "head")
+            rows += quoted(inner, plan["goal"]) if plan["goal"] else []
+            rows += wrapped(inner, plan["note"], "dim") if plan["note"] else []
         if plan["tickets"]:
             rows += wrapped(inner, counted(plan["tickets"], "ticket"), "dim")
         rows += wrapped(inner, prompts.SAID, "need") if plan.get("unvalidated") else []
         actions, built = [], name.startswith("building-")
         if plan["phase"] == "ready" and not built:
-            actions += self._build_rows(inner, plan)
-            read = partial(planning.brief, name)
-            actions.append(self._read_row(inner, "plan", plan["plan"], read, "markdown"))
-            if not self._job(plan.get("build") or ""):
-                line = action_line(inner, "Send back", "say what to change")
-                back = partial(self._send_back, plan)
-                actions.append(Row(line, ("back", name), back, enters=True))
+            actions += self._ready_rows(inner, plan)
         if plan["board"]:
             row = self._team_row(inner, plan, "")
             line = action_line(inner, "Read decisions", team_counts(plan["board"]))
@@ -1558,15 +1606,137 @@ class Screen:
             line = action_line(inner, "Set aside", issue_name(plan))
             act = partial(self._act, "set aside", partial(planning.set_aside, name))
             actions.append(Row(line, ("aside", name), act))
-        team = [row for row in self._team_rows(inner, plan) if not row.enters]
+        team = [row for row in self._team_rows(inner, plan) if not row.enters and not said]
         return card(
             room,
             title,
             rows,
+            *(self._ask_rows(inner, plan, by) for by in ("plan", "reviewer") if said),
             section(inner, "Team", "work", team),
             section(inner, "Actions", "work", actions, "Enter to run"),
             waiting=plan["phase"] in ("ready", "asking"),
         )
+
+    def _ready_rows(self, room: int, plan: dict) -> list[Row]:
+        """What a plan that waits can become. What the operator most likely wants stands first."""
+        said, name = plan.get("card"), plan["assignment_id"]
+        differ = plan_card.changes(said) if said else 0
+        gaps = plan_card.gaps(said, plan["board"]["concerns"]) if said and plan["board"] else 0
+        build, back = self._build_rows(room, plan, differ), []
+        if plan.get("replaced"):
+            build = wrapped(room, "It is being planned again.", "dim")
+        elif not self._job(plan.get("build") or ""):
+            why = f"{counted(gaps, 'concern')} to settle" if gaps else "say what to change"
+            line = action_line(room, "Send back", "with your answers" if differ else why)
+            back = [Row(line, ("back", name), partial(self._send_back, plan), enters=True)]
+        read = self._read_row(room, "plan", plan["plan"], partial(planning.brief, name), "markdown")
+        return [*back, *build, read] if differ or gaps else [*build, *back, read]
+
+    def _in_seconds(self, room: int, said: dict) -> list[Row]:
+        """What changes, in one sentence and one case, and who notices."""
+        rows = [*wrapped(room, triage_consent.inert(said["change"]), "head"), Row(Line())]
+        for label, name in (("Today", "today"), ("After", "after"), ("Affects", "affects")):
+            lines = wrapped(room, f"{label:<9}{triage_consent.inert(said[name])}")
+            if len(lines) > 1:  # what follows stands under the words, not under their label
+                rest = wrapped(room - 9, triage_consent.inert(said[name]))
+                lines = [
+                    Row(Line(f"{label if not at else '':<9}{row.line.left}"))
+                    for at, row in enumerate(rest)
+                ]
+            first = lines[0].line._replace(spans=((0, len(label), "dim"),))
+            rows += [Row(first), *lines[1:]]
+        return [*rows, Row(Line())]
+
+    def _ask_rows(self, room: int, plan: dict, by: str) -> list[Row]:
+        """The questions of the plan, or of its reviewer, each with its answer so far."""
+        said, rows = plan["card"], []
+        for each in said["asks"]:
+            if each["by"] != by:
+                continue
+            view = View("ask", (job_name(plan), plan["assignment_id"], each["id"]))
+            answered = each["id"] in said["answers"]
+            short = triage_consent.inert(plan_card.short(each, said["answers"]))
+            title = triage_consent.inert(each["title"])
+            right = f"✓ {short}" if answered else short
+            line = phrase(room, ("↳ ", "work"), (title, "head"), right=right)
+            line = line._replace(tail="work" if answered else "dim")
+            key = ("ask", plan["assignment_id"], each["id"])
+            rows.append(Row(line, key, partial(self._open, view), enters=True))
+        number = counted(len(rows), "question" if by == "plan" else "warning")
+        title = f"{number} for you" if by == "plan" else f"{number} from the reviewer"
+        asked = {each["id"] for each in said["asks"]}
+        calls = plan["board"]["decisions"] if plan["board"] and by == "plan" else ()
+        if more := sum(1 for each in calls if each["yours"] and each["id"] not in asked):
+            rows += wrapped(room, f"{more} more in Read decisions", "dim")
+        right = "" if self._answered(plan) else "if you skip"
+        return section(room, title, "need" if by == "plan" else "bad", rows, right)
+
+    def _answered(self, plan: dict) -> str:
+        """Why the questions of this plan take no answer any more, or ""."""
+        if self._job(plan.get("build") or ""):
+            return "This plan has a build, so an answer would change nothing."
+        return "It is being planned again." if plan.get("replaced") else ""
+
+    def _ask_card(self, view: View, room: int) -> list[Row]:
+        """One question: its example first, then what the operator can pick."""
+        inner, plan = room - 4, self._job(view.target[1])
+        said = plan.get("card") if plan else None
+        asks = said["asks"] if said else []
+        at = next((i for i, each in enumerate(asks) if each["id"] == view.target[2]), None)
+        if plan is None or said is None or at is None:
+            return wrapped(room, "This question is no longer asked.", "dim")
+        each, picked, over = asks[at], said["answers"].get(view.target[2]), self._answered(plan)
+        inert, warns = triage_consent.inert, each["by"] == "reviewer"
+        name = "The reviewer warns" if warns else "Your call"
+        title = phrase(
+            inner, (name, "bad head" if warns else "need head"), right=f"{at + 1}/{len(asks)}"
+        )
+        case = [row for line in each["example"] for row in wrapped(inner, inert(line))]
+        options = []
+        for number, option in enumerate(each["options"]):
+            right = "✓" if picked == number else "the plan" if not number else ""
+            says, first = inert(option["says"]), f"{number + 1} "
+            # One too long for its row is named by its short word, and said whole under it.
+            whole = cells(first + says) + cells(right) + 1 <= inner
+            name = says if whole else inert(option["short"])
+            line = phrase(inner, (first, "work"), (name, "head"), right=right)
+            act = None if over else partial(self._pick, plan, each, number)
+            options.append(Row(line, ("pick", number), act))
+            options += [] if whole else wrapped(inner, says, "", "  ")
+            options += [*wrapped(inner, inert(option["why"]), "dim", "  "), Row(Line())]
+        right = "✓" if isinstance(picked, str) else ""
+        line = action_line(inner, "Write my own answer", right)
+        own = Row(line, ("pick", "own"), partial(self._pick_own, plan, each))
+        options += wrapped(inner, over, "need") if over else [own]
+        options += quoted(inner, picked, "dim") if isinstance(picked, str) else []
+        question = wrapped(inner, inert(each["question"]), "head")
+        return card(room, title, case, question, options, waiting=picked is None)
+
+    def _pick_own(self, plan: dict, each: dict) -> None:
+        try:
+            said = ask_own(plan, each)
+        except Exception as error:
+            self.notice = str(error)
+            return
+        if said:
+            self._pick(plan, each, said)
+
+    def _pick(self, plan: dict, each: dict, answer: int | str) -> None:
+        """Keep the answer, and show the next question that has none, or the plan again."""
+        if isinstance(answer, int) and self.clock() - self.asked_at < TWICE_SECONDS:
+            return  # the same key, pressed twice: nobody has read the question that came up
+        name, said = plan["assignment_id"], plan["card"]
+        try:
+            planning.answer(name, each["id"], answer)
+        except Exception as error:
+            self.notice = str(error)
+            return
+        said["answers"][each["id"]] = answer
+        self.picked.setdefault(name, {})[each["id"]] = answer
+        self.views.pop()
+        left = [ask for ask in said["asks"] if ask["id"] not in said["answers"]]
+        if left:
+            self._open(View("ask", (job_name(plan), name, left[0]["id"])))
 
     def _send_back(self, plan: dict) -> None:
         """Take what the operator wants changed, and have the plan written again with it."""
@@ -1584,8 +1754,9 @@ class Screen:
             work = partial(send_back, plan["assignment_id"], said)
             self._start(f"Plan again, {issue_name(plan)}", work)
 
-    def _build_rows(self, room: int, plan: dict) -> list[Row]:
-        """The approval of a whole plan, which starts its build; or where that build is."""
+    def _build_rows(self, room: int, plan: dict, differ: int = 0) -> list[Row]:
+        """The approval of a whole plan, which starts its build; or where that build is. `differ` is
+        how many answers the plan does not hold yet: a build would not follow them."""
         name = plan["assignment_id"]
         if made := self._job(plan.get("build") or ""):
             view = View("planned", (job_name(made), made["assignment_id"]))
@@ -1595,9 +1766,10 @@ class Screen:
             return []
         if any(run["live"] for run in (self._status() or {}).get("building", ())):
             return wrapped(room, "It can be built once the other build is over.", "dim")
-        label = "Approve and build"
+        label = "Build it anyway" if differ else "Approve and build"
+        right = "without your answers" if differ else issue_name(plan)
         start = None if self.starting else partial(self._start, label, work_on(name))
-        return [Row(action_line(room, label, issue_name(plan)), ("build", name), start)]
+        return [Row(action_line(room, label, right), ("build", name), start)]
 
     def _plan_menu(self, room: int, job: dict) -> list[Row]:
         """The agents that can plan the issue of this triage run, where planning has a place."""
@@ -2380,6 +2552,7 @@ class Screen:
             "job": ("↑↓ scroll", "← back", "q quit"),
             "team": ("↑↓ move", "← back", "q quit"),
             "planned": ("↑↓ move", "← back", "q quit"),
+            "ask": ("↑↓ move", "↵ choose", "← later", "q quit"),
             "triage": ("↑↓ move", "g again", "← back", "q quit"),
             "issues": ("↑↓ move", "tab repository", "↵ choose", "esc back"),
             "issue": ("↑↓ move", "↵ start", "← back", "q quit"),
