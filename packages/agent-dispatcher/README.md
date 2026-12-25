@@ -812,7 +812,7 @@ wrote, so both guests are joined to it through one filter
 - **Status** (OSC 7501) is reported by the host alone.
 
 The dispatcher's job row opens a conversation only while `hc` lists that job's
-own child, `<provider>-<repository>-<issue>-<suffix>`, at the address its launch
+own child, `<task>-<repository>-<issue>-<agent>-<suffix>`, at the address its launch
 verified. Commands launch two conversations: the
 [synthetic readiness check](#interactive-readiness-check) and the
 [private investigation](#private-investigation).

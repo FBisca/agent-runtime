@@ -1,15 +1,18 @@
 """Any open issue, chosen by the operator from every configured repository."""
 
 import curses
+import queue
+from types import SimpleNamespace
 
 import pytest
-from agent_dispatcher import cli, interactive_result, issue_list, planning, tui
+from agent_dispatcher import cli, controls, interactive_result, issue_list, planning, tui
 from test_queue_report import github, issue, machine, workspace  # noqa: F401
 from test_tui import answer as answered
-from test_tui import select, status, text, world  # noqa: F401
+from test_tui import report, select, status, text, world  # noqa: F401
 
 pytestmark = [pytest.mark.spec("Choose any open issue")]
 APP, WEB = "acme/app", "acme/web"
+RUN = "triage-" + "0" * 32
 
 
 def listed(repository, number, title, word="not investigated", **over):
@@ -59,6 +62,10 @@ def typed(world, screen, said):  # noqa: F811
     for key in said:
         screen.press(key)
         world.settle()
+
+
+def whole(screen):
+    return " ".join("\n".join(text(screen, 72, 50)).split())
 
 
 def names(screen):
@@ -199,6 +206,172 @@ def test_escape_leaves_the_popup_only_from_the_whole_list(world, ran):  # noqa: 
     assert not screen.press("escape")
 
 
+@pytest.mark.parametrize("ending", ["failed", "cancelled", "blocked"])
+def test_the_popup_never_takes_a_failed_run_for_an_approved_one(world, ran, monkeypatch, ending):  # noqa: F811
+    monkeypatch.setattr(tui, "run_command", lambda *_a, **_k: RUN)
+    listed_ = {"interactive_jobs": [{"assignment_id": RUN, "phase": ending, "request": None}]}
+    monkeypatch.setattr(controls.interactive_boundary().jobs, "status", lambda: listed_)
+    screen = shows(world, pick=True)
+    typed(world, screen, ["7", "enter"])
+    select(screen, "Investigate with Claude")
+    typed(world, screen, ["enter"])
+    assert not screen.over and "ended before it was approved" in whole(screen)
+
+
+def test_the_popup_waits_for_every_run_started_from_it(world, ran, monkeypatch):  # noqa: F811
+    ids = iter((RUN, RUN.replace("0", "1")))
+    monkeypatch.setattr(tui, "run_command", lambda *_a, **_k: next(ids))
+    monkeypatch.setattr(tui, "answer_choice", lambda *_said: "")
+    screen = shows(world, pick=True)
+    typed(world, screen, ["7", "enter"])
+    select(screen, "Investigate with Claude")
+    screen.press("enter")
+    work, done = world.jobs.pop(0)
+    done(work(), None)
+    first, answered_ = world.jobs.pop(0)  # its approval stays on its way
+    world.settle()
+    select(screen, "Investigate with Pi")
+    screen.press("enter")
+    answered_(first(), None)
+    assert not screen.over, "the other start is still running"
+    world.settle()
+    assert screen.over
+
+
+def test_the_popup_stays_for_an_approval_on_its_way(world, ran, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tui, "run_command", lambda *_a, **_k: RUN)
+    monkeypatch.setattr(tui, "answer_choice", lambda *_said: "")
+    screen = shows(world, pick=True)
+    typed(world, screen, [*"30", "enter"])
+    select(screen, "Investigate with Claude")
+    screen.press("enter")
+    work, done = world.jobs.pop(0)
+    done(work(), None)
+    approval, approved = world.jobs.pop(0)
+    world.settle()
+    typed(world, screen, ["up", "up", "enter"])
+    assert "Plan with Pi, web #30: opened" in whole(screen)
+    assert not screen.over, "the plan is under way, the investigation is not approved yet"
+    approved(approval(), None)
+    assert screen.over
+
+
+def test_a_later_start_hides_nothing_that_still_waits(world, ran, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tui, "run_command", lambda *_a, **_k: RUN)
+    said = iter(["A limit holds this run now.", ""])
+    monkeypatch.setattr(tui, "answer_choice", lambda *_said: next(said))
+    screen = shows(world, pick=True)
+    typed(world, screen, ["7", "enter"])
+    for agent in ("Claude", "Pi"):
+        select(screen, f"Investigate with {agent}")
+        typed(world, screen, ["enter"])
+    assert not screen.over and "A limit holds this run now." in whole(screen)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_popup_closes_once_a_plan_is_under_way(world, ran, monkeypatch, fails):  # noqa: F811
+    def run(*_args, **_kwargs):
+        if fails:
+            raise ValueError("no sandbox")
+        return ""
+
+    monkeypatch.setattr(tui, "run_command", run)
+    screen = shows(world, pick=True)
+    typed(world, screen, [*"30", "enter"])
+    select(screen, "Plan with Pi")
+    typed(world, screen, ["enter"])
+    assert screen.over is not fails and ("no sandbox" in whole(screen)) is fails
+
+
+def test_a_run_that_needs_a_review_keeps_the_popup_open(world, ran, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tui, "limits_on", lambda _status, _provider: ["weekly reserve"])
+    screen = shows(world, pick=True)
+    typed(world, screen, [*"30", "enter"])
+    select(screen, "Investigate with Claude anyway")
+    typed(world, screen, ["enter"])
+    typed(world, screen, ["up", "up", "enter"])
+    said = whole(screen)
+    assert "Plan with Pi, web #30: opened" in said
+    assert not screen.over and "choose Review when ready" in said
+
+
+@pytest.mark.parametrize("over", [True, False])
+def test_the_terminal_is_left_once_the_popup_is_over(world, ran, monkeypatch, over):  # noqa: F811
+    keys = iter([-1, ord("q")] if not over else [-1])
+    window = SimpleNamespace(timeout=lambda _ms: None, getch=lambda: next(keys))
+    monkeypatch.setattr(tui, "palette", dict)
+    monkeypatch.setattr(tui, "draw", lambda *_args: None)
+    monkeypatch.setattr(tui.curses, "curs_set", lambda _on: None)
+    monkeypatch.setattr(tui.curses, "set_escdelay", lambda _ms: None)
+    screen = shows(world)
+    screen.over = over
+    tui.loop(window, screen, queue.SimpleQueue())
+    assert next(keys, None) is None
+
+
+@pytest.mark.parametrize("pick", [True, False])
+def test_pick_reaches_the_screen_which_then_stays_out_of_herdrs_list(monkeypatch, pick):
+    made, wrote = [], []
+    monkeypatch.setattr(tui.curses, "wrapper", lambda _loop, screen, _results: made.append(screen))
+    monkeypatch.setattr(tui.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    out = SimpleNamespace(isatty=lambda: True, fileno=lambda: 1, write=len, flush=lambda: None)
+    monkeypatch.setattr(tui.sys, "stdout", out)
+    monkeypatch.setattr(tui.os, "write", lambda *said: wrote.append(said))
+    assert cli.main(["tui", *(["--pick"] if pick else [])]) == 0
+    assert [view.kind for view in made[0].views] == ["issues" if pick else "main"]
+    wrote.clear()
+    made[0].terminal(b"x")
+    assert bool(wrote) is not pick
+
+
+# The screens around it
+
+
+@pytest.mark.parametrize("height", [14, 20, 60])
+def test_the_triage_report_opens_at_its_top_and_scrolls(world, ran, height):  # noqa: F811
+    world.report = report(code=12)
+    screen = shows(world)
+    typed(world, screen, "t")
+    assert "Triage  app #742" in "\n".join(text(screen, 46, height)).replace("│ ", "")
+    first = text(screen, 46, 14)
+    screen.press("down")
+    assert text(screen, 46, 14) != first
+
+
+def test_agents_that_cannot_be_read_are_offered_all_the_same(world, ran, monkeypatch):  # noqa: F811
+    def refused():
+        raise controls.ControlError("no launcher")
+
+    monkeypatch.setattr(controls, "agents", refused)
+    screen = shows(world)
+    typed(world, screen, ["i", "7", "enter"])
+    assert "Investigate with Claude" in whole(screen) and "Investigate with Pi" in whole(screen)
+
+
+def test_an_answer_goes_on_with_an_issue_whatever_its_state(world, ran, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tui, "ask", lambda *_said: "Yes.")
+    monkeypatch.setattr(interactive_result, "note_answer", lambda *_said: None)
+    screen = shows(world)
+    job = {"assignment_id": RUN, "repository": WEB, "number": 31, "route": "claude-code"}
+    screen._reply(job, "/work/plans")
+    world.settle()
+    assert ran[0][2:5] == ["--issue", f"{WEB}#31", "--any"]
+
+
+def test_the_very_number_comes_first(world, ran, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(issue_list, "read", lambda _w: [listed(APP, 17, "a"), listed(WEB, 7, "b")])
+    screen = shows(world)
+    typed(world, screen, "i7")
+    assert names(screen) == ["#7", "#17"]
+
+
+def test_a_list_that_was_read_outlives_a_queue_that_was_not(world, ran):  # noqa: F811
+    screen = shows(world)
+    screen.queue_failure = "timed out"
+    typed(world, screen, "i")
+    assert len(names(screen)) == 4
+
+
 # What is read, and what a start takes
 
 
@@ -237,6 +410,7 @@ def test_every_state_is_in_the_operators_words(machine, github, monkeypatch, tmp
         5: "your review",
     }
     assert [n for n, each in found.items() if each["plan_with"]] == [2]
+    assert [n for n, each in found.items() if each["ordinary"]] == [1]
     assert found[1]["said"] == "It breaks." and found[4]["labels"] == ["bug"]
     # The operator may start any of them; the queue's own pick stays as strict as it was.
     assert [cli.selection(root, f"acme/app#{n}", True) for n in (3, 4)] == [(APP, 3), (APP, 4)]

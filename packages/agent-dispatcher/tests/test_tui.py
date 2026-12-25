@@ -156,6 +156,7 @@ class World:
         self.written = []
         self.paged = []
         self.chosen = []
+        self.any_open = []
 
     def start(self, work, done, *, keep=False):
         self.jobs.append((work, done))
@@ -1818,8 +1819,9 @@ def offering(world, monkeypatch, *, triage=PICKED):
     """The triage queue shows an issue, and what Enter would start is written down instead."""
     world.queue = {"queue": {"workspace": "/plans", "next": None, "triage": triage, "by_step": {}}}
 
-    def started(*args, opened=lambda assignment: None):
+    def started(*args, opened=lambda assignment: None, any_open=False):
         world.ran.append(args)
+        world.any_open.append(any_open)
         opened(CHOSEN)
 
     monkeypatch.setattr(tui, "start_agent", started)
@@ -2271,6 +2273,7 @@ def test_an_issue_with_a_proposal_can_be_investigated_again(world, monkeypatch):
     screen.press("enter")
     world.settle()
     assert world.chosen == [start_of("pi-openai")]
+    assert world.any_open == [True], "whatever its issue's state is by now"
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
@@ -2411,7 +2414,7 @@ def test_a_choice_that_is_over_answers_nothing_even_when_its_run_asks(monkeypatc
 
     monkeypatch.setattr(interactive_triage.jobs, "status", status)
     monkeypatch.setattr(ssh_approval, "answer", lambda *question: pytest.fail("it answered"))
-    assert tui.answer_choice(start_of(), over) == ""
+    assert tui.answer_choice(start_of(), over) is None
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
@@ -2445,7 +2448,7 @@ def test_the_choice_answers_once_its_own_run_asks(monkeypatch, taken):
     monkeypatch.setattr(ssh_approval, "answer", lambda *question: asked.append(question) or taken)
     said = tui.answer_choice(start_of(), threading.Event())
     assert asked == [("aaa123", start_of())]
-    assert ("Review" in said) is not taken
+    assert ("Review" in (said or "")) is not taken
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
@@ -2453,7 +2456,8 @@ def test_the_choice_answers_once_its_own_run_asks(monkeypatch, taken):
 def test_a_choice_whose_run_no_longer_asks_answers_nothing(monkeypatch, phase):
     jobs = {"interactive_jobs": [{"assignment_id": CHOSEN, "phase": phase, "request": None}]}
     monkeypatch.setattr(interactive_triage.jobs, "status", lambda: jobs)
-    assert tui.answer_choice(start_of(), threading.Event()) == ""
+    approved = "" if phase == "investigating" else None
+    assert tui.answer_choice(start_of(), threading.Event()) == approved
 
 
 @pytest.mark.spec("Start and review in Dispatcher")

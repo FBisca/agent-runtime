@@ -16,7 +16,7 @@ pytestmark = pytest.mark.integration
 CHILD = pytest.mark.spec("Herdr triage visibility")
 INPUT = pytest.mark.spec("Untrusted conversation input")
 JOB = {
-    "assignment_id": "assignment-a",
+    "assignment_id": "triage-a",
     "repository": "acme/Kalios_App.web",
     "number": 7,
     "route": "claude-code",
@@ -80,23 +80,37 @@ def refusal(action, *args, **kwargs):
 
 
 @CHILD
-def test_a_launched_assignment_is_this_terminals_child_named_by_provider_and_issue(hc):
+def test_a_launched_assignment_is_this_terminals_child_named_by_task_issue_and_agent(hc):
     launched = triage_terminal.launch(JOB, PROGRAM)
 
     name = launched["child"]
     assert launched == {**JOB, "address": "t9", "child": name}
-    assert re.fullmatch(r"claude-kalios_app-web-7-[0-9a-f]{6}", name), name
+    assert re.fullmatch(r"triage-kalios_app-we-7-claude-[0-9a-f]{2}", name), name
     opened = next(call for call in hc.calls() if call[0] == "run")
     assert opened[-len(PROGRAM) :] == PROGRAM
     options = dict(zip(opened, opened[1:]))
     assert (options["--parent"], options["--name"]) == ("t3", name)
     assert "--bg" in opened and "--no-notify" in opened
     # Another assignment of the same issue is another child.
-    other = triage_terminal.child_name({**JOB, "assignment_id": "assignment-b"})
+    other = triage_terminal.child_name({**JOB, "assignment_id": "triage-b"})
     assert other != name
     long = {**JOB, "repository": "acme/" + "x" * 90, "number": 123456, "route": "pi-openai"}
-    assert re.fullmatch(r"openai-x+-123456-[0-9a-f]{6}", triage_terminal.child_name(long))
+    assert re.fullmatch(r"triage-x+-123456-pi-[0-9a-f]{2}", triage_terminal.child_name(long))
     assert len(triage_terminal.child_name(long)) == 32
+    # The one it was opened with stays its own, however a later Dispatcher names them.
+    assert triage_terminal.child_name({**JOB, "child": "claude-web-7-0a1b2c"}) == (
+        "claude-web-7-0a1b2c"
+    )
+
+
+@CHILD
+@pytest.mark.parametrize(
+    ("run", "name"),
+    [("triage", "triage"), ("check", "check"), ("planning", "plan"), ("building", "build")],
+)
+def test_a_terminals_name_begins_with_its_task(run, name):
+    named = triage_terminal.named(f"{run}-0123456789ab", "acme/app-android", 826, "claude")
+    assert re.fullmatch(f"{name}-app-android-826-claude-[0-9a-f]{{2}}", named)
 
 
 @CHILD
