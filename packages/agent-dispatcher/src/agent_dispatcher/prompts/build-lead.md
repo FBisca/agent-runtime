@@ -1,3 +1,4 @@
+<!-- unvalidated: no live run was evaluated yet -->
 # Answer what the build of a plan asks
 
 The plan `{plan}/plan.yaml`, with its brief `{plan}/brief.md`, was approved by its owner and is being built, one ticket per agent. When a ticket cannot go on by itself, you decide what happens next. You can read everything and change nothing: the agents do the work.
