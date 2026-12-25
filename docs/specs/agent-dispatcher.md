@@ -1089,6 +1089,25 @@ The screen SHALL show each plan a team writes with its team, its questions and i
 - WHEN the operator sends a whole plan back and says what must be different
 - THEN another run plans the issue again with those words, that plan and its concerns, and the old plan is set aside once the new one is whole, and not built meanwhile; nothing is sent back without words, or while the plan has a build
 
+### Requirement: A plan is read in seconds
+A plan that waits SHALL open with what changes for people, one case before and after, and at most five questions, each with an example and the answer that is planned, in words that need neither the plan nor the code.
+
+#### Scenario: S1
+- WHEN the card of a plan is too long, asks too much, holds a number of the plan or what looks like a file or code
+- THEN it goes back to its planner, and a whole plan is still shown without it after the last try
+
+#### Scenario: S2
+- WHEN the operator picks an answer, or writes one
+- THEN it is kept, the next question is shown, and nothing is built or sent back by it; a plan that has a build or is planned again takes no answer
+
+#### Scenario: S3
+- WHEN an answer differs from the plan, or the reviewer raised a concern that asks the operator nothing
+- THEN sending the plan back stands first, with the answers as its text, and a build says that it leaves them out
+
+#### Scenario: S4
+- WHEN the reviewer raises what people who use the product would notice
+- THEN it can ask the operator beside the plan's own questions, under its own name
+
 ### Requirement: Prompts marked until they are validated
 Every prompt of the agents that plan and build SHALL say in its first line whether live runs with real agents were evaluated for it, and count as unvalidated until then.
 

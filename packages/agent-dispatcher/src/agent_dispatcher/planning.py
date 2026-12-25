@@ -36,6 +36,7 @@ from . import (
     controls,
     interactive_result,
     places,
+    plan_card,
     plan_check,
     prompts,
     run_place,
@@ -171,12 +172,14 @@ def runs(kind: str = "planning") -> list[Run]:
 
 def listed(kind: str = "planning") -> list[dict]:
     """Every run the operator has not set aside, as the screen shows a run of the Dispatcher."""
-    found = []
+    found, anew = [], set()
     for run in runs(kind):
         if run.phase == "set aside":
             continue
         live = run.phase not in OVER and (lives(run) or time.time() - run.began < OPEN_SECONDS)
         gone = run.phase not in OVER and not live
+        if live and run.instead:
+            anew.add(run.instead)
         board = team_board.read(run.id)
         for agent in board["agents"] if board and not live else ():
             agent["state"] = "failed" if agent["state"] == "failed" else "done"
@@ -198,8 +201,11 @@ def listed(kind: str = "planning") -> list[dict]:
                 "tickets": run.tickets,
                 "unvalidated": run.unvalidated,
                 "board": board,
+                "card": plan_card.kept(run.folder) if run.phase == "ready" else None,
             }
         )
+    for each in found:
+        each["replaced"] = each["assignment_id"] in anew
     return found
 
 
@@ -308,6 +314,22 @@ def again(name: str, remarks: str) -> Run:
         shutil.copyfile(before.folder / each, old / each)
     (old / "remarks.md").write_text(_remarks(name, remarks), encoding="utf-8")
     return opened(run)
+
+
+def answer(name: str, question: str, said: int | str) -> None:
+    """Keep the operator's answer to a question of this plan's card. It changes nothing by itself:
+    only the plan they send back holds it."""
+    runtime = controls.runtime_boundary()
+    try:
+        runtime.require_operator()
+    except runtime.ControlError as error:
+        raise Refused(str(error)) from error
+    from . import building
+
+    run = load(name)
+    if run.phase != "ready" or building.of(name) or replaced(name):
+        raise Refused("this plan does not wait for your answers any more")
+    plan_card.pick(run.folder, question, said)
 
 
 def replaced(name: str) -> bool:
@@ -484,44 +506,87 @@ def _plan(run: Run) -> None:
         (home / each.name).symlink_to(each)
     lead = Agent(run, board, "lead", file, desk.cwd)
 
-    def over(said: str) -> bool:
-        return bool(PLAN.search(said)) or os.path.lexists(desk.question)
-
-    run.enter("planning")
-    said, asked = lead.turn(_prompt("plan-lead.md", desk.words), over), 0
-    for left in reversed(range(ROUNDS)):
-        while os.path.lexists(desk.question):
-            asked += 1
-            if asked > QUESTIONS:
-                raise Failed(f"it asked more than {QUESTIONS} questions")
-            said = lead.turn(_asked(run, board, desk.question), over)
-        try:
-            folder = _written(desk, said)
-            texts = [_text(folder / name) for name in ("plan.yaml", "brief.md")]
-            checked = plan_check.checked(checkout, run.revisions["code"], *texts)
-            break
-        except plan_check.Refused as error:
-            if not left:
-                raise Failed(f"the plan was still not whole: {error}") from error
-            run.enter("planning", f"corrects the plan: {_line(str(error))}")
-            said = lead.turn(
-                f"The plan is not accepted yet. {error}\nCorrect it and end as before.", over
-            )
+    (name, texts, checked), card = _corrected(run, board, desk, checkout, lead)
     for decision in checked.decisions:
         told = board.tell({"tell": "decision", **{k: _line(v) for k, v in vars(decision).items()}})
         if not told["kept"]:
             raise Failed(f"{_line(decision.id)} cannot be shown: {told['refused']}")
-    run.plan, run.goal, run.tickets = folder.name, _line(checked.goal), checked.tickets
+    run.plan, run.goal, run.tickets = name, _line(checked.goal), checked.tickets
     shown = run.folder / "given" / "plan"  # the lead can read it there, and not change it
     shown.mkdir()
     for name, text in zip(("plan.yaml", "brief.md"), texts, strict=True):
         for folder in (run.folder, shown):
             (folder / name).write_text(text, encoding="utf-8")
     run.enter("reviewing", "another agent reads the plan and cannot change it")
-    _reviewed(run, board, desk)
+    raised = _reviewed(run, board, desk, checked.ids)
+    if card:
+        # What the reviewer asks comes from outside the plan, so two of those always have room.
+        raised = raised[: max(2, plan_card.ASKS - len(card["asks"]))]
+        card["asks"] = [*card["asks"][: plan_card.ASKS - len(raised)], *raised]
+        plan_card.keep(run.folder, card)
     if run.instead:
         set_aside(run.instead)
     run.enter("ready", "waits for you")
+
+
+def _corrected(run: Run, board: team_board.Board, desk: "Desk", checkout: Path, lead: "Agent"):
+    """The plan the lead writes, corrected until it holds, and its card; None where it has none that
+    a person can read."""
+
+    def over(said: str) -> bool:
+        return bool(PLAN.search(said)) or os.path.lexists(desk.question)
+
+    left_to_ask = iter(range(QUESTIONS))
+
+    def answered(said: str) -> str:
+        while os.path.lexists(desk.question):
+            if next(left_to_ask, None) is None:
+                raise Failed(f"it asked more than {QUESTIONS} questions")
+            said = lead.turn(_asked(run, board, desk.question), over)
+        return said
+
+    run.enter("planning")
+    said = lead.turn(_prompt("plan-lead.md", desk.words), over)
+    whole = card = None
+    for left in reversed(range(ROUNDS)):
+        try:
+            said = answered(said)
+            whole = _whole(run, desk, checkout, said)
+            card, wrong = _card(desk, whole[2])
+        except plan_check.Refused as error:
+            wrong = str(error)
+            if not left and not whole:
+                raise Failed(f"the plan was still not whole: {wrong}") from error
+        if not wrong or not left:
+            break
+        run.enter("planning", f"corrects the plan: {_line(wrong)}")
+        try:
+            said = lead.turn(
+                f"The plan is not accepted yet. {wrong}\nCorrect it and end as before.", over
+            )
+        except Failed:
+            if not whole:
+                raise
+            break
+    # One that held before its card was corrected is not lost for that.
+    assert whole
+    return whole, card
+
+
+def _whole(run: Run, desk: "Desk", checkout: Path, said: str):
+    """The plan the lead ended with, once it holds: its name, its two texts and what they say."""
+    folder = _written(desk, said)
+    texts = [_text(folder / name) for name in ("plan.yaml", "brief.md")]
+    return folder.name, texts, plan_check.checked(checkout, run.revisions["code"], *texts)
+
+
+def _card(desk: "Desk", checked: plan_check.Checked) -> tuple[dict | None, str]:
+    """The plan's card, or None and what is wrong with it."""
+    yours = {decision.id for decision in checked.decisions if decision.yours}
+    try:
+        return plan_card.card(_text(desk.card), yours, checked.ids), ""
+    except plan_check.Refused as error:
+        return None, str(error)
 
 
 @dataclass
@@ -532,6 +597,7 @@ class Desk:
     read: list[Path]
     plans: Path
     question: Path
+    card: Path
     words: dict[str, str]
 
 
@@ -568,13 +634,14 @@ def _desk(run: Run, checkout: Path) -> Desk:
         "prompts": str(given),
         "again": AGAIN.format(before=given / "before") if (given / "before").is_dir() else "",
         "question": str(desk / "question.json"),
+        "card": str(desk / "card.json"),
         "date": date.today().isoformat(),
         "cli": run.cli,
         "medium": MODELS[run.cli][MEDIUM],
         "large": MODELS[run.cli][LARGE],
     }
     read = [given, *(desk / _under_home(source) for source in sources if source != beside)]
-    return Desk(desk, read, plans, desk / "question.json", words)
+    return Desk(desk, read, plans, desk / "question.json", desk / "card.json", words)
 
 
 def _under_home(folder: Path) -> Path:
@@ -727,8 +794,9 @@ def _answered(run: Run, board: team_board.Board, name: str, asked: dict) -> str:
     return answer
 
 
-def _reviewed(run: Run, board: team_board.Board, desk: Desk) -> None:
-    """Let another agent read the plan where nothing of it can be written, and keep its concerns."""
+def _reviewed(run: Run, board: team_board.Board, desk: Desk, ids: frozenset[str]) -> list[dict]:
+    """Let another agent read the plan where nothing of it can be written, and keep its concerns.
+    Returns what it asks the owner about them."""
     own = run.folder / "review"
     own.mkdir(mode=0o700)
     read = [desk.cwd, run.folder / "given"]
@@ -743,10 +811,36 @@ def _reviewed(run: Run, board: team_board.Board, desk: Desk) -> None:
     for left in reversed(range(2)):
         refused = _concerns(board, said)
         if not refused:
-            return
-        if left:
-            said = reviewer.turn(f"{refused} End with the JSON array alone.", over)
-    raise Failed("the plan is written, but its review could not be read")
+            break
+        if not left:
+            raise Failed("the plan is written, but its review could not be read")
+        said = reviewer.turn(f"{refused} {WHOLE}", over)
+    # The concerns are kept. A question that the owner could not follow is asked for once more, and
+    # is then left out: neither the plan nor a concern is lost for it.
+    asks, wrong = _raised(said, ids)
+    if wrong:
+        with contextlib.suppress(Failed):
+            more = reviewer.turn(f"{wrong} {WHOLE}", over)
+            if len(_last_list(more) or ()) == len(_last_list(said) or ()):
+                asks = {**asks, **_raised(more, ids)[0]}
+    return [asks[each] for each in sorted(asks)]
+
+
+WHOLE = (
+    "Give the whole JSON array again, with every concern in the same order, and end with it alone."
+)
+
+
+def _raised(said: str, ids: frozenset[str]) -> tuple[dict[str, dict], str]:
+    """What these concerns ask the owner, and what is wrong with the last one that cannot be asked."""
+    asks, wrong = {}, ""
+    for at, each in enumerate((_last_list(said) or [])[:8], 1):
+        try:
+            if question := each.get("ask"):
+                asks[f"C{at}"] = plan_card.ask(question, f"C{at}", "reviewer", ids)
+        except plan_check.Refused as error:
+            wrong = f"What concern {at} asks cannot be shown: {error}."
+    return asks, wrong
 
 
 def _concerns(board: team_board.Board, said: str) -> str:
@@ -755,7 +849,7 @@ def _concerns(board: team_board.Board, said: str) -> str:
     if found is None:
         return "Your answer did not end with a JSON array of objects."
     for at, each in enumerate(found[:8], 1):
-        fields = {name: _line(value) for name, value in each.items()}
+        fields = {name: _line(value) for name, value in each.items() if name != "ask"}
         if isinstance(about := fields.get("about"), str):
             fields["about"] = about[: team_board.NAME_CHARS].strip()
         kept = board.tell({**fields, "tell": "concern", "id": f"C{at}", "agent": "reviewer"})

@@ -1,7 +1,9 @@
 """Plans on the operator's screen: how far each is, what waits, and how one starts."""
 
+import copy
+
 import pytest
-from agent_dispatcher import overview, planning, team_board, tui
+from agent_dispatcher import overview, planning, team_board, tui, writing
 from test_team_screen import BOARD, opened
 from test_tui import answer as answered
 from test_tui import job, select, status, text, world  # noqa: F401
@@ -128,3 +130,161 @@ def test_a_second_plan_waits_for_the_first(world):  # noqa: F811
     screen = shows(world, plan(), jobs=[triaged(number=8, plan_with=["claude-code"])])
     opened(world, screen, "#8")
     assert "Another plan is being written." in opened(world, screen, "Plan")
+
+
+HELP = {
+    "id": "D14",
+    "by": "plan",
+    "title": "Two books late",
+    "example": ["Last week: Ana borrows 3 books", "This week: 2 of them are late"],
+    "question": "Does she pay for both?",
+    "options": [
+        {
+            "short": "yes",
+            "says": "Yes, charge both books",
+            "why": "The desk already does it when one is late and one is lost for good.",
+        },
+        {
+            "short": "no",
+            "says": "No, leave it out",
+            "why": "Your rule for readers: a visit costs them no more than one fee.",
+        },
+    ],
+}
+WARNS = {**HELP, "id": "C1", "by": "reviewer", "title": "A book lost abroad"}
+
+
+def carded(answers=None, asks=(HELP, WARNS), concerns=("C1",)):
+    rows = [{**BOARD["concerns"][0], "id": name} for name in concerns]
+    said = {
+        "change": "A late book costs its reader a fee.",
+        "today": "2 late books cost nothing",
+        "after": "2 late books cost 4 euros",
+        "affects": "31 readers with a late book",
+        "asks": list(asks),
+        "answers": dict(answers or {}),
+    }
+    return plan("ready", card=said, can_build=True, board={**BOARD, "concerns": rows})
+
+
+def picked(world, screen, part):  # noqa: F811
+    """Choose an answer once its question was there long enough to be read."""
+    screen.asked_at -= tui.TWICE_SECONDS
+    return opened(world, screen, part)
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_a_plan_opens_with_what_changes_and_what_it_asks(world):  # noqa: F811
+    screen = shows(world, carded())
+    opened(world, screen, "acme/app")
+    lines = [line.strip("│ ").rstrip() for line in text(screen, width=46, height=60)]
+    said = "\n".join(lines)
+    assert "Today    2 late books cost nothing" in lines
+    assert said.index("A late book costs") < said.index("1 question for you")
+    assert said.index("1 question for you") < said.index("1 warning from the reviewer")
+    assert said.index("1 warning from") < said.index("Approve and build") < said.index("Send back")
+    assert "D14" not in said and "C1" not in said and "● " not in said, "no number, and no team"
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_each_question_leads_to_the_next_and_an_answer_changes_what_stands_first(
+    world,  # noqa: F811
+    monkeypatch,
+):
+    kept = []
+    monkeypatch.setattr(planning, "answer", lambda *said: kept.append(said))
+    screen = shows(world, carded())
+    opened(world, screen, "acme/app")
+    said = opened(world, screen, "Two books")
+    assert "Last week: Ana borrows 3 books" in said and "Does she pay for both?" in said
+    assert said.index("for good.") < said.index("No, leave it out")
+    said = picked(world, screen, "No, leave it out")
+    assert "The reviewer warns" in said, "the next one is there at once"
+    said = opened(world, screen, "Yes, charge both books")
+    assert "The reviewer warns" in said and len(kept) == 1, "a key pressed twice answers once"
+    said = picked(world, screen, "Yes, charge both books")
+    assert kept == [(RUN, "D14", 1), (RUN, "C1", 0)]
+    assert "✓ no" in said and "✓ yes" in said
+    assert said.index("Send back with your answers") < said.index("Build it anyway")
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_an_answer_in_ones_own_words_is_kept_and_one_not_given_changes_nothing(world, monkeypatch):  # noqa: F811
+    kept, said = [], ["", "Only after 5 days."]
+    monkeypatch.setattr(planning, "answer", lambda *given: kept.append(given))
+    monkeypatch.setattr(tui, "ask_own", lambda _plan, _each: said.pop(0))
+    screen = shows(world, carded(asks=(HELP,)))
+    opened(world, screen, "acme/app")
+    opened(world, screen, "Two books")
+    assert "Does she pay for both?" in opened(world, screen, "Write my own") and not kept
+    assert "✓ your own" in opened(world, screen, "Write my own")
+    assert kept == [(RUN, "D14", "Only after 5 days.")]
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_a_gap_the_planner_can_close_puts_sending_back_first(world):  # noqa: F811
+    screen = shows(world, carded(concerns=("C1", "C2")))
+    said = opened(world, screen, "acme/app")
+    assert said.index("Send back 1 concern to settle") < said.index("Approve and build")
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_the_answers_are_what_the_plan_is_sent_back_with(monkeypatch):
+    given = []
+    monkeypatch.setattr(tui, "write", lambda *said: given.append(said) or "x")
+    tui.ask_back(carded({"D14": 1}))
+    tui.ask_back(carded())
+    (_, first, begins), (_, second, nothing) = given
+    assert "My answer: No, leave it out" in begins and nothing == "" and first != second
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_a_read_that_began_before_an_answer_does_not_undo_it(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(planning, "answer", lambda *_said: None)
+    screen = shows(world, carded(asks=(HELP,)))
+    before = copy.deepcopy(world.overview)
+    opened(world, screen, "acme/app")
+    opened(world, screen, "Two books")
+    world.overview = before
+    screen.refresh()  # begins, and lands after the answer
+    picked(world, screen, "No, leave it out")
+    assert "✓ no" in seen(screen) and "Build it anyway" in seen(screen)
+
+
+@pytest.mark.spec("A plan is read in seconds")
+@pytest.mark.parametrize("how", ["built", "replaced"])
+def test_a_plan_that_went_on_takes_no_answer(world, monkeypatch, how):  # noqa: F811
+    kept = []
+    monkeypatch.setattr(planning, "answer", lambda *said: kept.append(said))
+    if how == "built":
+        made = plan(assignment_id="building-0123456789ab")
+        said = {**carded(asks=(HELP,)), "build": made["assignment_id"], "can_build": False}
+        screen = shows(world, said, made)
+    else:
+        screen = shows(world, {**carded({"D14": 1}, asks=(HELP,)), "replaced": True})
+    screen._open(tui.View("planned", ("x", RUN)))
+    assert "Send back" not in seen(screen) and "Build it anyway" not in seen(screen)
+    said = opened(world, screen, "Two books")
+    assert "would change nothing" in said or "planned again" in said
+    screen.press("enter")
+    assert not kept
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_what_was_added_to_the_answers_goes_along_when_one_changes(monkeypatch):
+    monkeypatch.setattr(writing, "drafts", {})
+    monkeypatch.setattr(tui, "_began", {})
+    first = tui._carried(RUN, "My answer: yes")
+    writing.drafts[first] = "My answer: yes\nAnd keep it small."
+    second = tui._carried(RUN, "My answer: no")
+    assert writing.drafts[second] == "My answer: no\nAnd keep it small."
+    writing.drafts[second] += "\nTest it."
+    assert writing.drafts[tui._carried(RUN, "My answer: yes")].endswith("small.\nTest it.")
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_what_is_not_asked_is_said(world):  # noqa: F811
+    left = {**BOARD["decisions"][0], "id": "D9", "yours": True}
+    said = carded(asks=(HELP,))
+    said["board"] = {**said["board"], "decisions": [left]}
+    assert "1 more in Read decisions" in opened(world, shows(world, said), "acme/app")
