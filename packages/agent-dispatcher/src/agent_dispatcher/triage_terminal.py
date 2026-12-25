@@ -152,6 +152,8 @@ def lent(*, keyboard=0, screen=1):
             os.tcsetpgrp(keyboard, group)
             os.killpg(group, signal.SIGCONT)  # it may have asked for a key before it could have one
 
+    with suppress(termios.error):  # what was typed before was not meant for this program
+        termios.tcflush(keyboard, termios.TCIFLUSH)
     try:
         yield lend
     finally:

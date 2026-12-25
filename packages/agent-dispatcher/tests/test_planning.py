@@ -101,7 +101,11 @@ else:
     answer(turn["said"])
 for pause, typed, said in turn.get("typed", ()):  # by whoever sits at the terminal
     time.sleep(pause)
-    if who == "pi" and typed.startswith("agent-runtime:"):  # no typed line: its extension's message
+    if who == "claude" and typed.startswith("(meanwhile) "):  # while it worked, so it is no prompt
+        kept = {{"type": "queued_command", "commandMode": "prompt", "prompt": typed}}
+        with open(session, "a") as file:
+            file.write(json.dumps({{"type": "attachment", "attachment": kept}}) + "\\n")
+    elif who == "pi" and typed.startswith("agent-runtime:"):  # no typed line: its extension's message
         with open(session, "a") as file:
             file.write(json.dumps({{"type": "custom_message", "content": typed}}) + "\\n")
     else:
@@ -175,12 +179,15 @@ def plan(home, tmp_path, monkeypatch, request):
     programs.mkdir()
     monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
 
-    def held(*turns):
+    def held(*turns, held=None):
         (programs / "turns.json").write_text(json.dumps(turns))
+        for each in programs.glob("turn-*"):
+            each.unlink()
         program = programs / request.param
         program.write_text(STAND_IN.format(python=sys.executable))
         program.chmod(0o700)
         run = planning.Run("planning-0123456789ab", REPOSITORY, 7, "Last row", request.param)
+        run = held or run
         run.save()
         issue = {"title": "Last row", "url": "https://example.com/7", "body": "It is lost."}
         issue["comments"] = [{"author": {"login": "ana"}, "body": "Mine too."}]
@@ -238,8 +245,9 @@ def test_a_plan_is_corrected_reviewed_and_waits_for_the_owner(plan):
     [
         [(0.3, "Which file is that?", "It is src/export.py."), (2, "Go on", f"PLAN {SLUG}")],
         [(0.3, "[Request interrupted by user]", ""), (2, "Go on", f"PLAN {SLUG}")],
+        [(0.3, "(meanwhile) Which file?", "It is x.py."), (2, "Go on", f"PLAN {SLUG}")],
     ],
-    ids=["asks", "interrupts"],
+    ids=["asks", "interrupts", "asks-meanwhile"],
 )
 def test_whoever_types_into_the_session_is_not_cut_off(plan, typed):
     """What the lead answers them is no plan, and it is not told so: they are talking to it."""
@@ -247,6 +255,13 @@ def test_whoever_types_into_the_session_is_not_cut_off(plan, typed):
     planning.SETTLE_SECONDS = 0.8  # they type before the first answer counts as the end
     run, given = plan(said, REVIEWED)
     assert (run.phase, len(given)) == ("ready", 2), run.note
+
+
+def test_whoever_typed_and_left_does_not_hold_the_run_up(plan, monkeypatch):
+    monkeypatch.setattr(planning, "PERSON_SECONDS", 1)
+    typed = {"said": "I read.", "typed": [(0.1, "Which file?", "It is src/export.py.")]}
+    run, given = plan(typed, WRITTEN, REVIEWED)
+    assert (run.phase, len(given)) == ("ready", 3), "its answer went back to the lead"
 
 
 def test_a_lead_that_waits_for_its_helper_is_not_done(plan, monkeypatch):
@@ -275,6 +290,24 @@ def test_what_the_client_itself_writes_is_no_person(mark):
     kept = {"type": "user", "message": {"role": "user", "content": "This session goes on."}}
     assert planning._heard(json.dumps(kept)).prompt
     assert planning._heard(json.dumps(kept | {mark: True})) == planning.Heard()
+
+
+def test_a_hook_that_sends_the_agent_back_to_work_ends_no_turn():
+    said = "Stop hook feedback:\n- wait for gather"
+    kept = {"type": "user", "isMeta": True, "message": {"role": "user", "content": said}}
+    assert planning._heard(json.dumps(kept)).prompt.startswith(planning.PROGRAMS)
+
+
+def test_an_answer_with_an_odd_line_end_is_one_line_of_the_session(home):
+    run = waiting()
+    agent = planning.Agent(run, team_board.Board(run.id), "lead", home, home)
+    agent._sessions().mkdir(parents=True)
+    file = agent._sessions() / f"2026_{agent._session}.jsonl"
+    file.write_text('{"a": "one\u2028two\u0085three"}\n{"b": "cut', encoding="utf-8")
+    assert agent._lines() == ['{"a": "one\u2028two\u0085three"}']
+    with open(file, "a") as more:
+        more.write(' off"}\n')
+    assert agent._lines() == ['{"b": "cut off"}'] and agent._lines() == []
 
 
 def test_a_session_that_is_closed_before_its_answer_says_so(plan):
@@ -625,7 +658,7 @@ def test_a_plan_sent_back_is_planned_again_with_what_the_owner_said(sent_back, h
     old = sent_back
     run = planning.again(old.id, "Count the rows first.")
     assert (run.repository, run.number, run.cli) == (old.repository, old.number, old.cli)
-    assert run.id != old.id and planning.load(old.id).phase == "set aside"
+    assert run.id != old.id and planning.load(old.id).phase == "ready", "until this one is whole"
     desk = planning._desk(run, home / "work/app")
     said = planning._prompt("plan-lead.md", desk.words)
     before = run.folder / "given" / "before"
@@ -665,6 +698,26 @@ def test_a_plan_that_is_being_built_is_not_sent_back(sent_back):
     build.save()
     with pytest.raises(planning.Refused, match="has a build"):
         planning.again(sent_back.id, "Count.")
+
+
+@pytest.mark.parametrize(
+    ("turns", "phases"),
+    [
+        ([WRITTEN, REVIEWED], ("set aside", "ready")),
+        ([{"said": "The model is overloaded", "error": True}], ("ready", "failed")),
+    ],
+    ids=["whole", "failed"],
+)
+def test_a_plan_goes_only_once_its_successor_is_whole(plan, sent_back, monkeypatch, turns, phases):
+    old, run = sent_back, planning.again(sent_back.id, "Count the rows first.")
+    with monkeypatch.context() as open_now:
+        open_now.setattr(planning, "lives", lambda _run: True)
+        with pytest.raises(planning.Refused, match="is being planned again"):
+            building.start(old.id)
+    plan(*turns, held=run)
+    assert (planning.load(old.id).phase, planning.load(run.id).phase) == phases
+    if phases[0] == "ready":  # so it can be sent back again, or built
+        assert planning.again(old.id, "Try once more.").id not in (old.id, run.id)
 
 
 def test_a_plan_stays_where_the_new_one_could_not_open(sent_back, monkeypatch):

@@ -137,6 +137,8 @@ def start(name: str) -> Build:
     plan = planning.load(name)
     if not isinstance(plan, planning.Run) or isinstance(plan, Build) or plan.phase != "ready":
         raise Refused("only a plan that waits for you can be built")
+    if planning.replaced(name):
+        raise Refused("this plan is being planned again; build the new one, or stop that run first")
     if earlier := of(name):
         raise Refused(f"this plan has a build already, {earlier.id}; continue it or set it aside")
     planning.may_start("building", plan.repository, plan.cli)

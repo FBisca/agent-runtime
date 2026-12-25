@@ -72,6 +72,35 @@ def test_the_client_has_the_keys_and_the_terminal_comes_back_as_it_was(tmp_path)
         os.waitpid(pid, 0)
 
 
+STOPS = """
+import os, signal
+os.kill(0, signal.SIGTSTP)  # as the clients do on Ctrl+Z, which leaves the screen to a shell
+print("goes on", os.tcgetpgrp(0) == os.getpgrp(), flush=True)
+os._exit(5)
+"""
+WATCHES = """
+import subprocess, sys, time
+from agent_dispatcher import planning, triage_terminal
+with triage_terminal.lent() as lend:
+    child = subprocess.Popen([sys.executable, "-c", sys.argv[1]], process_group=0)
+    lend(child.pid)
+    while (code := planning._code(child, lend)) is None:
+        time.sleep(0.02)
+print("ended with", code, flush=True)
+"""
+
+
+def test_a_client_that_is_put_aside_goes_on_since_no_shell_can_bring_it_back():
+    pid, master = pty.fork()
+    if not pid:
+        os.execv(sys.executable, [sys.executable, "-c", WATCHES, STOPS])
+    try:
+        assert b"goes on True" in until(master, b"ended with 5", 15)
+    finally:
+        os.close(master)
+        os.waitpid(pid, 0)
+
+
 def test_without_a_terminal_there_is_nothing_to_lend():
     reader, writer = os.pipe()
     with triage_terminal.lent(keyboard=reader) as lend:

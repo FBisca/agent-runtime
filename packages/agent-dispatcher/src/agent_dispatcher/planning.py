@@ -26,6 +26,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import ClassVar
 
@@ -60,7 +61,9 @@ ROUNDS, TURN_SECONDS, WAIT_SECONDS = 4, 5_400, 2.0
 QUESTIONS, END_SECONDS = 20, 5.0
 # How long an answer or an error must be the last thing in a session before it counts as the end of a
 # turn, how often the session is looked at, and how often its helpers are.
-SETTLE_SECONDS, ERROR_SECONDS, LOOK_SECONDS, HELPER_SECONDS = 4.0, 60.0, 0.5, 3.0
+SETTLE_SECONDS, ERROR_SECONDS, LOOK_SECONDS, HELPER_SECONDS = 4.0, 300.0, 0.5, 3.0
+# How long whoever typed into a session may be silent before the run goes on without them.
+PERSON_SECONDS = 600
 # How long after an agent it started was last seen at work the runtime may take to wake it.
 WAKE_SECONDS = 30
 # How long a session may show nothing before its row says that it may wait for somebody.
@@ -95,6 +98,7 @@ class Run:
     began: float = field(default_factory=time.time)
     ended: float | None = None
     plan: str = ""
+    instead: str = ""  # the run whose plan was sent back for this one
     goal: str = ""
     tickets: int = 0
     revisions: dict = field(default_factory=dict)
@@ -273,7 +277,7 @@ def start(checkout: Path, repository: str, number: int, cli: str, triaged: str =
 
 def again(name: str, remarks: str) -> Run:
     """Send a plan that waits back with what the owner said of it: another run plans the issue again,
-    with the plan, the concerns about it and those words. The old one is then set aside."""
+    with the plan, the concerns about it and those words. The old one stays until the new is whole."""
     from . import building
 
     before = load(name)
@@ -290,6 +294,7 @@ def again(name: str, remarks: str) -> Run:
         before.number,
         _line(issue["title"]),
         before.cli,
+        instead=name,
     )
     run.unvalidated = prompts.unvalidated("planning")
     _kept(run)
@@ -302,9 +307,12 @@ def again(name: str, remarks: str) -> Run:
     for each in ("plan.yaml", "brief.md"):
         shutil.copyfile(before.folder / each, old / each)
     (old / "remarks.md").write_text(_remarks(name, remarks), encoding="utf-8")
-    opened(run)
-    set_aside(name)
-    return run
+    return opened(run)
+
+
+def replaced(name: str) -> bool:
+    """Whether another run is planning anew what this one planned."""
+    return any(each.instead == name and each.phase not in OVER and lives(each) for each in runs())
 
 
 def _remarks(name: str, said: str) -> str:
@@ -511,6 +519,8 @@ def _plan(run: Run) -> None:
             (folder / name).write_text(text, encoding="utf-8")
     run.enter("reviewing", "another agent reads the plan and cannot change it")
     _reviewed(run, board, desk)
+    if run.instead:
+        set_aside(run.instead)
     run.enter("ready", "waits for you")
 
 
@@ -785,6 +795,7 @@ class Agent:
         self._file, self._cwd, self._model = file, cwd, MODELS[run.cli][LARGE]
         self._alone, self._doing = alone, "starts"
         self._session, self._begun, self._read = str(uuid.uuid4()), False, 0
+        self._kept: Path | None = None  # the session's file, once its client has made it
         self._busy = -math.inf  # when an agent it started was last seen at work
 
     def turn(self, message: str, over: Callable[[str], bool]) -> str:
@@ -812,7 +823,7 @@ class Agent:
                 lend(child.pid)
                 if not self._alone:
                     helpers.start()
-                said, why = self._followed(child, over)
+                said, why = self._followed(partial(_code, child, lend), over)
             finally:
                 _end(child)
                 stop.set()
@@ -843,21 +854,21 @@ class Agent:
         own = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
         return Path(own) / "projects"
 
-    def _followed(self, child: subprocess.Popen, over: Callable[[str], bool]) -> tuple[str, str]:
+    def _followed(
+        self, closed: Callable[[], int | None], over: Callable[[str], bool]
+    ) -> tuple[str, str]:
         """Read along until the turn is over: the answer, or why there is none."""
         said = failed = ""
         ended = person = begun = False
         late, since = time.monotonic() + TURN_SECONDS, time.monotonic()
         while True:
-            code = (
-                child.poll()
-            )  # before the last look, so that nothing written until then is missed
+            code = closed()  # before the last look, so that nothing written until then is missed
             for heard in map(_heard, self._lines()):
                 since = time.monotonic()
                 if heard.prompt:
-                    typed = not heard.prompt.startswith(PROGRAMS)
-                    person = begun and typed  # the first is this program's own
-                    said, failed, ended, begun = "", "", False, begun or typed
+                    if not heard.prompt.startswith(PROGRAMS):
+                        person, begun = begun, True  # the first is this program's own
+                    said, failed, ended = "", "", False
                 elif heard.answer:
                     said, failed, ended = heard.said or said, heard.failed, heard.ended
                 if heard.doing and heard.doing != self._doing:
@@ -875,7 +886,8 @@ class Agent:
                 )
             if failed and quiet > ERROR_SECONDS:
                 return "", failed
-            waits = person or time.monotonic() - self._busy < WAKE_SECONDS
+            waits = person and quiet < PERSON_SECONDS
+            waits = waits or time.monotonic() - self._busy < WAKE_SECONDS
             if ended and quiet > SETTLE_SECONDS and not waits:
                 return (said, "") if said else ("", "it gave no answer")
             if time.monotonic() > late:
@@ -884,14 +896,16 @@ class Agent:
 
     def _lines(self) -> list[str]:
         """The whole lines its client added to the session since the last look."""
-        file = next(self._sessions().glob(f"**/*{self._session}.jsonl"), None)
-        if file is None:
+        if self._kept is None:
+            named = "*" if self._run.cli == "pi" else "*/"
+            self._kept = next(self._sessions().glob(f"{named}{self._session}.jsonl"), None)
+        if self._kept is None:
             return []
-        with open(file, "rb") as stream:
+        with open(self._kept, "rb") as stream:
             stream.seek(self._read)
             whole = stream.read().rpartition(b"\n")[0]
         self._read += len(whole) + 1 if whole else 0
-        return whole.decode(errors="replace").splitlines()
+        return whole.decode(errors="replace").split("\n") if whole else []
 
     def _tell(self, state: str) -> None:
         row = {"tell": "agent", "name": self._name, "state": state, "doing": self._doing}
@@ -954,6 +968,18 @@ def _dismissed() -> None:
                 subprocess.run(["hc", "kill", each["address"]], capture_output=True, timeout=30)
 
 
+def _code(child: subprocess.Popen, lend: Callable[[int], None]) -> int | None:
+    """What a client ended with, or None while it is open. One that Ctrl+Z put aside goes on at once:
+    there is no shell here that could bring it back."""
+    if child.returncode is None:
+        pid, status = os.waitpid(child.pid, os.WNOHANG | os.WUNTRACED)
+        if pid and os.WIFSTOPPED(status):
+            lend(child.pid)
+        elif pid:
+            child.returncode = os.waitstatus_to_exitcode(status)
+    return child.returncode
+
+
 def _end(child: subprocess.Popen) -> None:
     """End an agent's program and all it started; what does not listen is not asked twice."""
     for each in (signal.SIGTERM, signal.SIGKILL):  # the second also where only a child is left
@@ -983,31 +1009,47 @@ class Heard:
     doing: str = ""
 
 
+def _words(content) -> str:
+    """The text of a message, which is one or stands in its parts."""
+    if isinstance(content, str):
+        return content.strip()
+    parts = content if isinstance(content, list) else ()
+    texts = [each for each in parts if isinstance(each, dict) and each.get("type") == "text"]
+    return "\n".join(str(each.get("text", "")) for each in texts).strip()
+
+
 def _heard(line: str) -> Heard:
     """What one line of a session says, whichever of the two clients keeps it."""
     try:
         event = json.loads(line)
     except ValueError:
         return Heard()
-    if isinstance(event, dict) and event.get("type") == "custom_message":
-        return Heard(prompt=PROGRAMS[0])  # the runtime's wake, as Pi keeps it
-    message = event.get("message") if isinstance(event, dict) else None
-    if not isinstance(message, dict) or any(map(event.get, ITS_OWN)):
+    if not isinstance(event, dict):
         return Heard()
-    content = message.get("content") or ()
-    content = [{"type": "text", "text": content}] if isinstance(content, str) else content
-    parts = [each for each in content if isinstance(each, dict)]
-    text = "\n".join(str(each.get("text", "")) for each in parts if each.get("type") == "text")
-    text = text.strip()
+    if event.get("type") == "custom_message":
+        return Heard(prompt=PROGRAMS[0])  # the runtime's wake, as Pi keeps it
+    queued = event.get("attachment")
+    if isinstance(queued, dict) and queued.get("type") == "queued_command":
+        return Heard(prompt=_words(queued.get("prompt")))  # what was typed while Claude worked
+    message = event.get("message")
+    if not isinstance(message, dict):
+        return Heard()
+    text = _words(message.get("content"))
+    if event.get("isMeta") and text.startswith("Stop hook feedback"):
+        return Heard(prompt=PROGRAMS[0])  # it sends the agent back to work
+    if any(map(event.get, ITS_OWN)):
+        return Heard()
     if message.get("role") == "user":
         return Heard(prompt=text)
     if message.get("role") != "assistant":
         return Heard()
     stop = message.get("stop_reason") or message.get("stopReason")
-    heard = Heard(answer=True, ended=bool(stop) and stop not in GOES_ON)
     if event.get("isApiErrorMessage") or stop == "error":
-        heard.ended = False
-        heard.failed = _line(str(message.get("errorMessage") or text or "its model stopped"))
+        why = _line(str(message.get("errorMessage") or text or "its model stopped"))
+        return Heard(answer=True, failed=why, doing=why)
+    heard = Heard(answer=True, ended=bool(stop) and stop not in GOES_ON)
+    content = message.get("content")
+    parts = [each for each in content if isinstance(each, dict)] if content else []
     calls = [each for each in parts if each.get("type") in ("tool_use", "toolCall")]
     if text:
         heard.doing = _line(text.splitlines()[0])

@@ -951,7 +951,7 @@ def test_a_long_worker_output_opens_at_its_end_and_scrolls(world):
     lines = text(screen, height=12)
     assert "line 99" in lines and "line 0" not in lines and len(lines) <= 12, lines
 
-    for _ in range(200):
+    for _ in range(100):
         screen.press("up")
         screen.frame(46, 12)
     assert "line 0" in text(screen, height=12)

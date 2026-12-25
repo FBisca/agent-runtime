@@ -710,7 +710,8 @@ def ask_back(plan: dict) -> str:
         print(f"\nSend back the plan for {issue_name(plan)}\n")
         said = (
             "Say what must be different. The plan is written again with your words, this plan and "
-            "its concerns, by the same agent; this plan is then set aside. An empty line ends it; "
+            "its concerns, by the same agent. This plan stays until the new one is whole. An empty "
+            "line ends it; "
             "Ctrl+C leaves without sending it back."
         )
         print(textwrap.fill(said, room) + "\n", flush=True)
@@ -1562,15 +1563,18 @@ class Screen:
 
     def _send_back(self, plan: dict) -> None:
         """Take what the operator wants changed, and have the plan written again with it."""
+        if self.starting:
+            self.notice = "Something else is starting; send it back once that is done."
+            return
         try:
             said = ask_back(plan)
+            if said:
+                interactive_result.require_answer(said)
         except Exception as error:
             self.notice = str(error)
             return
         if not said:
             self.notice = "Nothing was sent back."
-        elif self.starting:
-            self.notice = "Something else is starting; send it back once that is done."
         else:
             work = partial(send_back, plan["assignment_id"], said)
             self._start(f"Plan again, {issue_name(plan)}", work)

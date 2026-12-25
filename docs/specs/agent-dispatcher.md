@@ -1044,7 +1044,7 @@ A step that Dispatcher starts SHALL show its agent's own interactive session in 
 
 #### Scenario: S2
 - WHEN the operator types into that session, or interrupts it
-- THEN the turn does not end with an answer to them that is no result, and goes on until there is one or its time is over
+- THEN the turn does not end with an answer to them that is no result, and goes on until there is one, or the operator has been silent for ten minutes
 
 #### Scenario: S3
 - WHEN an agent has answered without a result while an agent it started still works
@@ -1083,7 +1083,7 @@ The screen SHALL show each plan a team writes with its team, its questions and i
 
 #### Scenario: S5
 - WHEN the operator sends a whole plan back and says what must be different
-- THEN another run plans the issue again with those words, that plan and its concerns, and the old plan is set aside once the new run is open; nothing is sent back without words, or while the plan has a build
+- THEN another run plans the issue again with those words, that plan and its concerns, and the old plan is set aside once the new one is whole, and not built meanwhile; nothing is sent back without words, or while the plan has a build
 
 ### Requirement: Prompts marked until they are validated
 Every prompt of the agents that plan and build SHALL say in its first line whether live runs with real agents were evaluated for it, and count as unvalidated until then.
