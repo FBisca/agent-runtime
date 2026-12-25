@@ -604,9 +604,8 @@ class Lead:
             kept = self._board.tell({"tell": "question", "id": name, "agent": "lead", **told})
             if not kept["kept"]:
                 raise Failed(f"a question could not be shown: {kept['refused']}")
-        self._run.enter("asking", "waits for your answer")
-        while (answer := self._board.answer_to(name)) is None:
-            time.sleep(planning.WAIT_SECONDS)
+        asked = {"question": question, "recommendation": recommendation, "why": why}
+        answer = planning._answered(self._run, self._board, name, asked)
         self._run.enter("building", "goes on with your answer")
         return answer
 
@@ -614,7 +613,7 @@ class Lead:
         if self._agent is None:
             message = f"{self._instructions()}\n\n{message}"
         assert self._agent is not None
-        return self._agent.turn(message)
+        return self._agent.turn(message, lambda said: bool(_last_object(said)))
 
     def _instructions(self) -> str:
         """Open the lead's own place, where it can read all of the run and write none of it."""

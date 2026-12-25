@@ -2,11 +2,14 @@
 the terminal it ends. Every call into hc goes through here, so a new backend replaces this module."""
 
 import json
+import os
+import sqlite3
 import subprocess
 import time
 
 from . import agent_runtime as lib
-from .team_session import lead_store, require_hc
+from . import dispatch_store
+from .team_session import hc_server, lead_store, require_hc
 from .tool_call import (
     SHORT_SECONDS,
     Context,
@@ -127,6 +130,41 @@ def open_child(name, program, cwd, env, ctx):
             "%s at %s is not shown to be the child just started; look at `hc ls` and close it "
             "yourself if it is there" % (name, address)
         )
+    return address
+
+
+def open_lead(name, program, cwd, env, ctx):
+    """Start `program` as a Lead under the caller's terminal, which goes on when the caller ends, and
+    return its address. For a caller that is no agent itself: its own process stands for the session
+    that starts the Lead.
+
+    The start is recorded before hc opens the terminal, since the Lead's first call may come before
+    hc answers. CommandNotStarted: nothing was opened, so the caller may open it another way."""
+    worker_name(name)
+    try:
+        _, caller = require_hc(env)
+        _, stamp = lib.process_start_stamp(os.getpid())
+        if not stamp:
+            raise ToolError("the process table could not be read")
+        store = dispatch_store.Store(env)
+        team = store.team(hc_server(env), caller, "%s:%s" % (os.getpid(), stamp))
+        mark = store.team_mark()
+        store.launch_lead(team, name)
+    except (ToolError, OSError, dispatch_store.StoreError, sqlite3.Error) as error:
+        raise CommandNotStarted("%s cannot be recorded as a Lead: %s" % (name, error)) from error
+    argv = ["hc", "run", "--bg", "--json", "--no-notify", "--outlive-parent", "--parent", caller]
+    code, out, err = run([*argv, "--name", name, "--cwd", cwd, "--", *program], env, ctx)
+    if code != 0:
+        store.end_launch(team, name)
+        raise ToolError(err.strip() or out.strip() or "hc run failed")
+    try:
+        address = json.loads(out)["address"]
+    except (ValueError, KeyError, TypeError):
+        raise ToolError("%s started, but hc does not say where; find it with `hc ls`" % name)
+    try:
+        store.start_lead(team, name, address, mark)
+    except (dispatch_store.StoreError, sqlite3.Error):
+        pass  # the record of its launch stays, and by that it is a Lead too
     return address
 
 

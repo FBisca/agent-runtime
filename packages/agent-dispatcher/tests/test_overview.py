@@ -844,8 +844,9 @@ def test_the_runs_are_read_anew_without_reading_any_project(machine, shown, monk
 
 
 @pytest.mark.spec("Machine overview")
-def test_the_runs_read_alone_say_whether_the_terminals_could_be_listed(monkeypatch):
+def test_the_runs_read_alone_say_whether_the_terminals_could_be_listed(monkeypatch, tmp_path):
     """Without a listing no run is called lost and no slot abandoned, as in the whole overview."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))  # not the plans of whoever runs this
     run = {**job("a", "investigating"), "address": "t9", "held": True, "child": "x"}
     held = {"reservation_id": "r", "assignment_id": "x", "repository": "acme/app", "address": None}
     status = {**IDLE, "interactive_jobs": [run], "unresolved_operations": [held]}

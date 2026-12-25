@@ -23,10 +23,11 @@ CONCERN = {
     "suggestion": "Leave it out.",
 }
 
-# One turn a line of `turns.json`: what the agent writes, and what it says last.
+# One turn a line of `turns.json`: what the agent writes, and what it says last. As the real ones do, it
+# keeps the conversation in its session file and stays open when it has answered.
 STAND_IN = """\
 #!{python}
-import json, os, pathlib, sys
+import json, os, pathlib, sys, time
 here = pathlib.Path(__file__).parent
 who = pathlib.Path(__file__).name
 turns = json.loads((here / "turns.json").read_text())
@@ -34,34 +35,86 @@ at = len(list(here.glob("turn-*")))
 (here / f"turn-{{at}}").write_text(json.dumps([sys.argv[1:], dict(os.environ), os.getcwd()]))
 turn = turns[at]
 home = pathlib.Path(os.getcwd())
-for name, text in turn.get("files", {{}}).items():
+given = lambda *names: next(sys.argv[sys.argv.index(n) + 1] for n in names if n in sys.argv)
+if who == "claude":
+    folder = pathlib.Path(os.environ["HOME"], ".claude/projects/desk")
+    session = folder / (given("--session-id", "--resume") + ".jsonl")
+else:
+    folder = pathlib.Path(given("--session-dir"))
+    session = folder / ("2026-12-25_" + given("--session-id") + ".jsonl")
+folder.mkdir(parents=True, exist_ok=True)
+
+def keep(role, content, stop=None, **more):
+    kind = role if who == "claude" else "message"
+    message = {{"role": role, "content": content}}
+    if stop:
+        message["stop_reason" if who == "claude" else "stopReason"] = stop
+    with open(session, "a") as file:
+        file.write(json.dumps({{"type": kind, "message": message, **more}}) + "\\n")
+
+def text(said):
+    return [{{"type": "text", "text": said}}]
+
+def answer(said):
+    call = {{"type": "tool_use", "name": "Read", "input": {{"file_path": "src/export.py"}}}}
+    if who == "claude":
+        keep("assistant", [call], "tool_use")
+        keep("user", [{{"type": "tool_result", "content": "x = 1"}}])
+        keep("assistant", text(said), "end_turn")
+    else:
+        call = {{"type": "toolCall", "name": "read", "arguments": {{"path": "src/export.py"}}}}
+        keep("assistant", [call], "toolUse")
+        keep("toolResult", text("x = 1"))
+        keep("assistant", text(said), "stop")
+
+if turn.get("mute"):
+    time.sleep(60)
+if turn.get("early") and who == "pi":
+    with open(session, "a") as file:
+        file.write(json.dumps({{"type": "custom_message", "content": "x"}}) + "\\n")
+keep("user", sys.argv[-1] if who == "claude" else text(sys.argv[-1]))
+for name, words in turn.get("files", {{}}).items():
     file = home / name
     file.parent.mkdir(parents=True, exist_ok=True)
-    if text == "|":
+    if words == "|":
         os.mkfifo(file)
-    elif text.startswith("->"):
-        file.symlink_to(text[2:])
+    elif words.startswith("->"):
+        file.symlink_to(words[2:])
     else:
-        file.write_text(text)
-said = turn["said"]
+        file.write_text(words)
 if turn.get("deaf"):
-    import signal, time
+    import signal
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     time.sleep(60)
-if who == "claude":
-    print(json.dumps({{"type": "system", "subtype": "init", "session_id": "conversation-1"}}))
-    call = {{"type": "tool_use", "name": "Read", "input": {{"file_path": "src/export.py"}}}}
-    print(json.dumps({{"type": "assistant", "message": {{"role": "assistant", "content": [call]}}}}))
-    print(json.dumps({{"type": "result", "result": said, "is_error": bool(turn.get("error"))}}))
+if turn.get("error") and who == "claude":
+    keep("assistant", text(turn["said"]), "stop_sequence", isApiErrorMessage=True)
+elif turn.get("error"):
+    keep("assistant", [], "error")
+    session.write_text(session.read_text().replace('"stopReason"', '"errorMessage": '
+        + json.dumps(turn["said"]) + ', "stopReason"'))
 else:
-    print(json.dumps({{"type": "session", "id": "conversation-1"}}))
-    call = {{"type": "toolCall", "name": "read", "arguments": {{"path": "src/export.py"}}}}
-    for content in ([call], [{{"type": "text", "text": said}}]):
-        message = {{"role": "assistant", "content": content}}
-        message |= {{"stopReason": "error", "errorMessage": said}} if turn.get("error") else {{}}
-        print(json.dumps({{"type": "message_end", "message": message}}))
-sys.exit(turn.get("code", 0))
+    answer(turn["said"])
+for pause, typed, said in turn.get("typed", ()):  # by whoever sits at the terminal
+    time.sleep(pause)
+    if who == "pi" and typed.startswith("agent-runtime:"):  # no typed line: its extension's message
+        with open(session, "a") as file:
+            file.write(json.dumps({{"type": "custom_message", "content": typed}}) + "\\n")
+    else:
+        keep("user", typed if who == "claude" else text(typed))
+    time.sleep(0.5)
+    if said:
+        answer(said)
+if "code" in turn:
+    sys.exit(turn["code"])
+time.sleep(60)
 """
+
+
+@pytest.fixture(autouse=True)
+def quick(monkeypatch):
+    """The stand-ins need no time to be sure that they are done."""
+    for name, seconds in (("SETTLE_SECONDS", 0.2), ("ERROR_SECONDS", 0.3), ("LOOK_SECONDS", 0.02)):
+        monkeypatch.setattr(planning, name, seconds)
 
 
 def git(folder, *args):
@@ -165,10 +218,55 @@ def test_a_plan_is_corrected_reviewed_and_waits_for_the_owner(plan):
     assert [(row["about"], row["agent"]) for row in board["concerns"]] == [("S2", "reviewer")]
     corrected = given[1][0]
     assert "D1 does not give its reasoning" in corrected[-1]
-    assert "conversation-1" in corrected, "the same conversation goes on"
+    first = given[0][0]
+    named = first[first.index("--session-id") + 1]
+    assert named in corrected and "-p" not in first, "the same conversation goes on, and is open"
+    if run.cli == "claude":  # which refuses to begin one whose name is taken
+        assert corrected[corrected.index("--resume") + 1] == named
     left = {each.name for each in run.folder.iterdir()}
     assert not left & {"desk", "given", "review"}, "the copies are gone"
     assert not run_place.folder(run.id).joinpath("home").exists()
+
+
+@pytest.mark.parametrize(
+    "typed",
+    [
+        [(0.3, "Which file is that?", "It is src/export.py."), (2, "Go on", f"PLAN {SLUG}")],
+        [(0.3, "[Request interrupted by user]", ""), (2, "Go on", f"PLAN {SLUG}")],
+    ],
+    ids=["asks", "interrupts"],
+)
+def test_whoever_types_into_the_session_is_not_cut_off(plan, typed):
+    """What the lead answers them is no plan, and it is not told so: they are talking to it."""
+    said = {"files": files(), "said": "I read the code first.", "typed": typed}
+    planning.SETTLE_SECONDS = 0.8  # they type before the first answer counts as the end
+    run, given = plan(said, REVIEWED)
+    assert (run.phase, len(given)) == ("ready", 2), run.note
+
+
+def test_a_lead_that_waits_for_its_helper_is_not_done(plan, monkeypatch):
+    """The runtime wakes it with a line of its own when the helper has reported."""
+    monkeypatch.setenv("HC_TERMINAL_ID", "t0")
+    monkeypatch.setattr(planning, "HELPER_SECONDS", 0.05)
+    monkeypatch.setattr(planning, "WAKE_SECONDS", 5)
+    busy = [{"name": "gather", "address": "t9", "status": "working"}]
+    looks = iter([busy] * 5)  # and then it is over
+    monkeypatch.setattr(planning, "_started", lambda _known: next(looks, []))
+    monkeypatch.setattr(planning, "_dismissed", lambda: None)
+    woken = [(1.5, "agent-runtime: 1 event: gather complete; call receive_events", f"PLAN {SLUG}")]
+    waits = {"files": files(), "said": "I wait for gather.", "typed": woken}
+    run, given = plan(waits, REVIEWED)
+    assert (run.phase, len(given)) == ("ready", 2), run.note
+
+
+def test_a_message_before_the_first_prompt_makes_nobody_a_person(plan):
+    run, given = plan({"said": "Done.", "early": True}, WRITTEN, REVIEWED)
+    assert (run.phase, len(given)) == ("ready", 3), "the first answer went back to the lead"
+
+
+def test_a_session_that_is_closed_before_its_answer_says_so(plan):
+    run, _ = plan({"said": "I am still reading.", "code": 0})
+    assert (run.phase, "its session was closed" in run.note) == ("failed", True), run.note
 
 
 def test_the_lead_works_on_copies_of_what_is_published(plan, home):
@@ -281,12 +379,12 @@ def test_the_copies_hold_only_what_is_published_and_share_no_file(plan, home):
     seen = {}
     looked = planning.Agent.turn
 
-    def turn(self, message):
+    def turn(self, *said):
         copy = self._run.folder / "desk/work/app"
         seen["mine"] = subprocess.run(["git", "cat-file", "-e", mine], cwd=copy).returncode
         packed = copy.glob(".git/objects/**/*")
         seen["links"] = {file.stat().st_nlink for file in packed if file.is_file()}
-        return looked(self, message)
+        return looked(self, *said)
 
     planning.Agent.turn = turn
     try:
@@ -465,6 +563,34 @@ def test_only_the_operator_starts_a_run_and_one_at_a_time(home, monkeypatch, cap
     assert cli.main(["plan", "acme/app#8"]) == 2
     assert "one runs at a time" in capsys.readouterr().err
     assert len(planning.runs()) == 1
+
+
+@pytest.mark.parametrize(
+    ("said", "starts"), [("ready", True), ("not_ready", False), ("invalid", False), ("", True)]
+)
+def test_pi_plans_only_where_it_is_signed_in(home, monkeypatch, said, starts):
+    monkeypatch.setattr(controls.runtime_boundary(), "require_operator", lambda: None)
+    monkeypatch.setattr(planning.shutil, "which", lambda _name: "/x")
+    done = subprocess.CompletedProcess([], 0 if starts else 1, f"{said}\n", "")
+    monkeypatch.setattr(planning.subprocess, "run", lambda *_said, **_how: done)
+    if starts:
+        planning.may_start("planning", REPOSITORY, "pi")
+    else:
+        with pytest.raises(planning.Refused, match="pi auth login openai-codex"):
+            planning.may_start("planning", REPOSITORY, "pi")
+    planning.may_start("planning", REPOSITORY, "claude")
+
+
+def test_a_session_that_shows_nothing_says_that_it_may_need_somebody(plan, monkeypatch):
+    monkeypatch.setattr(planning, "SILENT_SECONDS", 0.3)
+    monkeypatch.setattr(planning, "TURN_SECONDS", 2)
+    monkeypatch.setattr(planning, "END_SECONDS", 0.2)
+    seen, tell = [], team_board.Board.tell
+    monkeypatch.setattr(
+        team_board.Board, "tell", lambda self, told: seen.append(told) or tell(self, told)
+    )
+    plan({"said": "x", "mute": True})
+    assert (planning.SILENT, "waiting") in [(each["doing"], each["state"]) for each in seen]
 
 
 def on_github(home):
