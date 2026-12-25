@@ -247,7 +247,10 @@ def test_a_read_that_began_before_an_answer_does_not_undo_it(world, monkeypatch)
     opened(world, screen, "Two books")
     world.overview = before
     screen.refresh()  # begins, and lands after the answer
+    _, finish = world.jobs.pop()
     picked(world, screen, "No, leave it out")
+    screen._runs()  # starts after the answer, has not yet returned
+    finish(before, None)
     assert "✓ no" in seen(screen) and "Build it anyway" in seen(screen)
 
 

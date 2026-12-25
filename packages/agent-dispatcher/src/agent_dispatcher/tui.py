@@ -1044,7 +1044,7 @@ class Screen:
         self.due: float | None = None
         self.runs_due = 0.0
         # A successful run read cannot clear a project scan failure.
-        self.outdated = False
+        self.scanned = self.outdated = False
         self.reading_runs = self.runs_again = False
         self.queue: dict | None = None
         self.queue_failure: str | None = None
@@ -1141,6 +1141,7 @@ class Screen:
             self.failure = str(error) or type(error).__name__
             self.outdated = True
         else:
+            self.scanned = True
             self.outdated, self.failure = False, None
             if self.answer is not before and self.answer is not None:
                 # A faster local read completed while the checkouts were being scanned.
@@ -1157,7 +1158,8 @@ class Screen:
             return
         before = self.answer
         self.reading_runs = True
-        self.picked.clear()
+        if not self.loading:  # an older project scan may still return pre-answer plan cards
+            self.picked.clear()
         listing = self.starting == "listing"
 
         def done(answer, error):
@@ -1243,7 +1245,15 @@ class Screen:
         if error:
             self.queue_failure = str(error) or type(error).__name__
         else:
+            previous = self._workspace()
             self.queue, self.queue_failure = answer, None
+            if previous and previous != self._workspace():
+                self.last_issues = None
+                if self.views[-1].kind in ("issues", "issue"):
+                    # Remain in search mode: typed letters must not become command shortcuts.
+                    closed = View("issues", failure="workspace changed; reopen the list")
+                    self.views = [closed] if self.pick else [self.views[0], closed]
+                    return
         if self.views[0].kind == "issues":  # which needs to know the workspace first
             self._load(self.views[0])
 
@@ -1279,12 +1289,13 @@ class Screen:
                     return
                 view.data = None  # a failed read leaves no actionable rows
                 if workspace != self._workspace():
+                    view.only = ""
                     view.failure = "workspace changed; reopen the list"
                     return
+                if error or not any(i["repository"] == view.only for i in data):
+                    view.only = ""
                 if not error:
                     self.last_issues = workspace, data
-                    if view.only and not any(i["repository"] == view.only for i in data):
-                        view.only = ""
             if error:
                 view.failure = str(error) or type(error).__name__
             else:
@@ -1310,6 +1321,8 @@ class Screen:
         blocked = self.standing - self.lapsed or any(n["kind"] not in kinds for n in needs)
         working = status.get("slots_held") or overview.triage_jobs(status, overview.RUNNING_PHASES)
         state = "blocked" if blocked else "working" if working else "idle"
+        if state == "idle" and not self.scanned:
+            return  # project needs are not yet known
         if state != self.reported:
             self.reported = state
             self.terminal(triage_terminal.status_report(state))
@@ -1525,7 +1538,7 @@ class Screen:
             section(inner, "Actions", "work", self._action_rows(inner), "Enter to run"),
             waiting=bool(needs),
         )
-        if self.answer is None:
+        if not self.scanned:
             return top
         return top + self._project_rows(room) + self._error_rows(room)
 
@@ -2607,7 +2620,7 @@ class Screen:
         if self.failure:
             said += wrapped(room, f"overview failed: {self.failure} — press g to retry", "need")
         # Always there, so that a read starting or ending moves no other line.
-        reading = "loading the overview…" if self.loading else ""
+        reading = "loading the overview…" if self.loading or self.again else ""
         kind = self.views[-1].kind
         hints = [hint for _, hint, _ in self._offered().values()]
         if kind == "main" and self._workspace():

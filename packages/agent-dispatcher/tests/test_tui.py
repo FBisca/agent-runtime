@@ -1066,12 +1066,15 @@ def test_controls_are_ready_while_the_first_project_scan_is_still_running(world)
     scan, finish = world.jobs.pop(0)
     old = scan()
     world.settle()
+    assert "no active plans" not in " ".join(text(screen)) and IDLE not in world.written
     screen.press("p")
     shown(screen, "pause: running")
     world.overview = answer(dispatcher=status(intent="paused"))
     world.settle()
     finish(old, None)
     assert shown(screen, "Dispatcher") == "Dispatcher  paused"
+    shown(screen, "no active plans")
+    assert IDLE in world.written
 
 
 @pytest.mark.spec("Dispatcher TUI")
@@ -1197,6 +1200,7 @@ def test_one_reading_is_under_way_at_a_time_and_a_due_one_follows_it(world, monk
     for second in (6, 60, 63):
         screen.tick(second)
     assert len(world.jobs) == 1 and screen.again
+    shown(screen, "loading the overview")
     world.settle()
     assert not (screen.loading or screen.again)
 

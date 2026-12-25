@@ -117,6 +117,17 @@ def test_reopening_shows_the_last_list_but_cannot_open_an_old_or_replaced_issue(
     assert not names(screen), "another workspace's cached titles must not appear"
 
 
+def test_a_workspace_change_closes_the_old_issue_card(world, ran):  # noqa: F811
+    screen = shows(world)
+    typed(world, screen, ["i", "7", "enter"])
+    select(screen, "Investigate with Claude")
+    world.queue = {"queue": {**world.queue["queue"], "workspace": "/other"}}
+    screen.press("g")
+    world.settle()
+    assert "workspace changed" in whole(screen)
+    assert "Investigate with Claude" not in whole(screen) and not ran
+
+
 def test_typing_narrows_the_list_and_a_title_comes_before_a_label(world, ran):  # noqa: F811
     screen = shows(world)
     typed(world, screen, "iassist")
@@ -198,7 +209,8 @@ def test_the_menu_and_the_triage_screen_offer_another_issue(world, ran, next_): 
     assert screen.views[-1].kind == "issues" and len(names(screen)) == 4
 
 
-def test_a_failed_refresh_never_opens_a_cached_issue(world, ran, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("changed", [True, False])
+def test_a_failed_refresh_never_opens_a_cached_issue(world, ran, monkeypatch, changed):  # noqa: F811
     screen = shows(world)
     typed(world, screen, ["i", "escape"])
 
@@ -208,8 +220,12 @@ def test_a_failed_refresh_never_opens_a_cached_issue(world, ran, monkeypatch):  
     monkeypatch.setattr(issue_list, "read", refused)
     screen.press("i")
     assert names(screen)
-    typed(world, screen, ["7", "enter"])
-    assert "gh is signed out" in whole(screen) and not names(screen) and not ran
+    screen.press("\t")
+    if changed:
+        world.queue["queue"]["workspace"] = "/other"
+    typed(world, screen, ["7", "enter", "\t"])
+    assert ("workspace changed" if changed else "gh is signed out") in whole(screen)
+    assert not names(screen) and not ran
 
 
 def test_a_list_that_cannot_be_read_says_why(world, ran, monkeypatch):  # noqa: F811
