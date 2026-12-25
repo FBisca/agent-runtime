@@ -223,9 +223,29 @@ def plan(home, tmp_path, monkeypatch, request):
     return held
 
 
-def files(brief=BRIEF, contract=PLAN):
+OPTIONS = [
+    {"short": "yes", "says": "Yes, keep the last row", "why": "Nobody loses what they wrote."},
+    {"short": "no", "says": "No, leave it out", "why": "It is often empty."},
+]
+ASK = {
+    "title": "A row without an end",
+    "example": ["Ana exports 12 rows, the last one unfinished"],
+    "question": "Are there 12 in the file?",
+    "options": OPTIONS,
+}
+CARD = {
+    "change": "An export holds every row.",
+    "today": "12 rows give 11",
+    "after": "12 rows give 12",
+    "affects": "everyone who exports",
+    "asks": [{"about": "D1", **ASK}],
+}
+
+
+def files(brief=BRIEF, contract=PLAN, card=CARD):
     folder = f"work/plans/app/{SLUG}"
-    return {f"{folder}/plan.yaml": contract, f"{folder}/brief.md": brief}
+    texts = {f"{folder}/plan.yaml": contract, f"{folder}/brief.md": brief}
+    return {**texts, "card.json": json.dumps(card)}
 
 
 WRITTEN = {"files": files(), "said": f"All agents are stopped.\nPLAN {SLUG}"}
@@ -257,6 +277,86 @@ def test_a_plan_is_corrected_reviewed_and_waits_for_the_owner(plan):
     left = {each.name for each in run.folder.iterdir()}
     assert not left & {"desk", "given", "review"}, "the copies are gone"
     assert not run_place.folder(run.id).joinpath("home").exists()
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_a_card_that_cannot_be_followed_goes_back_and_the_reviewer_can_ask_too(plan):
+    unclear = {**CARD, "change": "As D1 says, src/export.py keeps the last row."}
+    asks = [{**CONCERN, "ask": ASK}, CONCERN]
+    unasked = [{**CONCERN, "ask": {**ASK, "title": "See S2"}}, CONCERN]
+    run, given = plan(
+        {"files": files(card=unclear), "said": f"PLAN {SLUG}"},
+        WRITTEN,
+        {"said": json.dumps(unasked)},
+        {"said": json.dumps(asks)},
+    )
+    assert run.phase == "ready", run.note
+    assert "the owner cannot follow" in given[1][0][-1] and "'S2'" in given[3][0][-1]
+    (shown,) = planning.listed()
+    assert [(ask["id"], ask["by"]) for ask in shown["card"]["asks"]] == [
+        ("D1", "plan"),
+        ("C1", "reviewer"),
+    ]
+    assert [row["id"] for row in shown["board"]["concerns"]] == ["C1", "C2"]
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_a_whole_plan_is_not_lost_for_its_card_or_a_question(plan):
+    bad = {"files": files(card={}), "said": f"PLAN {SLUG}"}
+    unclear = {"said": json.dumps([{**CONCERN, "ask": {"title": "x"}}])}
+    run, _ = plan(*[bad] * planning.ROUNDS, unclear, unclear)
+    assert run.phase == "ready", run.note
+    (shown,) = planning.listed()
+    assert shown["card"] is None and len(shown["board"]["concerns"]) == 1
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_a_plan_that_was_whole_is_not_lost_while_its_card_is_corrected(plan):
+    bad = {"files": files(card={}), "said": f"PLAN {SLUG}"}
+    broken = {"files": files("# Nothing\n", card={}), "said": f"PLAN {SLUG}"}
+    run, _ = plan(*[bad] * (planning.ROUNDS - 1), broken, REVIEWED)
+    assert run.phase == "ready", run.note
+    assert (run.folder / "brief.md").read_text() == BRIEF
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_a_whole_plan_is_not_lost_when_its_planner_cannot_go_on(plan):
+    bad = {"files": files(card={}), "said": f"PLAN {SLUG}"}
+    run, _ = plan(bad, {"said": "usage limit", "error": True}, REVIEWED)
+    assert run.phase == "ready", run.note
+    assert (run.folder / "brief.md").read_text() == BRIEF
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_no_concern_is_lost_when_only_the_corrected_one_comes_back(plan):
+    first = [{**CONCERN, "about": "S1"}, {**CONCERN, "ask": {"title": "x"}}]
+    run, _ = plan(
+        WRITTEN, {"said": json.dumps(first)}, {"said": json.dumps([{**CONCERN, "ask": ASK}])}
+    )
+    assert run.phase == "ready", run.note
+    (shown,) = planning.listed()
+    assert [row["about"] for row in shown["board"]["concerns"]] == ["S1", "S2"]
+    assert [ask["id"] for ask in shown["card"]["asks"]] == ["D1"]
+
+
+@pytest.mark.spec("A plan is read in seconds")
+def test_a_plan_takes_answers_only_while_it_waits_for_them(plan, monkeypatch):
+    run, _ = plan(WRITTEN, REVIEWED)
+    runtime = controls.runtime_boundary()
+
+    def refuse():
+        raise runtime.ControlError("not the operator")
+
+    monkeypatch.setattr(runtime, "require_operator", refuse)
+    with pytest.raises(planning.Refused, match="not the operator"):
+        planning.answer(run.id, "D1", 1)
+    monkeypatch.setattr(runtime, "require_operator", lambda: None)
+    planning.answer(run.id, "D1", 1)
+    (shown,) = planning.listed()
+    assert shown["card"]["answers"] == {"D1": 1} and not shown["replaced"]
+    monkeypatch.setattr(planning, "replaced", lambda _name: True)
+    with pytest.raises(planning.Refused, match="any more"):
+        planning.answer(run.id, "D1", 0)
 
 
 @either_client
@@ -351,7 +451,7 @@ def test_the_lead_works_on_copies_of_what_is_published(plan, home):
     assert cwd == run.folder.resolve() / "desk"
     for said in (f"{REPOSITORY}#7", str(cwd / "work/plans/app"), str(cwd.parent / "given/skills")):
         assert said in message
-    assert "{" not in message.replace("{>>", ""), "every word of the instructions is filled in"
+    assert not re.search(r"\{\w+\}", message), "every word of the instructions is filled in"
     assert set(run.revisions) == {"app", "plans", "code", "skills"}
     assert env["AGENT_RUNTIME_PLACE"].startswith(str(run_place.folder(run.id)))
 
@@ -709,7 +809,7 @@ def test_a_plan_sent_back_is_planned_again_with_what_the_owner_said(sent_back, h
     desk = planning._desk(run, home / "work/app")
     said = planning._prompt("plan-lead.md", desk.words)
     before = run.folder / "given" / "before"
-    assert str(before) in said and "{" not in said
+    assert str(before) in said and not re.search(r"\{\w+\}", said)
     assert (before / "brief.md").read_text() == BRIEF and (before / "plan.yaml").read_text() == PLAN
     remarks = (before / "remarks.md").read_text()
     assert "Count the rows first." in remarks and CONCERN["concern"] in remarks
