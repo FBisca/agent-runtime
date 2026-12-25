@@ -86,6 +86,8 @@ TIMED_ON_CALIBRATED_RUNNER = pytest.mark.skipif(
 )
 
 
+# Whichever test comes first runs the whole fast suite, which takes a slow runner longer than one test may.
+@pytest.mark.timeout(120)
 class FastSuiteTests(unittest.TestCase):
     FAST_SUITE_SECONDS = 3.0  # The fast suite's tests cost under three seconds
     UNIT_TEST_SECONDS = 0.5
