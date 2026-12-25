@@ -5,7 +5,7 @@ import threading
 
 import pytest
 import test_event_wait as event_helpers
-from test_event_wait import Session
+from test_mcp_server import Session
 from tools_harness import ToolCase
 
 pytestmark = pytest.mark.integration

@@ -8,8 +8,8 @@ import pytest
 import test_event_wait as event_helpers
 from agent_runtime.dispatch_events import endpoints
 from agent_runtime.dispatch_store import Store
-from test_event_wait import AsyncRPC, Session
-from test_mcp_server import FakeCli
+from test_event_wait import AsyncRPC
+from test_mcp_server import FakeCli, Session
 
 pytestmark = pytest.mark.integration
 

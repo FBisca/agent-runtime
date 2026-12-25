@@ -6,6 +6,7 @@ disk, so service loss, drift and name reuse can be staged. The cases that boot r
 """
 
 import hashlib
+import io
 import json
 import os
 import signal
@@ -14,7 +15,9 @@ import sys
 import threading
 import time
 from contextlib import suppress
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from agent_runtime import triage_containment as containment
@@ -257,9 +260,35 @@ class Machine:
         return list(json.loads(kept.read_text())) if kept.exists() else []
 
 
+# What only asks or notes something. The others own a program that lives on, so they are one.
+QUERIES = ("system", "image", "volume", "list", "create", "kill")
+QUERY = compile(FAKE.replace("subprocess, sys, time", "subprocess, time", 1), "container", "exec")
+
+
+def answered(command, real):
+    """`_container`, with a query answered by the stand-in's own script without starting it."""
+
+    def container(*args):
+        if args[0] not in QUERIES or containment.CONTAINER != str(command):
+            return real(*args)
+        said, code = io.StringIO(), 0
+        own = SimpleNamespace(argv=[str(command), *args], exit=sys.exit, stdout=said)
+        names = {"__file__": str(command), "sys": own, "print": partial(print, file=said)}
+        try:
+            exec(QUERY, names)
+        except SystemExit as ended:
+            code = ended.code or 0
+        return subprocess.CompletedProcess(args, code, said.getvalue().encode(), b"")
+
+    return container
+
+
 @pytest.fixture
 def machine(tmp_path, monkeypatch):
     stand_in = Machine(tmp_path)
+    monkeypatch.setattr(
+        containment, "_container", answered(stand_in.command, containment._container)
+    )
     monkeypatch.setattr(containment, "CONTAINER", str(stand_in.command))
     monkeypatch.setattr(containment, "CONTAINER_DIGEST", digest(stand_in.command))
     monkeypatch.setattr(containment, "VM_PROGRAM", "/bin/sleep")
