@@ -256,7 +256,7 @@ def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
         phone = Terminal(screen)
         try:
             phone.until(b"Review")
-            assert b"no active plans" in phone.shown, "it lists the plans of whoever runs this"
+            phone.until(b"no active plans")  # not the plans of whoever runs this
             phone.type(b"\r")
             phone.until(b"[y/N]")
             assert b"press Enter" in phone.shown and b"Ctrl+C" in phone.shown

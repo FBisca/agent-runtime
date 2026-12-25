@@ -272,7 +272,9 @@ class ToolCase(unittest.TestCase):
         return result, result["content"][0]["text"]
 
     def runs(self, command=None):
-        calls = [json.loads(l) for l in self.log.read_text().splitlines()]  # noqa: E741
+        # A fake that runs right now may have written half of its line.
+        whole = self.log.read_text().rpartition("\n")[0]
+        calls = [json.loads(line) for line in whole.splitlines()]
         return [c for c in calls if command is None or c[0] == command]
 
 
