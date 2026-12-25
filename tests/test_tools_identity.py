@@ -1,7 +1,9 @@
 """Which session owns the terminal: the identity resolved from the CLI ancestor, and the
 refusal of a session that inherits a live lead's terminal."""
 
+import subprocess
 import sys
+import unittest
 from unittest import mock
 
 from tools_harness import (
@@ -12,7 +14,8 @@ from tools_harness import (
 
 sys.path.insert(0, str(RUNTIME_SRC))
 import pytest
-from agent_runtime import hc_tools
+from agent_runtime import agent_runtime as lib
+from agent_runtime import hc_tools, managed_identity
 from agent_runtime.dispatch_store import Store
 
 pytestmark = pytest.mark.integration
@@ -167,3 +170,82 @@ class TerminalOwnerTests(ToolCase):
                 0,
                 "the refused session reached the lead's worker",
             )
+
+
+class OneLookTests(ToolCase):
+    """What a call asks the process table: who is above this server, once; whether they still are, each time."""
+
+    ENV = {"HC_SCOPE": "scope", "AGENT_RUNTIME_DISPATCH": "1"}
+
+    def asked(self, name, arguments):
+        """The parent lookups of one call, by pid, and the start times it read."""
+        replies = {
+            "ls": {"out": '{"terminals": []}'},
+            "get:w1": {"out": raw("w1", "t0", address="t1")},
+        }
+        session = self.start(replies, dict(self.ENV))
+        parents, starts, popen = [], [], subprocess.Popen
+
+        def asking(argv, *args, **kwargs):
+            if isinstance(argv, list) and argv[:1] == [lib.PS_EXECUTABLE]:
+                (starts if argv[2] == "lstart=" else parents).append(argv[-1])
+            return popen(argv, *args, **kwargs)
+
+        with mock.patch.object(subprocess, "Popen", asking):
+            result, text = self.call(session, name, arguments)
+            self.assertFalse(result["isError"], text)
+            first = list(parents)
+            self.call(session, "list", {})
+        self.assertGreater(len(parents), len(first), "the next call did not look again")
+        return first, starts
+
+    @pytest.mark.spec("Caller identity")
+    def test_a_call_asks_for_each_process_above_it_once(self):
+        spawn = {"kind": "worker", "cli": "claude", "name": "w1", "task": "t", "cwd": "/tmp"}
+        for name, arguments in (("list", {}), ("spawn", spawn)):
+            with self.subTest(tool=name):
+                parents, starts = self.asked(name, arguments)
+                self.assertTrue(parents and starts)
+                self.assertEqual(sorted(parents), sorted(set(parents)))
+
+
+class LiveLookTests(unittest.TestCase):
+    """Inside a call's one look, on a process table that changes under it."""
+
+    def setUp(self):
+        self.table = {50: (40, "claude"), 40: (1, "-zsh")}
+        self.failing = set()
+
+        def run(argv, **_options):
+            pid = int(argv[-1])
+            if pid in self.failing or pid not in self.table:
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            said = "started %d" % pid if argv[2] == "lstart=" else "%d %s" % self.table[pid]
+            return subprocess.CompletedProcess(argv, 0, said + "\n", "")
+
+        self.enterContext(mock.patch.object(lib.subprocess, "run", run))
+        self.enterContext(mock.patch.object(lib, "ps_entry", lib.real_ps_entry))
+
+    @pytest.mark.spec("Runtime managed identity")
+    def test_a_managed_root_is_proved_on_the_processes_of_now(self):
+        root = {"address": "t0", "parent": None, "pid": 40}
+        with mock.patch.object(lib, "terminal_identity", return_value=root), lib.one_look():
+            self.assertEqual(lib.ps_entry(50), (40, "claude"))
+            self.assertEqual(
+                managed_identity.verify_generation("t0", "50:started 50"), "40:started 40"
+            )
+            self.table[50] = (1, "claude")  # its terminal is no longer above it
+            self.assertEqual(lib.ps_entry(50), (40, "claude"), "the look did not hold")
+            with self.assertRaisesRegex(managed_identity.IdentityError, "does not belong"):
+                managed_identity.verify_generation("t0", "50:started 50")
+
+    @pytest.mark.spec("Caller identity")
+    def test_a_lookup_that_failed_is_asked_again_and_a_start_time_always(self):
+        with lib.one_look():
+            self.failing.add(50)
+            self.assertIsNone(lib.ps_entry(50))
+            self.failing.clear()
+            self.assertEqual(lib.ps_entry(50), (40, "claude"))
+            self.assertEqual(lib.process_start_stamp(50), (True, "started 50"))
+            del self.table[50]
+            self.assertEqual(lib.process_start_stamp(50), (False, None))
