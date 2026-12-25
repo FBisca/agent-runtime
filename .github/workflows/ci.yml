@@ -23,8 +23,11 @@ jobs:
       matrix:
         # Pull requests run on ubuntu only, so they are not queued behind the macOS runners; main runs both,
         # so a macOS-only failure still surfaces on the merge that caused it.
-        os: ["ubuntu-latest", "macos-latest"]
+        os: ["ubuntu-latest"]
         python: ["3.12"]
+        workers: [4, 6, 8]
+        include:
+          - {os: "macos-latest", python: "3.12", workers: 4}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,7 +44,7 @@ jobs:
       # Install every member's console scripts and contracts.
       - run: uv sync --frozen --all-packages
       # The whole suite, in parallel: the fast suite (`uv run pytest`) is the unit tests alone.
-      - run: uv run pytest -n 4 --durations=0
+      - run: uv run pytest -n ${{ matrix.workers }} --durations=0
       # Every spec requirement has a tagged test, and every tag names a requirement.
       - run: python3 scripts/spec_coverage.py
       # The one lint gate: style and the PLR09 size limits (pyproject.toml). An existing offender
