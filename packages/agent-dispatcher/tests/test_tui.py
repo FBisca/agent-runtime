@@ -218,6 +218,7 @@ class World:
 def world(monkeypatch):
     built = World()
     monkeypatch.setattr(overview, "overview", built.answer_overview)
+    monkeypatch.setattr(overview, "runs_now", lambda last: built.answer_overview())
     monkeypatch.setattr(controls, "request", built.control)
     monkeypatch.setattr(controls, "reconcile", built.reconcile)
     monkeypatch.setattr(quota, "refresh", built.refresh_quota)
@@ -1059,11 +1060,54 @@ def test_a_slot_that_is_not_a_triage_attempt_offers_no_release(world):
 
 
 @pytest.mark.spec("Dispatcher TUI")
+def test_controls_are_ready_while_the_first_project_scan_is_still_running(world):
+    screen = tui.Screen(world.start, world.written.append)
+    screen.refresh(queue=True)
+    scan, finish = world.jobs.pop(0)
+    old = scan()
+    world.settle()
+    assert "no active plans" not in " ".join(text(screen)) and IDLE not in world.written
+    screen.press("p")
+    shown(screen, "pause: running")
+    world.overview = answer(dispatcher=status(intent="paused"))
+    world.settle()
+    finish(old, None)
+    assert shown(screen, "Dispatcher") == "Dispatcher  paused"
+    shown(screen, "no active plans")
+    assert IDLE in world.written
+
+
+@pytest.mark.spec("Dispatcher TUI")
+def test_a_pause_is_visible_before_a_slow_project_scan_finishes(world, monkeypatch):
+    screen = world.screen()
+    screen.refresh()
+    scan, finish = world.jobs.pop()
+    old = scan()
+
+    def unexpected():
+        raise AssertionError("a command rediscovered projects")
+
+    monkeypatch.setattr(overview, "overview", unexpected)
+    screen.press("p")
+    shown(screen, "pause: running")
+    world.overview = answer(dispatcher=status(intent="paused"))
+    world.settle()
+    assert shown(screen, "Dispatcher") == "Dispatcher  paused"
+
+    finish(old, None)
+    world.settle()
+    assert shown(screen, "Dispatcher") == "Dispatcher  paused"
+    assert not screen.failure
+
+
+@pytest.mark.spec("Dispatcher TUI")
 def test_only_the_runs_are_read_between_two_readings_of_every_project(world, monkeypatch):
     """Reading every checkout starts hundreds of programs, which slows the run being watched."""
     read = []
     monkeypatch.setattr(overview, "overview", lambda: read.append("all") or world.overview)
-    monkeypatch.setattr(overview, "runs_now", lambda last: read.append("runs") or last)
+    monkeypatch.setattr(
+        overview, "runs_now", lambda last: read.append("runs") or last or world.overview
+    )
     working = {**status(), "interactive_jobs": [job("a", "investigating")]}
     world.overview = answer(dispatcher=working)
     screen = world.screen()
@@ -1073,10 +1117,13 @@ def test_only_the_runs_are_read_between_two_readings_of_every_project(world, mon
         screen.tick(seconds)
         world.settle()
 
-    for second in range(0, 121):
-        after(second)
+    after(0)
+    after(0.5)
+    assert read == ["runs"], "active jobs should be visible within half a second"
+    for half in range(2, 241):
+        after(half / 2)
 
-    assert read.count("all") == 2 and 35 <= read.count("runs") <= 40
+    assert read.count("all") == 2 and read.count("runs") == 240
     read.clear()
     world.overview = answer()
     screen.refresh()
@@ -1097,9 +1144,9 @@ def following(world, monkeypatch, *states):
         return {**last, "dispatcher": found}
 
     monkeypatch.setattr(overview, "overview", world.answer_overview)
-    monkeypatch.setattr(overview, "runs_now", runs_now)
     world.overview = answer(dispatcher=under_way())
     screen = world.screen()
+    monkeypatch.setattr(overview, "runs_now", runs_now)
     screen.tick(0)
     return screen
 
@@ -1153,6 +1200,7 @@ def test_one_reading_is_under_way_at_a_time_and_a_due_one_follows_it(world, monk
     for second in (6, 60, 63):
         screen.tick(second)
     assert len(world.jobs) == 1 and screen.again
+    shown(screen, "loading the overview")
     world.settle()
     assert not (screen.loading or screen.again)
 

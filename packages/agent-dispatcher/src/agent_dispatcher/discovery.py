@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
@@ -52,10 +53,12 @@ def read_snapshot(root: Path) -> list[dict]:
 
 def snapshot(checkouts: list[Path]) -> list[dict]:
     issues = {}
-    for directory in checkouts:
-        for issue in read_issues(directory):
-            identity = (issue["repository"].casefold(), issue["number"])
-            issues.setdefault(identity, issue)
+    # map returns in workspace order, so duplicate resolution never depends on network timing.
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for rows in pool.map(read_issues, checkouts):
+            for issue in rows:
+                identity = (issue["repository"].casefold(), issue["number"])
+                issues.setdefault(identity, issue)
     return list(issues.values())
 
 

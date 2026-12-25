@@ -30,6 +30,16 @@ all. "Does this still hold when the tree doubles?" is the test: a per-file row f
 ceiling and a comparison against the merge base pass it. Where the environment already knows a fact
 (the history, the filesystem, a manifest), read it there instead of copying it here.
 
+## Keep Dispatcher responsive
+
+When changing a TUI action, show that it started on the next frame and refresh only the state it
+can change. Keep project discovery and network reads off the input path. Reuse the last view while
+refreshing, but verify the target and permissions against current state before acting. A late read
+must not undo a newer result or move a keypress to another target.
+
+Test with a slow read still pending. Measure time to visible feedback separately from time to
+completion, with many checkouts. Check that the work per keypress stays independent of their count.
+
 ## The orchestrator serves any repository
 
 `packages/agent-orchestrator` drives workers in repositories of any language, runner and shell, so
