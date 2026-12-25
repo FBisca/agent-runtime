@@ -379,10 +379,50 @@ def test_the_guest_reports_what_its_client_says_of_the_command_about_to_run(
         capture_output=True,
         text=True,
         timeout=8,
+        env={**os.environ, "CLAUDE_CONFIG_DIR": "/tmp/claude"},
     )
 
     marker, _, line = guest.stdout.partition(" ")
     assert (marker, json.loads(line or "null")) == ("report", said), guest.stderr
+
+
+# A client that is stopped while it renews its sign-in, which leaves its lock behind.
+RENEWS = r"""
+import os
+kept = os.environ["CLAUDE_CONFIG_DIR"]
+if "--print" in sys.argv:
+    os.mkdir(kept + "/.oauth_refresh.lock")
+"""
+
+
+@HANDOFF
+def test_a_client_stopped_while_it_answers_leaves_nothing_to_the_one_that_works(tmp_path):
+    client = tmp_path / "client"
+    client.write_text("#!%s\nimport sys%s%s" % (sys.executable, RENEWS, ANSWERS))
+    client.chmod(0o755)
+    configuration(tmp_path / "login")
+    head, call = pilot_guest._keeper(attest=True).rsplit("keep(", 1)
+    for guests, here in (("/tmp/", "%s/" % tmp_path), ('"/login"', '"%s/login"' % tmp_path)):
+        head = head.replace(guests, here)
+    works = 'print(sorted(os.listdir(os.environ["CLAUDE_CONFIG_DIR"])), flush=True)'
+    stubs = (
+        "restrict = lambda *_: %r\n"
+        "unverified = lambda *_: []\n"
+        "def guard(**_):\n    %s\n    os._exit(0)\n" % (str(client), works)
+    )
+
+    guest = subprocess.run(
+        [sys.executable, "-I", "-S", "-c", head + stubs + "keep(" + call]
+        + ["claude", "--print", "--tools", ""],
+        capture_output=True,
+        text=True,
+        timeout=8,
+        env={**os.environ, "CLAUDE_CONFIG_DIR": "%s/claude" % tmp_path},
+    )
+
+    said, found = guest.stdout.splitlines()
+    assert json.loads(said.partition(" ")[2]) == SAID, guest.stderr
+    assert found == "['.claude.json', '.credentials.json']"
 
 
 @PREPARATION
