@@ -197,7 +197,8 @@ def _build(run: Build) -> None:
     if run.trunk:
         run.pull = _opened(run, desk)
         _told(board, run, run.pull, _title(run), run.main, "open")
-    else:
+    else:  # its owner may have merged it before this run said that it waits
+        run.pull = run.pull or next(iter(_pulls(_ledger(desk)).values()))
         _introduced(run, desk)
     run.enter("ready", "its pull request waits for you")
 
@@ -399,7 +400,7 @@ def _left(run: Build) -> None:
     program's by now, so it has to have begun at the same moment."""
     try:
         kept = json.loads((run.folder / "driver.json").read_bytes())
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):  # none, or one cut off while it was written
         return
     for sign in (signal.SIGTERM, signal.SIGKILL):
         for _ in range(50):
@@ -578,25 +579,30 @@ class Lead:
     def _noted(self, ticket: str, menu: list[str], answer: dict, source: str) -> None:
         held = (team_board.read(self._run.id) or {}).get("decisions", ())
         others = ", ".join(each for each in menu if each != answer["action"])
-        self._board.tell(
-            {
-                "tell": "decision",
-                "id": f"B{len(held) + 1}",
-                "choice": _line(f"{ticket}: {answer['action']}"),
-                "rejected": _line(others or "nothing else was possible"),
-                "why": _line(str(answer["reason"])),
-                "source": source,
-                "yours": False,
-            }
-        )
+        told = {
+            "tell": "decision",
+            "id": f"B{len(held) + 1}",
+            "choice": _line(f"{ticket}: {answer['action']}"),
+            "rejected": _line(others or "nothing else was possible"),
+            "why": _line(str(answer["reason"])),
+            "source": source,
+            "yours": False,
+        }
+        kept = self._board.tell(told)
+        if not kept["kept"]:  # then at least that it was decided
+            self._board.tell(told | {"why": _line(f"not shown: {kept['refused']}")})
 
     def ask(self, question: str, recommendation: str, why: str) -> str:
         """Put a question to the owner and wait for the answer."""
-        name = f"Q{len((team_board.read(self._run.id) or {}).get('questions', ())) + 1}"
-        told = {"question": question, "recommendation": recommendation, "why": why}
-        kept = self._board.tell({"tell": "question", "id": name, "agent": "lead", **told})
-        if not kept["kept"]:
-            raise Failed(f"a question could not be shown: {kept['refused']}")
+        waiting = [row for row in team_board.waiting(self._run.id) if row["question"] == question]
+        if waiting:  # asked before the run was stopped
+            name = waiting[0]["id"]
+        else:
+            name = f"Q{len((team_board.read(self._run.id) or {}).get('questions', ())) + 1}"
+            told = {"question": question, "recommendation": recommendation, "why": why}
+            kept = self._board.tell({"tell": "question", "id": name, "agent": "lead", **told})
+            if not kept["kept"]:
+                raise Failed(f"a question could not be shown: {kept['refused']}")
         self._run.enter("asking", "waits for your answer")
         while (answer := self._board.answer_to(name)) is None:
             time.sleep(planning.WAIT_SECONDS)

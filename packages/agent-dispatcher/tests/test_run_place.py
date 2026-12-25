@@ -79,6 +79,7 @@ def test_flutter_takes_its_packages_from_the_cache_in_every_command(mac, tmp_pat
 
     assert said("test", "a b") == ["test --no-pub a b"]
     assert said("build", "apk", "--debug") == ["build apk --no-pub --debug"]
+    assert said("build", "macos") == ["build macos"], "it knows no --no-pub"
     assert said("pub", "get") == ["pub get --offline"]
     assert said("--version") == ["--version"]
     (tmp_path / "pubspec.yaml").write_text("name: app\n")
