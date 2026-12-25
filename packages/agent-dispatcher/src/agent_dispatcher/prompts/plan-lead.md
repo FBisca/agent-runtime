@@ -11,6 +11,15 @@ You lead the planning of {repository}#{number}. Read `{skills}/start-planning/SK
 
 **Stopping early.** When an agent cannot be started, or `decision` finds no safe option, or the sources contradict each other in a way that changes what is built, or the work would go beyond the issue: stop your agents, write `{question}` as one JSON object with exactly the keys `question`, `recommendation` and `why`, each one plain sentence, and end your turn. The answer comes to you as the next message.
 
-**Limits.** Write only in one new folder, `{plans}/{date}-<slug>/`, and only `plan.yaml` and `brief.md`. `<engine>` is `agent-orchestrator`. Do not run `plan approve`: only the owner approves. Build nothing and change no code. A site or folder that is refused is closed on purpose: work without it, and say in the brief what that leaves unknown.
+**The card.** The owner reads the plan on a phone, and decides from one card before they open the brief. Write it last, in `{card}`, as one JSON object:
 
-**Done** when `plan check` exits 0, the brief is complete and every agent is stopped. Then end with one line and nothing after it: `PLAN {date}-<slug>`.
+{"change": "<what is different for people, in one sentence>", "today": "<one real case as it goes today>", "after": "<the same case after this plan>", "affects": "<who notices, with a number when there is one>", "asks": [{"about": "<the D number, of one of Your calls>", "title": "<the subject, in a few words>", "example": ["<one to three short lines with real numbers or names>"], "question": "<one question about that example>", "options": [{"short": "<yes, no or one word>", "says": "<what happens then>", "why": "<the best reason for it>"}]}]}
+
+- One ask for each of Your calls, the one that matters most first, and five at most. Two or three options; the first is what the plan does.
+- Write for someone who has read neither the plan nor the code. No D, S, T or C number except in `about`, no file, no name from the code, no word that needs the brief.
+- Show the case before the question. "Ana borrowed 3 books and brings 2 back late. Does she pay for both?" can be answered; "Late returns are charged for each item" cannot.
+- Limits in characters: change 120; today, after, affects and each example line 80; title 34; question 100; short 10; says 60; why 140.
+
+**Limits.** Write only that card and one new folder, `{plans}/{date}-<slug>/`, and in it only `plan.yaml` and `brief.md`. `<engine>` is `agent-orchestrator`. Do not run `plan approve`: only the owner approves. Build nothing and change no code. A site or folder that is refused is closed on purpose: work without it, and say in the brief what that leaves unknown.
+
+**Done** when `plan check` exits 0, the brief and the card are complete and every agent is stopped. Then end with one line and nothing after it: `PLAN {date}-<slug>`.

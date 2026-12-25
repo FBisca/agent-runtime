@@ -59,6 +59,7 @@ class Checked:
     goal: str
     tickets: int
     decisions: tuple[Decision, ...]
+    ids: frozenset[str]  # what it numbers: its scenarios, tickets and decisions
 
 
 def checked(checkout: Path, revision: str, plan: str, brief: str) -> Checked:
@@ -75,7 +76,9 @@ def checked(checkout: Path, revision: str, plan: str, brief: str) -> Checked:
     named = set(re.findall(r"\b[ST]\d+[a-z]?\b", brief))
     ids = [*scenarios, *(ticket.id for ticket in model.tickets)]
     _require_all("brief.md: it leaves out", [name for name in ids if name not in named])
-    return Checked(model.slug, model.goal, len(model.tickets), decisions(brief))
+    log = decisions(brief)
+    every = frozenset([*ids, *(decision.id for decision in log)])
+    return Checked(model.slug, model.goal, len(model.tickets), log, every)
 
 
 def decisions(brief: str) -> tuple[Decision, ...]:
