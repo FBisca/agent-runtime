@@ -39,6 +39,7 @@ from . import (
     plan_card,
     planning,
     prompts,
+    queue_report,
     quota,
     reading,
     team_board,
@@ -50,9 +51,9 @@ from .reading import REASONS, clean
 
 # Reading every project starts several programs for each checkout; reading the runs starts one.
 REFRESH_SECONDS = 60
-RUNS_SECONDS = 3
+RUNS_SECONDS = 0.35
 # How often a run that was chosen is looked at until it asks for its approval.
-ANSWER_SECONDS = 1
+ANSWER_SECONDS = 0.15
 # An Enter this soon after a question came up is the one that opened it, pressed twice.
 TWICE_SECONDS = 0.5
 # The phases of a run that has not been approved yet.
@@ -873,6 +874,14 @@ def foreground(action: str, target: str, child: str = "") -> str:
         return "back in Dispatcher"
 
 
+def read_workspace() -> dict:
+    """The picker needs the queue's workspace, not a second GitHub snapshot."""
+    workspace, refusals = queue_report.find_workspace(Path.cwd())
+    if workspace is None:
+        return {"queue": None, "way_out": queue_report.way_out(refusals)}
+    return {"queue": {"workspace": str(workspace)}, "way_out": None}
+
+
 def read_queue() -> dict:
     """What `queue --json` prints: a command of its own, since only it asks GitHub."""
     command = [sys.executable, "-m", "agent_dispatcher.cli", "queue", "--json"]
@@ -1034,11 +1043,13 @@ class Screen:
         # When every project, and the runs alone, are read next; None until the first tick.
         self.due: float | None = None
         self.runs_due = 0.0
-        # Whether the reading under way is of every project, and whether the last such one failed.
-        self.whole = self.outdated = False
+        # A successful run read cannot clear a project scan failure.
+        self.outdated = False
+        self.reading_runs = self.runs_again = False
         self.queue: dict | None = None
         self.queue_failure: str | None = None
         self.queue_loading = False
+        self.last_issues: tuple[str, list[dict]] | None = None
         # The newest version of each guest's client at its publisher.
         self.newest: dict[str, str] = {}
         # Why each agent cannot start now, as last read; None until it was, or where it can't be.
@@ -1064,7 +1075,6 @@ class Screen:
         # A start in flight: its command, then the first overview asked for after it, which lists
         # its job. Until then no other starts.
         self.starting: str | None = None
-        self.listing = False
         # Triage events that need the operator now, and those that once did and went away.
         self.standing: set[tuple] = set()
         self.lapsed: set[tuple] = set()
@@ -1074,14 +1084,21 @@ class Screen:
 
     def refresh(self, queue: bool = False) -> None:
         """Reads the overview and the opened screen again, and GitHub's queue only when asked."""
-        if self.loading:
+        if self.pick:
+            self._runs()
+        elif self.loading or self.reading_runs:
             # What changed meanwhile may be missing from the answer on its way.
             self.again = True
         else:
-            self._read(overview.overview)
+            self.loading = True
+            self.picked.clear()
+            self.start(overview.overview, partial(self._loaded, self.answer))
+            if queue and self.answer is None:
+                self._runs()  # the controls need not wait for the first project scan
         if queue and not self.queue_loading:
             self._read_queue()
-            self.start(controls.newest_clients, self._newest_read)
+            if not self.pick:
+                self.start(controls.newest_clients, self._newest_read)
             self.start(controls.agents, self._agents_read)
         view = self.views[-1]
         # Triage reads GitHub and the code for a minute or more, so the timer never starts it.
@@ -1092,13 +1109,7 @@ class Screen:
     def _read_queue(self) -> None:
         if not self.queue_loading:
             self.queue_loading = True
-            self.start(read_queue, self._queue_read)
-
-    def _read(self, overviewed) -> None:
-        self.loading, self.listing = True, self.starting == "listing"
-        self.whole = overviewed is overview.overview
-        self.picked.clear()  # this read finds them where they are kept
-        self.start(overviewed, self._loaded)
+            self.start(read_workspace if self.pick else read_queue, self._queue_read)
 
     def tick(self, now: float) -> None:
         """Reads what is due at `now`, a time that only grows: every project now and then, and in
@@ -1106,13 +1117,15 @@ class Screen:
         if self.due is None:
             self.due, self.runs_due = now + REFRESH_SECONDS, now + RUNS_SECONDS
         elif now >= self.due:
-            self.due, self.runs_due = now + REFRESH_SECONDS, now + RUNS_SECONDS
+            self.due = now + REFRESH_SECONDS
             self.refresh()
-        elif now >= self.runs_due and not self.loading:
+            if self.pick:
+                self.runs_due = now + RUNS_SECONDS
+        if now >= self.runs_due and not self.reading_runs:
             self.runs_due = now + RUNS_SECONDS
             last = self.answer
             if last and self._followed(last["dispatcher"]):
-                self._read(partial(overview.runs_now, last))
+                self._runs()
 
     def _followed(self, status: dict) -> bool:
         """Whether a run is under way, or may be: one was just started, or the last try to read
@@ -1122,29 +1135,64 @@ class Screen:
         plans = any(run["live"] for run in teams)
         return bool(running) or plans or self.starting == "listing" or "error" in status
 
-    def _loaded(self, answer, error) -> None:
+    def _loaded(self, before, answer, error) -> None:
         self.loading = False
         if error:
             self.failure = str(error) or type(error).__name__
-            self.outdated = self.outdated or self.whole
+            self.outdated = True
         else:
-            before = self._status() or {}
-            self.answer = self._spared(answer)
-            running = overview.triage_jobs(before, overview.RUNNING_PHASES)
-            ended = overview.triage_jobs(answer["dispatcher"], overview.ENDED)
-            if {job["assignment_id"] for job in running} & {job["assignment_id"] for job in ended}:
-                self._read_queue()  # which passes over the issue it investigated
-            # Reading the runs does not make projects that could not be read any newer.
-            self.outdated = self.outdated and not self.whole
-            self.failure = self.failure if self.outdated else None
-            if self.listing and "error" not in answer["dispatcher"]:
-                self.starting = None
-            self._report()
-            if self.views[-1].kind == "job":
-                self._load(self.views[-1])
+            self.outdated, self.failure = False, None
+            if self.answer is not before and self.answer is not None:
+                # A faster local read completed while the checkouts were being scanned.
+                answer = overview.with_runs(answer, self.answer)
+            self._show(answer)
         if self.again:
             self.again = False
             self.refresh()
+
+    def _runs(self) -> None:
+        """One short read at a time, independent of discovery. Coalesce commands, not polls."""
+        if self.reading_runs:
+            self.runs_again = True
+            return
+        before = self.answer
+        self.reading_runs = True
+        self.picked.clear()
+        listing = self.starting == "listing"
+
+        def done(answer, error):
+            self.reading_runs = False
+            if error:
+                self.failure = str(error) or type(error).__name__
+            else:
+                if not self.outdated:
+                    self.failure = None
+                if listing and "error" not in answer["dispatcher"]:
+                    self.starting = None
+                if self.answer is not before and self.answer is not None:
+                    answer = overview.with_runs(self.answer, answer)
+                self._show(answer)
+            if self.runs_again:
+                self.runs_again = False
+                self._runs()
+            elif self.again and not self.loading:
+                self.again = False
+                self.refresh()
+
+        self.start(partial(overview.runs_now, before), done)
+
+    def _show(self, answer) -> None:
+        before = self._status() or {}
+        self.answer = self._spared(answer)
+        running = overview.triage_jobs(before, overview.RUNNING_PHASES)
+        ended = overview.triage_jobs(answer["dispatcher"], overview.ENDED)
+        if not self.pick and {job["assignment_id"] for job in running} & {
+            job["assignment_id"] for job in ended
+        }:
+            self._read_queue()  # which passes over the issue it investigated
+        self._report()
+        if self.views[-1].kind == "job":
+            self._load(self.views[-1])
 
     def _spared(self, answer: dict) -> dict:
         """The answer without the approvals that a choice made here gives: what was read before
@@ -1217,6 +1265,8 @@ class Screen:
             view.picked = None
             work = partial(read_triage, view.target[0], partial(setattr, view, "picked"))
         elif view.kind == "issues" and view.data is None and (workspace := self._workspace()):
+            if self.last_issues and self.last_issues[0] == workspace:
+                view.data = self.last_issues[1]
             work = partial(issue_list.read, workspace)
         else:
             return
@@ -1224,6 +1274,17 @@ class Screen:
 
         def done(data, error):
             view.loading = False
+            if view.kind == "issues":
+                if self.views[-1] is not view:
+                    return
+                view.data = None  # a failed read leaves no actionable rows
+                if workspace != self._workspace():
+                    view.failure = "workspace changed; reopen the list"
+                    return
+                if not error:
+                    self.last_issues = workspace, data
+                    if view.only and not any(i["repository"] == view.only for i in data):
+                        view.only = ""
             if error:
                 view.failure = str(error) or type(error).__name__
             else:
@@ -1370,7 +1431,7 @@ class Screen:
             else:
                 self.waits.discard(label)
                 self._finished()
-            self.refresh()
+            self._runs()
 
         self.start(partial(answer_choice, start, over), done)
 
@@ -1414,7 +1475,7 @@ class Screen:
             said = result if not error else str(error) or type(error).__name__
             outcome.update(text=f"{label}: {said}", failed=bool(error), running=False)
             ended(error)
-            self.refresh()
+            self._runs()
 
         self.start(work, done, keep=True)
 
@@ -1505,7 +1566,7 @@ class Screen:
             self.notice = foreground(*args) or ""
         except Exception as error:
             self.notice = str(error)
-        self.refresh()
+        self._runs()
 
     def _actions(self, room, job):
         assignment = job["assignment_id"]
@@ -1882,7 +1943,7 @@ class Screen:
             self.notice = str(error)
             return
         self.notice = kept if said else "Nothing was answered."
-        self.refresh()
+        self._runs()
 
     def _job_row(self, room: int, job: dict) -> Row:
         """A job opens only the address the overview verified as its own child."""
@@ -2131,6 +2192,9 @@ class Screen:
 
     def _find(self, view: View, key: str) -> bool:
         """A key on the list, where letters are only typed; False when it asks to leave."""
+        if key == "enter" and view.loading:
+            self.notice = "Wait for the current issue list."
+            return True
         if key in ("up", "down", "enter"):
             self._move(-1 if key == "up" else 1) if key != "enter" else self._enter()
             return True
@@ -2515,7 +2579,7 @@ class Screen:
             style = "work head" if name == view.only else "dim"
             parts += [(f"{name.rpartition('/')[2] or 'all'} {count}", style), ("   ", "")]
         return [
-            Line("Choose an issue", style="head"),
+            fit(room, "Choose an issue", "refreshing…" if view.loading else "", "head"),
             phrase(room, ("> ", "work head"), *typed),
             phrase(room, *(parts if issues else [])),
             Line(),
@@ -2781,7 +2845,7 @@ def loop(window, screen: Screen, results: queue.SimpleQueue) -> None:
     with contextlib.suppress(curses.error):
         curses.curs_set(0)
     curses.set_escdelay(50)
-    window.timeout(200)
+    window.timeout(40)
     screen.refresh(queue=True)
     while True:
         while not results.empty():
@@ -2789,7 +2853,13 @@ def loop(window, screen: Screen, results: queue.SimpleQueue) -> None:
             done(result, error)
         screen.tick(time.monotonic())
         draw(window, screen, styles)
-        key = window.getch()
+        # Deliver background work promptly without redrawing an idle terminal at 25 fps.
+        redraw = time.monotonic() + STEP_SECONDS
+        if not screen.reading_runs:
+            redraw = min(redraw, screen.runs_due)
+        while (key := window.getch()) == -1:
+            if screen.over or not results.empty() or time.monotonic() >= redraw:
+                break
         if key == curses.KEY_RESIZE:
             window.clear()
         elif key != -1:

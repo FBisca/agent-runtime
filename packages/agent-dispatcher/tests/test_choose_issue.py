@@ -5,7 +5,16 @@ import queue
 from types import SimpleNamespace
 
 import pytest
-from agent_dispatcher import cli, controls, interactive_result, issue_list, planning, tui
+from agent_dispatcher import (
+    cli,
+    controls,
+    interactive_result,
+    issue_list,
+    overview,
+    planning,
+    queue_report,
+    tui,
+)
 from test_queue_report import github, issue, machine, workspace  # noqa: F401
 from test_tui import answer as answered
 from test_tui import report, select, status, text, world  # noqa: F401
@@ -42,6 +51,7 @@ ISSUES = [
 @pytest.fixture
 def ran(monkeypatch):
     commands = []
+    monkeypatch.setattr(queue_report, "find_workspace", lambda cwd: (cwd / "plans", []))
     monkeypatch.setattr(issue_list, "read", lambda _workspace: ISSUES)
     monkeypatch.setattr(tui, "run_command", lambda argv, *_a, **_k: commands.append(argv[4:]) or "")
     monkeypatch.setattr(tui, "limits_on", lambda _status, _provider: [])
@@ -79,6 +89,32 @@ def test_i_lists_every_open_issue_by_repository(world, ran):  # noqa: F811
     said = "\n".join(text(screen, 72, 50))
     assert "all 4" in said and "app 2" in said and "web 2" in said
     assert "Lists load from the phone" in said and "blocked" in said
+
+
+def test_reopening_shows_the_last_list_but_cannot_open_an_old_or_replaced_issue(
+    world,  # noqa: F811
+    ran,
+    monkeypatch,
+):
+    screen = shows(world)
+    typed(world, screen, ["i", "escape"])
+    monkeypatch.setattr(issue_list, "read", lambda _: ISSUES[1:])
+    screen.press("i")
+    assert names(screen) == ["#9", "#7", "#31", "#30"]
+    assert "refreshing" in whole(screen)
+    screen.press("enter")
+    assert names(screen)[0] == "#9"
+    world.settle()
+    assert names(screen)[0] == "#7"
+    screen.press("enter")
+    assert names(screen)[0] == "#7" and not ran
+
+    typed(world, screen, ["escape"])
+    world.queue["queue"]["workspace"] = "/other"
+    screen.refresh(queue=True)
+    world.settle()
+    screen.press("i")
+    assert not names(screen), "another workspace's cached titles must not appear"
 
 
 def test_typing_narrows_the_list_and_a_title_comes_before_a_label(world, ran):  # noqa: F811
@@ -162,6 +198,20 @@ def test_the_menu_and_the_triage_screen_offer_another_issue(world, ran, next_): 
     assert screen.views[-1].kind == "issues" and len(names(screen)) == 4
 
 
+def test_a_failed_refresh_never_opens_a_cached_issue(world, ran, monkeypatch):  # noqa: F811
+    screen = shows(world)
+    typed(world, screen, ["i", "escape"])
+
+    def refused(_workspace):
+        raise ValueError("gh is signed out")
+
+    monkeypatch.setattr(issue_list, "read", refused)
+    screen.press("i")
+    assert names(screen)
+    typed(world, screen, ["7", "enter"])
+    assert "gh is signed out" in whole(screen) and not names(screen) and not ran
+
+
 def test_a_list_that_cannot_be_read_says_why(world, ran, monkeypatch):  # noqa: F811
     def refused(_workspace):
         raise ValueError("gh is signed out")
@@ -173,6 +223,25 @@ def test_a_list_that_cannot_be_read_says_why(world, ran, monkeypatch):  # noqa: 
 
 
 # The popup
+
+
+def test_the_popup_only_reads_the_issues_once_and_never_scans_projects(
+    world,  # noqa: F811
+    ran,
+    monkeypatch,
+):
+    calls = []
+    monkeypatch.setattr(tui, "read_queue", lambda: calls.append("queue") or world.queue)
+    monkeypatch.setattr(overview, "overview", lambda: calls.append("projects") or world.overview)
+    monkeypatch.setattr(issue_list, "read", lambda path: calls.append("issues") or ISSUES)
+    screen = shows(world, pick=True)
+    screen.tick(0)
+    screen.tick(60)
+    world.settle()
+    assert calls == ["issues"]
+    assert names(screen)[0] == "#9"
+    typed(world, screen, ["enter"])
+    assert "Investigate with Claude" in whole(screen)
 
 
 def test_the_popup_closes_once_the_run_is_approved(world, ran, monkeypatch):  # noqa: F811
