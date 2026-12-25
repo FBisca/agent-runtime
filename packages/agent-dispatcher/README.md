@@ -276,6 +276,21 @@ each with its own session.
 - Pi uses its login on this Mac here, not the one of triage's guest:
   `pi auth login openai-codex`, once.
 
+## Writing to an agent
+
+An answer, and what a plan must change, are written in the same box, with the keys of
+Claude Code:
+
+- **Enter** sends. `\` and then Enter starts a new line, as Option+Enter does, and
+  Shift+Enter where the terminal tells it apart.
+- A paste never sends by itself, however many lines it has. An Enter that arrives at once with
+  the text before it is taken for one of a paste, so press Enter again to send.
+- The arrows go through the whole text. Option with an arrow or a letter, Ctrl+A, Ctrl+E,
+  Ctrl+W, Ctrl+U and Ctrl+K work as in a shell, and Ctrl+_ undoes.
+- **Esc** leaves. What you wrote is there when you open the box again, until Dispatcher
+  closes; it is never put on the disk. Ctrl+C clears the box, and leaves when it is empty.
+- A text that can't be used, as one that may hold a secret, stays in the box with the reason.
+
 ## Sending a plan back
 
 **Send back** on a plan that waits asks what must be different. The same agent
@@ -1005,7 +1020,7 @@ and returns, printing the assignment id. In that child:
    for the reason, then choose **Apply proposal**, which applies it to the issue as it is now,
    or **Leave issue as it is**.
 6. One that needs your decision says **your decision** there. Choose **Answer and continue**,
-   read what it asks and type your answer; an empty line ends it. The same agent then
+   read what it asks and [write your answer](#writing-to-an-agent). The same agent then
    investigates the issue again with it. The answer stays on this Mac and goes to that agent
    and to any later run of the issue. Dispatcher doesn't post it, but what follows from it is
    written as the Next step. If that run

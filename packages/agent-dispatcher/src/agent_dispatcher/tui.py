@@ -688,34 +688,46 @@ def page(text: str, language: str) -> None:
 def ask(assignment: str, agent: str, company: str) -> str:
     """Show what a proposal asks and read the operator's answer; "" when they give none."""
     kept = interactive_result.reopen(assignment)
-    room = min(curses.COLS - 1, reading.WIDTH)
-    with lent():
-        print(f"\n{kept['issue']['repository']}#{kept['issue']['number']} asks you\n")
-        for line in interactive_result.asked(kept):
-            print(textwrap.fill(triage_consent.inert(line), room) + "\n")
-        said = (
-            f"Your answer goes to {company} with the issue and your repositories’ code, and "
-            f"{agent} starts again with it. A later run of this issue reads it too. What follows "
-            "from it is written on the issue. An empty line ends it; Ctrl+C leaves without an "
-            "answer."
-        )
-        print(textwrap.fill(said, room) + "\n", flush=True)
-        return triage_consent.written()
+    title = f"{kept['issue']['repository']}#{kept['issue']['number']} asks you"
+    said = (
+        f"Your answer goes to {company} with the issue and your repositories’ code, and "
+        f"{agent} starts again with it. A later run of this issue reads it too. What follows "
+        "from it is written on the issue."
+    )
+
+    def heading(room: int) -> str:
+        asked = [
+            "\n".join(row.line.left for row in quoted(room, line))
+            for line in interactive_result.asked(kept)
+        ]
+        return "\n\n".join([textwrap.fill(title, room), *asked, textwrap.fill(said, room)])
+
+    return write(heading, assignment)
 
 
 def ask_back(plan: dict) -> str:
     """Read what the operator wants changed in a plan; "" when they say nothing."""
-    room = min(curses.COLS - 1, reading.WIDTH)
+    title = f"Send back the plan for {issue_name(plan)}"
+    said = (
+        "Say what must be different. The plan is written again with your words, this plan and "
+        "its concerns, by the same agent. This plan stays until the new one is whole."
+    )
+    return write(
+        lambda room: "\n\n".join(textwrap.fill(part, room) for part in (title, said)),
+        plan["assignment_id"],
+    )
+
+
+def write(heading: Callable[[int], str], draft: str) -> str:
+    """Lend the terminal to the box in which the operator writes, under this heading."""
+    from . import writing  # its library is slow to load, and most screens never need it
+
     with lent():
-        print(f"\nSend back the plan for {issue_name(plan)}\n")
-        said = (
-            "Say what must be different. The plan is written again with your words, this plan and "
-            "its concerns, by the same agent. This plan stays until the new one is whole. An empty "
-            "line ends it; "
-            "Ctrl+C leaves without sending it back."
+        return writing.written(
+            lambda room: heading(min(room, reading.WIDTH)) + "\n",
+            draft,
+            interactive_result.require_answer,
         )
-        print(textwrap.fill(said, room) + "\n", flush=True)
-        return triage_consent.written()
 
 
 def quoted(room: int, text: str, style: str = "") -> list[Row]:
@@ -725,25 +737,20 @@ def quoted(room: int, text: str, style: str = "") -> list[Row]:
 
 def ask_for(job: dict, question: dict) -> str:
     """Show what an agent of a running team asks and read the operator's answer; "" for none."""
-    room = min(curses.COLS - 1, reading.WIDTH)
-    with lent():
-        print(f"\nAn agent asks you about {issue_name(job)}\n")
+    said = f"Your answer goes to {COMPANIES[job['route']]} and the same run goes on with it."
+
+    def heading(room: int) -> str:
+        lines = [textwrap.fill(f"An agent asks you about {issue_name(job)}", room), ""]
         for label, name in (
             ("Agent", "agent"),
             ("It asks", "question"),
             ("It recommends", "recommendation"),
             ("Why", "why"),
         ):
-            print(label)
-            for row in quoted(room, question[name]):
-                print(row.line.left)
-            print()
-        said = (
-            f"Your answer goes to {COMPANIES[job['route']]} and the same run goes on with it. An "
-            "empty line ends it; Ctrl+C leaves without an answer."
-        )
-        print(textwrap.fill(said, room) + "\n", flush=True)
-        return triage_consent.written()
+            lines += [label, *(row.line.left for row in quoted(room, question[name])), ""]
+        return "\n".join([*lines, textwrap.fill(said, room)])
+
+    return write(heading, f"{job['assignment_id']} {question['id']}")
 
 
 def goes_on(assignment: str) -> bool:
@@ -1568,8 +1575,6 @@ class Screen:
             return
         try:
             said = ask_back(plan)
-            if said:
-                interactive_result.require_answer(said)
         except Exception as error:
             self.notice = str(error)
             return

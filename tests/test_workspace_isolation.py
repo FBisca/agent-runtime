@@ -266,6 +266,7 @@ class DispatcherInstallTests(unittest.TestCase):
             dependencies = [
                 stub_wheel(served, "pydantic", "99.0", {}),
                 stub_wheel(served, "PyYAML", "99.0", {"yaml.py": ""}),
+                stub_wheel(served, "prompt_toolkit", "99.0", {}),
             ]
             index = local_index(root / "index", [namesake, *dependencies])
             # An installer that takes the namesake anyway, whatever it was asked for.
