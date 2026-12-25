@@ -13,6 +13,9 @@ MARK = re.compile(r"<!-- (?:unvalidated|validated \d{4}-\d\d-\d\d ([0-9a-f]{12})
 OF = {"planning": "plan-", "building": "build-"}  # which step each prompt's name starts with
 
 
+SAID = "The instructions of its agents are not validated on live runs yet."
+
+
 def _folder():
     return resources.files("agent_dispatcher").joinpath("prompts")
 
@@ -23,7 +26,9 @@ def digest(text: str) -> str:
 
 def text(name: str, words: dict[str, str]) -> str:
     """The prompt as its agent gets it: without its mark, and with these words filled in."""
-    said = MARK.sub("", _folder().joinpath(name).read_text(encoding="utf-8"), count=1)
+    said = _folder().joinpath(name).read_text(encoding="utf-8")
+    if mark := MARK.match(said):
+        said = said[mark.end() :]
     for word, value in words.items():
         said = said.replace(f"{{{word}}}", value)
     return said

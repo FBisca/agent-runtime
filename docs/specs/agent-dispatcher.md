@@ -1032,15 +1032,15 @@ The screen SHALL show each plan a team writes with its team, its questions and i
 - THEN the operator stops it while it goes on, and sets it aside once it is over
 
 ### Requirement: Prompts marked until they are validated
-Every prompt of Dispatcher's own agents SHALL say in its first line whether live runs with real agents were evaluated for it, and count as unvalidated until then.
+Every prompt of the agents that plan and build SHALL say in its first line whether live runs with real agents were evaluated for it, and count as unvalidated until then.
 
 #### Scenario: S1
 - WHEN a prompt is new, has no mark, or changed after it was validated
 - THEN it is unvalidated
 
 #### Scenario: S2
-- WHEN a plan or a build is opened and a prompt of its step is unvalidated
-- THEN its card says so
+- WHEN a plan or a build began with an unvalidated prompt, or a build with a plan that did
+- THEN its card says so, and so does the pull request of the build, also once the prompt is validated
 
 #### Scenario: S3
 - WHEN an agent is given its prompt
