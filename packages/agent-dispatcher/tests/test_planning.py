@@ -265,6 +265,14 @@ def test_a_message_before_the_first_prompt_makes_nobody_a_person(plan):
     assert (run.phase, len(given)) == ("ready", 3), "the first answer went back to the lead"
 
 
+@pytest.mark.parametrize("mark", ["isMeta", "isCompactSummary", "isSidechain"])
+def test_what_the_client_itself_writes_is_no_person(mark):
+    """Claude keeps the summary of a long conversation as a prompt, and goes on with its turn."""
+    kept = {"type": "user", "message": {"role": "user", "content": "This session goes on."}}
+    assert planning._heard(json.dumps(kept)).prompt
+    assert planning._heard(json.dumps(kept | {mark: True})) == planning.Heard()
+
+
 def test_a_session_that_is_closed_before_its_answer_says_so(plan):
     run, _ = plan({"said": "I am still reading.", "code": 0})
     assert (run.phase, "its session was closed" in run.note) == ("failed", True), run.note
@@ -541,6 +549,7 @@ def test_only_the_operator_starts_a_run_and_one_at_a_time(home, monkeypatch, cap
     on_github(home)
     monkeypatch.setattr(planning.shutil, "which", lambda _name: "/x")
     monkeypatch.setattr(planning, "_gh", lambda *_a: {"title": "Last row"})
+    monkeypatch.setattr(planning, "_signed_in", lambda _provider: True)  # whoever runs this
     assert cli.main(["plan", "acme/app#7"]) == 2, "no person is at this terminal"
     boundary = controls.runtime_boundary()
     monkeypatch.setattr(boundary, "require_operator", lambda: None)

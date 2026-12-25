@@ -965,6 +965,8 @@ def _end(child: subprocess.Popen) -> None:
 
 # How a line begins that no person typed: the runtime's wake, and what a client tells its agent.
 PROGRAMS = ("agent-runtime:", "<")
+# The marks of what Claude keeps for itself: a hint, an agent of its own, a long conversation's summary.
+ITS_OWN = ("isMeta", "isSidechain", "isCompactSummary")
 # How an answer stops that goes on: with a tool, or where whoever sits there pressed Esc.
 GOES_ON = ("tool_use", "toolUse", "pause_turn", "aborted")
 
@@ -990,7 +992,7 @@ def _heard(line: str) -> Heard:
     if isinstance(event, dict) and event.get("type") == "custom_message":
         return Heard(prompt=PROGRAMS[0])  # the runtime's wake, as Pi keeps it
     message = event.get("message") if isinstance(event, dict) else None
-    if not isinstance(message, dict) or event.get("isSidechain") or event.get("isMeta"):
+    if not isinstance(message, dict) or any(map(event.get, ITS_OWN)):
         return Heard()
     content = message.get("content") or ()
     content = [{"type": "text", "text": content}] if isinstance(content, str) else content
