@@ -10,7 +10,11 @@ import re
 from importlib import resources
 
 MARK = re.compile(r"<!-- (?:unvalidated|validated \d{4}-\d\d-\d\d ([0-9a-f]{12})): \S.* -->\n")
-OF = {"planning": "plan-", "building": "build-"}  # which step each prompt's name starts with
+OF = {
+    "triage": "triage-",
+    "planning": "plan-",
+    "building": "build-",
+}  # which step each prompt's name starts with
 
 
 SAID = "The instructions of its agents are not validated on live runs yet."

@@ -22,6 +22,8 @@ CARD = {
     "today": "2 late books cost nothing",
     "after": "2 late books cost 4 euros",
     "affects": "31 readers with a late book",
+    "live": "at the desk, the day it is merged",
+    "steps": {},
     "asks": [{"about": "D14", **ASK}],
 }
 
@@ -43,30 +45,30 @@ def test_a_card_a_person_can_read_is_kept_with_what_they_answer(tmp_path):
         0,
         "",
     )
-    plan_card.pick(tmp_path, "D14", 1)
+    plan_card.pick(tmp_path / "answers.json", "D14", 1)
     said = shown(tmp_path)
     assert (plan_card.short(each, said["answers"]), plan_card.changes(said)) == ("no", 1)
     assert plan_card.words(said) == (
         "Keep this plan and change only what follows.\n"
-        "- Two books late · Last week: Ana borrows 3 books · This week: 2 of them are late. "
-        "Does she pay for both? My answer: No, leave it out"
+        '- My answer: No, leave it out · The question was "Two books late · Last week: Ana borrows '
+        '3 books · This week: 2 of them are late. Does she pay for both?"'
     )
     interactive_result.require_answer(plan_card.words(said))
 
 
 def test_an_answer_can_be_the_operators_own_words_or_what_is_planned(tmp_path):
     plan_card.keep(tmp_path, plan_card.card(json.dumps(CARD), {"D14"}))
-    plan_card.pick(tmp_path, "D14", "Only after 5 days.")
+    plan_card.pick(tmp_path / "answers.json", "D14", "Only after 5 days.")
     said = shown(tmp_path)
     assert plan_card.short(said["asks"][0], said["answers"]) == "your own"
     assert plan_card.changes(said) == 1
-    assert plan_card.words(said).endswith("My answer: Only after 5 days.")
-    plan_card.pick(tmp_path, "D14", 0)
+    assert plan_card.words(said).count("- My answer: Only after 5 days. ·") == 1
+    plan_card.pick(tmp_path / "answers.json", "D14", 0)
     said = shown(tmp_path)
     assert plan_card.changes(said) == 0
-    assert plan_card.words(said).endswith("Yes, charge both books (as planned)")
+    assert plan_card.words(said).count("Yes, charge both books (as planned) ·") == 1
     with pytest.raises(interactive_result.Unavailable):
-        plan_card.pick(tmp_path, "D14", " ")
+        plan_card.pick(tmp_path / "answers.json", "D14", " ")
 
 
 def changed(**over):
@@ -148,3 +150,9 @@ def test_a_concern_the_planner_can_settle_is_a_gap_and_no_question(tmp_path):
         "Keep this plan and change only what follows.\n"
         "- Settle the reviewer's concerns that I was not asked about."
     )
+
+
+def test_two_steps_of_one_name_are_told_apart_first():
+    said = {**CARD, "steps": {"T1": "Fee", "T2": "fee"}, "asks": []}
+    with pytest.raises(plan_card.Refused, match="same name"):
+        plan_card.card(json.dumps(said), set(), (), ("T1", "T2"))

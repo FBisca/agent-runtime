@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import triage, triage_consent, triage_evidence, triage_routes
+from . import controls, prompts, triage, triage_consent, triage_evidence, triage_routes
 from .discovery import PreviewError
 
 QUESTION_LIMIT = 10
@@ -24,6 +24,7 @@ ANSWER_CHARS = 4_000
 ANSWERS = 5
 # Beyond the one-shot reply's fields: what the conversation leaves for a person to take up.
 ADDED = {"open_questions", "handoff"}
+CARD = "card"  # what the operator reads first; a proposal is not lost for a poor one
 # Lower case, because this Mac's filesystem would give two cases of an id the same record.
 ASSIGNMENT = re.compile(r"[a-z0-9][a-z0-9_-]{0,127}")
 # A kept record's fields and their types, which is what render() relies on.
@@ -42,6 +43,7 @@ RECORD = {
     "complete": bool,
     "open_questions": [str],
     "handoff": (str, type(None)),
+    CARD: (dict, type(None)),
 }
 
 # What is noted, beside the record, of its proposal on GitHub. It is written anew by a later try.
@@ -62,8 +64,8 @@ you cannot read could settle goes into the proposal, not into a question you sto
 no specialist. End by calling triage_propose with exactly these fields: "outcome" (always "proposal"), "labels" (a
 list of strings: every label the issue should have), "next_step" (one line), "citations" (the ids of the evidence you relied on),
 "missing_checks" (what you could not check; never empty when a read reported gaps),
-"open_questions" (a list of one-line questions, empty when there are none) and "handoff" (one line
-saying who should reproduce, investigate or decide what, or null). A reply in the conversation is
+"open_questions" (a list of one-line questions, empty when there are none), "handoff" (one line
+saying who should reproduce, investigate or decide what, or null) and "card" (described below). A reply in the conversation is
 not a proposal.
 
 Once you are done, the host adds your labels to the issue and writes your next_step into it, where
@@ -123,6 +125,8 @@ def reopen(assignment: str) -> dict:
     except OSError as error:
         raise Unavailable(f"cannot read {path} — check its permissions and retry") from error
     result = triage.parsed(kept)
+    if isinstance(result, dict):
+        result.setdefault(CARD, None)  # kept by a build that asked for none
     if not (_shaped(result, RECORD) and result["assignment"] == assignment):
         raise Unavailable(
             f"the retained result {path} is damaged — read the conversation in Herdr instead"
@@ -163,6 +167,74 @@ def note_update(assignment: str, outcome: dict) -> None:
     """Keep what became of this assignment's proposal on GitHub."""
     remedy = "what was changed on GitHub ({}); check the issue there"
     _note(_path(assignment).with_suffix(".update.json"), outcome, remedy)
+
+
+def unreadable(offered) -> str:
+    """What keeps the operator from reading this proposal's card, for its agent to correct; or ""."""
+    from . import plan_card
+
+    try:
+        plan_card.triaged(offered.get(CARD) if isinstance(offered, dict) else None)
+    except PreviewError as error:
+        return str(error)
+    return ""
+
+
+def card_of(assignment: str) -> dict | None:
+    """This proposal's card with what the operator picked; None where it has none."""
+    from . import plan_card
+
+    try:
+        kept = reopen(assignment).get(CARD)
+    except Unavailable:
+        return None
+    said = plan_card.triage_kept(kept)
+    if not kept or not said:
+        return None
+    answers = plan_card.answered(_picks(assignment), said["asks"])
+    return {**said, "unvalidated": bool(kept.get("unvalidated", True)), "answers": answers}
+
+
+def answer_card(assignment: str, question: str, said: int | str) -> None:
+    """Keep the operator's answer to a question of this card, for whatever run comes next."""
+    from . import plan_card
+
+    runtime = controls.runtime_boundary()
+    try:
+        runtime.require_operator()
+    except runtime.ControlError as error:
+        raise Unavailable(str(error)) from error
+    card = card_of(assignment)
+    if not card or question not in [each["id"] for each in card["asks"]]:
+        raise Unavailable("this question is no longer asked")
+    if isinstance(said, str):
+        require_answer(said)
+    # What they typed for this proposal besides stays, below what they picked; also where they typed
+    # it into one of those lines.
+    ours = plan_card.answers(card)
+    typed = [line for line in _typed(assignment).splitlines() if line not in ours]
+    said_before, asked = "- My answer:", [each for each in card["asks"] if each["id"] == question]
+    typed = [
+        line.replace(said_before, "- Before that I wrote:", 1)
+        if any(plan_card.quoted(each) in line for each in asked)
+        else line
+        for line in typed
+    ]
+    card["answers"][question] = said
+    note_answer(assignment, "\n".join([*plan_card.answers(card), *typed]))
+    plan_card.pick(_picks(assignment), question, said)
+
+
+def _typed(assignment: str) -> str:
+    try:
+        said = triage.parsed(_path(assignment).with_suffix(".answer.json").read_bytes())
+    except OSError:
+        return ""
+    return said["answer"] if _shaped(said, {"answer": str}) else ""
+
+
+def _picks(assignment: str) -> Path:
+    return _path(assignment).with_suffix(".picks.json")
 
 
 def note_answer(assignment: str, said: str) -> None:
@@ -349,6 +421,7 @@ def _checked(response: bytes, served: dict, remedy: str) -> dict:
     if len(response) > triage.OUTPUT_BYTES:
         raise triage.Refused("oversized", remedy)
     reply = triage.parsed(response)
+    card = reply.pop(CARD, None) if isinstance(reply, dict) else None
     if not isinstance(reply, dict) or set(reply) != triage.FIELDS | ADDED:
         raise triage.Refused("malformed", remedy)
     added = {name: reply.pop(name) for name in ADDED}
@@ -358,4 +431,14 @@ def _checked(response: bytes, served: dict, remedy: str) -> dict:
         and (handoff is None or triage.is_line(handoff, HANDOFF_CHARS))
     ):
         raise triage.Refused("malformed", remedy)
-    return {**triage.checked(reply, served, remedy), **added}
+    return {**triage.checked(reply, served, remedy), **added, CARD: _card(card)}
+
+
+def _card(said) -> dict | None:
+    """The card as it is kept, or None for one that a person could not read."""
+    from . import plan_card
+
+    try:
+        return {**plan_card.triaged(said), "unvalidated": prompts.unvalidated("triage")}
+    except PreviewError:
+        return None

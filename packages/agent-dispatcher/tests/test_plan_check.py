@@ -100,7 +100,7 @@ def test_a_sound_plan_is_read_with_the_reasoning_of_each_decision(repo):
         "keep-last-row",
         "An export holds every row of the table.",
     )
-    assert found.tickets == 1
+    assert found.tickets == ("T1",)
     (decision,) = found.decisions
     assert decision == plan_check.Decision(
         id="D1",

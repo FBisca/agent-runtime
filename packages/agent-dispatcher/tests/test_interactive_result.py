@@ -6,7 +6,7 @@ import shutil
 import stat
 import subprocess
 from types import SimpleNamespace
-from typing import TypedDict
+from typing import Any, TypedDict
 
 import pytest
 from agent_dispatcher import (
@@ -41,7 +41,7 @@ SCOPE: Scope = {
     "revisions": {"acme/app": REVISION},
     "terminal": "t-synthetic-child",
 }
-GOOD = {
+GOOD: dict[str, Any] = {
     "outcome": "proposal",
     "labels": ["bug"],
     "next_step": "Have a specialist reproduce the export with two rows.",
@@ -49,6 +49,15 @@ GOOD = {
     "missing_checks": ["The export was not reproduced; no test ran."],
     "open_questions": ["Should an empty export still write the header row?"],
     "handoff": "A test specialist should reproduce the dropped row.",
+    "card": {
+        "problem": "An export loses its last row.",
+        "case": "Ana exports 2 loans",
+        "today": "the file holds 1 loan",
+        "after": "the file holds 2 loans",
+        "affects": "not counted yet",
+        "proof": "read in the code, not tried out",
+        "asks": [],
+    },
 }
 
 
@@ -164,6 +173,7 @@ def test_a_completed_proposal_outlives_its_guest_as_one_scoped_record(session, s
         "missing_checks": GOOD["missing_checks"],
         "open_questions": [],
         "handoff": None,
+        "card": {**GOOD["card"], "unvalidated": True},
         "gaps": [{"source": "duplicates", "repository": "acme/other", "reason": "bound-reached"}],
         "complete": False,
     }

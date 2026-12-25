@@ -5,7 +5,7 @@ import json
 import signal
 
 import pytest
-from agent_dispatcher import building, plan_card, planning, publishing, team_board
+from agent_dispatcher import building, plan_card, plan_concerns, planning, publishing, team_board
 from test_plan_card import CARD
 from test_planning import BRIEF, REVIEWED, SLUG, WRITTEN, git, home, plan, quick  # noqa: F401
 
@@ -153,7 +153,8 @@ def test_a_plan_becomes_a_pull_request_and_its_issue_says_that_it_waits(github, 
     assert (run.phase, run.github) == ("ready", {})
     (pull,) = github.pulls
     assert (run.proposal, pull["state"]) == (pull["url"], "OPEN")
-    assert github.heads[pull["head"]][1][f"app/{SLUG}/brief.md"] == BRIEF
+    shown = github.heads[pull["head"]][1][f"app/{SLUG}/brief.md"]
+    assert plan_concerns.SECTION.sub("", shown) == BRIEF and "## Open concerns" in shown
     assert "acme/app#7" in pull["body"] and "Nobody asked for the header row." in pull["body"]
     assert github.status == ["plan-review"] and "bug" in github.issue["labels"]
 
@@ -179,7 +180,7 @@ def test_a_plan_sent_back_goes_on_in_the_same_pull_request(github, home):  # noq
 def test_an_approval_merges_what_the_operator_saw_with_their_answers(github, home):  # noqa: F811
     run = ready(home)
     publishing.publish(run)
-    plan_card.pick(run.folder, "D14", 1)
+    plan_card.pick(run.folder / "answers.json", "D14", 1)
     publishing.approve(run)
     (pull,) = github.pulls
     assert (pull["state"], run.github) == ("MERGED", {})
@@ -293,6 +294,22 @@ def test_an_agents_words_name_nobody_and_close_nothing(github, home):  # noqa: F
     title = github.pulls[0]["title"]
     for each in ("#12", "GH-13", "issues/9", "@ana"):
         assert each not in title
+
+
+@pytest.mark.spec("Concerns settled before the owner reads the plan")
+def test_the_pull_request_says_what_became_of_each_concern(github, home):  # noqa: F811
+    run = ready(home)
+    told = {"tell": "concern", "agent": "reviewer", "about": "S1", "suggestion": "Add it."}
+    for name in ("C1", "C2"):
+        team_board.Board(run.id).tell({**told, "id": name, "concern": f"{name} is missing."})
+    how = "S3 covers it, as @ana asked."
+    came = {"C1": {"settled": True, "how": how, "why": ""}}
+    came["C2"] = {"settled": False, "how": "", "why": "It does not."}
+    plan_concerns.keep(run.folder, came)
+    publishing.publish(run)
+    first, second = [x for x in github.pulls[0]["body"].splitlines() if "is missing" in x]
+    assert "Settled: S3 covers it" in first and "@ana" not in first
+    assert second.endswith("**Still open.**") and "Settled" not in second
 
 
 def test_a_pull_request_that_somebody_else_committed_to_is_left_to_them(github, home):  # noqa: F811

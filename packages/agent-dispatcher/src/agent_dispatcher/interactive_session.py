@@ -34,6 +34,7 @@ SESSION = (
 )
 IN_TERMINAL = "run agent-dispatcher approve in an operator terminal"
 # All the guest is told of a failure that is not about its proposal.
+CARD_TRIES = 2  # how often a card nobody could read is sent back
 NOT_KEPT = (
     "not-retained: the host could not keep the proposal; nothing in it needs changing. The person "
     "at the terminal is told why when the session ends."
@@ -222,10 +223,52 @@ def _attend(args, launcher) -> None:
     print(f"{name} answered and its guest is gone: the check passed if the answer is right.")
 
 
+class _Proposals:
+    """What the agent of one session hands in: the one that is kept, and why another was not."""
+
+    def __init__(self, keep):
+        self.kept, self.refused = False, []
+        self._keep, self._unread, self._spare = keep, 0, None
+
+    def offer(self, arguments, served) -> dict:
+        """Take one proposal, or say what to correct. Its card is sent back twice at most."""
+        from . import interactive_result
+
+        if isinstance(arguments, dict) and (wrong := interactive_result.unreadable(arguments)):
+            arguments = {**arguments, interactive_result.CARD: None}
+            if self._unread < CARD_TRIES:
+                self._unread, self._spare = self._unread + 1, (arguments, served)
+                self.refused.append(wrong)
+                return {"accepted": False, "refused": f"{wrong}. Nothing else was checked yet."}
+        return self._take(arguments, served)
+
+    def end(self) -> bool:
+        """Keep, without its card, what only the card held back when the session ended; whether it
+        did. Its agent never heard that it was accepted, so it is the operator's to apply."""
+        if self.kept or not self._spare:
+            return False
+        self._take(*self._spare)
+        return self.kept
+
+    def _take(self, arguments, served) -> dict:
+        from . import triage
+
+        offered = json.dumps(arguments, ensure_ascii=False).encode("utf-8", "surrogatepass")
+        try:
+            self._keep(offered, served)
+        except PreviewError as error:
+            self.refused.append(str(error))
+            # A check of the proposal says nothing of this Mac; any other error may name its paths.
+            reason = str(error) if isinstance(error, triage.Refused) else NOT_KEPT
+            return {"accepted": False, "refused": reason}
+        self.kept = True
+        return {"accepted": True}
+
+
 def _investigate(args, launcher, refusals) -> None:
     """Approve the assignment and hold its investigation at this terminal."""
     # They import what imports cli.
-    from . import interactive_evidence, interactive_result, issue_update, triage
+    from . import interactive_evidence, interactive_result, issue_update
 
     terminal = os.environ.get("HC_TERMINAL_ID")
     if not terminal:
@@ -247,7 +290,22 @@ def _investigate(args, launcher, refusals) -> None:
     )
     scope = grant.approved()
     reader = interactive_evidence.Reader(grant, root, args.attend)
-    kept, refused = [], []
+
+    def keep(offered, served) -> None:
+        # Stands until the run applies it: one that ends any other way leaves it to the operator.
+        waits = issue_update.outcome_of("held", "the run ended before it was applied", seen=seen)
+        interactive_result.note_update(args.attend, waits)
+        interactive_result.retain(
+            args.attend,
+            offered,
+            served,
+            route=route,
+            revisions=dict(scope["revisions"]),
+            terminal=terminal,
+        )
+        jobs.retained(args.attend)
+
+    proposals = _Proposals(keep)
 
     def serve(message):
         """Answer one tool call of the guest; its message is only data."""
@@ -257,29 +315,7 @@ def _investigate(args, launcher, refusals) -> None:
             return reader.serve(arguments if tool == "triage_read" else None)
         served = reader.served()
         grant.authorize(args.attend)  # a voided or ended approval completes nothing
-        offered = json.dumps(arguments, ensure_ascii=False).encode("utf-8", "surrogatepass")
-        try:
-            # Stands until the run applies it: one that ends any other way leaves it to the operator.
-            waits = issue_update.outcome_of(
-                "held", "the run ended before it was applied", seen=seen
-            )
-            interactive_result.note_update(args.attend, waits)
-            interactive_result.retain(
-                args.attend,
-                offered,
-                served,
-                route=route,
-                revisions=dict(scope["revisions"]),
-                terminal=terminal,
-            )
-        except PreviewError as error:
-            refused.append(str(error))
-            # A check of the proposal says nothing of this Mac; any other error may name its paths.
-            reason = str(error) if isinstance(error, triage.Refused) else NOT_KEPT
-            return {"accepted": False, "refused": reason}
-        kept.append(args.attend)
-        jobs.retained(args.attend)
-        return {"accepted": True}
+        return proposals.offer(arguments, served)
 
     task = interactive_consent.task(root, scope)
     reopen = f"the proposal is kept: agent-dispatcher triage-result {args.attend}"
@@ -291,14 +327,20 @@ def _investigate(args, launcher, refusals) -> None:
             lambda ends: launcher.investigate(grant, task=task, serve=serve, terminal=ends)
         )
     except refusals as error:
-        outcome = reopen if kept else "no proposal was kept"
+        proposals.end()
+        outcome = reopen if proposals.kept else "no proposal was kept"
         raise controls.ControlError(f"{outcome}. {error}") from error
-    if not kept:
+    spared = proposals.end()
+    if not proposals.kept:
+        refused = proposals.refused
         last = f" Its last offer was refused: {refused[-1]}" if refused else ""
         raise controls.ControlError(
             f"no proposal was kept: the session ended without an accepted one.{last} "
             "Investigate the issue again with a new approval, or triage it by hand on GitHub."
         )
     print(reopen[0].upper() + reopen[1:], flush=True)
+    if spared:
+        print("It was not applied: the session ended before its agent was done.", flush=True)
+        return
     # The guest is gone, so nothing it does can meet what is written now.
     print(issue_update.first(root, args.attend, scope["issue"]), flush=True)

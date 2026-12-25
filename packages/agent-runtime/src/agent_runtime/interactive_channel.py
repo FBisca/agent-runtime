@@ -20,6 +20,24 @@ READS = "reads.triage.invalid:443"
 REQUEST_BYTES = 300_000
 NOT_SERVED = "the host served nothing: the assignment ended or the request was bad"
 _TEXT, _WORDS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
+_LINES = ("problem", "case", "today", "after", "affects", "proof")
+_OPTION = {"short": _TEXT, "says": _TEXT, "why": _TEXT}
+_ASK = {
+    "title": _TEXT,
+    "example": _WORDS,
+    "question": _TEXT,
+    "options": {
+        "type": "array",
+        "items": {"type": "object", "properties": _OPTION, "required": list(_OPTION)},
+    },
+}
+_CARD = {
+    **dict.fromkeys(_LINES, _TEXT),
+    "asks": {
+        "type": "array",
+        "items": {"type": "object", "properties": _ASK, "required": list(_ASK)},
+    },
+}
 _PROPOSAL = {
     "outcome": _TEXT,
     "labels": _WORDS,
@@ -28,6 +46,7 @@ _PROPOSAL = {
     "missing_checks": _WORDS,
     "open_questions": _WORDS,
     "handoff": {"type": ["string", "null"]},
+    "card": {"type": "object", "properties": _CARD, "required": list(_CARD)},
 }
 # They hold no rule of their own, so what may be read or handed in is decided on this host alone.
 TOOLS = (
