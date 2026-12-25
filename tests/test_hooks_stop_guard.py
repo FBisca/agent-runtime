@@ -438,7 +438,7 @@ class StopGuardTests(StopGuardCase):
         self.stray_team(self.other_live_generation())  # a newer live team now owns t0
         self.assertIsNone(superseded.run(STOP, self.STOP)[0])  # superseded team: allowed
         other = dispatch_store.Store(self.env)
-        dead = other.team("scope", "t9", "999:dead")  # a dead generation
+        dead = other.team("scope", "t9", DEAD_GENERATION)
         gone = other.register(dead, "w-gone")
         other.bind(gone["assignment_id"], "t9", "scope")
         (self.root / "n").mkdir()
