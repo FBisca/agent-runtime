@@ -322,6 +322,25 @@ is lost when that run fails; it can't be built meanwhile.
 agent-dispatcher plan --again planning-0123456789ab --say "Count the rows first."
 ```
 
+## Plans and status on GitHub
+
+Where the issue's repository has the label `status:plan-review`, and its plans are kept in a
+private repository on GitHub, Dispatcher shows there what waits for whom:
+
+- **The plan** is one pull request in the plans repository, with its brief and its tickets. The
+  description holds the card, your answers, the reviewer's concerns and, word for word, what you
+  wrote when you sent a plan back. That one goes on in the same pull request, unless somebody else
+  committed to it: then it gets a new one. **Approve and build** merges it, as you saw it: one that was changed
+  on GitHub since is left open. **Set aside** closes it.
+- **The issue's status label** follows its newest run: `ready-to-plan` while it is planned,
+  `plan-review` when the plan waits, `building`, `ready-to-build` when a build failed or was
+  stopped, and `ready-to-review` when its pull request waits. A closed issue, one that is at
+  `status:verify`, and one whose build is done are left alone when you set a run aside.
+
+Dispatcher writes these itself, with your `gh` login; the agents have none. If GitHub refuses
+something, the plan's screen says what, and neither the plan nor the build waits for it. Session
+logs stay on this Mac. A merge on GitHub alone starts no build.
+
 ## Building a plan
 
 A plan that waits shows **Approve and build** once building has a place. The

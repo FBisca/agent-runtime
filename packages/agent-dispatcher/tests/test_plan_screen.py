@@ -288,3 +288,12 @@ def test_what_is_not_asked_is_said(world):  # noqa: F811
     said = carded(asks=(HELP,))
     said["board"] = {**said["board"], "decisions": [left]}
     assert "1 more in Read decisions" in opened(world, shows(world, said), "acme/app")
+
+
+@pytest.mark.spec("Plans and status on GitHub")
+def test_a_plan_says_where_it_is_on_github_and_what_is_missing_there(world):  # noqa: F811
+    said = {**carded(), "proposal": "https://github.com/acme/plans/pull/3"}
+    screen = shows(world, {**said, "github": "GitHub refused pr merge"})
+    shown = opened(world, screen, "acme/app")
+    assert "github.com/acme/plans/pull/3" in shown
+    assert "GitHub does not show all of this: GitHub refused pr merge" in shown
