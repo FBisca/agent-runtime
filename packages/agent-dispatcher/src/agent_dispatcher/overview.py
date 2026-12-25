@@ -509,19 +509,41 @@ def listed_terminals(errors: list) -> tuple[list | None, dict | None]:
         return None, None
 
 
-def runs_now(last: dict) -> dict:
+def runs_now(last: dict | None) -> dict:
     """`last`, an earlier overview, with the dispatcher's status and its runs read anew.
 
     It starts one program, and one more for a run that just ended, where the whole overview starts
     several for each checkout, so a run can be followed closely without slowing it down."""
-    # Only the listing's own error names no checkout.
-    errors = [error for error in last["errors"] if error["checkout"] is not None]
+    errors = []
     terminals, live = listed_terminals(errors)
-    status = with_times(with_children(dispatcher_status(), terminals), last["dispatcher"])
+    status = with_times(
+        with_children(dispatcher_status(), terminals), (last or {}).get("dispatcher")
+    )
+    fresh = {
+        "schema_version": SCHEMA_VERSION,
+        "dispatcher": status,
+        "projects": [],
+        "needs_you": run_needs(status, live),
+        "errors": errors,
+    }
+    return with_runs(last, fresh) if last else fresh
+
+
+def with_runs(projects: dict, runs: dict) -> dict:
+    """Combine independent reads without rolling either half back to the other's start time."""
     kinds = ("held_slot", *RUN_NEEDS)
-    others = [need for need in last["needs_you"] if need["kind"] not in kinds]
-    needs = others + run_needs(status, live)
-    return {**last, "dispatcher": status, "needs_you": needs, "errors": errors}
+    return {
+        **projects,
+        "dispatcher": runs["dispatcher"],
+        "needs_you": [
+            *(item for item in projects["needs_you"] if item["kind"] not in kinds),
+            *(item for item in runs["needs_you"] if item["kind"] in kinds),
+        ],
+        "errors": [
+            *(item for item in projects["errors"] if item["checkout"] is not None),
+            *(item for item in runs["errors"] if item["checkout"] is None),
+        ],
+    }
 
 
 def overview() -> dict:

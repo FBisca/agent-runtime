@@ -55,10 +55,11 @@ hc run --name dispatcher agent-dispatcher tui
 
 One narrow column, made for a phone on Herdr Mobile: a card with the dispatcher,
 what needs you and what comes next, then every project's active plans. The card's
-border is amber while something needs you. It reads what `overview --json` prints
-every minute, and between two readings only the runs, every 3 seconds while one
-is under way. It reads the issue queue from GitHub only when it starts and when
-you press `g`, which reads everything else anew too.
+border is amber while something needs you. Project scans run in the background
+every minute. Controls and runs update separately at startup and after commands.
+While a run is active, Dispatcher checks it about twice a second. It reads the
+issue queue from GitHub at startup, after an investigation ends and when you
+press `g`, which reads everything else anew too.
 
 **Triage runs** lists what `triage-interactive` ran. The runs that ended without
 a proposal fold into one line. `→` or Enter on a run that is over shows when it
@@ -86,7 +87,8 @@ can't be started again until it ends: both would use the same sign-in. With
 To choose the issue yourself, press `i`, or take **Choose another issue** in the
 Investigate menu or on the triage screen. The list has every open issue of the
 configured repositories. Type a number or words to narrow it, `tab` for one
-repository, Enter to choose. You can investigate any of them, whatever its state.
+repository, Enter to choose. Reopen the list to search the previous rows while
+GitHub refreshes. Enter waits for fresh results. You can investigate any open issue.
 On an issue past triage or paused, the agent's proposal waits for your word.
 
 Herdr can open the same list as a popup from anywhere. In Herdr's `config.toml`:
