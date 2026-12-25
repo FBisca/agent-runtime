@@ -601,6 +601,17 @@ def test_only_a_run_that_is_over_names_the_terminal_it_had():
 
 
 @pytest.mark.spec("Triage runs")
+def test_a_run_opened_under_an_earlier_name_is_still_found_by_it(monkeypatch):
+    named = {"address": "t9", "child": "claude-app-7-0a1b2c"}
+    rows = [{"address": "t9", "name": "claude-app-7-0a1b2c"}]
+    jobs = [{**job(phase, phase), **named} for phase in ("investigating", "completed")]
+    live, over = overview.with_children({"interactive_jobs": jobs}, rows)["interactive_jobs"]
+    assert (live["address"], live["child"]) == ("t9", "claude-app-7-0a1b2c")
+    monkeypatch.setattr(overview, "terminal_at", lambda _address: rows[0])
+    assert overview.its_terminal(over) == rows[0]
+
+
+@pytest.mark.spec("Triage runs")
 def test_a_run_that_is_over_says_when_from_its_own_terminal_alone(machine, shown, monkeypatch):
     phases = {"over": "failed", "closing": "failed", "replaced": "completed", "running": "approval"}
     jobs = [{**job(each, phase), "address": each} for each, phase in phases.items()]

@@ -37,6 +37,7 @@ from . import (
     team_board,
     triage,
     triage_sources,
+    triage_terminal,
 )
 from .discovery import PreviewError
 from .places import Refused
@@ -88,6 +89,11 @@ class Run:
     revisions: dict = field(default_factory=dict)
     # Whether a prompt it began with was; a run kept without this was made before any was judged.
     unvalidated: bool = True
+
+    @property
+    def terminal(self) -> str:
+        """The name of the terminal that holds it."""
+        return triage_terminal.named(self.id, self.repository, self.number, self.cli)
 
     @property
     def folder(self) -> Path:
@@ -222,6 +228,13 @@ def set_aside(name: str) -> str:
     return f"Set aside. Its files stay in {run.folder}."
 
 
+def _name(run: Run) -> str:
+    """The name its terminal was opened with, whatever a later Dispatcher would name it."""
+    with contextlib.suppress(OSError):
+        return (run.folder / "name").read_text(encoding="utf-8")
+    return run.id[:32]  # opened before the name was kept
+
+
 def _terminal(run: Run) -> str:
     with contextlib.suppress(OSError):
         return (run.folder / "terminal").read_text(encoding="utf-8")
@@ -272,7 +285,7 @@ def opened(run: Run) -> Run:
     """The run, held from now on by a terminal of its own."""
     command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", run.COMMAND, "--run", run.id]
     said = subprocess.run(
-        ["hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--name", run.id[:32]]
+        ["hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--name", run.terminal]
         + ["--cwd", str(run.folder), "--", *command],
         capture_output=True,
         text=True,
@@ -283,6 +296,7 @@ def opened(run: Run) -> Run:
     except (ValueError, KeyError, TypeError) as error:
         run.enter("failed", "its terminal did not open")
         raise Failed((said.stderr or said.stdout).strip()[-300:]) from error
+    (run.folder / "name").write_text(run.terminal, encoding="utf-8")
     (run.folder / "terminal").write_text(terminal, encoding="utf-8")
     return run
 
@@ -315,7 +329,7 @@ def lives(run: Run) -> bool:
         listed = json.loads(said.stdout or said.stderr)
         if said.returncode:
             return listed.get("error", {}).get("kind") != "not_found"
-        return (listed.get("name"), listed.get("state")) == (run.id[:32], "live")
+        return (listed.get("name"), listed.get("state")) == (_name(run), "live")
     return True
 
 

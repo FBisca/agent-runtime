@@ -366,7 +366,7 @@ def terminal_at(address: str) -> dict:
 def its_terminal(job: dict) -> dict:
     """What hc says of the terminal a run that is over had, while it is still that run's."""
     listed = terminal_at(job["ran_at"])
-    if listed.get("name") != triage_terminal.child_name(job):
+    if listed.get("name") != (job.get("ran_as") or triage_terminal.child_name(job)):
         raise ValueError("that terminal is no longer this run's, so nothing was read")
     return listed
 
@@ -411,7 +411,8 @@ def with_children(status: dict, terminals: list | None) -> dict:
     listed = {row["address"]: row.get("name") for row in terminals or ()}
     jobs = []
     for job in status["interactive_jobs"]:
-        child, address = triage_terminal.child_name(job), job.get("address")
+        child = ran_as = triage_terminal.child_name(job)
+        address = job.get("address")
         if (
             terminals is not None
             and address
@@ -424,7 +425,8 @@ def with_children(status: dict, terminals: list | None) -> dict:
         if job["phase"] not in RUNNING_PHASES or listed.get(address) != child:
             child = address = None
         ran_at = None if job["phase"] in RUNNING_PHASES else job.get("address")
-        jobs.append({**job, "address": address, "child": child, "ran_at": ran_at})
+        ran = {"ran_at": ran_at, "ran_as": ran_as}
+        jobs.append({**job, "address": address, "child": child, **ran})
     return {**status, "interactive_jobs": jobs}
 
 

@@ -1,5 +1,5 @@
 """The terminal of one interactive triage assignment: a child of the dispatcher's own, named by its
-provider and issue, where the guest's client is conversed with.
+task, issue and agent, where the guest's client is conversed with.
 
 Only a readiness check opens one (interactive_session). What is typed and shown there passes the
 guest's filter
@@ -21,17 +21,26 @@ from contextlib import contextmanager, suppress
 
 from . import controls
 
-PROVIDERS = {"claude-code": "claude", "pi-openai": "openai"}
+AGENTS = {"claude-code": "claude", "pi-openai": "pi"}
+# What a run is for, by how its id begins.
+TASKS = {"planning": "plan", "building": "build"}
 NAME_CHARS = 32  # the longest name hc takes
 
 
+def named(run: str, repository: str, number: int, agent: str) -> str:
+    """The name of a run's terminal: its task first, so that a list of terminals reads by task.
+    Another run of the same issue has another."""
+    task = run.partition("-")[0]
+    task = TASKS.get(task, task)
+    ending = f"-{number}-{agent}-{hashlib.sha256(run.encode()).hexdigest()[:2]}"
+    repository = re.sub("[^a-z0-9_-]", "-", repository.split("/")[-1].lower())
+    return f"{task}-{repository[: NAME_CHARS - len(task) - len(ending) - 1]}{ending}"
+
+
 def child_name(job: dict) -> str:
-    """The name of this assignment's child; another assignment of the same issue has another."""
-    provider = PROVIDERS.get(job["route"], job["route"])
-    suffix = hashlib.sha256(job["assignment_id"].encode()).hexdigest()[:6]
-    ending = f"-{job['number']}-{suffix}"
-    repository = re.sub("[^a-z0-9_-]", "-", job["repository"].split("/")[-1].lower())
-    return f"{provider}-{repository[: NAME_CHARS - len(provider) - len(ending) - 1]}{ending}"
+    """The name of this assignment's child, which a job that was started keeps."""
+    agent = AGENTS.get(job["route"], job["route"])
+    return job.get("child") or named(job["assignment_id"], job["repository"], job["number"], agent)
 
 
 def launch(job: dict, program: list[str], *, env=None, cwd=None) -> dict:
