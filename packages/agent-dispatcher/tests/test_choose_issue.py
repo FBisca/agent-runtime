@@ -238,6 +238,36 @@ def test_the_popup_waits_for_every_run_started_from_it(world, ran, monkeypatch):
     assert screen.over
 
 
+def test_the_popup_stays_for_an_approval_on_its_way(world, ran, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tui, "run_command", lambda *_a, **_k: RUN)
+    monkeypatch.setattr(tui, "answer_choice", lambda *_said: "")
+    screen = shows(world, pick=True)
+    typed(world, screen, [*"30", "enter"])
+    select(screen, "Investigate with Claude")
+    screen.press("enter")
+    work, done = world.jobs.pop(0)
+    done(work(), None)
+    approval, approved = world.jobs.pop(0)
+    world.settle()
+    typed(world, screen, ["up", "up", "enter"])
+    assert "Plan with Pi, web #30: opened" in whole(screen)
+    assert not screen.over, "the plan is under way, the investigation is not approved yet"
+    approved(approval(), None)
+    assert screen.over
+
+
+def test_a_later_start_hides_nothing_that_still_waits(world, ran, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tui, "run_command", lambda *_a, **_k: RUN)
+    said = iter(["A limit holds this run now.", ""])
+    monkeypatch.setattr(tui, "answer_choice", lambda *_said: next(said))
+    screen = shows(world, pick=True)
+    typed(world, screen, ["7", "enter"])
+    for agent in ("Claude", "Pi"):
+        select(screen, f"Investigate with {agent}")
+        typed(world, screen, ["enter"])
+    assert not screen.over and "A limit holds this run now." in whole(screen)
+
+
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_popup_closes_once_a_plan_is_under_way(world, ran, monkeypatch, fails):  # noqa: F811
     def run(*_args, **_kwargs):
@@ -259,7 +289,10 @@ def test_a_run_that_needs_a_review_keeps_the_popup_open(world, ran, monkeypatch)
     typed(world, screen, [*"30", "enter"])
     select(screen, "Investigate with Claude anyway")
     typed(world, screen, ["enter"])
-    assert not screen.over and "choose Review when ready" in whole(screen)
+    typed(world, screen, ["up", "up", "enter"])
+    said = whole(screen)
+    assert "Plan with Pi, web #30: opened" in said
+    assert not screen.over and "choose Review when ready" in said
 
 
 @pytest.mark.parametrize("over", [True, False])
@@ -326,7 +359,7 @@ def test_an_answer_goes_on_with_an_issue_whatever_its_state(world, ran, monkeypa
 
 
 def test_the_very_number_comes_first(world, ran, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(issue_list, "read", lambda _w: [listed(APP, 17, "a"), listed(APP, 7, "b")])
+    monkeypatch.setattr(issue_list, "read", lambda _w: [listed(APP, 17, "a"), listed(WEB, 7, "b")])
     screen = shows(world)
     typed(world, screen, "i7")
     assert names(screen) == ["#7", "#17"]

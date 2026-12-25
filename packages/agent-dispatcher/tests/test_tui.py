@@ -156,6 +156,7 @@ class World:
         self.written = []
         self.paged = []
         self.chosen = []
+        self.any_open = []
 
     def start(self, work, done, *, keep=False):
         self.jobs.append((work, done))
@@ -1820,6 +1821,7 @@ def offering(world, monkeypatch, *, triage=PICKED):
 
     def started(*args, opened=lambda assignment: None, any_open=False):
         world.ran.append(args)
+        world.any_open.append(any_open)
         opened(CHOSEN)
 
     monkeypatch.setattr(tui, "start_agent", started)
@@ -2271,6 +2273,7 @@ def test_an_issue_with_a_proposal_can_be_investigated_again(world, monkeypatch):
     screen.press("enter")
     world.settle()
     assert world.chosen == [start_of("pi-openai")]
+    assert world.any_open == [True], "whatever its issue's state is by now"
 
 
 @pytest.mark.spec("Start and review in Dispatcher")

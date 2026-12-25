@@ -86,7 +86,9 @@ def matching(issues: list[dict], typed: str, repository: str = "") -> list[dict]
         if (not repository or issue["repository"] == repository)
         and holds(f"#{issue['number']}", issue["title"], *issue["labels"], issue["word"])
     ]
-    return sorted(found, key=lambda issue: (issue["repository"].casefold(), rank(issue)))
+    return sorted(
+        found, key=lambda issue: (bool(rank(issue)), issue["repository"].casefold(), rank(issue))
+    )
 
 
 def age(issue: dict, now: float) -> str:

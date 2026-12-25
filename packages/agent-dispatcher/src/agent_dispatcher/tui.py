@@ -1328,7 +1328,10 @@ class Screen:
     def _act(self, label: str, work, ended=lambda error: None) -> None:
         """Every press runs its own command: a slow one never holds back a pause."""
         outcome = {"label": label, "text": f"{label}: running…", "failed": False, "running": True}
-        self.outcomes = [old for old in self.outcomes if old["running"]] + [outcome]
+        # A popup is all the operator sees, so it goes on saying what still waits for them.
+        waits = self.waits - {label} if self.pick else set()
+        kept = [old for old in self.outcomes if old["running"] or old["label"] in waits]
+        self.outcomes = [*kept, outcome]
 
         def done(result, error):
             said = result if not error else str(error) or type(error).__name__
