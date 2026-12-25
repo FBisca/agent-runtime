@@ -150,24 +150,31 @@ def published(folder: Path, files: dict[str, str]) -> Path:
     return folder
 
 
-@pytest.fixture(scope="session")
+BUILT: list[Path] = []
+
+
 def built(tmp_path_factory):
-    """The operator's repositories, made once: each test starts from a copy."""
+    """The operator's repositories, made once: each test starts from a copy. No fixture, so that a file
+    which borrows `home` needs no other name."""
+    if BUILT:
+        return BUILT[0]
     home = (tmp_path_factory.mktemp("built") / "home").resolve()
     published(home / "work/app", {"src/export.py": "x = 1\n", "a.png": "picture"})
     config = "repos:\n  app: ../app\n"
     published(home / "work/plans", {".orchestrate/config.yaml": config, "app/old/plan.yaml": "x\n"})
     skills = {f"skills/{name}/SKILL.md": name for name in planning.SKILLS}
     published(home / "work/skills", skills)
+    BUILT.append(home)
     return home
 
 
 @pytest.fixture
-def home(built, tmp_path, monkeypatch):
+def home(tmp_path_factory, tmp_path, monkeypatch):
     home = (tmp_path / "home").resolve()
-    shutil.copytree(built, home, symlinks=True)
+    made = built(tmp_path_factory)
+    shutil.copytree(made, home, symlinks=True)
     for kept in home.glob("work/*/.git/config"):  # each names the one behind it by its path
-        kept.write_text(kept.read_text().replace(str(built), str(home)))
+        kept.write_text(kept.read_text().replace(str(made), str(home)))
     monkeypatch.setenv("HOME", str(home))
     for name in ("STATE", "DATA", "CONFIG"):
         monkeypatch.setenv(f"XDG_{name}_HOME", str(home / name.lower()))

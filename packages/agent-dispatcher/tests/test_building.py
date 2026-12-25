@@ -12,7 +12,7 @@ import pytest
 import stand_ins
 from agent_dispatcher import building, places, planning, run_place, team_board
 from test_plan_check import BRIEF, PLAN
-from test_planning import STAND_IN, built, home, quick  # noqa: F401 - the same repositories and settings
+from test_planning import STAND_IN, home, quick  # noqa: F401 - the same repositories and settings
 
 pytestmark = [
     pytest.mark.integration,
