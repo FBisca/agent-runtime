@@ -193,7 +193,8 @@ class CodexProfileTests(ToolCase):
         """a cancelled spawn whose terminal was not discarded still records it."""
         home = self.codex_home("cancelled")
         env = dict(self.LEAD, CODEX_HOME=str(home), XDG_STATE_HOME=str(self.state()))
-        lead = self.start({"run": {"sleep": 30}, "get:w1": {"rc": 1, "err": "boom"}}, env)
+        hangs = {"run": {"sleep": 30}, "get:w1": {"rc": 1, "err": "boom"}}
+        lead = self.start(hangs, env, process=True)  # the cancellation kills a real `hc`
         write = lambda message: (  # noqa: E731
             lead.proc.stdin.write(json.dumps(message) + "\n"),
             lead.proc.stdin.flush(),

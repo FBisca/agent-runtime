@@ -1,5 +1,6 @@
 """The box the operator writes in: what each key does, and that no text is sent or lost by accident."""
 
+import asyncio
 import fcntl
 import os
 import pty
@@ -13,12 +14,13 @@ import time
 
 import pytest
 from agent_dispatcher import writing
-from prompt_toolkit.application import create_app_session
+from prompt_toolkit.application import create_app_session, get_app
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
 LONG = "long " * 600 + "end"
+ESCAPE = 0.4  # after an Esc the box waits for the rest of an arrow
 LEFT, UP, HOME, OPTION_LEFT = "\x1b[D", "\x1b[A", "\x1b[H", "\x1bb"
 
 
@@ -31,18 +33,30 @@ class Narrow(DummyOutput):
 def box(monkeypatch):
     """Write with these keys; "|" is a pause, as between two keys a person presses."""
     monkeypatch.setattr(writing, "drafts", {})
+    monkeypatch.setattr(writing, "PASTE_PAUSE", 0.02)
     with create_pipe_input() as keyboard, create_app_session(input=keyboard, output=Narrow()):
 
-        def write(keys, check=lambda said: None, draft="run-1"):
+        def write(keys, check=lambda said: None, draft="run-1", pasted=False):
             parts = keys.split("|")
 
-            def press():
+            async def press():
+                """Each part once the box has done all of the one before, however busy the machine is."""
                 for part in parts:
                     keyboard.send_text(part)
-                    time.sleep(0.4)
+                    while select.select([keyboard.fileno()], [], [], 0)[0]:
+                        await asyncio.sleep(0.005)
+                    await asyncio.sleep(ESCAPE if part.endswith("\x1b") else 2 * writing.BURST)
+
+            def paste():  # its parts arrive while the box still looks whether more follows
+                for part in parts:
+                    keyboard.send_text(part)
+                    time.sleep(0.2)
 
             def ready():
-                threading.Thread(target=press, daemon=True).start()
+                if pasted:
+                    threading.Thread(target=paste, daemon=True).start()
+                else:
+                    get_app().create_background_task(press())
 
             return writing.written(lambda room: "What must change?", draft, check, ready)
 
@@ -106,8 +120,8 @@ def test_a_text_that_is_refused_stays_to_be_corrected(box):
 @pytest.mark.spec("Answer to a held decision")
 @pytest.mark.parametrize("keys", ["One.\r|Two.|\r", "One.|\r|Two.|\r"])
 def test_an_unmarked_paste_that_arrives_in_parts_is_not_sent_half(box, monkeypatch, keys):
-    monkeypatch.setattr(writing, "PASTE_PAUSE", 0.6)  # longer than the pause between the parts
-    assert box(keys) == "One.\nTwo."
+    monkeypatch.setattr(writing, "PASTE_PAUSE", 0.4)  # longer than the pause between the parts
+    assert box(keys, pasted=True) == "One.\nTwo."
 
 
 @pytest.mark.integration

@@ -12,7 +12,7 @@ import pytest
 import stand_ins
 from agent_dispatcher import building, places, planning, run_place, team_board
 from test_plan_check import BRIEF, PLAN
-from test_planning import STAND_IN, home, quick  # noqa: F401 - the same repositories and settings
+from test_planning import STAND_IN, built, home, quick  # noqa: F401 - the same repositories and settings
 
 pytestmark = [
     pytest.mark.integration,
@@ -40,9 +40,14 @@ BOTH = {
 }
 
 
-@pytest.fixture(params=["claude", "pi"])
+# For a test of how the agents of a client are started. What a build is held to is the same for both.
+either_client = pytest.mark.parametrize("build", ["claude", "pi"], indirect=True)
+
+
+@pytest.fixture
 def build(home, tmp_path, monkeypatch, request):  # noqa: F811
     """Hold a build of this plan, and return it as it ended."""
+    client = getattr(request, "param", "claude")
     programs, world = tmp_path / "programs", tmp_path / "world"
     for each in (programs, world):
         each.mkdir()
@@ -57,7 +62,7 @@ def build(home, tmp_path, monkeypatch, request):  # noqa: F811
         "gh": stand_ins.program("gh", "github"),
         "agent-runtime": stand_ins.program("agent-runtime", "runtime"),
         "sandbox": '#!/bin/sh\nexec /bin/bash -c "$4"\n',  # --settings <file> -c <command>
-        request.param: STAND_IN.format(python=sys.executable),
+        client: STAND_IN.format(python=sys.executable),
     }
     for name, text in listed.items():
         (programs / name).write_text(text)
@@ -77,7 +82,7 @@ def build(home, tmp_path, monkeypatch, request):  # noqa: F811
     def held(contract, tickets, *turns, name=BUILD):
         (world / "tickets.json").write_text(json.dumps(tickets))
         (programs / "turns.json").write_text(json.dumps(turns))
-        run = building.Build(name, REPOSITORY, 7, "Last row", request.param)
+        run = building.Build(name, REPOSITORY, 7, "Last row", client)
         run.of, run.plan, run.goal = (
             PLANNED,
             "2026-12-25-keep-last-row",
@@ -121,6 +126,7 @@ def on(branch):
     return stand_ins.git(origin, "ls-tree", "-r", "--name-only", branch).splitlines()
 
 
+@either_client
 def test_a_small_ticket_ends_in_one_pull_request_that_the_owner_merges(build):
     run = build(PLAN, ONE)
     assert (run.phase, run.note) == ("ready", "its pull request waits for you")
@@ -162,6 +168,7 @@ RETRY = decides(action="retry", reason="The checkout is sound.")
 STUCK = {"T1": {**ONE["T1"], "blocked": [1]}}
 
 
+@either_client
 def test_the_lead_decides_for_a_ticket_that_is_stuck_and_says_why(build):
     run = build(PLAN, STUCK, RETRY)
     assert run.phase == "ready", run.note
