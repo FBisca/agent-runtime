@@ -108,6 +108,8 @@ for pause, typed, said in turn.get("typed", ()):  # by whoever sits at the termi
     elif who == "pi" and typed.startswith("agent-runtime:"):  # no typed line: its extension's message
         with open(session, "a") as file:
             file.write(json.dumps({{"type": "custom_message", "content": typed}}) + "\\n")
+    elif who == "pi" and typed.startswith("[Request interrupted"):  # it marks its own answer
+        keep("assistant", [], "aborted")
     else:
         keep("user", typed if who == "claude" else text(typed))
     time.sleep(0.5)
@@ -257,9 +259,15 @@ def test_whoever_types_into_the_session_is_not_cut_off(plan, typed):
     assert (run.phase, len(given)) == ("ready", 2), run.note
 
 
-def test_whoever_typed_and_left_does_not_hold_the_run_up(plan, monkeypatch):
+@pytest.mark.parametrize(
+    "typed",
+    [(0.1, "Which file?", "It is src/export.py."), (0.1, "[Request interrupted by user]", "")],
+    ids=["asks", "interrupts"],
+)
+def test_whoever_typed_and_left_does_not_hold_the_run_up(plan, monkeypatch, typed):
     monkeypatch.setattr(planning, "PERSON_SECONDS", 1)
-    typed = {"said": "I read.", "typed": [(0.1, "Which file?", "It is src/export.py.")]}
+    monkeypatch.setattr(planning, "TURN_SECONDS", 8)
+    typed = {"said": "I read.", "typed": [typed]}
     run, given = plan(typed, WRITTEN, REVIEWED)
     assert (run.phase, len(given)) == ("ready", 3), "its answer went back to the lead"
 
@@ -425,12 +433,12 @@ def test_the_copies_hold_only_what_is_published_and_share_no_file(plan, home):
     seen = {}
     looked = planning.Agent.turn
 
-    def turn(self, *said):
+    def turn(self, message, over):
         copy = self._run.folder / "desk/work/app"
         seen["mine"] = subprocess.run(["git", "cat-file", "-e", mine], cwd=copy).returncode
         packed = copy.glob(".git/objects/**/*")
         seen["links"] = {file.stat().st_nlink for file in packed if file.is_file()}
-        return looked(self, *said)
+        return looked(self, message, over)
 
     planning.Agent.turn = turn
     try:

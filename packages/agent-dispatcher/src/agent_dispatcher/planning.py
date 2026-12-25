@@ -858,8 +858,8 @@ class Agent:
         self, closed: Callable[[], int | None], over: Callable[[str], bool]
     ) -> tuple[str, str]:
         """Read along until the turn is over: the answer, or why there is none."""
-        said = failed = ""
-        ended = person = begun = False
+        said, last = "", Heard()
+        person = begun = False
         late, since = time.monotonic() + TURN_SECONDS, time.monotonic()
         while True:
             code = closed()  # before the last look, so that nothing written until then is missed
@@ -868,9 +868,9 @@ class Agent:
                 if heard.prompt:
                     if not heard.prompt.startswith(PROGRAMS):
                         person, begun = begun, True  # the first is this program's own
-                    said, failed, ended = "", "", False
+                    said, last = heard.said, heard
                 elif heard.answer:
-                    said, failed, ended = heard.said or said, heard.failed, heard.ended
+                    said, last = heard.said or said, heard
                 if heard.doing and heard.doing != self._doing:
                     self._doing = heard.doing
                     self._tell("working")
@@ -878,17 +878,17 @@ class Agent:
             if not begun and quiet > SILENT_SECONDS and self._doing != SILENT:
                 self._doing = SILENT
                 self._tell("waiting")
-            if ended and said and over(said) and (code is not None or quiet > SETTLE_SECONDS):
+            if last.ended and said and over(said) and (code is not None or quiet > SETTLE_SECONDS):
                 return said, ""
             if code is not None:
-                return "", failed or (
+                return "", last.failed or (
                     f"it ended with code {code}" if code else "its session was closed too early"
                 )
-            if failed and quiet > ERROR_SECONDS:
-                return "", failed
-            waits = person and quiet < PERSON_SECONDS
+            if last.failed and quiet > ERROR_SECONDS:
+                return "", last.failed
+            waits = (person or last.broken) and quiet < PERSON_SECONDS
             waits = waits or time.monotonic() - self._busy < WAKE_SECONDS
-            if ended and quiet > SETTLE_SECONDS and not waits:
+            if (last.ended or last.broken) and quiet > SETTLE_SECONDS and not waits:
                 return (said, "") if said else ("", "it gave no answer")
             if time.monotonic() > late:
                 return "", f"it took longer than {TURN_SECONDS} seconds"
@@ -994,7 +994,8 @@ PROGRAMS = ("agent-runtime:", "<")
 # The marks of what Claude keeps for itself: a hint, an agent of its own, a long conversation's summary.
 ITS_OWN = ("isMeta", "isSidechain", "isCompactSummary")
 # How an answer stops that goes on: with a tool, or where whoever sits there pressed Esc.
-GOES_ON = ("tool_use", "toolUse", "pause_turn", "aborted")
+GOES_ON = ("tool_use", "toolUse", "pause_turn")
+INTERRUPTED = "I was interrupted."
 
 
 @dataclass
@@ -1005,6 +1006,7 @@ class Heard:
     answer: bool = False
     said: str = ""
     ended: bool = False
+    broken: bool = False  # off by whoever sits there
     failed: str = ""
     doing: str = ""
 
@@ -1040,13 +1042,19 @@ def _heard(line: str) -> Heard:
     if any(map(event.get, ITS_OWN)):
         return Heard()
     if message.get("role") == "user":
-        return Heard(prompt=text)
-    if message.get("role") != "assistant":
-        return Heard()
+        broken = text.startswith("[Request interrupted by user")
+        return Heard(prompt=text, broken=broken, said=INTERRUPTED if broken else "")
+    return _answer(event, message, text) if message.get("role") == "assistant" else Heard()
+
+
+def _answer(event: dict, message: dict, text: str) -> Heard:
+    """What one line of an agent's own says: its answer, a step towards it, or why there is none."""
     stop = message.get("stop_reason") or message.get("stopReason")
     if event.get("isApiErrorMessage") or stop == "error":
         why = _line(str(message.get("errorMessage") or text or "its model stopped"))
         return Heard(answer=True, failed=why, doing=why)
+    if stop == "aborted":
+        return Heard(answer=True, broken=True, said=INTERRUPTED)
     heard = Heard(answer=True, ended=bool(stop) and stop not in GOES_ON)
     content = message.get("content")
     parts = [each for each in content if isinstance(each, dict)] if content else []
