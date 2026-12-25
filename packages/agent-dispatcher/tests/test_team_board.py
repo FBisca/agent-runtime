@@ -8,7 +8,7 @@ import pytest
 from agent_dispatcher import controls, team_board
 
 REQUIRE_OPERATOR = team_board._require_operator  # before any test stands in for the person
-pytestmark = [pytest.mark.spec("Team in sight of the operator")]
+pytestmark = [pytest.mark.integration, pytest.mark.spec("Team in sight of the operator")]
 
 RUN = "planning-0f3a"
 GATHER = {"tell": "agent", "name": "gather", "state": "working", "doing": "Reads the issue."}

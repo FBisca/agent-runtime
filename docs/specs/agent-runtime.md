@@ -313,6 +313,10 @@ The ten runtime tools SHALL publish schemas and instructions that support the di
 - WHEN a Lead spawns `kind=lead` with a name, a task and a directory
 - THEN the terminal starts with the caller's terminal as its hc parent, resolves as `role=lead`, and its first runtime call registers a team whose starter is the caller's team
 
+#### Scenario: a program that is no agent starts a Lead
+- WHEN Dispatcher opens a run's terminal from its own
+- THEN that terminal is a child of Dispatcher's, resolves as `role=lead` from its first call, and goes on when Dispatcher ends; where the start cannot be recorded, nothing is opened
+
 #### Scenario: the starter waits
 - WHEN the starter calls `receive_events` or ends its turn while a sub-Lead it started is working
 - THEN the sub-Lead is not listed as unfinished work and does not hold the starter's Stop guard

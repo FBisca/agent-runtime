@@ -558,6 +558,13 @@ def start_plan(provider: str, workspace: str, issue: str, triaged: str) -> str:
     return "opened; it waits for you when the plan is whole"
 
 
+def send_back(run: str, said: str) -> str:
+    """Have a plan written again with what the operator said of it; their words are the approval."""
+    command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "plan", "--again", run]
+    run_command([*command, f"--say={said}"], 120)
+    return "opened; it waits for you when the new plan is whole"
+
+
 def start_build(run: str) -> str:
     """Approve this plan and let a team build it, or let a build go on; the choice is the approval."""
     run_command([sys.executable, "-P", "-m", "agent_dispatcher.cli", "build", run], 120)
@@ -691,6 +698,21 @@ def ask(assignment: str, agent: str, company: str) -> str:
             f"{agent} starts again with it. A later run of this issue reads it too. What follows "
             "from it is written on the issue. An empty line ends it; Ctrl+C leaves without an "
             "answer."
+        )
+        print(textwrap.fill(said, room) + "\n", flush=True)
+        return triage_consent.written()
+
+
+def ask_back(plan: dict) -> str:
+    """Read what the operator wants changed in a plan; "" when they say nothing."""
+    room = min(curses.COLS - 1, reading.WIDTH)
+    with lent():
+        print(f"\nSend back the plan for {issue_name(plan)}\n")
+        said = (
+            "Say what must be different. The plan is written again with your words, this plan and "
+            "its concerns, by the same agent. This plan stays until the new one is whole. An empty "
+            "line ends it; "
+            "Ctrl+C leaves without sending it back."
         )
         print(textwrap.fill(said, room) + "\n", flush=True)
         return triage_consent.written()
@@ -1504,6 +1526,10 @@ class Screen:
             actions += self._build_rows(inner, plan)
             read = partial(planning.brief, name)
             actions.append(self._read_row(inner, "plan", plan["plan"], read, "markdown"))
+            if not self._job(plan.get("build") or ""):
+                line = action_line(inner, "Send back", "say what to change")
+                back = partial(self._send_back, plan)
+                actions.append(Row(line, ("back", name), back, enters=True))
         if plan["board"]:
             row = self._team_row(inner, plan, "")
             line = action_line(inner, "Read decisions", team_counts(plan["board"]))
@@ -1534,6 +1560,24 @@ class Screen:
             section(inner, "Actions", "work", actions, "Enter to run"),
             waiting=plan["phase"] in ("ready", "asking"),
         )
+
+    def _send_back(self, plan: dict) -> None:
+        """Take what the operator wants changed, and have the plan written again with it."""
+        if self.starting:
+            self.notice = "Something else is starting; send it back once that is done."
+            return
+        try:
+            said = ask_back(plan)
+            if said:
+                interactive_result.require_answer(said)
+        except Exception as error:
+            self.notice = str(error)
+            return
+        if not said:
+            self.notice = "Nothing was sent back."
+        else:
+            work = partial(send_back, plan["assignment_id"], said)
+            self._start(f"Plan again, {issue_name(plan)}", work)
 
     def _build_rows(self, room: int, plan: dict) -> list[Row]:
         """The approval of a whole plan, which starts its build; or where that build is."""

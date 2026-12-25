@@ -1,8 +1,9 @@
 """Plan one issue with a team of agents, in their place on this Mac, up to the owner's approval.
 
-This program holds the run, in a terminal of its own. A lead agent follows the published planning
-skill and starts its own gatherer and decision agent through agent-runtime. What they write is
-checked here; a plan that is not whole goes back to the lead with the reason. Another agent then
+This program holds the run, in a terminal of its own under the one it was started from. A lead agent
+works there in its own interactive session, which the owner can read and type into. It follows the
+published planning skill and starts its own gatherer and decision agent through agent-runtime. What
+they write is checked here; a plan that is not whole goes back to the lead with the reason. Another agent then
 reads the finished plan from a place where it cannot change it, and its concerns go to the owner.
 Nothing is approved, published or built.
 """
@@ -10,6 +11,7 @@ Nothing is approved, published or built.
 import contextlib
 import fcntl
 import json
+import math
 import os
 import re
 import secrets
@@ -20,8 +22,11 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
+from functools import partial
 from pathlib import Path
 from typing import ClassVar
 
@@ -54,6 +59,15 @@ SKILLS = ("start-planning", "orchestrate", "grilling")
 ROUNDS, TURN_SECONDS, WAIT_SECONDS = 4, 5_400, 2.0
 # How many questions one run may ask, and how long an agent that is told to end may take.
 QUESTIONS, END_SECONDS = 20, 5.0
+# How long an answer or an error must be the last thing in a session before it counts as the end of a
+# turn, how often the session is looked at, and how often its helpers are.
+SETTLE_SECONDS, ERROR_SECONDS, LOOK_SECONDS, HELPER_SECONDS = 4.0, 300.0, 0.5, 3.0
+# How long whoever typed into a session may be silent before the run goes on without them.
+PERSON_SECONDS = 600
+# How long after an agent it started was last seen at work the runtime may take to wake it.
+WAKE_SECONDS = 30
+# How long a session may show nothing before its row says that it may wait for somebody.
+SILENT_SECONDS = 180
 OVER = ("ready", "failed", "stopped", "set aside")
 ROUTES = {"claude": "claude-code", "pi": "pi-openai"}
 # How long a run may take to open its terminal.
@@ -84,6 +98,7 @@ class Run:
     began: float = field(default_factory=time.time)
     ended: float | None = None
     plan: str = ""
+    instead: str = ""  # the run whose plan was sent back for this one
     goal: str = ""
     tickets: int = 0
     revisions: dict = field(default_factory=dict)
@@ -108,7 +123,10 @@ class Run:
         if phase in OVER:
             self.ended = time.time()
         self.save()
+        state = "blocked" if phase == "asking" else "idle" if phase in OVER else "working"
         with contextlib.suppress(OSError):  # its terminal may be gone
+            if sys.stdout.isatty():  # what Herdr lists it as, between one session and the next
+                os.write(sys.stdout.fileno(), triage_terminal.status_report(state))
             print(f"{time.strftime('%H:%M')}  {phase}{f': {note}' if note else ''}", flush=True)
 
     def work(self) -> None:
@@ -257,6 +275,60 @@ def start(checkout: Path, repository: str, number: int, cli: str, triaged: str =
     return opened(run)
 
 
+def again(name: str, remarks: str) -> Run:
+    """Send a plan that waits back with what the owner said of it: another run plans the issue again,
+    with the plan, the concerns about it and those words. The old one stays until the new is whole."""
+    from . import building
+
+    before = load(name)
+    if before.COMMAND != Run.COMMAND or before.phase != "ready":
+        raise Refused("only a plan that waits for you can be sent back")
+    if made := building.of(name):
+        raise Refused(f"this plan has a build, {made.id}; set that aside first")
+    interactive_result.require_answer(remarks)
+    may_start("planning", before.repository, before.cli)
+    issue = _gh("issue", "view", str(before.number), "-R", before.repository, "--json", ISSUE)
+    run = Run(
+        f"planning-{secrets.token_hex(6)}",
+        before.repository,
+        before.number,
+        _line(issue["title"]),
+        before.cli,
+        instead=name,
+    )
+    run.unvalidated = prompts.unvalidated("planning")
+    _kept(run)
+    (run.folder / "issue.json").write_text(json.dumps(issue), encoding="utf-8")
+    for each in ("checkout", "triage.md"):
+        if (before.folder / each).exists():
+            shutil.copyfile(before.folder / each, run.folder / each)
+    old = run.folder / "before"
+    old.mkdir(mode=0o700)
+    for each in ("plan.yaml", "brief.md"):
+        shutil.copyfile(before.folder / each, old / each)
+    (old / "remarks.md").write_text(_remarks(name, remarks), encoding="utf-8")
+    return opened(run)
+
+
+def replaced(name: str) -> bool:
+    """Whether another run is planning anew what this one planned."""
+    return any(each.instead == name and each.phase not in OVER and lives(each) for each in runs())
+
+
+def _remarks(name: str, said: str) -> str:
+    """What the owner said of a plan, and the concerns that its reviewer raised."""
+    lines = [
+        "# What the owner said of this plan",
+        "",
+        said.strip(),
+        "",
+        "# The reviewer's concerns",
+    ]
+    for each in (team_board.read(name) or {}).get("concerns", ()):
+        lines += ["", f"- **{each['about']}** {each['concern']} Suggested: {each['suggestion']}"]
+    return "\n".join([*lines, ""])
+
+
 def may_start(step: str, repository: str, cli: str) -> None:
     """Refuse a start that is not the operator's own, or that has nowhere to run."""
     runtime = controls.runtime_boundary()
@@ -266,9 +338,23 @@ def may_start(step: str, repository: str, cli: str) -> None:
         raise Refused(str(error)) from error
     if cli not in MODELS or not shutil.which(cli):
         raise Refused(f"{cli} is not installed on this Mac")
+    if cli == "pi" and not _signed_in(provider := MODELS[cli][LARGE].partition("/")[0]):
+        raise Refused(
+            f"Pi is not signed in to {provider} on this Mac, only in triage's guest; "
+            f"run `pi auth login {provider}`"
+        )
     if places.place(step, repository).kind != "sandbox":
         raise Refused(f"{step} runs only in a sandbox")
     run_place.sandbox()
+
+
+def _signed_in(provider: str) -> bool:
+    """Whether Pi has a login for these models; also where it does not say, for then it tells."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        command = ["pi", "auth", "check", "--provider", provider]
+        said = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        return said.stdout.strip() not in ("not_ready", "invalid")
+    return True
 
 
 def _kept(run: Run) -> None:
@@ -282,8 +368,21 @@ def _kept(run: Run) -> None:
 
 
 def opened(run: Run) -> Run:
-    """The run, held from now on by a terminal of its own."""
+    """The run, held from now on by a terminal of its own, which Herdr shows under this one and which
+    goes on when this one ends."""
     command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", run.COMMAND, "--run", run.id]
+    try:
+        terminal = triage_terminal.lead(run.terminal, command, run.folder) or _apart(run, command)
+    except (controls.ControlError, OSError, subprocess.SubprocessError) as error:
+        run.enter("failed", "its terminal did not open")
+        raise Failed(str(error)[-300:]) from error
+    (run.folder / "name").write_text(run.terminal, encoding="utf-8")
+    (run.folder / "terminal").write_text(terminal, encoding="utf-8")
+    return run
+
+
+def _apart(run: Run, command: list[str]) -> str:
+    """A terminal that stands under no other, where there is none to stand under."""
     said = subprocess.run(
         ["hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--name", run.terminal]
         + ["--cwd", str(run.folder), "--", *command],
@@ -292,13 +391,9 @@ def opened(run: Run) -> Run:
         timeout=30,
     )
     try:
-        terminal = json.loads(said.stdout)["address"]
+        return json.loads(said.stdout)["address"]
     except (ValueError, KeyError, TypeError) as error:
-        run.enter("failed", "its terminal did not open")
-        raise Failed((said.stderr or said.stdout).strip()[-300:]) from error
-    (run.folder / "name").write_text(run.terminal, encoding="utf-8")
-    (run.folder / "terminal").write_text(terminal, encoding="utf-8")
-    return run
+        raise controls.ControlError((said.stderr or said.stdout).strip()) from error
 
 
 def _settled(kind: str = "planning") -> None:
@@ -313,6 +408,12 @@ def _settled(kind: str = "planning") -> None:
 
 
 ISSUE = "title,body,comments,url"
+AGAIN = """
+**Sent back.** The owner read an earlier plan for this issue and sent it back. It is in `{before}`, and \
+`{before}/remarks.md` holds what they said and what a reviewer raised. The owner's words decide: follow \
+them, and give them to `decision` as settled. Answer every concern in the brief, by a change or by why \
+not. Keep what still holds, check it against the code again, and write a whole new plan.
+"""
 COPIES = ("desk", "given", "review")
 
 
@@ -382,14 +483,18 @@ def _plan(run: Run) -> None:
     for each in desk.cwd.iterdir():  # so that the settings that name a repository by `~` hold too
         (home / each.name).symlink_to(each)
     lead = Agent(run, board, "lead", file, desk.cwd)
+
+    def over(said: str) -> bool:
+        return bool(PLAN.search(said)) or os.path.lexists(desk.question)
+
     run.enter("planning")
-    said, asked = lead.turn(_prompt("plan-lead.md", desk.words)), 0
+    said, asked = lead.turn(_prompt("plan-lead.md", desk.words), over), 0
     for left in reversed(range(ROUNDS)):
         while os.path.lexists(desk.question):
             asked += 1
             if asked > QUESTIONS:
                 raise Failed(f"it asked more than {QUESTIONS} questions")
-            said = lead.turn(_asked(run, board, desk.question))
+            said = lead.turn(_asked(run, board, desk.question), over)
         try:
             folder = _written(desk, said)
             texts = [_text(folder / name) for name in ("plan.yaml", "brief.md")]
@@ -400,7 +505,7 @@ def _plan(run: Run) -> None:
                 raise Failed(f"the plan was still not whole: {error}") from error
             run.enter("planning", f"corrects the plan: {_line(str(error))}")
             said = lead.turn(
-                f"The plan is not accepted yet. {error}\nCorrect it and end as before."
+                f"The plan is not accepted yet. {error}\nCorrect it and end as before.", over
             )
     for decision in checked.decisions:
         told = board.tell({"tell": "decision", **{k: _line(v) for k, v in vars(decision).items()}})
@@ -414,6 +519,8 @@ def _plan(run: Run) -> None:
             (folder / name).write_text(text, encoding="utf-8")
     run.enter("reviewing", "another agent reads the plan and cannot change it")
     _reviewed(run, board, desk)
+    if run.instead:
+        set_aside(run.instead)
     run.enter("ready", "waits for you")
 
 
@@ -445,6 +552,8 @@ def _desk(run: Run, checkout: Path) -> Desk:
     run.revisions["skills"] = _skills(skills)
     (given / "plan-decision.md").write_text(_prompt("plan-decision.md", {}), encoding="utf-8")
     (given / "issue.md").write_text(_issue(run), encoding="utf-8")
+    if (run.folder / "before").is_dir():
+        shutil.copytree(run.folder / "before", given / "before")
     run.save()
     code, plans = desk / _under_home(_top(checkout)), desk / _under_home(ours.plans_dir)
     plans.mkdir(parents=True, exist_ok=True)
@@ -457,6 +566,7 @@ def _desk(run: Run, checkout: Path) -> Desk:
         "cwd": str(desk),
         "plans": str(plans),
         "prompts": str(given),
+        "again": AGAIN.format(before=given / "before") if (given / "before").is_dir() else "",
         "question": str(desk / "question.json"),
         "date": date.today().isoformat(),
         "cli": run.cli,
@@ -601,11 +711,20 @@ def _asked(run: Run, board: team_board.Board, file: Path) -> str:
     kept = board.tell(told)
     if not kept["kept"]:
         return f"Your question was not passed on: {kept['refused']}. Write it again."
-    run.enter("asking", "waits for your answer")
-    while (answer := board.answer_to(name)) is None:
-        time.sleep(WAIT_SECONDS)
+    answer = _answered(run, board, name, row)
     run.enter("planning", "goes on with your answer")
     return f"The owner answered your question: {answer}\nGo on from there."
+
+
+def _answered(run: Run, board: team_board.Board, name: str, asked: dict) -> str:
+    """Show the question in the run's terminal too, and wait for the answer given in Dispatcher."""
+    run.enter("asking", "waits for your answer in Dispatcher")
+    with contextlib.suppress(OSError):
+        for each in ("question", "recommendation", "why"):
+            print(f"       {_line(str(asked.get(each, '')))}", flush=True)
+    while (answer := board.answer_to(name)) is None:
+        time.sleep(WAIT_SECONDS)
+    return answer
 
 
 def _reviewed(run: Run, board: team_board.Board, desk: Desk) -> None:
@@ -616,13 +735,17 @@ def _reviewed(run: Run, board: team_board.Board, desk: Desk) -> None:
     file = run_place.create(f"{run.id}-review", "planning", run.repository, [own], read, team=False)
     words = {**desk.words, "plan": str(run.folder / "given" / "plan")}
     reviewer = Agent(run, board, "reviewer", file, own)
-    said = reviewer.turn(_prompt("plan-review.md", words))
+
+    def over(said: str) -> bool:
+        return _last_list(said) is not None
+
+    said = reviewer.turn(_prompt("plan-review.md", words), over)
     for left in reversed(range(2)):
         refused = _concerns(board, said)
         if not refused:
             return
         if left:
-            said = reviewer.turn(f"{refused} End with the JSON array alone.")
+            said = reviewer.turn(f"{refused} End with the JSON array alone.", over)
     raise Failed("the plan is written, but its review could not be read")
 
 
@@ -651,9 +774,13 @@ def _last_list(said: str) -> list[dict] | None:
     return None
 
 
+SILENT = "has not begun: its terminal may ask you something"
+
+
 class Agent:
-    """One agent this program starts itself. A turn is one run of its program, which ends with its
-    answer; the next turn goes on with the same conversation."""
+    """One agent this program starts itself, in its own interactive session on this terminal. A turn is
+    one run of its client, which this program ends once the agent has answered; the next turn opens the
+    same conversation again."""
 
     def __init__(  # noqa: PLR0913 - each is one thing the agent is
         self,
@@ -666,14 +793,19 @@ class Agent:
     ):
         self._run, self._board, self._name = run, board, name
         self._file, self._cwd, self._model = file, cwd, MODELS[run.cli][LARGE]
-        self._session, self._alone = "", alone
-        self._doing = "starts"
-        self._log = run.folder / f"{name}.jsonl"
+        self._alone, self._doing = alone, "starts"
+        self._session, self._begun, self._read = str(uuid.uuid4()), False, 0
+        self._kept: Path | None = None  # the session's file, once its client has made it
+        self._busy = -math.inf  # when an agent it started was last seen at work
 
-    def turn(self, message: str) -> str:
+    def turn(self, message: str, over: Callable[[str], bool]) -> str:
+        """What the agent answers to this. `over` says of an answer whether it is one to end with: any
+        other goes back to it, unless the owner is talking to it or a helper of its own still works."""
         from agent_runtime import pi_mcp, place
 
         env = {**os.environ, place.VARIABLE: str(self._file)}
+        # However long the owner took to answer, the client goes on without a question of its own.
+        env["CLAUDE_CODE_RESUME_THRESHOLD_MINUTES"] = "1000000"
         if (
             self._run.cli == "pi" and not self._alone
         ):  # which finds the runtime's tools in its own settings only
@@ -682,61 +814,98 @@ class Agent:
             except pi_mcp.PiMcpError as error:
                 raise Failed(f"Pi cannot be given the runtime's tools: {error}") from error
         program = place.within(self._program(message), self._run.cli, env)
-        said, failed = "", ""
         self._tell("working")
-        with open(self._log, "a", encoding="utf-8") as log:
-            child = subprocess.Popen(
-                program,
-                cwd=self._cwd,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=log,
-                text=True,
-                errors="replace",
-                start_new_session=True,
-            )
-            assert child.stdout is not None
-            slow, over = threading.Event(), threading.Event()
-            late = threading.Timer(TURN_SECONDS, lambda: (slow.set(), _end(child)))
-            late.start()
-            helpers = threading.Thread(target=self._helpers, args=[over], daemon=True)
-            if not self._alone:
-                helpers.start()
+        stop = threading.Event()
+        helpers = threading.Thread(target=self._helpers, args=[stop], daemon=True)
+        with triage_terminal.lent() as lend:
+            child = subprocess.Popen(program, cwd=self._cwd, env=env, process_group=0)
             try:
-                for line in child.stdout:
-                    log.write(line)
-                    heard = _heard(line)
-                    self._session = heard.session or self._session
-                    said, failed = heard.said or said, heard.failed or failed
-                    if heard.doing and heard.doing != self._doing:
-                        self._doing = heard.doing
-                        self._tell("working")
-                code = child.wait()
-            finally:
-                late.cancel()
-                _end(child)
-                over.set()
+                lend(child.pid)
                 if not self._alone:
+                    helpers.start()
+                said, why = self._followed(partial(_code, child, lend), over)
+            finally:
+                _end(child)
+                stop.set()
+                if helpers.ident:
                     helpers.join()
+                if not self._alone:
                     _dismissed()
-        if code or failed or not said or slow.is_set():
+        self._begun = True
+        if why:
             self._tell("failed")
-            why = f"it took longer than {TURN_SECONDS} seconds" if slow.is_set() else failed
-            why = why or (f"it ended with code {code}" if code else "it gave no answer")
-            raise Failed(f"the {self._name} agent stopped: {why} — its log is {self._log}")
+            raise Failed(f"the {self._name} agent stopped: {why}")
         self._doing = _line(said.strip().splitlines()[-1])
         self._tell("done")
         return said
 
     def _program(self, message: str) -> list[str]:
         if self._run.cli == "claude":
-            options = ["-p", "--verbose", "--output-format", "stream-json", "--effort", EFFORT]
-            resume = ["--resume", self._session] if self._session else []
-            return ["claude", *options, "--model", self._model, *resume, message]
-        resume = ["--session", self._session] if self._session else []
-        options = ["-p", "--mode", "json", "--thinking", EFFORT]
-        return ["pi", *options, "--model", self._model, *resume, message]
+            session = ["--resume" if self._begun else "--session-id", self._session]
+            options = ["--effort", EFFORT, "--model", self._model]
+            return ["claude", *options, *session, message]
+        session = ["--session-dir", str(self._sessions()), "--session-id", self._session]
+        return ["pi", "--thinking", EFFORT, "--model", self._model, *session, message]
+
+    def _sessions(self) -> Path:
+        """Where the agent's client keeps its conversations."""
+        if self._run.cli == "pi":
+            return self._run.folder / "sessions"
+        own = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+        return Path(own) / "projects"
+
+    def _followed(
+        self, closed: Callable[[], int | None], over: Callable[[str], bool]
+    ) -> tuple[str, str]:
+        """Read along until the turn is over: the answer, or why there is none."""
+        said, last = "", Heard()
+        person = begun = False
+        late, since = time.monotonic() + TURN_SECONDS, time.monotonic()
+        while True:
+            code = closed()  # before the last look, so that nothing written until then is missed
+            for heard in map(_heard, self._lines()):
+                since = time.monotonic()
+                if heard.prompt:
+                    if not heard.prompt.startswith(PROGRAMS):
+                        person, begun = begun, True  # the first is this program's own
+                    said, last = heard.said, heard
+                elif heard.answer:
+                    said, last = heard.said or said, heard
+                if heard.doing and heard.doing != self._doing:
+                    self._doing = heard.doing
+                    self._tell("working")
+            quiet = time.monotonic() - since
+            if not begun and quiet > SILENT_SECONDS and self._doing != SILENT:
+                self._doing = SILENT
+                self._tell("waiting")
+            if last.ended and said and over(said) and (code is not None or quiet > SETTLE_SECONDS):
+                return said, ""
+            if code is not None:
+                return "", last.failed or (
+                    f"it ended with code {code}" if code else "its session was closed too early"
+                )
+            if last.failed and quiet > ERROR_SECONDS:
+                return "", last.failed
+            waits = (person or last.broken) and quiet < PERSON_SECONDS
+            waits = waits or time.monotonic() - self._busy < WAKE_SECONDS
+            if (last.ended or last.broken) and quiet > SETTLE_SECONDS and not waits:
+                return (said, "") if said else ("", "it gave no answer")
+            if time.monotonic() > late:
+                return "", f"it took longer than {TURN_SECONDS} seconds"
+            time.sleep(LOOK_SECONDS)
+
+    def _lines(self) -> list[str]:
+        """The whole lines its client added to the session since the last look."""
+        if self._kept is None:
+            named = "*" if self._run.cli == "pi" else "*/"
+            self._kept = next(self._sessions().glob(f"{named}{self._session}.jsonl"), None)
+        if self._kept is None:
+            return []
+        with open(self._kept, "rb") as stream:
+            stream.seek(self._read)
+            whole = stream.read().rpartition(b"\n")[0]
+        self._read += len(whole) + 1 if whole else 0
+        return whole.decode(errors="replace").split("\n") if whole else []
 
     def _tell(self, state: str) -> None:
         row = {"tell": "agent", "name": self._name, "state": state, "doing": self._doing}
@@ -746,13 +915,16 @@ class Agent:
         """While the turn goes on, show each agent this one started, as hc lists it."""
         seen: set[str] = set()
         known: dict[tuple, str | None] = {}
-        while not over.wait(3):
+        while not over.wait(HELPER_SECONDS):
             with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
                 listed = {each["name"]: each.get("status") for each in _started(known)}
+                if "working" in listed.values():
+                    self._busy = time.monotonic()
                 seen |= set(listed)
                 for name in seen:
                     busy = "working" if listed.get(name) == "working" else "waiting"
                     self._helper(name, busy if name in listed else "done")
+        self._busy = -math.inf
         for name in seen:
             self._helper(name, "done")
 
@@ -796,6 +968,18 @@ def _dismissed() -> None:
                 subprocess.run(["hc", "kill", each["address"]], capture_output=True, timeout=30)
 
 
+def _code(child: subprocess.Popen, lend: Callable[[int], None]) -> int | None:
+    """What a client ended with, or None while it is open. One that Ctrl+Z put aside goes on at once:
+    there is no shell here that could bring it back."""
+    if child.returncode is None:
+        pid, status = os.waitpid(child.pid, os.WNOHANG | os.WUNTRACED)
+        if pid and os.WIFSTOPPED(status):
+            lend(child.pid)
+        elif pid:
+            child.returncode = os.waitstatus_to_exitcode(status)
+    return child.returncode
+
+
 def _end(child: subprocess.Popen) -> None:
     """End an agent's program and all it started; what does not listen is not asked twice."""
     for each in (signal.SIGTERM, signal.SIGKILL):  # the second also where only a child is left
@@ -805,44 +989,79 @@ def _end(child: subprocess.Popen) -> None:
             child.wait(END_SECONDS)
 
 
+# How a line begins that no person typed: the runtime's wake, and what a client tells its agent.
+PROGRAMS = ("agent-runtime:", "<")
+# The marks of what Claude keeps for itself: a hint, an agent of its own, a long conversation's summary.
+ITS_OWN = ("isMeta", "isSidechain", "isCompactSummary")
+# How an answer stops that goes on: with a tool, or where whoever sits there pressed Esc.
+GOES_ON = ("tool_use", "toolUse", "pause_turn")
+INTERRUPTED = "I was interrupted."
+
+
 @dataclass
 class Heard:
-    session: str = ""
+    """What one line of a session is: a prompt, an answer or a part of one, or neither."""
+
+    prompt: str = ""
+    answer: bool = False
     said: str = ""
-    doing: str = ""
+    ended: bool = False
+    broken: bool = False  # off by whoever sits there
     failed: str = ""
+    doing: str = ""
+
+
+def _words(content) -> str:
+    """The text of a message, which is one or stands in its parts."""
+    if isinstance(content, str):
+        return content.strip()
+    parts = content if isinstance(content, list) else ()
+    texts = [each for each in parts if isinstance(each, dict) and each.get("type") == "text"]
+    return "\n".join(str(each.get("text", "")) for each in texts).strip()
 
 
 def _heard(line: str) -> Heard:
-    """What one line of an agent's program says, whichever of the two it is."""
+    """What one line of a session says, whichever of the two clients keeps it."""
     try:
         event = json.loads(line)
     except ValueError:
         return Heard()
     if not isinstance(event, dict):
         return Heard()
-    kind = event.get("type")
-    if kind == "session":
-        return Heard(session=str(event.get("id", "")))
-    if kind == "result":
-        said = str(event.get("result") or "")
-        return (
-            Heard(failed=_line(said) or "it failed") if event.get("is_error") else Heard(said=said)
-        )
-    if kind not in ("assistant", "message_end", "system"):
-        return Heard()
+    if event.get("type") == "custom_message":
+        return Heard(prompt=PROGRAMS[0])  # the runtime's wake, as Pi keeps it
+    queued = event.get("attachment")
+    if isinstance(queued, dict) and queued.get("type") == "queued_command":
+        return Heard(prompt=_words(queued.get("prompt")))  # what was typed while Claude worked
     message = event.get("message")
-    heard = Heard(session=str(event.get("session_id") or ""))
-    if not isinstance(message, dict) or message.get("role") != "assistant":
-        return heard
-    if message.get("stopReason") in ("error", "aborted"):
-        heard.failed = _line(str(message.get("errorMessage") or "its model stopped"))
-    parts = [each for each in message.get("content") or () if isinstance(each, dict)]
-    text = "\n".join(str(each.get("text", "")) for each in parts if each.get("type") == "text")
+    if not isinstance(message, dict):
+        return Heard()
+    text = _words(message.get("content"))
+    if event.get("isMeta") and text.startswith("Stop hook feedback"):
+        return Heard(prompt=PROGRAMS[0])  # it sends the agent back to work
+    if any(map(event.get, ITS_OWN)):
+        return Heard()
+    if message.get("role") == "user":
+        broken = text.startswith("[Request interrupted by user")
+        return Heard(prompt=text, broken=broken, said=INTERRUPTED if broken else "")
+    return _answer(event, message, text) if message.get("role") == "assistant" else Heard()
+
+
+def _answer(event: dict, message: dict, text: str) -> Heard:
+    """What one line of an agent's own says: its answer, a step towards it, or why there is none."""
+    stop = message.get("stop_reason") or message.get("stopReason")
+    if event.get("isApiErrorMessage") or stop == "error":
+        why = _line(str(message.get("errorMessage") or text or "its model stopped"))
+        return Heard(answer=True, failed=why, doing=why)
+    if stop == "aborted":
+        return Heard(answer=True, broken=True, said=INTERRUPTED)
+    heard = Heard(answer=True, ended=bool(stop) and stop not in GOES_ON)
+    content = message.get("content")
+    parts = [each for each in content if isinstance(each, dict)] if content else []
     calls = [each for each in parts if each.get("type") in ("tool_use", "toolCall")]
-    if text.strip():
-        heard.doing = _line(text.strip().splitlines()[0])
-        heard.said = "" if calls else text
+    if text:
+        heard.doing = _line(text.splitlines()[0])
+        heard.said = text if heard.ended else ""
     elif calls:
         given = calls[0].get("input") or calls[0].get("arguments") or {}
         detail = next((str(v) for v in given.values() if isinstance(v, str)), "")

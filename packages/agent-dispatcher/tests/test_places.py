@@ -4,7 +4,7 @@ import stat
 import pytest
 from agent_dispatcher import cli, places
 
-pytestmark = pytest.mark.spec("A place for every step")
+pytestmark = [pytest.mark.integration, pytest.mark.spec("A place for every step")]
 
 GOOD = """
 steps:
