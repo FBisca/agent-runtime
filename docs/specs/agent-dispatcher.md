@@ -800,12 +800,12 @@ Dispatcher SHALL let the operator choose any open issue of the configured reposi
 - THEN it can be investigated, and what the agent proposes changes the issue only by the operator's word
 
 #### Scenario: S4
-- WHEN anything but the operator's choice in this list names an issue
+- WHEN anything but the operator's choice in this list, their answer to a run or their word to investigate again names an issue
 - THEN only the queue's pick, or an issue that waits for triage and was investigated before, is accepted
 
 #### Scenario: S5
 - WHEN `agent-dispatcher tui --pick` runs, as in a Herdr popup
-- THEN it shows only this list, closes once the chosen run needs nothing more from it, and otherwise stays to say what is left
+- THEN it shows only this list, closes once every run started from it is approved or its plan is under way, and otherwise stays to say what is left
 
 ### Requirement: Agent menus
 Dispatcher SHALL list the agents of an action under that action.
