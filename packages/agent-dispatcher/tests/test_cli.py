@@ -9,7 +9,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from agent_dispatcher import discovery
 from agent_runtime_harness import cli_with_process_table
+from stand_in import ran
 
 pytestmark = pytest.mark.integration
 
@@ -249,8 +251,10 @@ SEARCH = "repos/acme/app/issues?state=all&sort=created&direction=desc&per_page=1
 
 
 @pytest.fixture
-def investigation(tmp_path):
-    """A real checkout and git; only GitHub is a fake, which can change its answer between reads."""
+def investigation(tmp_path, monkeypatch):
+    """A real checkout and git; only GitHub is a fake, which can change its answer between reads.
+
+    A read of this process is answered here; the installed command starts the fake as a program."""
     git = shutil.which("git")
     assert git, "this test needs git on PATH"
     repo, home, binaries = tmp_path / "app", tmp_path / "home", tmp_path / "bin"
@@ -295,6 +299,15 @@ print(json.dumps(answer))
         encoding="utf-8",
     )
     gh.chmod(0o755)
+    script = compile(gh.read_text(encoding="utf-8"), "gh", "exec")
+
+    def started(command, **options):
+        if command[0] == "gh" and shutil.which("gh") == str(gh):
+            return ran(script, command)
+        return subprocess.run(command, **options)
+
+    own = SimpleNamespace(run=started, TimeoutExpired=subprocess.TimeoutExpired)
+    monkeypatch.setattr(discovery, "subprocess", own)
 
     def run(*args):
         command = [git, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]

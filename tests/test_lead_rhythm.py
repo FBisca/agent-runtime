@@ -12,10 +12,10 @@ the fixture is real, so a failing case fails because of the defect, not the harn
 from pathlib import Path
 
 import pytest
+import test_hooks_stop_guard  # not its class, which would run again here
 from agent_runtime import dispatch_store
 from hook_harness import FakeCliProcess
 from hook_helpers import HookStoreCase
-from test_hooks_stop_guard import CodexHookTests
 
 pytestmark = pytest.mark.integration
 
@@ -48,12 +48,12 @@ class RhythmDialectTests(HookStoreCase):
         assert "call receive_events before" in answer["reason"], answer
 
     def test_control_the_codex_payload_changes_nothing_about_the_block(self):
-        answer = self.shim("--cli", "codex", payload=CodexHookTests.STOP)
+        answer = self.shim("--cli", "codex", payload=test_hooks_stop_guard.CodexHookTests.STOP)
         assert answer == self.shim("--cli", "claude"), "the two payload shapes answer alike"
 
     def test_S1_the_three_dialects_refuse_the_same_state_with_one_reason(self):
         claude = self.shim("--cli", "claude")
-        codex = self.shim("--cli", "codex", payload=CodexHookTests.STOP)
+        codex = self.shim("--cli", "codex", payload=test_hooks_stop_guard.CodexHookTests.STOP)
         pi = self.shim("--cli", "pi", "--dialect", "json")
         assert pi is not None, "the Pi dialect must answer"
         assert pi.get("block") is True, pi
