@@ -224,7 +224,8 @@ def test_an_investigations_host_answers_only_a_whole_bounded_request_while_it_ho
     def said(reads, request):
         with reads.connect() as connection, suppress(OSError):  # a refused one is cut short
             connection.sendall(request)
-            connection.shutdown(socket.SHUT_WR)
+            with suppress(OSError):  # on macOS, where the answer came first and it hung up
+                connection.shutdown(socket.SHUT_WR)
             with connection.makefile("rb") as answered:
                 return answered.read()
         return b""

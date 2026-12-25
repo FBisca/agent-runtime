@@ -52,6 +52,7 @@ def imports_of(path: Path):
 class SeamTests(unittest.TestCase):
     """The orchestrator reaches the runtime through the public CLI."""
 
+    @pytest.mark.integration
     @pytest.mark.spec("Orchestrator reaches the runtime through its public surface")
     def test_S3_no_source_of_the_member_touches_the_runtime_store(self):
         for path in sources(MEMBER):
