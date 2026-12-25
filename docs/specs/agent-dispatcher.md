@@ -1052,7 +1052,7 @@ A run SHALL build one approved plan without a person present, in the plan's plac
 
 #### Scenario: S5
 - WHEN a ticket cannot go on by itself
-- THEN an agent that can change nothing of the run decides with a reason that stands on the board and in the pull request; it asks the owner where no action is safe, and only a clear yes of the owner leaves a ticket out
+- THEN an agent that can change nothing of the run, and reach none of its agents, decides with a reason that stands on the board and in the pull request; it asks the owner where no action is safe, and only a clear yes of the owner leaves a ticket out
 
 #### Scenario: S9
 - WHEN GitHub does not answer, or a due merge waits for a conflict to be solved

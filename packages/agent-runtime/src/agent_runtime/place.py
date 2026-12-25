@@ -14,6 +14,8 @@ import json
 import os
 import re
 import shlex
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -44,8 +46,12 @@ KEPT = (
     ".git/worktrees/*/config.worktree",
     ".git/worktrees/*/gitdir",
     # What Git shows as published, or shows in place of a commit: it decides what a reviewer sees. A
-    # short name such as `origin/main` is looked for in four other places first.
+    # short name such as `origin/main` is looked for in four other places first. And the files this
+    # Mac's own Git adds to, also through a link: `quiet` has a repository do without its logs.
     ".git/FETCH_HEAD",
+    ".git/logs/HEAD",
+    ".git/logs/refs/agent-orchestrator",
+    ".git/logs/refs/heads",
     ".git/logs/refs/remotes",
     ".git/origin",
     ".git/packed-refs",
@@ -56,6 +62,7 @@ KEPT = (
     ".git/refs/replace",
     ".git/refs/tags/origin",
     ".git/shallow",
+    ".git/worktrees/*/logs",
 )
 # The operator's own plugins a run keeps. Any other could start programs outside the sandbox, as one
 # that lints each changed file by the repository's own rules does.
@@ -113,11 +120,13 @@ def create(  # noqa: PLR0913 - each is one line of the place
     sites=(),
     local_ports=False,
     variables=None,
+    team=True,
 ):
     """Write the place down in `folder` and return its file. `sandbox` is the command that runs the
     sandbox, and `variables` is what commands get beside the usual ones. This Mac opens the `work`
     folders again later, so what it would run or obey there is kept, and an agent starts in one of
     them; `scratch` is for the run alone. A `read` folder is never written, also inside the others.
+    Without a `team`, an agent gets none of the runtime's tools: it starts and stops no other.
     """
     from . import pi_mcp  # the launcher runs this file alone, without its package
 
@@ -148,7 +157,7 @@ def create(  # noqa: PLR0913 - each is one line of the place
         "local_ports": bool(local_ports),
         "sandbox": [*map(str, sandbox), "--settings", str(commands)],
         "environment": environment,
-        "servers": {pi_mcp.SERVER: _server(pi_mcp)},
+        "servers": {pi_mcp.SERVER: _server(pi_mcp)} if team else {},
         "shell": str(shell),
     }
     _write(commands, json.dumps(_commands(place), indent=1))
@@ -156,6 +165,17 @@ def create(  # noqa: PLR0913 - each is one line of the place
     _write(shell, "\n".join([*exports, ""]))
     _write(folder / "place.json", json.dumps(place, indent=1))
     return folder / "place.json"
+
+
+def quiet(repository):
+    """Have this repository's Git keep no logs of its branches: they are closed to the agents, and a
+    commit that cannot write one fails. The empty folder is one that `git stash` looks for."""
+    said = ["git", "-C", str(repository), "config", "core.logAllRefUpdates", "false"]
+    subprocess.run(said, check=True, capture_output=True, timeout=30)
+    own = Path(repository, ".git")
+    for logs in (own / "logs", *own.glob("worktrees/*/logs")):
+        shutil.rmtree(logs, ignore_errors=True)
+    (own / "logs" / "refs").mkdir(parents=True)
 
 
 def _server(pi_mcp):
@@ -210,8 +230,7 @@ def arguments(place, cli, program, hidden=()):
         packages = [Path(_own("PI_CODING_AGENT_DIR", ".pi/agent"), name) for name in PACKAGES]
         # The runtime's tools are found by a search, so without the second an agent has none of them.
         loaded = [
-            "builtin:mcp",
-            "builtin:tool-search",
+            *(("builtin:mcp", "builtin:tool-search") if place["servers"] else ()),
             EXTENSION,
             *(each for each in packages if each.exists()),
         ]

@@ -598,7 +598,7 @@ def _reviewed(run: Run, board: team_board.Board, desk: Desk) -> None:
     own = run.folder / "review"
     own.mkdir(mode=0o700)
     read = [desk.cwd, run.folder / "given"]
-    file = run_place.create(f"{run.id}-review", "planning", run.repository, [own], read)
+    file = run_place.create(f"{run.id}-review", "planning", run.repository, [own], read, team=False)
     words = {**desk.words, "plan": str(run.folder / "given" / "plan")}
     reviewer = Agent(run, board, "reviewer", file, own)
     said = reviewer.turn(_prompt("plan-review.md", words))
@@ -659,7 +659,9 @@ class Agent:
         from agent_runtime import pi_mcp, place
 
         env = {**os.environ, place.VARIABLE: str(self._file)}
-        if self._run.cli == "pi":  # which finds the runtime's tools in its own settings only
+        if (
+            self._run.cli == "pi" and not self._alone
+        ):  # which finds the runtime's tools in its own settings only
             try:
                 pi_mcp.ensure(env)
             except pi_mcp.PiMcpError as error:

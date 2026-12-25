@@ -46,12 +46,18 @@ pub)
   get | add | remove | upgrade | downgrade) exec "$flutter" "$@" --offline ;;
   esac
   ;;
-analyze | assemble | build | drive | run | test)
+analyze | build | run | test)
   if [ -f pubspec.yaml ] && ! [ .dart_tool/package_config.json -nt pubspec.yaml ]; then
     "$flutter" pub get --offline || exit
   fi
   command="$1"
   shift
+  if [ "$command" = build ]; then
+    [ $# -gt 0 ] || exec "$flutter" build
+    command="$1"
+    shift
+    exec "$flutter" build "$command" --no-pub "$@"
+  fi
   exec "$flutter" "$command" --no-pub "$@"
   ;;
 esac
@@ -125,10 +131,16 @@ def folder(run: str) -> Path:
 
 
 def create(
-    name: str, step: str, repository: str, work: list[Path], read: Sequence[Path] = ()
+    name: str,
+    step: str,
+    repository: str,
+    work: list[Path],
+    read: Sequence[Path] = (),
+    team: bool = True,
 ) -> Path:
     """Open this run's place and return its file. `work` is every folder it may change and start an
-    agent in, and `read` what it may read beside the settings' folders. A refusal leaves nothing."""
+    agent in, and `read` what it may read beside the settings' folders. An agent without a `team`
+    gets no tools to reach others. A refusal leaves nothing."""
     where = places.place(step, repository)
     if where.kind != "sandbox":
         raise Refused(f"{step} runs in a {where.kind}, which opens no folder of this Mac")
@@ -146,14 +158,19 @@ def create(
     except FileExistsError:
         raise Refused(f"{name} has a place already: {own}") from None
     try:
-        return _created(own, where, command, work, read)
+        return _created(own, where, command, work, read, team)
     except BaseException:
         _removed(own)
         raise
 
 
-def _created(
-    own: Path, where: places.Place, command: list[str], work: list[Path], read: Sequence[Path]
+def _created(  # noqa: PLR0913 - what `create` was asked for
+    own: Path,
+    where: places.Place,
+    command: list[str],
+    work: list[Path],
+    read: Sequence[Path],
+    team: bool,
 ) -> Path:
     from agent_runtime import place
 
@@ -176,6 +193,9 @@ def _created(
         *where.programs,
     ]
     caches = {CACHES[each.name]: str(each) for each in copies if each.name in CACHES}
+    for each in work:
+        if (each / ".git").is_dir():
+            place.quiet(each)
     try:
         file = place.create(
             own / "place",
@@ -193,6 +213,7 @@ def _created(
                 **VARIABLES,
                 **caches,
             },
+            team=team,
         )
     except place.PlaceError as error:
         raise Refused(str(error)) from error

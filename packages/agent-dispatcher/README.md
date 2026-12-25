@@ -249,6 +249,8 @@ press approves that plan; a team then builds it in a terminal of its own.
   for pull requests into any branch. One pull request then takes the trunk to the
   default branch.
 - Dispatcher never merges into the default branch.
+- The repository's `worktree.setup` runs in the sandbox. `git sparse-checkout set
+  --no-cone` works only in that line itself, not in a script it calls.
 - A question of the build stands under Needs you. A build that failed or was
   stopped keeps its work: **Go on** continues it, **Set aside** drops it.
 

@@ -172,8 +172,38 @@ def test_what_this_mac_obeys_is_kept_in_a_work_folder(made, tmp_path):
     assert f"{work}/.git" not in denied, "its commits are kept there"
     # else a commit could be shown to its reviewer as published, or not be shown at all
     published = ("refs/remotes", "refs/replace", "refs/tags/origin", "origin", "packed-refs")
-    assert {f"{work}/.git/{name}" for name in (*published, "FETCH_HEAD")} <= set(denied)
+    assert {
+        f"{work}/.git/{name}" for name in (*published, "FETCH_HEAD", "logs/HEAD", "logs/refs/heads")
+    } <= set(denied)
     assert f"{tmp_path}/scratch/**/.git/config" not in denied, "a run may clone there"
+
+
+@pytest.mark.integration
+def test_a_quiet_repository_keeps_no_logs_and_still_works(tmp_path):
+    def git(*args):
+        said = ["git", "-c", "user.name=A", "-c", "user.email=a@b.c", "-C", str(tmp_path), *args]
+        return subprocess.run(said, check=True, capture_output=True, text=True).stdout
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    place.quiet(tmp_path)
+    (tmp_path / "a").write_text("a")
+    git("add", "a")
+    git("commit", "-q", "-m", "two")
+    (tmp_path / "a").write_text("b")
+    git("stash")
+    git("stash", "pop")
+    assert not (tmp_path / ".git/logs/HEAD").exists()
+    assert not (tmp_path / ".git/logs/refs/heads").exists()
+
+
+def test_an_agent_without_a_team_gets_no_tools_for_one(made):
+    said = loaded(made(team=False))
+    assert said["servers"] == {}
+    assert not [
+        each for each in place.claude_settings(said)["permissions"]["allow"] if "mcp" in each
+    ]
+    assert "builtin:mcp" not in place.arguments(said, "pi", ["pi", "go"])
 
 
 def test_a_work_folder_that_is_a_worktree_keeps_its_own_link(made, tmp_path):

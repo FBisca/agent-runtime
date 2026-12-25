@@ -3,6 +3,7 @@
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -169,6 +170,7 @@ def test_the_lead_decides_for_a_ticket_that_is_stuck_and_says_why(build):
     assert "T1: retry. Why: The checkout is sound." in pull["body"]
     place = json.loads((run_place.folder(f"{run.id}-lead") / "place" / "place.json").read_text())
     assert place["work"] == [str(run.folder / "lead")]
+    assert place["servers"] == {}, "nor does it reach the agents of the run"
     assert str(run.folder / "desk/work/app") in place["read"], "it changes nothing it reads"
 
 
@@ -309,6 +311,32 @@ def test_a_lost_connection_to_github_only_delays_a_merge(build, monkeypatch):
     monkeypatch.setattr(building, "_said", said)
     run = build(TWO, BOTH)
     assert run.phase == "ready", run.note
+
+
+def test_nothing_built_is_no_pull_request_even_where_one_was_opened(build, owner, monkeypatch):
+    owner("yes")
+    monkeypatch.setattr(building, "_pulls", lambda _ledger: {"T1": stand_ins.URL + "1"})
+    run = build(PLAN, STUCK, SKIP)
+    assert run.phase == "failed" and "nothing was built" in run.note, run.note
+
+
+def test_a_driver_that_outlived_its_run_is_ended_and_no_other_program(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    run = building.Build(BUILD, REPOSITORY, 7, "", "pi")
+    run.save()
+    program = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    try:
+        kept = {"pid": program.pid, "began": "another moment"}
+        (run.folder / "driver.json").write_text(json.dumps(kept))
+        building._left(run)
+        assert program.poll() is None, "the number is another program's by now"
+        kept["began"] = building._began(program.pid)
+        (run.folder / "driver.json").write_text(json.dumps(kept))
+        threading.Thread(target=program.wait, daemon=True).start()  # as its new parent does
+        building._left(run)
+        assert program.wait(5) == -signal.SIGTERM
+    finally:
+        program.kill()
 
 
 def test_a_merge_that_stays_due_ends_the_build(build, monkeypatch):

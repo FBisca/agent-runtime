@@ -17,6 +17,7 @@ import re
 import secrets
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -98,6 +99,7 @@ class Build(planning.Run):
 
     def close(self) -> None:
         """What a run that failed or was stopped has done so far stays, so that it can go on."""
+        _left(self)
         if self.phase == "set aside" or (self.phase == "ready" and self.trunk):
             run_place.close(self.id)
             run_place.close(f"{self.id}-lead")
@@ -174,6 +176,7 @@ def of(name: str) -> Build | None:
 
 def _build(run: Build) -> None:
     board = team_board.Board(run.id)
+    _left(run)
     desk = _desk(run)
     lead = Lead(run, board, desk)
     shown: dict[str, dict] = {}
@@ -188,7 +191,8 @@ def _build(run: Build) -> None:
             break
         for ticket, needs in left:
             _handed(run, desk, lead, ticket, needs)
-    if not _pulls(_ledger(desk)):
+    done = any(state == "COMPLETE" for state, _ in _states(desk, _ledger(desk)).values())
+    if not run.pull and not (done and _pulls(_ledger(desk))):
         raise Failed("nothing was built, so there is no pull request")
     if run.trunk:
         run.pull = _opened(run, desk)
@@ -251,7 +255,7 @@ def _desk(run: Build) -> Desk:
     elif (run.folder / "setup.sh").is_file():
         for tree in desk.trees.glob("*/.git"):  # one whose setup was cut short is made afresh
             if not (run.folder / "set-up" / tree.parent.name).exists():
-                _git("worktree", "remove", "--force", str(tree.parent), cwd=code)
+                _git("worktree", "remove", "--force", "--force", str(tree.parent), cwd=code)
     return desk
 
 
@@ -377,10 +381,33 @@ def _driver(run: Build, desk: Desk) -> Generator[subprocess.Popen]:
             stderr=subprocess.STDOUT, start_new_session=True,
         )  # fmt: skip
         try:
+            said = {"pid": driver.pid, "began": _began(driver.pid)}
+            (run.folder / "driver.json").write_text(json.dumps(said), encoding="utf-8")
             yield driver
         finally:
             planning._end(driver)
             planning._dismissed()
+
+
+def _began(program: int) -> str:
+    asked = ["ps", "-o", "lstart=", "-p", str(program)]
+    return subprocess.run(asked, capture_output=True, text=True, timeout=15).stdout.strip()
+
+
+def _left(run: Build) -> None:
+    """End a driver that outlived the program which looked after it. Its number may be another
+    program's by now, so it has to have begun at the same moment."""
+    try:
+        kept = json.loads((run.folder / "driver.json").read_bytes())
+    except FileNotFoundError:
+        return
+    for sign in (signal.SIGTERM, signal.SIGKILL):
+        for _ in range(50):
+            if not kept["began"] or _began(kept["pid"]) != kept["began"]:
+                return
+            with contextlib.suppress(OSError):
+                os.killpg(kept["pid"], sign)
+            time.sleep(0.1)
 
 
 def _supervised(  # noqa: PLR0913 - what one look needs
@@ -403,6 +430,7 @@ def _supervised(  # noqa: PLR0913 - what one look needs
                 due.pop(name, None)
             if gate == "requested" and over is None:
                 lead.settle(name, task)
+                due.clear()  # nothing was merged while the lead or the owner thought
             elif gate == "awaiting-merge" and task.get("pr"):
                 if not run.trunk:
                     run.pull = task["pr"]
@@ -590,7 +618,7 @@ class Lead:
         if not file.is_file():
             desk.trees.mkdir(exist_ok=True)
             read = [desk.code, desk.trees, desk.given, desk.plan.parent, desk.state]
-            file = run_place.create(name, "building", run.repository, [own], read)
+            file = run_place.create(name, "building", run.repository, [own], read, team=False)
         self._agent = planning.Agent(run, self._board, "lead", file, own, alone=True)
         words = {
             "plan": str(desk.plan.parent),
