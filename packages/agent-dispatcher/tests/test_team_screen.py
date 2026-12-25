@@ -3,7 +3,7 @@
 import contextlib
 
 import pytest
-from agent_dispatcher import overview, team_board, triage_consent, tui
+from agent_dispatcher import overview, team_board, tui, writing
 from test_tui import answer as answered
 from test_tui import (  # noqa: F401
     job,
@@ -248,7 +248,7 @@ def test_what_an_agent_wrote_stands_apart_from_what_dispatcher_says(world):  # n
 def test_the_question_is_read_whole_and_inert_before_it_is_answered(monkeypatch, capsys):
     monkeypatch.setattr(tui, "lent", contextlib.nullcontext)
     monkeypatch.setattr(tui.curses, "COLS", 60, raising=False)
-    monkeypatch.setattr(triage_consent, "written", lambda: "Keep it.")
+    monkeypatch.setattr(writing, "written", lambda heading, *_: print(heading(60)) or "Keep it.")
     assert tui.ask_for(running(), FORGED) == "Keep it."
     out = capsys.readouterr().out
     assert [line for line in out.splitlines() if line.startswith("It recommends")] == [
@@ -256,7 +256,7 @@ def test_the_question_is_read_whole_and_inert_before_it_is_answered(monkeypatch,
     ]
     said = " ".join(out.split())
     assert "No, keep it." in said and "It cannot be undone." in said and "\u05d0" not in said
-    assert "goes to Anthropic" in said and "Ctrl+C" in said
+    assert "goes to Anthropic" in said
 
 
 def test_a_pull_request_names_its_repository_and_a_concern_its_agent(world):  # noqa: F811

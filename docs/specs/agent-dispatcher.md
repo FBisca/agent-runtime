@@ -561,7 +561,11 @@ Dispatcher SHALL let the operator answer a proposal that asks for a decision and
 
 #### Scenario: an answer is empty, may hold a secret or cannot be typed into a terminal
 - WHEN an answer is empty, may hold a secret or holds control characters
-- THEN nothing is kept or started
+- THEN nothing is kept or started, and what was written stays to be corrected
+
+#### Scenario: the operator writes to an agent
+- WHEN the operator writes an answer or what a plan must change
+- THEN Enter sends it, a paste sends nothing by itself, any part of it can be edited, and leaving keeps it until Dispatcher closes
 
 ### Requirement: Herdr triage visibility
 The existing Dispatcher panel and terminal UI SHALL identify a live triage conversation by its verified HC child without changing legacy addressless holds.

@@ -16,9 +16,9 @@ from agent_dispatcher import (
     overview,
     quota,
     reading,
-    triage_consent,
     triage_terminal,
     tui,
+    writing,
 )
 from agent_runtime import (
     guest_releases,
@@ -1546,11 +1546,11 @@ def test_the_question_is_shown_whole_and_inert_before_it_is_answered(monkeypatch
     monkeypatch.setattr(interactive_result, "reopen", {"kept": kept}.get)
     monkeypatch.setattr(tui, "lent", contextlib.nullcontext)
     monkeypatch.setattr(tui.curses, "COLS", 60, raising=False)
-    monkeypatch.setattr(triage_consent, "written", lambda: "Both.")
+    monkeypatch.setattr(writing, "written", lambda heading, *_: print(heading(60)) or "Both.")
     assert tui.ask("kept", "Pi", "OpenAI") == "Both."
     said = " ".join(capsys.readouterr().out.split())
     assert "acme/app#7 asks you 1. Keep the \\u202eheader? 2. And the footer?" in said
-    assert "goes to OpenAI" in said and "Ctrl+C" in said
+    assert "goes to OpenAI" in said
 
 
 @pytest.mark.spec("Answer to a held decision")
