@@ -1582,6 +1582,10 @@ class Screen:
         if plan["tickets"]:
             rows += wrapped(inner, counted(plan["tickets"], "ticket"), "dim")
         rows += wrapped(inner, prompts.SAID, "need") if plan.get("unvalidated") else []
+        rows += wrapped(inner, plan["proposal"], "dim") if plan.get("proposal") else []
+        if plan.get("github"):
+            said = f"GitHub does not show all of this: {plan['github']}"
+            rows += wrapped(inner, triage_consent.inert(said), "need")
         actions, built = [], name.startswith("building-")
         if plan["phase"] == "ready" and not built:
             actions += self._ready_rows(inner, plan)

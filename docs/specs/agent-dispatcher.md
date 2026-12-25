@@ -1108,6 +1108,30 @@ A plan that waits SHALL open with what changes for people, one case before and a
 - WHEN the reviewer raises what people who use the product would notice
 - THEN it can ask the operator beside the plan's own questions, under its own name
 
+### Requirement: Plans and status on GitHub
+Where an issue's repository has the label `status:plan-review` and its plans are in a private repository on GitHub, the Dispatcher SHALL show each plan as one pull request there and keep the issue's status label true to its newest run.
+
+#### Scenario: S1
+- WHEN a plan is whole
+- THEN its brief, its tickets and what the operator decides by are in one pull request, and a plan sent back goes on in the same one
+
+#### Scenario: S2
+- WHEN the operator approves a plan
+- THEN its pull request is merged as they saw it, and one that was changed on GitHub since is not
+
+#### Scenario: S3
+- WHEN a plan or a build starts, ends or is set aside
+- THEN the issue has the one status label that is true of it, unless it is closed or waits to be verified
+- AND setting a run aside changes no label that a person gave, nor that of a build that is done
+
+#### Scenario: S4
+- WHEN GitHub refuses any of it, or the plans repository is public
+- THEN the plan and the build go on, and the screen says what is missing
+
+#### Scenario: S5
+- WHEN an agent's words name a person or an issue
+- THEN nobody is notified and nothing is linked or closed by them
+
 ### Requirement: Prompts marked until they are validated
 Every prompt of the agents that plan and build SHALL say in its first line whether live runs with real agents were evaluated for it, and count as unvalidated until then.
 

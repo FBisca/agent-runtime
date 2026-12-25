@@ -39,6 +39,7 @@ from . import (
     plan_card,
     plan_check,
     prompts,
+    publishing,
     run_place,
     team_board,
     triage,
@@ -103,6 +104,10 @@ class Run:
     goal: str = ""
     tickets: int = 0
     revisions: dict = field(default_factory=dict)
+    proposal: str = ""  # the pull request that shows its plan
+    proposed: str = ""  # the commit of that one which holds the plan
+    label: str = ""  # the status its issue was given last
+    github: dict = field(default_factory=dict)  # what GitHub refused, by the step it was for
     # Whether a prompt it began with was; a run kept without this was made before any was judged.
     unvalidated: bool = True
 
@@ -200,6 +205,8 @@ def listed(kind: str = "planning") -> list[dict]:
                 "goal": run.goal,
                 "tickets": run.tickets,
                 "unvalidated": run.unvalidated,
+                "proposal": run.proposal,
+                "github": "; ".join(run.github.values()),
                 "board": board,
                 "card": plan_card.kept(run.folder) if run.phase == "ready" else None,
             }
@@ -247,9 +254,19 @@ def set_aside(name: str) -> str:
     run = load(name)
     if run.phase not in OVER and lives(run):
         raise Refused("this run still goes on; stop it first")
+    built, before = run.COMMAND != Run.COMMAND, publishing.status(run)
+    finished = built and run.phase == "ready"
+    _aside(run)
+    if not built:
+        publishing.withdraw(run)
+    if not finished:  # what its pull request came to says how far that issue is
+        publishing.move(run, before, run.label)
+    return f"Set aside. Its files stay in {run.folder}."
+
+
+def _aside(run: Run) -> None:
     run.phase, run.ended = "set aside", run.ended or time.time()
     run.save()
-    return f"Set aside. Its files stay in {run.folder}."
 
 
 def _name(run: Run) -> str:
@@ -425,6 +442,7 @@ def _settled(kind: str = "planning") -> None:
             if lives(each) or time.time() - each.began < OPEN_SECONDS:
                 raise Refused(each.BUSY)
             each.enter("failed", "its terminal closed")
+            publishing.move(each, each.label)
         if any((each.folder / name).exists() for name in COPIES):
             each.close()
 
@@ -464,11 +482,13 @@ def hold(name: str) -> int:
     for each in (signal.SIGTERM, signal.SIGHUP):  # a closed terminal says the second
         signal.signal(each, _stopped)
     try:
+        publishing.move(run)
         run.work()
     except PreviewError as error:
         run.enter("failed", _line(str(error)))
     except (KeyboardInterrupt, SystemExit):
-        run.enter("stopped", "you stopped it")
+        if run.phase not in OVER:
+            run.enter("stopped", "you stopped it")
     except Exception as error:
         run.enter("failed", _line(f"{type(error).__name__}: {error}"))
         raise
@@ -476,6 +496,7 @@ def hold(name: str) -> int:
         for each in (signal.SIGTERM, signal.SIGHUP):  # hc says both, and this must end
             signal.signal(each, signal.SIG_IGN)
         _dismissed()
+        publishing.move(run)
         run.close()
     return 0 if run.phase == "ready" else 1
 
@@ -524,9 +545,20 @@ def _plan(run: Run) -> None:
         raised = raised[: max(2, plan_card.ASKS - len(card["asks"]))]
         card["asks"] = [*card["asks"][: plan_card.ASKS - len(raised)], *raised]
         plan_card.keep(run.folder, card)
-    if run.instead:
-        set_aside(run.instead)
+    _offered(run)
+
+
+def _offered(run: Run) -> None:
+    """Have the whole plan wait for the owner, in place of the one they sent back. A stop at any
+    point leaves one of the two."""
+    publishing.publish(run)
+    if not run.instead:
+        run.enter("ready", "waits for you")
+        return
+    old = load(run.instead)
+    _aside(old)
     run.enter("ready", "waits for you")
+    publishing.withdraw(old)
 
 
 def _corrected(run: Run, board: team_board.Board, desk: "Desk", checkout: Path, lead: "Agent"):

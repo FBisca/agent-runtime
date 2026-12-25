@@ -178,7 +178,7 @@ def words(said: dict, open_gaps: int = 0) -> str:
             continue
         if not isinstance(answer, str):
             answer = each["options"][answer]["says"] + (" (as planned)" if answer == 0 else "")
-        about = " · ".join([each["title"], *each["example"]])
+        about = " · ".join(x.rstrip(".") for x in (each["title"], *each["example"]))
         lines.append(f"- {about}. {each['question']} My answer: {answer}")
     if open_gaps:
         lines.append("- Settle the reviewer's concerns that I was not asked about.")
