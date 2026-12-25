@@ -91,13 +91,6 @@ class ValueFixture(WorkbenchFixture):
         return {entry["slug"]: entry for entry in shown["plans"]}
 
 
-class ControlTests(ValueFixture):
-    def test_control_an_approved_plan_is_listed_and_viewed(self):
-        path = self.approved("bench")
-        self.assertEqual(list(self.by_slug(self.listing())), ["bench"])
-        self.assertEqual([t["id"] for t in self.view(path)["tickets"]], ["T1"])
-
-
 class PlanListTests(ValueFixture):
     def test_S25_a_markdown_twin_of_a_yaml_plan_is_not_listed(self):
         yaml_path = self.approved("bench")

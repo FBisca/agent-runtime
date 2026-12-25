@@ -6,10 +6,23 @@ traceback style the run asked for; the next run replaces it.
 """
 
 import os
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
 LOG = Path(".pytest") / "last.log"
+
+_connect = sqlite3.connect
+
+
+def _unsynced(*args, **kwargs):
+    """A database that does not wait for the disk: that protects it from a power cut, which no test stages."""
+    db = _connect(*args, **kwargs)
+    db.execute("PRAGMA synchronous=OFF")
+    return db
+
+
+sqlite3.connect = _unsynced
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config):

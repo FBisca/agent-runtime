@@ -41,6 +41,18 @@ def _no_process_or_socket_in_unit(request, monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _own_ancestors_are_asked_once(request):
+    """One tool call asks `ps` some forty times about the processes above it, which stay the same."""
+    if not request.node.get_closest_marker("integration"):
+        yield
+        return
+    from tools_harness import ps_in_process
+
+    with ps_in_process():
+        yield
+
+
 def pytest_collection_modifyitems(config, items):
     """Keep the integration tests out of the default run, unless the command line asks for them."""
     if hasattr(config, "workerinput"):  # an xdist worker: the controller already selected

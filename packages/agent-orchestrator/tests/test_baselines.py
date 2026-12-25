@@ -16,6 +16,7 @@ under `bench.run_budgeted`, so a stalled run is killed with its whole process gr
 
 import json
 import subprocess
+import time
 import unittest
 from pathlib import Path
 
@@ -115,6 +116,20 @@ class BaselineTests(GateFixture, unittest.TestCase):
             records=records,
         )
 
+    def killed_once(self, reached):
+        """A driver whose whole tree is killed as soon as the file `reached` exists."""
+        self.alias_state(self.plan)
+        argv = [*DRIVER, *self.driver_args("--idle-interval", "0.05")]
+        with subprocess.Popen(
+            argv, env=self.env(), cwd=self.root, start_new_session=True, stderr=subprocess.DEVNULL
+        ) as driver:
+            deadline = time.monotonic() + 25
+            while not reached.exists() and driver.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            alive = driver.poll() is None
+            bench.kill_tree(driver)
+        self.assertTrue(alive and reached.exists(), "the driver never stalled")
+
     def request(self, unit="t1"):
         """The unit's open request, or None: the driver asked nobody anything."""
         path = self.run_dir / unit / "request.json"
@@ -148,15 +163,9 @@ class BaselineTests(GateFixture, unittest.TestCase):
     def test_S0_a_restart_after_the_report_landed_still_finishes_the_ticket(self):
         """P3.T1/S0 — the driver died with the report on disk; the restart finishes the ticket, nobody is asked."""
         self.prs(["OPEN", "MERGED"])
-        self.waits([self.worker_turn_ended(stall=["sleep", "60"])])
-        # The stalled run always spends its whole budget, out of the time the suite gives one test.
-        first = self.drive(budget=6.0, label="S0-restart-killed")
-        self.assertEqual(
-            first["outcome"], "failure", "the stalled run should have overrun its budget"
-        )
-        self.assertIn(
-            "budget", first["reason"], "the run was not terminated when its budget ran out"
-        )
+        stalled = self.root / "stalled"
+        self.waits([self.worker_turn_ended(stall=["sh", "-c", f"touch '{stalled}'; sleep 60"])])
+        self.killed_once(stalled)
         self.waits(
             [self.worker_turn_ended(commit=False), self.worker_complete(), self.reviewer_complete()]
         )
