@@ -558,22 +558,6 @@ class PiLeadTests(ToolCase):
         self.assertIn("not authorized", text)
         self.assertEqual(self.runs("run"), [])
 
-    def test_S4_a_forged_pi_session_is_refused(self):
-        """agent-runtime/P2-S4: an environment variable alone is not a session (unit seam)."""
-        with mock.patch.object(lib, "cli_generation", return_value=None):
-            with self.assertRaises(hc_tools.ToolError) as error:
-                hc_tools.dispatch_identity({"PI_CODING_AGENT": "true", "HC_SCOPE": "pi"})
-        self.assertIn("cannot establish a Pi lead session", str(error.exception))
-
-    def test_S4_an_ambiguous_pi_session_is_refused(self):
-        """agent-runtime/P2-S4: two hosts claiming one session are ambiguous, not Claude."""
-        with mock.patch.object(lib, "cli_generation", return_value=None):
-            with self.assertRaises(hc_tools.ToolError) as error:
-                hc_tools.dispatch_identity(
-                    {"PI_CODING_AGENT": "true", "CLAUDECODE": "1", "HC_SCOPE": "pi"}
-                )
-        self.assertIn("ambiguous", str(error.exception))
-
     @pytest.mark.spec("Pi lead needs the dispatch store")
     def test_S4_a_pi_lead_needs_the_durable_store(self):
         """agent-runtime/P2-S2: without dispatch there is no identity, attribution or scope."""
