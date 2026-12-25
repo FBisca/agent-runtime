@@ -289,6 +289,10 @@ def plan_command(args: argparse.Namespace) -> int:
     try:
         if args.run:
             return planning.hold(args.run)
+        if args.again:
+            run = planning.again(args.again, args.say)
+            print(f"Planning again as {run.id}. Watch it: hc attach {planning._terminal(run)}")
+            return 0
         if not args.issue:
             for run in planning.runs():
                 print(f"{run.id}  {run.phase:<10} {run.repository}#{run.number} {run.title}")
@@ -479,6 +483,10 @@ def _team_parsers(commands) -> None:
         metavar="RUN",
         help="the triage run whose findings the plan starts from",
     )
+    plan.add_argument(
+        "--again", metavar="RUN", help="send this plan, which waits for you, back with --say"
+    )
+    plan.add_argument("--say", default="", metavar="TEXT", help="what the new plan must follow")
     plan.add_argument("--run", help=argparse.SUPPRESS)
     build = commands.add_parser(
         "build",

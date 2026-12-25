@@ -11,7 +11,8 @@ import time
 from pathlib import Path
 
 import pytest
-from agent_dispatcher import cli, controls, places, planning, run_place, team_board
+from agent_dispatcher import building, cli, controls, places, planning, run_place, team_board
+from agent_dispatcher.discovery import PreviewError
 from test_plan_check import BRIEF, PLAN
 
 pytestmark = [pytest.mark.integration, pytest.mark.spec("A plan by a team of agents")]
@@ -591,6 +592,76 @@ def test_a_session_that_shows_nothing_says_that_it_may_need_somebody(plan, monke
     )
     plan({"said": "x", "mute": True})
     assert (planning.SILENT, "waiting") in [(each["doing"], each["state"]) for each in seen]
+
+
+@pytest.fixture
+def sent_back(plan, home, monkeypatch):
+    """A whole plan with a concern, and what sending it back opens."""
+    old, _ = plan(WRITTEN, REVIEWED)
+    (old.folder / "triage.md").write_text("The loop stops one row early.")
+    monkeypatch.setattr(controls.runtime_boundary(), "require_operator", lambda: None)
+    monkeypatch.setattr(planning.shutil, "which", lambda _name: "/x")
+    monkeypatch.setattr(planning, "_signed_in", lambda _provider: True)
+    issue = {"title": "Last row", "url": "https://example.com/7", "body": "", "comments": []}
+    monkeypatch.setattr(planning, "_gh", lambda *_args: issue)
+    monkeypatch.setattr(planning, "opened", lambda run: run)
+    return old
+
+
+def test_a_plan_sent_back_is_planned_again_with_what_the_owner_said(sent_back, home):
+    old = sent_back
+    run = planning.again(old.id, "Count the rows first.")
+    assert (run.repository, run.number, run.cli) == (old.repository, old.number, old.cli)
+    assert run.id != old.id and planning.load(old.id).phase == "set aside"
+    desk = planning._desk(run, home / "work/app")
+    said = planning._prompt("plan-lead.md", desk.words)
+    before = run.folder / "given" / "before"
+    assert str(before) in said and "{" not in said
+    assert (before / "brief.md").read_text() == BRIEF and (before / "plan.yaml").read_text() == PLAN
+    remarks = (before / "remarks.md").read_text()
+    assert "Count the rows first." in remarks and CONCERN["concern"] in remarks
+    assert before.parent in desk.read, "the lead cannot change what the owner said"
+    assert "The loop stops" in (run.folder / "given/issue.md").read_text()
+
+
+def test_a_first_plan_is_told_of_no_other(plan):
+    _, given = plan(WRITTEN, REVIEWED)
+    assert "sent back" not in given[0][0][-1]
+
+
+@pytest.mark.parametrize(
+    ("phase", "said", "why"),
+    [
+        ("planning", "Count.", "only a plan that waits"),
+        ("set aside", "Count.", "only a plan that waits"),
+        ("ready", "  ", "is empty"),
+        ("ready", "The key is ghp_" + "a1B2" * 9, "may hold a secret"),
+    ],
+)
+def test_only_a_plan_that_waits_is_sent_back_and_with_words(sent_back, phase, said, why):
+    sent_back.phase = phase
+    sent_back.save()
+    with pytest.raises(PreviewError, match=why):
+        planning.again(sent_back.id, said)
+    assert len(planning.runs()) == 1 and planning.load(sent_back.id).phase == phase
+
+
+def test_a_plan_that_is_being_built_is_not_sent_back(sent_back):
+    build = building.Build("building-0123456789ab", REPOSITORY, 7, "Last row", "pi")
+    build.of = sent_back.id
+    build.save()
+    with pytest.raises(planning.Refused, match="has a build"):
+        planning.again(sent_back.id, "Count.")
+
+
+def test_a_plan_stays_where_the_new_one_could_not_open(sent_back, monkeypatch):
+    def refused(_run):
+        raise planning.Failed("no terminal")
+
+    monkeypatch.setattr(planning, "opened", refused)
+    with pytest.raises(planning.Failed):
+        planning.again(sent_back.id, "Count.")
+    assert planning.load(sent_back.id).phase == "ready"
 
 
 def on_github(home):

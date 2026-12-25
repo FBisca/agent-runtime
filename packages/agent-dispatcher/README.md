@@ -276,6 +276,16 @@ each with its own session.
 - Pi uses its login on this Mac here, not the one of triage's guest:
   `pi auth login openai-codex`, once.
 
+## Sending a plan back
+
+**Send back** on a plan that waits asks what must be different. The same agent
+then writes the plan again in a new session, with your words, the old plan and
+its reviewer's concerns. The old plan is set aside once that session is open.
+
+```sh
+agent-dispatcher plan --again planning-0123456789ab --say "Count the rows first."
+```
+
 ## Building a plan
 
 A plan that waits shows **Approve and build** once building has a place. The

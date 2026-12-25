@@ -271,6 +271,56 @@ def start(checkout: Path, repository: str, number: int, cli: str, triaged: str =
     return opened(run)
 
 
+def again(name: str, remarks: str) -> Run:
+    """Send a plan that waits back with what the owner said of it: another run plans the issue again,
+    with the plan, the concerns about it and those words. The old one is then set aside."""
+    from . import building
+
+    before = load(name)
+    if before.COMMAND != Run.COMMAND or before.phase != "ready":
+        raise Refused("only a plan that waits for you can be sent back")
+    if made := building.of(name):
+        raise Refused(f"this plan has a build, {made.id}; set that aside first")
+    interactive_result.require_answer(remarks)
+    may_start("planning", before.repository, before.cli)
+    issue = _gh("issue", "view", str(before.number), "-R", before.repository, "--json", ISSUE)
+    run = Run(
+        f"planning-{secrets.token_hex(6)}",
+        before.repository,
+        before.number,
+        _line(issue["title"]),
+        before.cli,
+    )
+    run.unvalidated = prompts.unvalidated("planning")
+    _kept(run)
+    (run.folder / "issue.json").write_text(json.dumps(issue), encoding="utf-8")
+    for each in ("checkout", "triage.md"):
+        if (before.folder / each).exists():
+            shutil.copyfile(before.folder / each, run.folder / each)
+    old = run.folder / "before"
+    old.mkdir(mode=0o700)
+    for each in ("plan.yaml", "brief.md"):
+        shutil.copyfile(before.folder / each, old / each)
+    (old / "remarks.md").write_text(_remarks(name, remarks), encoding="utf-8")
+    opened(run)
+    set_aside(name)
+    return run
+
+
+def _remarks(name: str, said: str) -> str:
+    """What the owner said of a plan, and the concerns that its reviewer raised."""
+    lines = [
+        "# What the owner said of this plan",
+        "",
+        said.strip(),
+        "",
+        "# The reviewer's concerns",
+    ]
+    for each in (team_board.read(name) or {}).get("concerns", ()):
+        lines += ["", f"- **{each['about']}** {each['concern']} Suggested: {each['suggestion']}"]
+    return "\n".join([*lines, ""])
+
+
 def may_start(step: str, repository: str, cli: str) -> None:
     """Refuse a start that is not the operator's own, or that has nowhere to run."""
     runtime = controls.runtime_boundary()
@@ -350,6 +400,12 @@ def _settled(kind: str = "planning") -> None:
 
 
 ISSUE = "title,body,comments,url"
+AGAIN = """
+**Sent back.** The owner read an earlier plan for this issue and sent it back. It is in `{before}`, and \
+`{before}/remarks.md` holds what they said and what a reviewer raised. The owner's words decide: follow \
+them, and give them to `decision` as settled. Answer every concern in the brief, by a change or by why \
+not. Keep what still holds, check it against the code again, and write a whole new plan.
+"""
 COPIES = ("desk", "given", "review")
 
 
@@ -486,6 +542,8 @@ def _desk(run: Run, checkout: Path) -> Desk:
     run.revisions["skills"] = _skills(skills)
     (given / "plan-decision.md").write_text(_prompt("plan-decision.md", {}), encoding="utf-8")
     (given / "issue.md").write_text(_issue(run), encoding="utf-8")
+    if (run.folder / "before").is_dir():
+        shutil.copytree(run.folder / "before", given / "before")
     run.save()
     code, plans = desk / _under_home(_top(checkout)), desk / _under_home(ours.plans_dir)
     plans.mkdir(parents=True, exist_ok=True)
@@ -498,6 +556,7 @@ def _desk(run: Run, checkout: Path) -> Desk:
         "cwd": str(desk),
         "plans": str(plans),
         "prompts": str(given),
+        "again": AGAIN.format(before=given / "before") if (given / "before").is_dir() else "",
         "question": str(desk / "question.json"),
         "date": date.today().isoformat(),
         "cli": run.cli,

@@ -74,6 +74,18 @@ def test_a_whole_plan_waits_under_needs_you_and_is_read_there(world, monkeypatch
     assert world.paged == [(f"the brief of {RUN}", "markdown")]
 
 
+@pytest.mark.parametrize("said", ["Count the rows first.", ""])
+def test_a_whole_plan_is_sent_back_with_what_the_operator_types(world, monkeypatch, said):  # noqa: F811
+    sent = []
+    monkeypatch.setattr(tui, "ask_back", lambda _plan: said)
+    monkeypatch.setattr(tui, "send_back", lambda *given: sent.append(given) or "opened")
+    screen = shows(world, plan("ready"))
+    opened(world, screen, "acme/app")
+    shown = opened(world, screen, "Send back")
+    assert sent == ([(RUN, said)] if said else [])
+    assert said or "Nothing was sent back." in shown
+
+
 @pytest.mark.parametrize(("phase", "word"), [("planning", "Stop"), ("failed", "Set aside")])
 def test_a_plan_is_stopped_while_it_goes_on_and_set_aside_after(world, monkeypatch, phase, word):  # noqa: F811
     ended = []
