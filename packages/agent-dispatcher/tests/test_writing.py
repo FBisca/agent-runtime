@@ -49,6 +49,7 @@ def box(monkeypatch):
         yield write
 
 
+@pytest.mark.integration
 @pytest.mark.spec("Answer to a held decision")
 @pytest.mark.parametrize(
     ("keys", "said"),
@@ -83,6 +84,7 @@ def test_a_key_does_what_it_does_in_claude_code(box, keys, said):
     assert box(keys) == said
 
 
+@pytest.mark.integration
 @pytest.mark.spec("Answer to a held decision")
 def test_a_draft_that_was_left_comes_back_only_where_it_was_written(box):
     assert box("Half a thought|\x1b") == ""
@@ -90,6 +92,7 @@ def test_a_draft_that_was_left_comes_back_only_where_it_was_written(box):
     assert box(" more.|\r") == "Half a thought more."
 
 
+@pytest.mark.integration
 @pytest.mark.spec("Answer to a held decision")
 def test_a_text_that_is_refused_stays_to_be_corrected(box):
     def check(said):
@@ -99,6 +102,7 @@ def test_a_text_that_is_refused_stays_to_be_corrected(box):
     assert box("A secret|\r|\x17thing|\r", check) == "A thing"
 
 
+@pytest.mark.integration
 @pytest.mark.spec("Answer to a held decision")
 @pytest.mark.parametrize("keys", ["One.\r|Two.|\r", "One.|\r|Two.|\r"])
 def test_an_unmarked_paste_that_arrives_in_parts_is_not_sent_half(box, monkeypatch, keys):
@@ -106,6 +110,7 @@ def test_an_unmarked_paste_that_arrives_in_parts_is_not_sent_half(box, monkeypat
     assert box(keys) == "One.\nTwo."
 
 
+@pytest.mark.integration
 @pytest.mark.spec("Answer to a held decision")
 def test_keys_left_over_from_one_box_do_nothing_in_the_next(box):
     assert box("Half|\x1bx\r") == ""
