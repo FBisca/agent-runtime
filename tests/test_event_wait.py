@@ -18,8 +18,8 @@ import threading
 import time
 from unittest import mock
 
-from test_mcp_server import RUNTIME_SRC, Session
-from tools_harness import FAKE, ToolCase, raw
+from test_mcp_server import RUNTIME_SRC
+from tools_harness import FAKE, ServedSession, ToolCase, raw
 
 sys.path.insert(0, str(RUNTIME_SRC))
 import pytest
@@ -138,15 +138,13 @@ class HcCase(ToolCase):
     def count_sessions(self):
         """The HC_TERMINAL_ID of every server session started from now on, in order."""
         started = []
-        real = Session.__init__
+        real = ServedSession.__init__
 
         def counted(session, env, new_cli=False):
             started.append(env.get("HC_TERMINAL_ID"))
             real(session, env, new_cli)
 
-        patcher = mock.patch.object(Session, "__init__", counted)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.enterContext(mock.patch.object(ServedSession, "__init__", counted))
         return started
 
 
@@ -190,7 +188,7 @@ class EventRig(HcCase):
 
     def worker_session(self, index):
         address = ("t1", "t2")[index]
-        session = Session(
+        session = ServedSession(
             dict(self.env, HC_TERMINAL_ID=address, CODEX_THREAD_ID="worker-" + address),
             new_cli=True,
         )

@@ -82,6 +82,20 @@ then re-run only those with `--lf`. Never wait on a suite by grepping the proces
 command line: `pgrep -f "pytest -m integration"` matches the polling shell and hangs; bracket the
 pattern (`[p]ytest`).
 
+A test costs the programs it starts and the seconds it waits; the behaviour under test is almost free.
+Write each one to start none and wait for nothing, then add back only what it proves:
+
+- **Decide in process.** `ToolCase` (`tests/tools_harness.py`) runs the server's real loop, `hc` and `ps` without
+  starting a program. Pass `process=True` when the test is about the server's life, its real ancestry or a
+  program that must hang or be killed.
+- **Vary what the code branches on.** Run a case for both clients, or on another platform, where the code under
+  test differs for it; everywhere else one is the proof.
+- **Build once, copy per test.** A repository or a home is made once per session or class (`built` in
+  `test_planning.py`, `template_repo` in the orchestrator's `fixtures.py`).
+- **Wait on what the code did,** and set a product's window or pause to the shortest that still shows the behaviour.
+
+When a file feels slow, `uv run pytest <file> --durations=10` names the tests to look at.
+
 Each test file carries `pytestmark = pytest.mark.unit` or `pytest.mark.integration`. Classify by what
 the test does: a test that starts a process, opens a socket or writes to the filesystem is an
 integration test, whatever it is called.

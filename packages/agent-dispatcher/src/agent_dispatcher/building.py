@@ -32,7 +32,7 @@ from agent_orchestrator import plan as contract
 from agent_orchestrator.driver.book import worker_name
 from agent_orchestrator.driver.state import split_status, state_layout
 
-from . import planning, prompts, run_place, team_board
+from . import planning, prompts, publishing, run_place, team_board
 from .places import Refused
 from .planning import Failed, _git, _line
 
@@ -180,6 +180,8 @@ def of(name: str) -> Build | None:
 def _build(run: Build) -> None:
     board = team_board.Board(run.id)
     _left(run)
+    with contextlib.suppress(Refused):  # the plan may not be kept any more
+        publishing.approve(planning.load(run.of))
     desk = _desk(run)
     lead = Lead(run, board, desk)
     shown: dict[str, dict] = {}

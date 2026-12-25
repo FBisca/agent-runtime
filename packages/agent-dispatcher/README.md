@@ -276,6 +276,24 @@ each with its own session.
 - Pi uses its login on this Mac here, not the one of triage's guest:
   `pi auth login openai-codex`, once.
 
+## Reading a plan in seconds
+
+A plan that waits opens with what a person needs to decide: what changes in one sentence,
+one case as it goes today and after, who notices, and the questions. Each question shows an
+example first and two or three answers; the first is what the plan does. An answer leads to
+the next question, and none is needed: what you skip stays as planned.
+
+An answer changes nothing by itself. When one differs from the plan, **Send back** stands
+first and its text is written already, to send as it is or to add to. **Build it anyway**
+builds the plan without your answers. A concern of the reviewer's that needs no choice of
+yours is only counted: send the plan back, and the planner settles it or says why not.
+Once a plan has a build, or is being planned again, its questions take no more answers.
+
+The planner writes this card and Dispatcher returns one that a person could not follow: a
+line that is too long, more than five questions, one of the plan's own numbers, or what
+looks like a file or a name from the code. Whether a question is clear, only you can say. After four tries a whole plan is
+shown without its card. **Read plan** and **Read decisions** hold everything else.
+
 ## Writing to an agent
 
 An answer, and what a plan must change, are written in the same box, with the keys of
@@ -301,6 +319,25 @@ is lost when that run fails; it can't be built meanwhile.
 ```sh
 agent-dispatcher plan --again planning-0123456789ab --say "Count the rows first."
 ```
+
+## Plans and status on GitHub
+
+Where the issue's repository has the label `status:plan-review`, and its plans are kept in a
+private repository on GitHub, Dispatcher shows there what waits for whom:
+
+- **The plan** is one pull request in the plans repository, with its brief and its tickets. The
+  description holds the card, your answers, the reviewer's concerns and, word for word, what you
+  wrote when you sent a plan back. That one goes on in the same pull request, unless somebody else
+  committed to it: then it gets a new one. **Approve and build** merges it, as you saw it: one that was changed
+  on GitHub since is left open. **Set aside** closes it.
+- **The issue's status label** follows its newest run: `ready-to-plan` while it is planned,
+  `plan-review` when the plan waits, `building`, `ready-to-build` when a build failed or was
+  stopped, and `ready-to-review` when its pull request waits. A closed issue, one that is at
+  `status:verify`, and one whose build is done are left alone when you set a run aside.
+
+Dispatcher writes these itself, with your `gh` login; the agents have none. If GitHub refuses
+something, the plan's screen says what, and neither the plan nor the build waits for it. Session
+logs stay on this Mac. A merge on GitHub alone starts no build.
 
 ## Building a plan
 
