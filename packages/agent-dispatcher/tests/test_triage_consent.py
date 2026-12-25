@@ -420,7 +420,7 @@ def test_what_the_operator_writes_is_read_whole(keys, said):
     )
     os.close(own)
     shown, parts = b"", keys.split(b"|")  # a pause at each
-    pause = 0.1 if b"[|A" in keys else 0.4  # a key cut in two goes on at once
+    pause = 0.02 if b"[|A" in keys else 0.4  # a key cut in two goes on at once
     try:
         while b"END" not in shown:
             if select.select([keyboard], [], [], pause)[0]:

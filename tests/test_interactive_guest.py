@@ -578,7 +578,9 @@ def test_the_guest_types_the_task_once_its_client_has_the_tools_and_ends_it_when
         "given, refused, restrict = lambda: [], lambda found: None, lambda *_: %r\n"
         "unverified, report, settle = lambda *_: [], lambda: None, lambda *_: None\n"
         "carry_login = lambda *way: print(*way, file=open(%r, 'a'))\n"
-        "os.mkdir = lambda *_: None\n" % (str(client), str(saved))
+        "os.mkdir = lambda *_: None\n"
+        # A guest has no network, so nothing may wait for a name to be looked up.
+        "socket.getfqdn = lambda *_: time.sleep(60)\n" % (str(client), str(saved))
     )
     guest = subprocess.Popen(
         [sys.executable, "-I", "-S", "-c", head + stubs + "keep_terminal(" + call, "claude"],
