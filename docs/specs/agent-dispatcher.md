@@ -784,6 +784,29 @@ Dispatcher SHALL let the operator start and review a check or the eligible queue
 - WHEN the candidate or request is no longer the one displayed
 - THEN the action cannot silently target another assignment
 
+### Requirement: Choose any open issue
+Dispatcher SHALL let the operator choose any open issue of the configured repositories, whatever its state, and start what can be done with it.
+
+#### Scenario: S1
+- WHEN the operator presses `i`, or opens the list from the Investigate menu or the triage screen
+- THEN every open issue is listed by repository with its state, and what they type narrows it by number, title, label or state, a title first
+
+#### Scenario: S2
+- WHEN the operator chooses an issue
+- THEN Dispatcher shows what it says and offers to investigate it with each prepared agent, under the same approval and limits as the next issue, and to plan it where it is ready to plan and planning has a place
+
+#### Scenario: S3
+- WHEN the chosen issue has a status past triage or is paused
+- THEN it can be investigated, and what the agent proposes changes the issue only by the operator's word
+
+#### Scenario: S4
+- WHEN anything but the operator's choice in this list names an issue
+- THEN only the queue's pick, or an issue that waits for triage and was investigated before, is accepted
+
+#### Scenario: S5
+- WHEN `agent-dispatcher tui --pick` runs, as in a Herdr popup
+- THEN it shows only this list, closes once the chosen run needs nothing more from it, and otherwise stays to say what is left
+
 ### Requirement: Agent menus
 Dispatcher SHALL list the agents of an action under that action.
 

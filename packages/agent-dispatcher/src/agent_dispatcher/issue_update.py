@@ -12,6 +12,7 @@ from pathlib import Path
 
 from . import controls, interactive_consent, interactive_result, triage_evidence
 from .discovery import PreviewError
+from .queue import route as step_of
 
 # Where triage may move an issue by itself. Every other status follows a step of a person's.
 STATUSES = {"status:ready-to-plan", "status:verify"}
@@ -158,6 +159,8 @@ def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple:
     body = with_next_step(before.body, step)
     if with_next_step(body, step) != body:
         raise Held("its Next step would not read as one")
+    if approved and step_of(set(had))[0] != "triage" and (added or body != before.body):
+        raise Held("the issue was past triage or paused already")
     # Last before the writes: GitHub cannot be told to write only over what was read.
     now = triage_evidence.read_issue(checkout, repository, number)
     labels = tuple(sorted(label["name"] for label in now.get("labels", [])))

@@ -78,6 +78,19 @@ def test_no_approval_is_asked_for_a_scope_that_cannot_be_confirmed(
     assert operator.shown() == []
 
 
+@pytest.mark.spec("Choose any open issue")
+@pytest.mark.parametrize("label", ["blocked", "status:verify"])
+def test_an_issue_past_triage_can_be_approved_as_it_reads(
+    investigation, subscription, operator, label
+):
+    investigation.selected["labels"] = [{"name": label}]
+    investigation.publish()
+    grant = review(investigation)
+    grant.claim(ID)
+    grant.authorize(ID)
+    assert grant.approved()["issue"]["labels"] == [label]
+
+
 def test_an_incomplete_discussion_is_named_in_the_approved_scope(
     investigation, subscription, operator
 ):

@@ -83,6 +83,26 @@ can't be started again until it ends: both would use the same sign-in. With
 `agent-dispatcher tui --debug` a **Check** menu runs each agent's
 [readiness check](#interactive-readiness-check).
 
+To choose the issue yourself, press `i`, or take **Choose another issue** in the
+Investigate menu or on the triage screen. The list has every open issue of the
+configured repositories. Type a number or words to narrow it, `tab` for one
+repository, Enter to choose. You can investigate any of them, whatever its state.
+On an issue past triage or paused, the agent's proposal waits for your word.
+
+Herdr can open the same list as a popup from anywhere. In Herdr's `config.toml`:
+
+```toml
+[[keys.command]]
+key = "prefix+i"
+type = "popup"
+command = "~/.local/bin/agent-dispatcher tui --pick"
+width = "80%"
+height = "80%"
+```
+
+Then run `herdr server reload-config`. The popup closes once the run you chose is
+approved, and stays open to say what is left when it can't be.
+
 When a limit holds an agent, its row says why and ends in **anyway**: that starts
 the one assignment, and its review [names each limit and asks](#running-past-a-limit).
 A row never changes into its **anyway** form under the cursor. If a reading
