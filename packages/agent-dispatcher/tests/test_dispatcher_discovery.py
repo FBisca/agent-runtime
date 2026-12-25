@@ -4,11 +4,13 @@ import json
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import yaml
+from agent_dispatcher import discovery
 
 pytestmark = pytest.mark.integration
 
@@ -111,6 +113,22 @@ def workspace(tmp_path):
         tops=tops,
         invoke=invoke,
     )
+
+
+@pytest.mark.spec("Complete workspace snapshot")
+def test_a_slow_repository_does_not_hold_up_the_others(monkeypatch):
+    other_read = threading.Event()
+
+    def read(directory):
+        if directory.name == "slow":
+            assert other_read.wait(2), "the second repository waited for the first"
+        else:
+            other_read.set()
+        return [{"repository": directory.name, "number": 7}]
+
+    monkeypatch.setattr(discovery, "read_issues", read)
+    rows = discovery.snapshot([Path("slow"), Path("fast")])
+    assert [row["repository"] for row in rows] == ["slow", "fast"]
 
 
 @pytest.mark.spec("Complete workspace snapshot")
@@ -274,10 +292,10 @@ def test_a_last_page_failure_withholds_the_entire_preview(workspace, selection):
     assert "gh read failed" in result.stderr
     assert "retry" in result.stderr
     requests = [json.loads(line) for line in workspace.requests.read_text().splitlines()]
-    assert [request[-1] for request in requests if request[0] == "gh"] == [
-        "repos/acme/plans/issues?state=open&per_page=100",
+    assert sorted(request[-1] for request in requests if request[0] == "gh") == [
         "repos/acme/app/issues?state=open&per_page=100",
         "repos/acme/other/issues?state=open&per_page=100",
+        "repos/acme/plans/issues?state=open&per_page=100",
     ]
 
 
