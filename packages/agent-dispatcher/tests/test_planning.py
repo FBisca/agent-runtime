@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -383,8 +384,8 @@ def test_the_second_signal_does_not_cut_the_clean_up_short(signals):
 @pytest.mark.parametrize(
     ("said", "live"),
     [
-        ((0, '{"name": "planning-0123456789ab", "state": "live"}'), True),
-        ((0, '{"name": "planning-0123456789ab", "state": "exited"}'), False),
+        ((0, '{"name": "plan-app-7-pi-db", "state": "live"}'), True),
+        ((0, '{"name": "plan-app-7-pi-db", "state": "exited"}'), False),
         ((3, '{"error": {"kind": "not_found"}}'), False),
         ((1, "busy"), True),
         (subprocess.TimeoutExpired("hc", 15), True),
@@ -450,13 +451,15 @@ def test_only_the_operator_starts_a_run_and_one_at_a_time(home, monkeypatch, cap
         if command[0] != "hc":
             return real(command, **options)
         ran.append(command)
-        said = {"address": "t1", "name": planning.runs()[0].id[:32], "state": "live"}
+        said = {"address": "t1", "name": planning.runs()[0].terminal, "state": "live"}
         return subprocess.CompletedProcess(command, 0, json.dumps(said), "")
 
     monkeypatch.setattr(planning.subprocess, "run", run)
     assert cli.main(["plan", "acme/app#7", "--agent", "pi"]) == 0
     (started,) = planning.runs()
     assert ran[0][-2:] == ["--run", started.id]
+    name = ran[0][ran[0].index("--name") + 1]
+    assert re.fullmatch("plan-app-7-pi-[0-9a-f]{2}", name)
     assert "hc attach t1" in capsys.readouterr().out
     assert cli.main(["plan", "acme/app#8"]) == 2
     assert "one runs at a time" in capsys.readouterr().err

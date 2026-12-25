@@ -576,7 +576,7 @@ The existing Dispatcher panel and terminal UI SHALL identify a live triage conve
 
 #### Scenario: the dispatcher launches a managed interactive assignment
 - WHEN the dispatcher launches a managed interactive assignment
-- THEN the provider and issue identify the clickable child under Dispatcher and the job view opens only its verified address, preserving legacy null-address reconciliation
+- THEN the task, issue and agent identify the clickable child under Dispatcher and the job view opens only its verified address, preserving legacy null-address reconciliation
 
 ### Requirement: Quiet triage notifications
 Interactive triage SHALL avoid routine external notifications and duplicate alerts.

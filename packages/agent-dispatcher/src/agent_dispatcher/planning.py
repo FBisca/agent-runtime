@@ -37,6 +37,7 @@ from . import (
     team_board,
     triage,
     triage_sources,
+    triage_terminal,
 )
 from .discovery import PreviewError
 from .places import Refused
@@ -88,6 +89,11 @@ class Run:
     revisions: dict = field(default_factory=dict)
     # Whether a prompt it began with was; a run kept without this was made before any was judged.
     unvalidated: bool = True
+
+    @property
+    def terminal(self) -> str:
+        """The name of the terminal that holds it."""
+        return triage_terminal.named(self.id, self.repository, self.number, self.cli)
 
     @property
     def folder(self) -> Path:
@@ -272,7 +278,7 @@ def opened(run: Run) -> Run:
     """The run, held from now on by a terminal of its own."""
     command = [sys.executable, "-P", "-m", "agent_dispatcher.cli", run.COMMAND, "--run", run.id]
     said = subprocess.run(
-        ["hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--name", run.id[:32]]
+        ["hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--name", run.terminal]
         + ["--cwd", str(run.folder), "--", *command],
         capture_output=True,
         text=True,
@@ -315,7 +321,7 @@ def lives(run: Run) -> bool:
         listed = json.loads(said.stdout or said.stderr)
         if said.returncode:
             return listed.get("error", {}).get("kind") != "not_found"
-        return (listed.get("name"), listed.get("state")) == (run.id[:32], "live")
+        return (listed.get("name"), listed.get("state")) == (run.terminal, "live")
     return True
 
 
