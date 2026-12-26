@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from types import SimpleNamespace
 
 import pytest
 from agent_dispatcher import building, planning, prompts
@@ -89,7 +90,8 @@ def test_a_build_keeps_what_it_and_its_plan_began_with(tmp_path, monkeypatch, pl
     run.base = "main"
     monkeypatch.setattr(building, "_ledger", lambda _desk: {})
     monkeypatch.setattr(building, "_states", lambda _desk, _ledger: {})
-    body = building._body(run, None)  # ty: ignore[invalid-argument-type]
+    desk = SimpleNamespace(model=SimpleNamespace(tickets=()))
+    body = building._body(run, desk)  # ty: ignore[invalid-argument-type]
     assert (prompts.SAID in body) is said
 
 
