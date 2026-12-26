@@ -153,6 +153,7 @@ def test_the_preview_moves_with_the_cursor_on_phone_and_beside_a_wide_list(world
         return "\n".join(text(screen, 42, 26))
 
     assert "[All] Decide Review" in phone() and "Missed taps" in phone()
+    assert "\n\nReview before build" in phone() and "\n\nIndependent" in phone()
     assert "Feature · Medium effort · High impact" in phone()
     assert "Product + prototype" in phone() and "Log on swipe? Try Undo first." in phone()
     screen.press("down")

@@ -2313,6 +2313,8 @@ class Screen:
         for issue in found:
             group = issue_list.attention(issue)
             if group != previous and not view.typed.strip():
+                if previous:
+                    rows.append(Row(Line()))
                 previous = group
                 count = counts[group]
                 style = issue_list.GROUPS[group]
