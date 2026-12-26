@@ -106,18 +106,21 @@ def test_the_reader_is_bat_and_less_where_bat_is_not_installed(monkeypatch):
     assert reading.viewer("yaml")[0] == "less"
 
 
+LONG = "Long " * 70 + "end."
+
+
 @pytest.mark.parametrize(
     "step,lines,more",
     [
         ("Audit the callers.", ["Audit the callers."], False),
         ("Plan it. Ana checks v2.1 first. Done when 1 works.", 3, False),
-        ("Keep the header? Keep it.", ["Keep the header?", "Keep it."], False),
-        ("One. Two. Three. Four.", ["One.", "Two.", "Three."], True),
-        ("Short. " + "Long " * 70 + "end.", ["Short."], True),
-        ("Word " * 100, 1, True),
+        ("Ask Ana, e.g. by mail. She picks. Leo waits. Done when it works.", 4, False),
+        (f"One. Two. Three. {LONG}", ["One.", "Two.", "Three."], True),
+        (f"Short. {LONG}", ["Short."], True),
+        (LONG, 1, True),
         ("", [], False),
     ],
-    ids=["one", "three", "question", "four", "long-second", "long-first", "none"],
+    ids=["one", "three", "short-is-whole", "long-fourth", "long-second", "long-first", "none"],
 )
 def test_a_next_step_is_shown_as_three_short_sentences(step, lines, more):
     shown, cut = reading.brief(step)

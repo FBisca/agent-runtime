@@ -2826,7 +2826,9 @@ class Screen:
         rows.append(Row(Line("Actions", style="work head")))
         rows += self._proposal_rows(room, issue, status)
         target, named = issue_name(issue), f"{issue['repository']}#{issue['number']}"
-        triaged = next((job["assignment_id"] for job in self._results(issue, status)), "")
+        # A result that cannot be read has no Next step here, and would stop the plan.
+        results = [job for job in self._results(issue, status) if job.get("next_step")]
+        triaged = results[0]["assignment_id"] if results else ""
         if issue["plan_with"] and any(plan["live"] for plan in status.get("planning", ())):
             rows += wrapped(room, "Another plan is being written.", "dim")
         else:

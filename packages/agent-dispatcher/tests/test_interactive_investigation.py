@@ -467,6 +467,7 @@ def test_a_proposal_held_back_for_its_card_is_kept_when_the_session_ends(world, 
     assert not sent.exists(), "whoever ended it did not ask for it to be written on the issue"
     (job,) = overview.dispatcher_status()["interactive_jobs"]
     assert job["update"]["state"] == "held"
+    assert job["next_step"] == PROPOSAL["next_step"]
 
 
 @MAC

@@ -22,7 +22,7 @@ REASONS = {
     "unverified-repository": "the checkout could not be verified",
     "unverified-revision": "its latest version could not be verified",
 }
-# How much of a Next step is shown where it is read before acting.
+# How long a Next step may be, and how many sentences of a longer one are shown.
 SENTENCES, STEP_CHARS = 3, 320
 # An indent with a list item's mark, which the rest of its text stands under.
 LEAD = re.compile(r"\s*(?:(?:[-*]|\d+\.) +)?")
@@ -137,15 +137,19 @@ def proposal(kept: dict, said: str = "Proposal only. Nothing was published.") ->
 
 
 def brief(step: str) -> tuple[list[str], bool]:
-    """A Next step as the few sentences somebody reads before they act, and whether it says more.
+    """A Next step a sentence to a line, and whether it says more than is shown.
 
-    People, and triage before it was told to be short, write longer ones."""
-    said = [each for each in re.split(r"(?<=[^\d\s][.?!])\s+(?=\S)", step.strip()) if each]
+    Only one that is too long is cut: people, and triage before it was told to be short, write
+    such ones. Nothing of a short one is ever left out, however its sentences are told apart."""
+    step = " ".join(step.split())
+    said = [each for each in re.split(r"(?<=[^\d\s][.?!]) (?=[^a-z])", step) if each]
+    if len(step) <= STEP_CHARS:
+        return said, False
     shown: list[str] = []
     for each in said[:SENTENCES]:
         if sum(map(len, shown)) + len(each) > STEP_CHARS:
             break
         shown.append(each)
-    if said and not shown:
+    if not shown:
         return [f"{said[0][: STEP_CHARS - 1].rstrip()}…"], True
     return shown, len(shown) < len(said)

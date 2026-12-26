@@ -216,6 +216,14 @@ def unreadable(offered) -> str:
     return ""
 
 
+def overlong(offered) -> str:
+    """What to say of a Next step that is sound but longer than somebody reads; or ""."""
+    step = offered.get("next_step") if isinstance(offered, dict) else None
+    if not isinstance(step, str) or len(step) <= STEP_CHARS:
+        return ""
+    return f"next_step has {len(step)} characters: say it in three short sentences, {STEP_CHARS} at most"
+
+
 def card_of(assignment: str) -> dict | None:
     """This proposal's card with what the operator picked; None where it has none."""
     from . import plan_card
@@ -534,7 +542,7 @@ def _correction(reason: str, reply, taxonomy: bool) -> str:
     rules = {
         "labels": (lines(reply["labels"], *labels), listed(*labels)),
         "next_step": (
-            line(reply["next_step"], STEP_CHARS),
+            line(reply["next_step"], triage.STEP_CHARS),
             f"three short sentences on one line of 1 to {STEP_CHARS} characters {PLAIN}",
         ),
         "citations": (
@@ -573,7 +581,6 @@ def _accepted(response: bytes, served: dict, remedy: str, taxonomy: bool) -> dic
     if not (
         triage.are_lines(added["open_questions"], QUESTION_LIMIT, triage.CHECK_CHARS)
         and (handoff is None or triage.is_line(handoff, HANDOFF_CHARS))
-        and triage.is_line(reply["next_step"], STEP_CHARS)
     ):
         raise triage.Refused("malformed", remedy)
     result = triage.checked(reply, served, remedy)

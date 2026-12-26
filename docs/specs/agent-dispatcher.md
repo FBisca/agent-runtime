@@ -864,7 +864,7 @@ Dispatcher SHALL let the operator choose any open issue of the configured reposi
 
 #### Scenario: S2
 - WHEN the operator chooses an issue
-- THEN Dispatcher shows what it says, with at most three sentences of its Next step on their own lines and whether GitHub has more, and offers to investigate it with each prepared agent, under the same approval and limits as the next issue, and to plan it where it is ready to plan and planning has a place
+- THEN Dispatcher shows what it says, with its Next step a sentence to a line, one over 320 characters cut to three sentences and said to be longer on GitHub, and offers to investigate it with each prepared agent, under the same approval and limits as the next issue, and to plan it where it is ready to plan and planning has a place
 - AND a plan started there gets the newest triage result kept for that issue
 
 #### Scenario: S3
@@ -1263,7 +1263,8 @@ A triage that is done SHALL open with the problem in one sentence, one case toda
 
 #### Scenario: S4
 - WHEN an agent hands in a Next step over 320 characters
-- THEN it is refused with the limit, so that what is written on GitHub is at most three short sentences: what to do, who does it and the check that proves it done
+- THEN it goes back twice, to be said in three short sentences: what to do, who does it and the check that proves it done
+- AND it is kept as it is after that, or when the session ends, because the investigation is worth more
 - AND the screen of a finished triage shows it, whether or not the proposal has a card
 
 ### Requirement: A build is read in seconds

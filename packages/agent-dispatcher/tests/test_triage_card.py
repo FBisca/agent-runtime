@@ -8,6 +8,7 @@ import pytest
 from agent_dispatcher import (
     controls,
     interactive_result,
+    interactive_session,
     plan_card,
     planning,
     prompts,
@@ -267,3 +268,26 @@ def test_the_next_step_of_a_result_is_read_with_or_without_its_card(state):  # n
     assert interactive_result.step_of(ASSIGNMENT) == ""
     retained(None)
     assert interactive_result.step_of(ASSIGNMENT) == GOOD["next_step"]
+
+
+def proposals():
+    kept = []
+    return interactive_session._Proposals(lambda offered, _: kept.append(json.loads(offered))), kept
+
+
+def test_a_long_next_step_goes_back_twice_and_never_costs_the_triage():
+    session, kept = proposals()
+    long = {**GOOD, "card": CARD, "next_step": "Read it. " * 40}
+    for _ in range(interactive_session.TRIES):
+        said = session.offer(long, None)
+        assert not said["accepted"] and "three short sentences, 320 at most" in said["refused"]
+    assert session.offer(long, None) == {"accepted": True}
+    assert kept == [long], "with its card, which was sound"
+
+
+def test_a_session_that_ends_over_a_long_next_step_keeps_what_it_found():
+    session, kept = proposals()
+    both = {**GOOD, "card": None, "next_step": "Read it. " * 40}
+    refused = session.offer(both, None)["refused"]
+    assert "next_step has" in refused and interactive_result.unreadable(both) in refused
+    assert session.end() and kept == [both]
