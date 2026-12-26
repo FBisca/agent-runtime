@@ -580,6 +580,12 @@ def send_back(run: str, said: str) -> str:
     return "opened; it waits for you when the new plan is whole"
 
 
+def go_on(run: str) -> str:
+    """Have a plan that failed or was stopped go on where it was."""
+    run_command([sys.executable, "-P", "-m", "agent_dispatcher.cli", "plan", "--go-on", run], 120)
+    return "opened; it waits for you when the plan is whole"
+
+
 def start_build(run: str) -> str:
     """Approve this plan and let a team build it, or let a build go on; the choice is the approval."""
     run_command([sys.executable, "-P", "-m", "agent_dispatcher.cli", "build", run], 120)
@@ -1771,9 +1777,10 @@ class Screen:
             act = partial(self._act, "stop", partial(planning.stop, name))
             actions.append(Row(line, ("stop", name), act))
         else:
-            if built and plan["phase"] in ("failed", "stopped"):
+            if plan["phase"] in ("failed", "stopped"):
                 line = action_line(inner, "Go on", issue_name(plan))
-                start = None if self.starting else partial(self._start, "Go on", work_on(name))
+                work = work_on(name) if built else partial(go_on, name)
+                start = None if self.starting else partial(self._start, "Go on", work)
                 actions.append(Row(line, ("again", name), start))
             line = action_line(inner, "Set aside", issue_name(plan))
             act = partial(self._act, "set aside", partial(planning.set_aside, name))

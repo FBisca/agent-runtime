@@ -123,8 +123,6 @@ class Leader(planning.Agent):
             self._over.set()
             self._seat.close()
         self._read_along()
-        if self._kept is not None:
-            self._remembered()
 
     def _tend(self) -> None:
         over = self._held and self._seat.ended() is not None

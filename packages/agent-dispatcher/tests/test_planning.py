@@ -1285,6 +1285,142 @@ def test_a_conversation_that_is_lost_begins_anew(plan, sent_back, home, gone):
     assert "start-planning/SKILL.md" in told[-1] and "**Sent back.**" in told[-1]
 
 
+@pytest.fixture
+def goes_on(monkeypatch):
+    """What the operator's press on Go on opens."""
+    monkeypatch.setattr(controls.runtime_boundary(), "require_operator", lambda: None)
+    monkeypatch.setattr(team_board, "_require_operator", lambda: None)
+    monkeypatch.setattr(planning.shutil, "which", lambda _name: "/x")
+    monkeypatch.setattr(planning, "_signed_in", lambda _provider: True)
+    monkeypatch.setattr(planning, "opened", lambda run: run)
+    return planning.go_on
+
+
+DIES = {"dies": True}
+
+
+@GOES_ON
+@either_client
+def test_a_plan_that_failed_goes_on_with_what_was_written(plan, goes_on):
+    run, first = plan({**DIES, "files": files(BETTER)}, DIES)
+    assert run.phase == "failed" and not (run.folder / "desk").exists(), run.note
+    kept = json.loads((run.folder / "sessions.json").read_bytes())[run.cli]["lead"]
+    again, given = plan(PLANNED, SOUND, held=goes_on(run.id))
+    assert (again.id, again.phase) == (run.id, "ready"), again.note
+    assert kept in given[0][0] and given[0][2] == first[0][2], "the same conversation and paths"
+    said = given[0][0][-1]
+    assert "Go on with your plan" in said and "start-planning/SKILL.md" not in said
+    assert not re.search(r"\{\w+\}", said) and "The code is the same" in said
+    assert told(again) == BETTER, "it had written that before it ended"
+    assert not (again.folder / "draft").exists(), "the plan is whole"
+    (shown,) = planning.listed()
+    assert [ask["id"] for ask in shown["card"]["asks"]] == ["D1"]
+
+
+@GOES_ON
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_plan_that_goes_on_knows_what_became_of_its_question(
+    plan, goes_on, monkeypatch, answered
+):
+    def stopped(run, _board, name, *_given):
+        run.waits = name
+        run.enter("asking")
+        if answered:
+            team_board.answer(run.id, name, "Keep it.")
+        raise SystemExit
+
+    with monkeypatch.context() as now:
+        now.setattr(planning, "_answered", stopped)
+        run, _ = plan({"hands": ["question", ASK]})
+    assert run.phase == "stopped"
+    run, given = plan(WRITTEN, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    said = given[0][0][-1]
+    assert ASK["question"] in said
+    assert ("with: Keep it." in said, "have not answered" in said) == (answered, not answered)
+
+
+@GOES_ON
+@either_client
+def test_a_reviewer_that_was_stopped_goes_on_too(plan, goes_on):
+    run, _ = plan(WRITTEN, DIES, DIES)
+    assert run.phase == "failed", run.note
+    kept = json.loads((run.folder / "sessions.json").read_bytes())[run.cli]["reviewer"]
+    run, given = plan(PLANNED, REVIEWED, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    said = given[1][0]
+    assert kept in said and "Go on with your review" in said[-1]
+    assert not re.search(r"\{\w+\}", said[-1])
+
+
+@GOES_ON
+def test_what_was_raised_before_a_plan_went_on_is_not_left_open(plan, goes_on, monkeypatch):
+    def fails(*_given):
+        raise planning.Failed("GitHub did not answer")
+
+    with monkeypatch.context() as now:
+        now.setattr(planning, "_finished", fails)
+        run, _ = plan(WRITTEN, REVIEWED)
+    run, _ = plan(PLANNED, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    assert came(run) == [] and "## Open concerns" not in (run.folder / "brief.md").read_text()
+
+
+@GOES_ON
+@either_client
+def test_a_plan_sent_back_that_was_stopped_still_knows_the_owners_words(plan, sent_back, goes_on):
+    run = planning.again(sent_back.id, "Count the rows first.")
+    run, _ = plan(DIES, DIES, held=run)
+    assert run.phase == "failed", run.note
+    run, given = plan(PLANNED, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    for turn, begins in zip(
+        given[:2], ("# Go on with your plan", "# Go on with your review"), strict=True
+    ):
+        assert begins in turn[0][-1] and "before/remarks.md" in turn[0][-1]
+    assert planning.load(sent_back.id).phase == "set aside"
+
+
+@GOES_ON
+def test_a_plan_whose_mac_went_down_keeps_what_it_had(plan, goes_on, home, monkeypatch):
+    seen, corrected = [], planning._corrected
+
+    def looks(run, *given):
+        whole = corrected(run, *given)
+        seen.append(json.loads((run.room / "sessions.json").read_bytes())["claude"])
+        return whole
+
+    monkeypatch.setattr(planning, "_corrected", looks)
+    run, _ = plan(WRITTEN, SOUND)
+    assert "lead" in seen[0], "its conversation is known while it is still open"
+    run.phase, run.ended, run.began = "planning", None, 1.0
+    run.save()
+    desk = planning._desk(run, home / "work/app")
+    (desk.plans / SLUG).mkdir()
+    (desk.plans / SLUG / "brief.md").write_text("Half of it.")
+    (desk.plans / "elsewhere").symlink_to(home)
+    monkeypatch.setattr(planning, "lives", lambda _run: True)
+    with pytest.raises(planning.Refused, match="can go on"):
+        goes_on(run.id)
+    monkeypatch.setattr(planning, "lives", lambda _run: False)
+    assert goes_on(run.id).phase == "starting" and not (run.folder / "desk").exists()
+    kept = [each.relative_to(run.folder / "draft") for each in (run.folder / "draft").rglob("*.*")]
+    assert kept == [Path(SLUG, "brief.md")], "only what it wrote, and nothing behind a link"
+
+
+@GOES_ON
+def test_only_a_plan_that_ended_early_goes_on(sent_back, goes_on):
+    with pytest.raises(planning.Refused, match="only a plan that failed or was stopped"):
+        goes_on(sent_back.id)
+    run = planning.again(sent_back.id, "Count.")
+    run.enter("stopped")
+    build = building.Build("building-0123456789ab", REPOSITORY, 7, "Last row", "pi")
+    build.of = sent_back.id
+    build.save()
+    with pytest.raises(planning.Refused, match="has a build"):
+        goes_on(run.id)
+
+
 @GOES_ON
 @either_client
 def test_a_reviewer_that_goes_on_beside_a_new_planner_is_told_where_all_is(plan, sent_back, home):

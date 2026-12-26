@@ -1119,7 +1119,7 @@ A step that Dispatcher starts SHALL show its agent's own interactive session in 
 
 #### Scenario: S9
 - WHEN the session of a leader or a reviewer ends before its run
-- THEN it is opened once more in the same conversation and asked again; if that one ends too before it handed in, the run stops with the reason, and Go on opens a build's again; a conversation of an earlier run that cannot be opened is replaced by a new one with the whole task
+- THEN it is opened once more in the same conversation and asked again; if that one ends too before it handed in, the run stops with the reason, and Go on opens it again; a conversation of an earlier run that cannot be opened is replaced by a new one with the whole task
 
 #### Scenario: S10
 - WHEN a run asks something of its leader or reviewer
@@ -1146,7 +1146,7 @@ The screen SHALL show each plan a team writes with its team, its questions and i
 
 #### Scenario: S4
 - WHEN a plan is no longer wanted
-- THEN the operator stops it while it goes on, and sets it aside once it is over
+- THEN the operator stops it while it goes on, and once it is over lets it go on or sets it aside
 
 #### Scenario: S5
 - WHEN the operator sends a whole plan back and says what must be different
@@ -1208,6 +1208,14 @@ A plan that is sent back SHALL go on in the conversations of the agents that wro
 #### Scenario: S3
 - WHEN a build that was stopped goes on
 - THEN the agent that leads it does so in its own conversation
+
+#### Scenario: S4
+- WHEN the operator lets a plan go on that failed, was stopped or lost its terminal
+- THEN the same run goes on in the conversations of its agents, with the plan and the card as far as they were written, and its reviewer reads the plan as it is then
+
+#### Scenario: S5
+- WHEN that plan had asked the owner something
+- THEN its planner is told the answer, or asks again what it still needs
 
 ### Requirement: A triage is read in seconds
 A triage that is done SHALL open with the problem in one sentence, one case today and after, who it affects and how sure it is, and at most three questions that only the operator can decide, in words that need neither the issue nor the code.

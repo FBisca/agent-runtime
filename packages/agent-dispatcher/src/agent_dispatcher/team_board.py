@@ -109,6 +109,13 @@ class Board:
         with self._one:
             return self._kept(told)
 
+    def forget(self, *tables: str) -> None:
+        """Drop what a run that goes on says anew. A question stays: its answer is kept by its name."""
+        with self._one:
+            if board := _read(_path(self._assignment)):
+                board |= {name: [] for name in tables}
+                interactive_result._note(_path(self._assignment), board, "what an agent told")
+
     def _kept(self, told) -> dict:
         path = _path(self._assignment)
         kind = told.get("tell") if isinstance(told, dict) else None

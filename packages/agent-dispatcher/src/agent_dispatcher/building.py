@@ -224,15 +224,11 @@ def start(name: str) -> Build:
 def again(name: str) -> Build:
     """Go on with a build that failed or was stopped, from where it stood."""
     run = planning.load(name)
-    # One whose terminal vanished still says that it goes on.
-    gone = run.phase not in planning.OVER and not planning.lives(run)
-    if not isinstance(run, Build) or not (run.phase in ("failed", "stopped") or gone):
+    if not isinstance(run, Build) or not planning.ended_early(run):
         raise Refused("only a build that failed or was stopped can go on")
     planning.may_start("building", run.repository, run.cli)
-    run.phase, run.note, run.began, run.ended = "starting", "", time.time(), None
-    run.asked, run.unvalidated = {}, run.unvalidated or prompts.unvalidated("building")
-    planning._kept(run)
-    planning.opened(run)
+    run.asked = {}
+    planning.restarted(run, "building")
     return run
 
 
