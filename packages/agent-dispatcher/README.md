@@ -267,6 +267,10 @@ Each run has a terminal of its own, which Herdr shows under Dispatcher's:
 session of the agent that leads it. The agents that one starts stand under it,
 each with its own session.
 
+Under **Team** on a plan, Enter on an agent that is at work opens that very session
+in place of Dispatcher; a build has **Open its terminal**. `Ctrl+]` brings you back,
+and the agent goes on. An agent that has finished has no session left to open.
+
 - You can read along and type into it. While you talk to it, it is not cut off;
   tell it to go on when you are done. After ten silent minutes the run goes on.
 - Closing the session (Ctrl+C twice) before its result ends the run.
@@ -990,9 +994,9 @@ terminal. Use ↑/↓ and Enter. Claude runs Sonnet high and Pi runs Sol high.
    Type **y** and Enter only if you agree. Enter alone declines.
 2. Choose **Open conversation**. When the first answer arrives, press Enter to
    send the fixed follow-up. Check the answer, then press Ctrl+C twice. No
-   other input reaches the synthetic check. `Ctrl+\` returns to Dispatcher
-   without closing the child. If you reached Dispatcher through an outer
-   `hc attach`, use `Ctrl+]` instead to stay attached to that outer terminal.
+   other input reaches the synthetic check. `Ctrl+]` returns to Dispatcher
+   without closing the child. `Ctrl+\` does too, unless you reached Dispatcher
+   through an outer `hc attach`: it then closes that one.
    Keep the parent terminal running.
 3. The check passed if the answer to the follow-up was right and the terminal
    then says that the agent answered and its guest is gone.

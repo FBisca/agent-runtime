@@ -1,9 +1,19 @@
 """Plans on the operator's screen: how far each is, what waits, and how one starts."""
 
+import contextlib
 import copy
+import json
 
 import pytest
-from agent_dispatcher import overview, plan_concerns, planning, team_board, tui, writing
+from agent_dispatcher import (
+    overview,
+    plan_concerns,
+    planning,
+    team_board,
+    triage_terminal,
+    tui,
+    writing,
+)
 from test_team_screen import BOARD, opened
 from test_tui import answer as answered
 from test_tui import job, select, status, text, world  # noqa: F401
@@ -23,6 +33,7 @@ def plan(phase="planning", **over):
         "note": "corrects the plan",
         "live": phase not in planning.OVER,
         "address": "t4",
+        "child": "plan-app-7-claude-0a",
         "began_at": 1_000_000.0,
         "ended_at": None if phase not in planning.OVER else 1_000_060.0,
         "plan": "2026-12-25-keep-last-row",
@@ -49,6 +60,73 @@ def test_a_plan_under_way_shows_its_team_and_its_question(world):  # noqa: F811
     said = seen(shows(world, plan("asking")))
     assert "#7" in said and "asks you" in said
     assert "● decision" in said and "2 decisions" in said
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_an_agent_at_work_opens_as_it_is_and_one_that_is_done_does_not(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(tui, "foreground", lambda *args: world.ran.append(args))
+    team = [
+        {"name": "lead", "state": "working", "doing": "Reads.", "since": 999_940.0},
+        {"name": "gather", "state": "waiting", "doing": "for lead", "since": 999_940.0},
+        {"name": "decision", "state": "done", "doing": "for lead", "since": 999_940.0},
+    ]
+    screen = shows(world, plan(board={**BOARD, "agents": team}))
+    said = opened(world, screen, "app #7 · Claude")
+    assert "Enter to open" in said and "Open its terminal" not in said
+    for name in ("lead", "gather"):
+        select(screen, f"● {name}" if name == "lead" else name)
+        screen.press("enter")
+    assert world.ran == [("agent", RUN, "lead"), ("agent", RUN, "gather")]
+    keys = {row.key for row in screen._planned_card(screen.views[-1], 60) if row.key}
+    assert ("agent", RUN, "decision") not in keys
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_the_session_that_opens_is_the_one_found_for_that_agent(monkeypatch):
+    live = {"t4": "plan-app-7-claude-0a", "t5": "gather", "t6": None, "t7": "another's"}
+    found = {
+        "lead": ("t4", "plan-app-7-claude-0a"),
+        "gather": ("t5", "gather"),
+        "t6": ("t6", "t6"),
+        "deep": ("t7", "deep"),  # its address has gone to another terminal meanwhile
+    }
+
+    def get(command, _seconds):
+        return json.dumps({"address": command[2], "name": live[command[2]], "state": "live"})
+
+    seen = []
+    monkeypatch.setattr(tui, "run_command", get)
+    monkeypatch.setattr(tui, "lent", contextlib.nullcontext)
+    monkeypatch.setattr(planning, "where", lambda run, name: found[name])
+    monkeypatch.setattr(triage_terminal, "attach", seen.append)
+    for name in ("lead", "gather", "t6"):
+        tui.foreground("agent", RUN, name)
+    assert seen == ["t4", "t5", "t6"]
+    with pytest.raises(ValueError, match="no longer there"):
+        tui.foreground("agent", RUN, "deep")
+    assert len(seen) == 3
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_no_agent_opens_while_its_session_waits_for_an_answer(world):  # noqa: F811
+    screen = shows(world, plan("asking"))
+    view = tui.View("planned", ("app #7", RUN))
+    assert not [row.key for row in screen._planned_card(view, 60) if (row.key or " ")[0] == "agent"]
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+@pytest.mark.parametrize("name", [RUN, "building-0123456789ab"])
+def test_a_terminal_without_an_agent_to_choose_opens_by_the_name_it_was_given(
+    world,  # noqa: F811
+    monkeypatch,
+    name,
+):
+    monkeypatch.setattr(tui, "foreground", lambda *args: world.ran.append(args))
+    screen = shows(world, plan(assignment_id=name, board=None))
+    opened(world, screen, "app #7 · Claude")
+    assert "Ctrl+] back" in seen(screen)
+    opened(world, screen, "Open its terminal")
+    assert world.ran == [("attach", "t4", "plan-app-7-claude-0a")]
 
 
 def test_an_answer_reaches_the_plan_that_waits(world, monkeypatch):  # noqa: F811

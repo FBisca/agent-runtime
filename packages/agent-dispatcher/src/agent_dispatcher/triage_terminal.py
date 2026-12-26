@@ -98,24 +98,38 @@ def last_line(said: bytes) -> str:
     return lines[-1].strip() if lines else ""
 
 
+# Ctrl+] as a terminal sends it: one byte, or either long form once the program in it asked for that,
+# as Claude does. The numbers are Ctrl alone, and with Caps Lock, Num Lock or both on.
+LEAVES = re.compile(
+    rb"\x1d|\x1b\[93(?::\d*)*;(?:5|69|133|197)(?::1)?u|\x1b\[27;(?:5|69|133|197);93~"
+)
+
+
 def attach(address: str, *, keyboard=0):
     """Ctrl+] detaches this viewer even when an outer hc attach owns Ctrl+\\."""
     writer, reader = os.openpty()
     try:
         tty.setraw(reader)
-        termios.tcsetwinsize(reader, termios.tcgetwinsize(keyboard))
+        size = termios.tcgetwinsize(keyboard)
+        termios.tcsetwinsize(reader, size)
         with (
             _as_typed(keyboard),
             tempfile.TemporaryFile() as said,
             subprocess.Popen(["hc", "attach", address], stdin=reader, stderr=said) as viewer,
         ):
             try:
+                # What was typed while the terminal was looked up was meant for the screen before it.
+                termios.tcflush(keyboard, termios.TCIFLUSH)
                 while viewer.poll() is None:
+                    if size != (now := termios.tcgetwinsize(keyboard)):
+                        size = now
+                        termios.tcsetwinsize(reader, size)
+                        viewer.send_signal(signal.SIGWINCH)
                     if select.select([keyboard], [], [], 0.2)[0]:
                         keys = os.read(keyboard, 1024)
                         if not keys:
                             return
-                        os.write(writer, keys.replace(b"\x1d", b"\x1c"))
+                        os.write(writer, LEAVES.sub(b"\x1c", keys))
                 if viewer.returncode:
                     said.seek(0)
                     why = last_line(said.read()) or f"exit {viewer.returncode}"

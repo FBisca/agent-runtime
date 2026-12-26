@@ -50,6 +50,8 @@ from . import (
 )
 from .reading import REASONS, clean
 
+# The way back from an agent's session. hc's own key could close an outer one instead.
+BACK = "Ctrl+] back"
 # Reading every project starts several programs for each checkout; reading the runs starts one.
 REFRESH_SECONDS = 60
 RUNS_SECONDS = 0.35
@@ -877,9 +879,11 @@ def read_run(assignment: str) -> int:
 
 def foreground(action: str, target: str, child: str = "") -> str:
     """Lend the controlling terminal to approval or HC; neither reads from curses."""
+    if action == "agent":
+        action, (target, child) = "attach", planning.where(target, child)
     if action == "attach":
         listed = json.loads(run_command(["hc", "get", target, "--json"], 15))
-        if (listed.get("address"), listed.get("name"), listed.get("state")) != (
+        if (listed.get("address"), listed.get("name") or target, listed.get("state")) != (
             target,
             child,
             "live",
@@ -888,7 +892,7 @@ def foreground(action: str, target: str, child: str = "") -> str:
     with lent():
         if action == "approve":
             return controls.ssh_boundary().approve(target)
-        print(r"Ctrl+\ detaches without stopping.", flush=True)
+        print("Ctrl+] brings you back here. The agent goes on.", flush=True)
         triage_terminal.attach(target)
         return "back in Dispatcher"
 
@@ -1613,7 +1617,7 @@ class Screen:
             if job.get("address"):
                 target = ("attach", job["address"], job["child"])
                 yield Row(
-                    action_line(room, "Open conversation", r"Ctrl+\ back"),
+                    action_line(room, "Open conversation", BACK),
                     (*target, assignment),
                     partial(self._foreground, *target),
                     enters=True,
@@ -1682,10 +1686,14 @@ class Screen:
             row = self._team_row(inner, plan, "")
             line = action_line(inner, "Read decisions", team_counts(plan["board"]))
             actions.append(row._replace(line=line))
+        team = [
+            row for row in self._team_rows(inner, plan, opens=True) if row.key != ("team", name)
+        ]
+        chosen = any(row.open for row in team)
         if plan["live"]:
-            if plan["address"]:
-                target = ("attach", plan["address"], name[:32])
-                line = action_line(inner, "Open its terminal", r"Ctrl+\ back")
+            if plan["address"] and not chosen:
+                target = ("attach", plan["address"], plan["child"])
+                line = action_line(inner, "Open its terminal", BACK)
                 act = partial(self._foreground, *target)
                 actions.append(Row(line, target, act, enters=True))
             line = action_line(inner, "Stop", issue_name(plan), "bad")
@@ -1699,15 +1707,14 @@ class Screen:
             line = action_line(inner, "Set aside", issue_name(plan))
             act = partial(self._act, "set aside", partial(planning.set_aside, name))
             actions.append(Row(line, ("aside", name), act))
-        team = self._team_rows(inner, plan)
-        team = [row for row in team if not row.enters and not said and not told]
+        team = [] if said or told else team
         return card(
             room,
             title,
             *([self._ask_rows(inner, plan, "agent")] if plan.get("open_asks") else []),
             rows,
             *(self._ask_rows(inner, plan, by) for by in ("plan", "reviewer") if said),
-            section(inner, "Team", "work", team),
+            section(inner, "Team", "work", team, f"Enter to open, {BACK}" if chosen else ""),
             section(inner, "Actions", "work", actions, "Enter to run"),
             waiting=plan["phase"] in ("ready", "asking"),
         )
@@ -1972,8 +1979,9 @@ class Screen:
             rows.append(Row(line, ("plan", provider, issue), start))
         return rows
 
-    def _team_rows(self, room: int, job: dict) -> list[Row]:
-        """Under a run that goes on: each agent of its team, then what the team has to show."""
+    def _team_rows(self, room: int, job: dict, opens: bool = False) -> list[Row]:
+        """Under a run that goes on: each agent of its team, then what the team has to show. Where
+        `opens`, Enter on an agent that is not done opens the session it works in."""
         board, rows, told = job.get("board"), [], job.get("told")
         if not board:
             return rows
@@ -1983,6 +1991,8 @@ class Screen:
                 parts = (f"  {mark} ", style), (triage_consent.inert(each["name"]), "")
                 says = triage_consent.inert(each["says"])
                 rows.append(Row(phrase(room, *parts, right=says, tail="dim")))
+        # While it asks, its session is closed until the operator has answered.
+        there = opens and job["live"] and job["address"] and job["phase"] != "asking"
         for agent in board["agents"] if not told else ():
             mark, style = AGENT_LOOKS[agent["state"]]
             line = phrase(
@@ -1993,7 +2003,11 @@ class Screen:
                 right=spelled(self.clock() - agent["since"]) if agent["state"] == "working" else "",
                 tail="dim",
             )
-            rows.append(Row(line))
+            key = act = None
+            if there and agent["state"] in ("working", "waiting"):
+                key = ("agent", job["assignment_id"], agent["name"])
+                act = partial(self._foreground, *key)
+            rows.append(Row(line, key, act, enters=act is not None))
         if said := team_counts(board):
             rows.append(self._team_row(room, job, f"  {said}"))
         return rows
