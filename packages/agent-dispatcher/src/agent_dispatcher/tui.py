@@ -396,6 +396,8 @@ def job_line(room: int, job: dict, over: str = "") -> Line:
         if overview.is_held(job):
             word, style = ("asks you" if state == "updated" else "approve result"), "need"
             mark, over = "!", over if room >= 50 else ""
+    elif overview.open_questions(job):
+        word, style = "asks you", "need"
     if room < 50:  # which issue and agent it is matters most
         word = SHORT.get(word, word)
     # The times stand in a column of their own where there is room for one.
@@ -1202,6 +1204,7 @@ class Screen:
         # What was started from a popup and still needs it open, and the runs among it that ask.
         self.waits: set[str] = set()
         self.asking: dict[str, str] = {}
+        self.settling: set[str] = set()  # results whose approval is on its way to GitHub
         self.views = [View("issues" if pick else "main")]
         # The repositories whose plans the operator folded.
         self.folds = folds
@@ -1247,6 +1250,8 @@ class Screen:
         # Triage reads GitHub and the code for a minute or more, so the timer never starts it.
         if queue and (view.asked or {}).get("failure"):
             view.asked = None  # g asks again
+        if queue and view.kind == "run":
+            view.failure = None
         if queue or view.kind not in ("triage", "issues"):
             self._load(view)
 
@@ -1448,8 +1453,8 @@ class Screen:
             self._read_asked(view, job["request"])
             return
         elif view.kind == "run" and (job := self._job(view.target[1])) and job.get("ran_at"):
-            if view.data is not None:
-                return
+            if view.data is not None or view.failure:
+                return  # what is over does not change; g reads it again
             work = partial(read_conversation, job)
         elif view.kind == "plan" and (found := self._plan(*view.target)):
             work = partial(read_tickets, found[1]["path"], view.target[0])
@@ -1578,12 +1583,13 @@ class Screen:
     def _choose(self, label: str, provider: str, workspace: str, issue: str, **how) -> None:
         """Start an investigation whose choice is also the operator's approval of it."""
         found: list[str] = []
+        here = self.views[-1]
         work = partial(start_agent, provider, workspace, issue, opened=found.append, **how)
 
         def opened():
             if found:
                 start = {"assignment": found[0], "issue": issue, "provider": provider}
-                self._answer(label, start)
+                self._answer(label, start, here)
 
         self._start(label, work, opened)
 
@@ -1599,14 +1605,17 @@ class Screen:
             how |= {"opened": found.append, "asks": True}
 
         def opened():
-            if found and issue and self.views[-1] is here:
-                self._asks(found[0], label, issue, provider)
+            if found and issue:
+                self._asks(here, found[0], label, issue, provider)
 
         self._start(label, partial(start_agent, provider, workspace, issue, **how), opened)
 
-    def _asks(self, assignment: str, label: str, issue: str, provider: str) -> None:
-        """Show the run that was just started, for the operator to approve it once it asks."""
+    def _asks(self, here: View, assignment: str, label: str, issue: str, provider: str) -> None:
+        """Show the run that was just started, for the operator to approve it once it asks, unless
+        they left the screen `here` that they started it from."""
         self.asking[assignment] = label
+        if self.views[-1] is not here:
+            return
         repository, _, number = issue.rpartition("#")
         job = {"repository": repository, "number": number, "route": provider}
         self._open(View("run", (job_name(job), assignment)))
@@ -1621,9 +1630,13 @@ class Screen:
         def ended(error):
             if error:
                 view.asked = None  # what it asks now is read again
-            else:
-                self.waits.discard(self.asking.pop(job["assignment_id"], ""))
-                self._finished()
+                return
+            asked["taken"] = True
+            started = self.asking.pop(job["assignment_id"], "")
+            self.waits.discard(started)
+            # That it waited is settled, and no failure that keeps a popup open.
+            self.outcomes = [old for old in self.outcomes if old["label"] != started]
+            self._finished()
 
         label = f"{'Approve' if yes else 'Refuse'} {issue_name(job)}"
         self._act(
@@ -1655,7 +1668,7 @@ class Screen:
         running = overview.triage_jobs(self._status() or {}, overview.RUNNING_PHASES)
         return any(job["route"] == provider for job in running)
 
-    def _answer(self, label: str, start: dict) -> None:
+    def _answer(self, label: str, start: dict, here: View) -> None:
         over = self.chosen[start["assignment"]] = threading.Event()
 
         self.waits.add(label)
@@ -1666,8 +1679,8 @@ class Screen:
             if error or left:
                 # Its approval is what is left, so it is shown again.
                 del self.chosen[start["assignment"]]
-                if left and self.pick and left != NEVER_ASKED:
-                    self._asks(start["assignment"], label, start["issue"], start["provider"])
+                if left != NEVER_ASKED:
+                    self._asks(here, start["assignment"], label, start["issue"], start["provider"])
                 said = f"{label}: {left or str(error) or type(error).__name__}"
                 self.outcomes = [old for old in self.outcomes if old["label"] != label]
                 self.outcomes.append(
@@ -1837,6 +1850,8 @@ class Screen:
         for job in jobs:
             name = job["assignment_id"]
             if job["phase"] in overview.TRIAGE_NEEDS or name in waits:
+                need.append(job)
+            elif overview.open_questions(job):
                 need.append(job)
             elif job["phase"] not in overview.ENDED:
                 live.append(job)
@@ -2439,19 +2454,25 @@ class Screen:
         title = phrase(
             inner, ("Start this triage?", "need head"), right="waits for you", tail="dim"
         )
-        rows, past, actions = [], [], []
+        rows, past, actions, limits = [], [], [], []
         if mine:
+            about = asked.get("about") or {}
+            changes = "labels, type, effort" if about.get("types") else "labels"
+            unread = [f"part of the discussion ({gap})" for gap in about.get("gaps", ())]
             rows = [
                 ("Reads", "this issue, related ones and the code", ""),
+                *(("Not read", gap, "need") for gap in unread),
                 ("Sends", f"what it reads, to {COMPANIES[provider]}", ""),
-                ("Changes", "labels, type, effort and next step", ""),
+                ("Changes", f"{changes} and next step; may post a question and pause it", ""),
+                ("", "waits for you if paused or past triage", "dim"),
             ]
             if provider == "pi-openai":
                 rows.append(("Plan", "your own ChatGPT, not a company's", "need"))
             rows = facts(inner, *rows)
-            for name, means in triage_approval.limits(
+            limits = triage_approval.limits(
                 start, AGENTS[provider], self._left(provider), self._others(job)
-            ):
+            )
+            for name, means in limits:
                 past += [
                     Row(phrase(inner, ("! ", "need"), (row.line.left, "")))
                     for row in wrapped(inner - 2, name)
@@ -2461,7 +2482,9 @@ class Screen:
             rows += wrapped(inner, f"not read: {asked['failure']}", "need")
         elif not asked:
             rows += [Row(Line("reading what it asks…", style="dim"))]
-        if "given" in asked:
+        if "given" in asked and "taken" not in asked:
+            rows += wrapped(inner, "Sending your answer…", "dim")
+        elif "given" in asked:
             rows += wrapped(
                 inner, "Approved. It starts now." if asked["given"] else "Refused.", "ok"
             )
@@ -2479,14 +2502,13 @@ class Screen:
         if asked.get("text"):
             what = "model, account"
             actions.append(self._read_row(inner, "all details", what, lambda: asked["text"], "txt"))
-        number = sum(row.line.left.startswith("! ") for row in past)
         return card(
             room,
             title,
             self._about(inner, job),
             rows,
             section(
-                inner, f"{counted(number, 'limit')} it goes past", "bad", past, "this run only"
+                inner, f"{counted(len(limits), 'limit')} it goes past", "bad", past, "this run only"
             ),
             section(inner, "Actions", "work", actions, "Enter to run"),
             waiting="given" not in asked,
@@ -2605,6 +2627,7 @@ class Screen:
                 ("settle", assignment, leave),
                 partial(
                     self._settle,
+                    assignment,
                     label,
                     partial(settle_result, workspace or "", assignment, leave=leave),
                 ),
@@ -2612,9 +2635,16 @@ class Screen:
             for verb, label, leave, right in offers
         ]
 
-    def _settle(self, label: str, work) -> None:
-        if self.clock() - self.asked_at >= TWICE_SECONDS:  # else the Enter that opened the card
-            self._act(label, work)
+    def _settle(self, assignment: str, label: str, work) -> None:
+        if self.clock() - self.asked_at < TWICE_SECONDS or assignment in self.settling:
+            return  # the Enter that opened the card, or a second one for the same result
+        self.settling.add(assignment)
+
+        def ended(_error):
+            self.settling.discard(assignment)
+            self.asked_at = self.clock()
+
+        self._act(label, work, ended)
 
     def _read_row(self, room: int, what: str, named: str, read, language: str) -> Row:
         line = action_line(room, f"Read {what}", named)
@@ -2803,9 +2833,9 @@ class Screen:
             return None
 
         def begin():
-            start()
             if not self.pick:
                 del self.views[1:]
+            start()
 
         return begin
 

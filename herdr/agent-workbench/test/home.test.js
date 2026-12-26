@@ -229,9 +229,9 @@ test("a triage approval or blocker needs the operator by its issue and opens not
     need("triage_held", "acme/app", null, { ticket: "#6", assignment_id: "c" }),
   ];
   const view = await panel({ answers: { overview: overview({ needs_you: needs }) } });
-  assert.equal(view.text("need-0"), "acme/app #4 needs approval", view.text());
+  assert.equal(view.text("need-0"), "acme/app #4 approve start", view.text());
   assert.equal(view.text("need-1"), "acme/app #5 blocked", view.text());
-  assert.equal(view.text("need-2"), "acme/app #6 proposal waits", view.text());
+  assert.equal(view.text("need-2"), "acme/app #6 approve result", view.text());
   assert.ok(!view.buttons().some(([id]) => id.startsWith("need-")));
 });
 

@@ -34,7 +34,7 @@ const PHASES = {
   preparing: ["◉", "preparing", "working"],
   collecting: ["◉", "collecting evidence", "working"],
   investigating: ["◉", "investigating", "working"],
-  approval: ["!", "needs approval", "blocked"],
+  approval: ["!", "approve start", "blocked"],
   completed: ["✓", "completed", "done"],
   blocked: ["✕", "blocked", "blocked"],
   failed: ["✕", "failed", "blocked"],

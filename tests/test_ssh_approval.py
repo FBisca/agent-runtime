@@ -471,9 +471,9 @@ def test_an_agent_cannot_ask(session, operator, monkeypatch):  # noqa: F811
 START = {"assignment": ID, "issue": "acme/app#7", "provider": "claude-code"}
 
 
-def offered(start=START):
+def offered(start=START, about=None):
     return Asking(
-        lambda say: ssh_approval.ask("this run", TEXT, say, seconds=60, start=start)
+        lambda say: ssh_approval.ask("this run", TEXT, say, seconds=60, start=start, about=about)
     ).waiting()
 
 
@@ -523,8 +523,9 @@ PAST = {**START, "limits": {"spending": "sample-stale", "capacity": "issue-slot-
 
 @pytest.mark.spec("Operator override")
 def test_a_question_can_be_read_first_and_then_answered_for_the_limits_it_named(session):
-    question = offered(PAST)
-    assert chosen(act=ssh_approval.question)[0] == {"text": TEXT, "start": PAST}
+    question = offered(PAST, {"gaps": ["too-long"]})
+    read = {"text": TEXT, "start": PAST, "about": {"gaps": ["too-long"]}}
+    assert chosen(act=ssh_approval.question)[0] == read
     assert question.thread.is_alive(), "reading it answers nothing"
 
     assert chosen(START)[0] is False, "the choice of an agent passes no limit"

@@ -287,7 +287,7 @@ test("a healthy triage job reads as working for either provider and offers no Re
   // Drawn before the dispatcher said the hold is a running job's: pressed after, it releases nothing.
   const release = section.button("release-r1");
   for (const [phase, [glyph, word]] of [["preparing", "◉ preparing"], ["collecting", "◉ collecting evidence"],
-    ["investigating", "◉ investigating"], ["approval", "! needs approval"]].map(([phase, look]) => [phase, look.split(/ (.*)/)])) {
+    ["investigating", "◉ investigating"], ["approval", "! approve start"]].map(([phase, look]) => [phase, look.split(/ (.*)/)])) {
     for (const [route, provider] of [["claude-code", "Claude"], ["pi-openai", "OpenAI"]]) {
       section.update({ dispatcher: running(phase, route) });
       assert.equal(section.text("job-a"), `${glyph} app #7 · ${provider} ${word}`);

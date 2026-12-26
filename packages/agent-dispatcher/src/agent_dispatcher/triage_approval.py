@@ -8,10 +8,12 @@ SPENDING = {
     "daily-discontinuity": "{agent}'s use of today is unknown",
     "daily-limit-reached": "{agent}'s limit for today is reached",
     "weekly-reserve-reached": "{agent} is at the week's reserve",
+    "short-reserve-reached": "{agent} is at the reserve of its short window",
+    "route-disabled": "{agent} has no quota rules",
     "sample-stale": "{agent}'s last quota reading is old",
     "no-sample": "{agent}'s quota was never read",
     "latest-read-failed": "{agent}'s last quota reading failed",
-    "allowance-exhausted": "{agent}'s allowance is used up",
+    "allowance-exhausted": "{agent}'s allowance is used up for now",
 }
 PAUSES = {"operator-paused": "Dispatcher is paused", "operator-draining": "Dispatcher is draining"}
 UNBOUND = "Nothing caps what it spends, also outside your plan."
@@ -34,9 +36,10 @@ def limits(start: dict, agent: str, left: float | None, others: list[str]) -> li
             name = PAUSES.get(reason, triage_consent.inert(reason))
             found.append((name, "Stop, or pausing again, ends it."))
         elif reason == "logical-attempt-held":
-            found.append(("This issue is already being triaged", "Both would run."))
+            found.append(("This issue already has a triage", "If it still runs, both do."))
         elif kind == "capacity":
-            found.append(("Another agent is at work", ", ".join(others) or "It runs beside it."))
+            held = "One that ended may still hold its place."
+            found.append(("Another triage holds the place", ", ".join(others) or held))
         else:
             found.append((triage_consent.inert(f"{kind}: {reason}"), ""))
     return found

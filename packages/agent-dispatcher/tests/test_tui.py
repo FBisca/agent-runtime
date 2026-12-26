@@ -1365,8 +1365,8 @@ def test_a_healthy_triage_job_reads_as_working_and_only_its_approval_needs_you(
 
     for phase, word in (
         ("preparing", "preparing"),
-        ("collecting", "collecting evidence"),
-        ("investigating", "investigating"),
+        ("collecting", "collecting"),
+        ("investigating", "at work"),
     ):
         running = job(held["assignment_id"], phase, route=route)
         refreshed(screen, world, triage(running, holds=[held]))
@@ -1381,7 +1381,7 @@ def test_a_healthy_triage_job_reads_as_working_and_only_its_approval_needs_you(
 
     assert "? Needs you  1" in text(screen)
     assert shown(screen, "acme/app").endswith("  #8 approve start")
-    assert shown(screen, f"app #8 · {provider}").endswith("  approve start")
+    assert shown(screen, f"app #8 · {provider}").endswith("  start?")
     assert world.written[-1] == BLOCKED
 
 
@@ -2557,6 +2557,8 @@ def test_a_choice_that_could_not_answer_leaves_the_review_and_says_why(world, mo
     screen.press("down")
     said = " ".join(" ".join(text(screen)).split())
     assert str(left) in said and "starts by itself" not in said, "the next key does not hide it"
+    assert "approve start" in said or "Start this triage?" in said, "its own screen came up"
+    screen.press("left")
     assert asks(screen)
 
 

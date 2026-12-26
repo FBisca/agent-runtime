@@ -529,6 +529,10 @@ def _approves(scope: Scope, passed, *, synthetic, ssh: Announce | None) -> bool:
             seconds=APPROVAL_SECONDS,
             assignment=scope.assignment_id,
             start=start,
+            about={
+                "types": "taxonomy" in scope.issue,
+                "gaps": [_inert(reason) for reason in scope.issue.get("gaps", ())],
+            },
         )
         if approved and start:
             # It may not have been shown before, so the run's own terminal keeps it.

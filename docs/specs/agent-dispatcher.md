@@ -780,7 +780,7 @@ Dispatcher SHALL show what a waiting run asks in a few words on that run's own s
 
 #### Scenario: the operator opens a run that waits for its start
 - WHEN the operator opens a run that waits for its start
-- THEN its screen says which issue, what is read, to whom it is sent, what may change on GitHub and every limit the start goes past, with the whole request one press away, and nothing is answered by reading it
+- THEN its screen says which issue, what is read, to whom it is sent, what may change on GitHub and every limit the start goes past, and any part of the discussion that was not read, with the whole request one press away, and nothing is answered by reading it
 
 #### Scenario: the operator approves or refuses there
 - WHEN the operator presses Approve and start, or Don't start
@@ -839,7 +839,7 @@ Dispatcher SHALL let the operator start and review a check or the eligible queue
 
 #### Scenario: a run was started by a command or by anyone but the operator in Dispatcher
 - WHEN a run was started by a command or by anyone but the operator in Dispatcher
-- THEN no choice approves it and it needs a review
+- THEN no earlier choice approves it, and it waits for the operator's approval
 
 #### Scenario: the candidate or request is no longer the one displayed
 - WHEN the candidate or request is no longer the one displayed

@@ -5,14 +5,17 @@ from typing import Any
 import pytest
 from agent_dispatcher import controls, interactive_result, overview, triage_approval, tui
 from agent_runtime import ssh_approval
+from test_choose_issue import RUN, ran, shows, typed  # noqa: F401
 from test_interactive_result import state  # noqa: F401
 from test_tui import (
     CHOSEN,
+    HELD,
     STALE,
     answer,
     job,
     offering,
     open_job,
+    over,
     ready,
     refreshed,
     run_rows,
@@ -42,12 +45,13 @@ def pending(**more):
 def asked(monkeypatch):
     """The question a run asks, and what was answered; `asked["start"]` is what it names."""
     now: dict[str, Any] = {"text": SCOPE, "start": PAST, "reads": [], "answers": []}
+    now["about"] = {"types": True, "gaps": []}
 
     def read(request):
         now["reads"].append(request)
         if isinstance(now["text"], Exception):
             raise now["text"]
-        return {"text": now["text"], "start": now["start"]}
+        return {name: now[name] for name in ("text", "start", "about")}
 
     monkeypatch.setattr(triage_approval, "read", read)
     monkeypatch.setattr(
@@ -95,7 +99,7 @@ def test_it_says_what_is_read_sent_and_changed_and_each_limit(world, asked):  # 
     assert at == sorted(at)
     assert "to OpenAI" in said and "your own ChatGPT, not a company's" in said
     assert "Pi's last quota reading is old" in said and "Nothing caps what it spends" in said
-    assert "Another agent is at work app #8 · Claude" in said and "this run only" in said
+    assert "Another triage holds the place app #8 · Claude" in said and "this run only" in said
     select(screen, "all details")
     screen.press("enter")
     assert world.paged == [(SCOPE, "txt")]
@@ -114,8 +118,10 @@ def test_one_press_answers_for_exactly_what_was_read(world, asked, verb, yes):  
     later(world)
     screen.press("enter")
     screen.press("enter")
+    assert "Sending your answer" in whole(screen) and "Approved." not in whole(screen)
     world.settle()
     assert asked["answers"] == [("aaa123", PAST, yes)]
+    assert ("Approved." if yes else "Refused.") in whole(screen)
     assert verb not in whole(screen), "it is answered, though the run may not show it yet"
 
 
@@ -204,8 +210,9 @@ def test_every_limit_is_named_also_one_without_words():
     assert "Pi's use of today is unknown" in said and "last quota reading failed" in said
     assert "new-one: 91% of the week is left. Nothing caps" in said
     assert "Dispatcher is draining" in named({"pause": "operator-draining"})
-    assert "already being triaged" in named({"capacity": "logical-attempt-held"})
-    assert "Another agent is at work" in named({"capacity": "worker-slots-held"})
+    assert "already has a triage" in named({"capacity": "logical-attempt-held"})
+    assert "may still hold its place" in named({"capacity": "worker-slots-held"})
+    assert "reserve of its short window" in named({"spending": "short-reserve-reached"})
     assert "a\\u202eb: c" in named({"a\u202eb": "c"})
     assert triage_approval.limits(START, "Pi", None, []) == []
 
@@ -245,3 +252,144 @@ def test_a_run_that_goes_on_says_for_how_long(world, monkeypatch):  # noqa: F811
     listed["name"] = "another"
     (job_now,) = overview.with_times({"interactive_jobs": [run]})["interactive_jobs"]
     assert job_now["opened_at"] is None, "another terminal's time is not this run's"
+
+
+def test_what_it_may_change_and_what_was_not_read_is_the_runs_own(world, asked):  # noqa: F811
+    asked["about"] = {"types": False, "gaps": ["truncated"]}
+    said = whole(waiting(world))
+    assert "labels and next step" in said and "effort" not in said
+    assert "Not read part of the discussion (truncated)" in said
+    assert "waits for you if paused or past triage" in said
+
+
+LATE = "A limit holds this run now, so it waits for your approval."
+
+
+@pytest.fixture
+def starts(world, ran, asked, monkeypatch):  # noqa: F811
+    """`starts(screen, label, said)` starts #7 with Claude, and the run then asks; `said` is what
+    its choice came to, or raises."""
+    late: dict[str, Any] = {"said": LATE}
+
+    def choice(*_said):
+        if isinstance(late["said"], Exception):
+            raise late["said"]
+        return late["said"]
+
+    monkeypatch.setattr(tui, "run_command", lambda *_a, **_k: RUN)
+    monkeypatch.setattr(tui, "answer_choice", choice)
+    asked["start"] = {**PAST, "assignment": RUN, "provider": "claude-code"}
+
+    def start(screen, label, said=LATE):
+        late["said"] = said
+        select(screen, label)
+        run = {**pending(assignment_id=RUN), "route": "claude-code"}
+        world.overview = triage(run, needs=[("approval", run)])
+        typed(world, screen, ["enter"])
+        screen.refresh()
+        world.settle()
+
+    return start
+
+
+@pytest.mark.parametrize("pick", [False, True], ids=["main", "popup"])
+@pytest.mark.parametrize("case", ["known-limit", "late-limit", "not-answered"])
+def test_a_run_that_still_asks_comes_up_and_one_press_ends_it(  # noqa: PLR0913
+    world,  # noqa: F811
+    starts,
+    asked,
+    monkeypatch,
+    pick,
+    case,
+):
+    known = case == "known-limit"
+    if known:
+        monkeypatch.setattr(tui, "limits_on", lambda *_said: ["weekly reserve"])
+    said = ValueError("no answer") if case == "not-answered" else LATE
+    screen = shows(world, pick=pick)
+    typed(world, screen, [*([] if pick else ["i"]), "7", "enter"])
+    starts(screen, "Review Claude limit" if known else "Investigate with Claude", said)
+    assert "Approve and start" in whole(screen) and not screen.over
+
+    later(world)
+    select(screen, "Approve and start")
+    screen.press("enter")
+    world.settle()
+    assert len(asked["answers"]) == 1
+    assert screen.over is pick, "a popup closes once nothing of it waits"
+    assert LATE not in whole(screen)
+
+
+def test_a_run_does_not_come_up_over_what_the_operator_went_on_to(  # noqa: F811
+    world,  # noqa: F811
+    starts,
+):
+    screen = shows(world)
+    typed(world, screen, ["i", "7", "enter"])
+    select(screen, "Investigate with Claude")
+    screen.press("enter")
+    work, done = world.jobs.pop(0)
+    done(work(), None)
+    screen.press("i")
+    world.settle()
+    assert screen.views[-1].kind == "issues"
+
+
+@pytest.mark.spec("Triage runs")
+def test_a_result_is_settled_once_however_often_enter_is_pressed(world, monkeypatch):  # noqa: F811
+    offering(world, monkeypatch)
+    settled = []
+    monkeypatch.setattr(tui, "settle_result", lambda *said, **_k: settled.append(said) or "ok")
+    kept, _ = over("kept", "completed", result=1, update=HELD)
+    world.overview = triage(kept, needs=[("held", kept)])
+    screen = world.screen()
+    select(screen, "acme/app")
+    screen.press("enter")
+    world.settle()
+    later(world)
+    select(screen, "↳ Approve")
+    screen.press("enter")
+    screen.press("enter")
+    world.settle()
+    screen.press("enter")
+    world.settle()
+    assert len(settled) == 1
+
+
+@pytest.mark.spec("Triage runs")
+def test_a_conversation_that_is_gone_is_looked_for_once_until_asked(world, monkeypatch):  # noqa: F811
+    tries = []
+
+    def gone(_job):
+        tries.append(1)
+        raise ValueError("that terminal is gone")
+
+    monkeypatch.setattr(tui, "read_conversation", gone)
+    kept, _ = over("kept", "completed", result=1)
+    world.overview = triage(kept)
+    screen = world.screen()
+    select(screen, "app #7")
+    screen.press("enter")
+    world.settle()
+    for _ in range(3):
+        screen.refresh()
+        world.settle()
+    assert len(tries) == 1
+    screen.press("g")
+    world.settle()
+    assert len(tries) == 2
+
+
+@pytest.mark.spec("Triage runs")
+def test_a_run_whose_agent_asks_stands_under_what_needs_the_operator(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(overview, "open_questions", lambda run: [1] if run.get("board") else [])
+    asks = {**open_job(), "board": {"questions": [], "agents": []}}
+    monkeypatch.setattr(tui.Screen, "_team_rows", lambda *_said: [])
+    world.overview = triage(job("b", "investigating", number=8), asks)
+    rows = run_rows(world.screen())
+    assert rows == ["● app #7 · Claude  asks you", "● app #8 · Claude  at work"]
+
+
+def test_a_long_limit_counts_once(world, asked):  # noqa: F811
+    asked["start"] = {**PAST, "limits": {"spending": "a-new-reason " + "very " * 12 + "long"}}
+    assert "1 limit it goes past" in whole(waiting(world))

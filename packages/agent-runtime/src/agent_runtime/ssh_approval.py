@@ -190,14 +190,19 @@ def _listening():
 
 
 def _answered(
-    connection: socket.socket, text: str, deadline: float, start: dict | None = None
+    connection: socket.socket,
+    text: str,
+    deadline: float,
+    start: dict | None = None,
+    about: dict | None = None,
 ) -> bool | None:
     """What the operator at the other end answered, or None when it was not them or they left."""
     try:
         operator = _operator_at(connection)
         connection.settimeout(max(0.001, deadline - time.monotonic()))
         # The nonce makes an answer to any other question, the same text included, no answer here.
-        asked = _send(connection, {"text": text, "start": start, "nonce": secrets.token_hex(16)})
+        question = {"text": text, "start": start, "about": about}
+        asked = _send(connection, {**question, "nonce": secrets.token_hex(16)})
         said = _message(_receive(connection, deadline))
         if said.get("asked") != hashlib.sha256(asked).hexdigest():
             return None
@@ -226,12 +231,13 @@ def ask(
     seconds: float,
     assignment: str | None = None,
     start: dict | None = None,
+    about: dict | None = None,
 ) -> bool:
     """Whether the operator, shown `text` in their terminal, answers y.
 
     `start` names a run that the operator can approve where they chose or read it: answer() takes
     the same `start` as the y, so one that passes `limits` needs an answer that names them too.
-    Without it only a review answers.
+    Without it only a review answers. `about` is what a short screen of it must not leave out.
     `announce` is told what to run before anything is waited for. Raises ControlError when nobody
     proven to be the operator answers within `seconds`, or this is interrupted.
     """
@@ -260,7 +266,7 @@ def ask(
                 with suppress(TimeoutError):
                     connection, _ = listener.accept()
                     with connection:
-                        answer = _answered(connection, text, deadline, start)
+                        answer = _answered(connection, text, deadline, start, about)
                     if answer is not None:
                         return answer
     except KeyboardInterrupt as error:
@@ -379,7 +385,8 @@ def _require_taken(connection: socket.socket) -> None:
 
 def question(code: str) -> dict:
     """What question `code` asks, for the operator to read on a screen of their own: its whole `text`
-    and its `start`, None where only a review answers it. Reading it answers nothing.
+    and its `start`, None where only a review answers it, with what `about` it a short screen must
+    not leave out. Reading it answers nothing.
 
     The asker proves this process as it does a review's.
     """
@@ -387,7 +394,7 @@ def question(code: str) -> dict:
         raise controls.ControlError("A terminal approval can only be given on macOS.")
     with _pending(code) as connection:
         _, said = _asked(connection, "")
-    return {"text": said["text"], "start": said.get("start")}
+    return {"text": said["text"], "start": said.get("start"), "about": said.get("about")}
 
 
 def answer(code: str, start: dict, yes: bool = True) -> bool:

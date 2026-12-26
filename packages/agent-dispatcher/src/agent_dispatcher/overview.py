@@ -415,14 +415,18 @@ def with_times(status: dict, last: dict | None = None) -> dict:
     new = [job for job in jobs if job["assignment_id"] not in found]
     with ThreadPoolExecutor(8) as pool:
         read = dict(zip((job["assignment_id"] for job in new), pool.map(run_times, new)))
+        # Asked once for each run, also where hc could not say.
+        opened = {
+            job["assignment_id"]: job["opened_at"]
+            for job in (last or {}).get("interactive_jobs", ())
+            if "opened_at" in job
+        }
+        new = [job for job in jobs if job.get("address") and job["assignment_id"] not in opened]
+        opened |= dict(zip((job["assignment_id"] for job in new), pool.map(opened_at, new)))
     timed = [{**job, **(found | read)[job["assignment_id"]]} for job in jobs]
-    opened = {
-        job["assignment_id"]: job.get("opened_at")
-        for job in (last or {}).get("interactive_jobs", ())
-    }
     for job in timed:
         if job.get("address"):
-            job["opened_at"] = opened.get(job["assignment_id"]) or opened_at(job)
+            job["opened_at"] = opened[job["assignment_id"]]
     return {**status, "interactive_jobs": timed}
 
 
