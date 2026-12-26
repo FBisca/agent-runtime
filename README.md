@@ -4,6 +4,8 @@
 
 **Take coding work from an issue to a pull request with a team of agents. You make the decisions.**
 
+Powered by [Herdr Core](https://herdr.dev/core/)
+
 [![ci](https://github.com/FBisca/agent-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/FBisca/agent-runtime/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
@@ -13,7 +15,7 @@
 
 </div>
 
-![Three tools that stack: agent-dispatcher is the control panel, agent-orchestrator drives an approved plan, agent-runtime starts the workers in Claude Code, Codex and Pi](docs/assets/overview.png)
+![Three tools, powered by Herdr: agent-dispatcher is the control panel, agent-orchestrator drives an approved plan, agent-runtime starts the workers in Claude Code, Codex and Pi. Herdr Core keeps their terminals alive, and the Herdr app lets you watch and take over](docs/assets/overview.png)
 
 One coding agent is easy to run. With five, you become the one who copies prompts between terminals,
 checks who is stuck and remembers what was reviewed. This repo has three tools that take over that work.
@@ -108,9 +110,19 @@ The tools reach every agent through one MCP server. Hooks in Claude Code (and in
 
 Everything it does is in the [Dispatcher guide](packages/agent-dispatcher/README.md).
 
+## Built on Herdr
+
+Every agent here runs in a real terminal that [Herdr Core](https://herdr.dev/core/) keeps alive. Close your window and the work goes on.
+
+Open the [Herdr app](https://herdr.dev/) on your desktop or [phone](https://herdr.dev/mobile/) to watch any agent, type to it or take over. The app is optional: Core is all the three tools need.
+
 ## Quick start
 
-You need Python 3.11+, [Herdr](https://herdr.dev/core/)'s `hc` on your `PATH`, and Claude Code, Codex or Pi.
+You need Python 3.11+, Claude Code, Codex or Pi, and Herdr Core, which brings the `hc` command:
+
+```sh
+curl -fsSL https://releases.herdr.dev/core/install.sh | sh   # macOS and Linux
+```
 
 ### 1. The runtime
 
@@ -171,4 +183,4 @@ hc run --name dispatcher agent-dispatcher tui
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). The Herdr logo comes from [herdrdev/herdr](https://github.com/herdrdev/herdr), under Apache 2.0.

@@ -175,6 +175,33 @@ def test_an_unacceptable_final_result_completes_nothing(state, answer, reason):
     assert kept(state) == [], "no completed proposal, and no copy of the offer"
 
 
+@pytest.mark.parametrize(
+    "changes,says",
+    [
+        ({"missing_checks": [RAW * 20]}, "missing_checks .*200 characters"),
+        ({"open_questions": ["a", RAW * 20]}, "open_questions .*at most 10 .*200 characters"),
+        ({"next_step": RAW + "\nThen this."}, "next_step .*one line.*2000 characters"),
+        ({"labels": [RAW, RAW]}, "labels .*different"),
+        ({"handoff": RAW * 50}, "handoff .*null.*500 characters"),
+        ({"citations": []}, "citations"),
+        ({"citations": [RAW]}, "citations .*you read"),
+        ({"missing_checks": []}, "missing_checks"),
+        ({RAW: 1}, "exactly the fields .*card"),
+        ({"labels": 1, "handoff": 1}, "labels .*handoff"),
+    ],
+)
+def test_a_refusal_says_which_field_to_correct_and_how(state, changes, says):
+    """What the agent hands in again, it can only correct where it knows what was wrong."""
+    with pytest.raises(triage.Refused, match=f"{says}.*call triage_propose again") as refused:
+        offer(reply(**changes))
+    assert RAW not in str(refused.value)
+
+
+def test_the_limits_are_told_before_the_first_try():
+    for said in ("2000 characters", "handoff 500", "question 200", "label 50"):
+        assert said in interactive_result.TASK
+
+
 @pytest.fixture
 def session(tmp_path):
     """A simulated guest: its conversation and its final reply end with it."""
