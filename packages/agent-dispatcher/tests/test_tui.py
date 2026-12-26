@@ -1931,12 +1931,13 @@ def test_an_agent_a_limit_holds_is_still_offered_anyway_and_enter_is_never_retar
     world.overview = answer(dispatcher=held)
     screen = world.screen(menu="Investigate")
     said = " ".join(text(screen))
-    assert f"{agent} is held: sample-stale" in said and "that one run" in said
+    assert f"Review {agent} limit  Quota stale" in said
     assert "↳ Refresh quota  [u]" in text(screen)
     other = {"Claude": "Pi", "Pi": "Claude"}[agent]
-    assert f"  ↳ {other}" in text(screen), "the other agent is not held"
+    assert any(f"↳ Run {other}" in line for line in text(screen)), "the other agent is not held"
 
-    select(screen, f"↳ {agent} anyway")
+    select(screen, f"↳ Review {agent} limit")
+    assert "Review only" in " ".join(text(screen)) and "one run" in " ".join(text(screen))
     # The limit is gone by the time Enter is pressed, so the row it was meant for is too.
     refreshed(screen, world, answer(dispatcher=ready()))
     screen.press("enter")
@@ -1945,14 +1946,14 @@ def test_an_agent_a_limit_holds_is_still_offered_anyway_and_enter_is_never_retar
 
     # Nor does a limit that comes up turn the plain row into the one that passes it.
     screen = world.screen(menu="Investigate")
-    select(screen, f"↳ {agent}")
+    select(screen, f"↳ Run {agent}")
     refreshed(screen, world, answer(dispatcher=held))
     screen.press("enter")
     world.settle()
     assert world.ran == []
 
     screen = world.screen(menu="Investigate")
-    select(screen, f"↳ {agent} anyway")
+    select(screen, f"↳ Review {agent} limit")
     screen.press("enter")
     world.settle()
     assert world.ran == [(provider, "/plans", "acme/app#7")]
@@ -1979,8 +1980,7 @@ def test_a_pause_or_a_running_job_leaves_both_agents_offered_anyway(
     for menu in ("Investigate", "Check"):
         lines = text(world.screen(debug=True, menu=menu), width=72)
         for agent in ("Claude", "Pi"):
-            assert f"{agent} is held: {reason}." in " ".join(lines)
-            assert f"  ↳ {agent} anyway" in lines
+            assert f"  ↳ Review {agent} limit  {reason}" in lines
 
 
 MENUS = pytest.mark.spec("Agent menus")
@@ -1992,15 +1992,15 @@ def test_an_action_opens_to_the_installed_agents_and_folds_back(world, monkeypat
     world.overview = answer(dispatcher=ready())
     screen = world.screen()
     assert "▸ Investigate  app #7" in text(screen)
-    assert not any("↳ Claude" in line or "↳ Pi" in line for line in text(screen))
+    assert not any("↳ Run Claude" in line or "↳ Run Pi" in line for line in text(screen))
 
     select(screen, "Investigate")
     screen.press("enter")
     lines = text(screen)
-    at, first = lines.index("▾ Investigate  app #7"), lines.index("  ↳ Claude")
-    assert at < first and lines[first + 1] == "  ↳ Pi"
+    at = lines.index("▾ Investigate  app #7")
+    assert lines[at + 1 : at + 3] == ["  ↳ Run Claude  Anthropic", "  ↳ Run Pi  OpenAI"]
 
-    select(screen, "↳ Pi")
+    select(screen, "↳ Run Pi")
     screen.press("left")
     assert "▸ Investigate  app #7" in text(screen)
     assert selected(screen) == ["▸ Investigate"], "the cursor is back on the action"
@@ -2014,8 +2014,10 @@ def test_only_installed_agents_are_listed(world, monkeypatch):
     absent = "Triage attempt denied: guest-unprepared; no volume"
     world.agents = {"claude-code": "service-unavailable; start it", "pi-openai": absent}
     lines = text(world.screen(menu="Investigate"))
-    assert "  ↳ Claude" in lines, "one that cannot start right now is still installed"
-    assert not any("↳ Pi" in line for line in lines)
+    assert "  ↳ Run Claude  Anthropic" in lines, (
+        "one that cannot start right now is still installed"
+    )
+    assert not any("↳ Run Pi" in line for line in lines)
 
     world.agents = {"claude-code": absent, "pi-openai": absent}
     lines = text(world.screen())
@@ -2057,7 +2059,7 @@ def test_agents_that_cannot_be_read_are_all_listed_and_right_starts_none(world, 
     monkeypatch.setattr(controls, "agents", unread)
     screen = world.screen(menu="Investigate")
     for agent in ("Claude", "Pi"):
-        select(screen, f"↳ {agent}")
+        select(screen, f"↳ Run {agent}")
         screen.press("right")
         world.settle()
     assert world.ran == []
@@ -2082,7 +2084,7 @@ def test_an_agent_with_an_open_conversation_is_not_offered_a_second_one(world, m
     assert "  ↳ Claude  conversation open" in text(screen)
     with pytest.raises(AssertionError, match="cannot be selected"):
         select(screen, "↳ Claude")
-    select(world.screen(menu="Investigate"), "↳ Pi")
+    select(world.screen(menu="Investigate"), "↳ Run Pi")
 
 
 @pytest.mark.spec("Provider parity")
@@ -2137,6 +2139,50 @@ def test_one_press_starts_one_assignment_until_its_job_is_listed(world, monkeypa
     screen.press("enter")
     world.settle()
     assert world.ran[2:] == [("claude-code", "/plans", None)]
+
+
+@pytest.mark.spec("TUI actions")
+@pytest.mark.spec("Agent menus")
+def test_a_container_refusal_shows_the_fix_and_keeps_the_diagnostic(world, monkeypatch):
+    offering(world, monkeypatch)
+    world.overview = answer(dispatcher=ready(pi_openai={"reason": "daily-discontinuity"}))
+    refusal = (
+        "agent-dispatcher: the pi-openai/long-model@high override is not eligible: "
+        "pi-openai: route-closed (Pi interactive route unavailable: Triage attempt denied: "
+        "service-unavailable; `container system status` gave no answer) "
+        "— nothing was started and no other route is tried."
+    )
+
+    def refused(*args, **kwargs):
+        raise ValueError(refusal)
+
+    monkeypatch.setattr(tui, "start_agent", refused)
+    screen = world.screen(menu="Investigate")
+    select(screen, "Review Pi limit")
+    lines = text(screen, 42, 26)
+    assert "Daily usage unknown" in " ".join(lines)
+    assert "Usage unknown" in next(line for line in lines if "Review Pi limit" in line)
+    screen.press("enter")
+    world.settle()
+    lines = text(screen, 42, 26)
+    said = " ".join(lines)
+    assert "Pi didn’t start" in said and "container system start" in said
+    assert "[?] Details" in said and "long-model" not in said
+    screen.press("?")
+    assert refusal in world.paged[-1][0] and not world.ran and not world.jobs
+
+
+@pytest.mark.spec("TUI actions")
+def test_a_long_unknown_failure_can_be_read_without_guessing_launch_state(world):
+    world.refusal = "Check your active jobs. " + "more " * 50 + "end."
+    screen = world.screen()
+    screen.press("p")
+    world.settle()
+    said = " ".join(text(screen, 42, 26))
+    assert "Check your active jobs" in said and "[?] Details" in said
+    assert "didn’t start" not in said and said.count("more") < 10
+    screen.press("?")
+    assert world.refusal in world.paged[-1][0] and world.ran == [("pause",)]
 
 
 @pytest.mark.spec("One start at a time")
@@ -2238,7 +2284,7 @@ def test_a_newest_version_that_cannot_be_read_leaves_the_agents_usable(world, mo
     held = {"claude-code": "2.1.99", "pi-openai": None}
     world.overview = answer(dispatcher=ready() | {"guest_clients": held})
     said = text(world.screen(menu="Investigate"))
-    assert "  ↳ Claude" in said and "  ↳ Pi" in said
+    assert "  ↳ Run Claude  Anthropic" in said and "  ↳ Run Pi  OpenAI" in said
     assert not any("Update" in line for line in said)
 
 
@@ -2264,13 +2310,13 @@ def test_start_review_and_attach_are_bound_to_the_displayed_choice(world, monkey
         for menu, issue in (("Check", None), ("Investigate", "acme/app#7")):
             world.ran.clear()
             screen = world.screen(debug=True, menu=menu)
-            select(screen, f"↳ {agent}")
+            select(screen, f"↳ Run {agent}" if issue else f"↳ {agent}")
             screen.press("enter")
             world.settle()
             assert world.ran == [(provider, "/plans", issue)]
     # The queue moved on to another issue under the cursor: Enter does not follow it.
     screen = world.screen(menu="Investigate")
-    select(screen, "↳ Claude")
+    select(screen, "↳ Run Claude")
     world.ran.clear()
     world.queue["queue"]["triage"] = {"repository": "acme/app", "number": 9}
     screen.refresh(queue=True)
@@ -2322,12 +2368,17 @@ def test_choosing_an_agent_for_an_issue_approves_that_run_and_says_so_first(
     offering(world, monkeypatch)
     world.overview = answer(dispatcher=ready())
     screen = world.screen(menu="Investigate")
-    said = " ".join(" ".join(text(screen)).split())
-    assert "Choosing one approves it" in said and "Anthropic (Claude) or OpenAI (Pi)" in said
-    assert "type and Effort" in said and "Next step" in said
-    assert "personal ChatGPT" in said
-
-    select(screen, f"↳ {agent}")
+    select(screen, f"↳ Run {agent}")
+    said = " ".join(" ".join(text(screen, 42, 26)).split())
+    company = "Anthropic" if agent == "Claude" else "OpenAI"
+    assert f"Enter approves one {agent} run" in said and company in said
+    assert "related issues" in said and "repo code" in said
+    assert "type, Effort" in said and "Next step" in said and "labels" in said
+    assert any(
+        "labels, type, Effort" in line and "Next step" in line for line in text(screen, 42, 26)
+    )
+    assert "question" in said and "pause" in said
+    assert ("personal ChatGPT" in said) is (agent == "Pi")
     assert world.chosen == [], "nothing is approved before Enter"
     screen.press("enter")
     world.settle()
@@ -2346,9 +2397,9 @@ def test_an_issue_with_a_proposal_can_be_investigated_again(world, monkeypatch):
     world.settle()
     select(screen, "Investigate again")
     screen.press("enter")
-    assert "Choosing one approves it" in " ".join(" ".join(text(screen)).split())
-
-    select(screen, "↳ Pi")
+    select(screen, "↳ Run Pi")
+    said = " ".join(" ".join(text(screen)).split())
+    assert "Enter approves one Pi run" in said and "Paused or past triage" in said
     screen.press("enter")
     world.settle()
     assert world.chosen == [start_of("pi-openai")]
@@ -2388,7 +2439,7 @@ def test_a_run_past_a_limit_and_a_check_still_ask_in_their_review(world, monkeyp
     offering(world, monkeypatch)
     world.overview = answer(dispatcher=ready(claude_code=STALE))
     screen = world.screen(menu="Investigate")
-    select(screen, "↳ Claude anyway")
+    select(screen, "↳ Review Claude limit")
     screen.press("enter")
     world.settle()
     screen = world.screen(debug=True, menu="Check")
@@ -2403,7 +2454,7 @@ def choosing(world, monkeypatch):
     offering(world, monkeypatch)
     world.overview = answer(dispatcher=ready())
     screen = world.screen(menu="Investigate")
-    select(screen, "↳ Claude")
+    select(screen, "↳ Run Claude")
     screen.press("enter")
     work, done = world.jobs.pop(0)
     done(work(), None)
@@ -2420,7 +2471,8 @@ def waiting_for_approval():
 
 
 def asks(screen):
-    return [line for line in text(screen) if "Review" in line or "Needs you" in line]
+    # Only the pending assignment has a Review action, not Review <agent> limit.
+    return [line for line in text(screen) if "Needs you" in line or "↳ Review  " in line]
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
@@ -2497,14 +2549,36 @@ def test_a_choice_that_is_over_answers_nothing_even_when_its_run_asks(monkeypatc
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
+def test_approval_needs_room_for_the_selected_scope(world, monkeypatch):
+    offering(world, monkeypatch)
+    world.overview = answer(dispatcher=ready())
+    screen = world.screen(menu="Investigate")
+    select(screen, "Run Pi")
+    # The notice goes away on Enter. Its space cannot count until the redraw.
+    screen.notice = "Nothing was answered."
+    assert "resize" in " ".join(text(screen, 42, 12)).lower()
+    screen.press("enter")
+    assert not world.jobs and not world.chosen
+    assert "Enter approves one Pi run" in " ".join(text(screen, 42, 26))
+    screen.press("enter")
+    world.settle()
+    assert world.chosen == [start_of("pi-openai")]
+
+
+@pytest.mark.spec("Start and review in Dispatcher")
 def test_the_menu_says_a_choice_approves_only_for_agents_it_does_approve(world, monkeypatch):
     offering(world, monkeypatch)
     world.overview = answer(dispatcher=ready(pi_openai=STALE))
-    said = " ".join(" ".join(text(world.screen(menu="Investigate"))).split())
-    assert "go to Anthropic (Claude)." in said and "OpenAI (Pi)" not in said
+    screen = world.screen(menu="Investigate")
+    select(screen, "Run Claude")
+    said = " ".join(text(screen))
+    assert "Enter approves one Claude run" in said and "Anthropic" in said
+    select(screen, "Review Pi limit")
+    assert "Enter approves" not in " ".join(text(screen))
+    assert "Review only" in " ".join(text(screen))
 
     world.overview = answer(dispatcher=ready(pi_openai=STALE, claude_code=STALE))
-    assert "Choosing" not in " ".join(text(world.screen(menu="Investigate")))
+    assert "Run Claude" not in " ".join(text(world.screen(menu="Investigate")))
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
