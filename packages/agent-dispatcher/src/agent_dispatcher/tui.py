@@ -1689,11 +1689,13 @@ class Screen:
         team = [
             row for row in self._team_rows(inner, plan, opens=True) if row.key != ("team", name)
         ]
-        chosen = any(row.open for row in team)
+        chosen = any(row.open for row in (rows if told else team))
         if plan["live"]:
             if plan["address"] and not chosen:
                 target = ("attach", plan["address"], plan["child"])
-                line = action_line(inner, "Open its terminal", BACK)
+                # A build's own terminal lists how far it is: its agents have others.
+                label = "Follow its progress" if built else "Open its terminal"
+                line = action_line(inner, label, BACK)
                 act = partial(self._foreground, *target)
                 actions.append(Row(line, target, act, enters=True))
             line = action_line(inner, "Stop", issue_name(plan), "bad")
@@ -1788,7 +1790,17 @@ class Screen:
             mark, style = AGENT_LOOKS[each["state"]]
             weight = "head" if each["state"] == "working" else "dim" if mark == "◇" else ""
             parts = (f"{mark} ", style), (inert(each["name"]), weight)
-            rows.append(Row(phrase(room, *parts, right=inert(each["says"]), tail="dim")))
+            line = phrase(room, *parts, right=inert(each["says"]), tail="dim")
+            begun = each["state"] in ("working", "waiting") and each["says"] != "later"
+            rows.append(self._agent_row(plan, each["id"], line, begun))
+        for agent in plan["board"]["agents"] if plan["board"] else ():
+            if agent["name"] == "lead" and agent["state"] in ("working", "waiting"):
+                mark, style = AGENT_LOOKS[agent["state"]]
+                parts = (f"{mark} ", style), ("The agent that decides", "")
+                line = phrase(room, *parts, right="at work", tail="dim")
+                rows.append(self._agent_row(plan, "lead", line, plan["phase"] != "asking"))
+        if any(row.open for row in rows):
+            rows += wrapped(room, f"Enter opens the agent's session. {BACK}.", "dim")
         rows += [Row(Line())] if steps else []
         if plan["live"]:
             parts = ("Needs you  ", "dim"), ("nothing", "ok")
@@ -1992,7 +2004,7 @@ class Screen:
                 says = triage_consent.inert(each["says"])
                 rows.append(Row(phrase(room, *parts, right=says, tail="dim")))
         # While it asks, its session is closed until the operator has answered.
-        there = opens and job["live"] and job["address"] and job["phase"] != "asking"
+        there = opens and job["phase"] != "asking"
         for agent in board["agents"] if not told else ():
             mark, style = AGENT_LOOKS[agent["state"]]
             line = phrase(
@@ -2003,14 +2015,18 @@ class Screen:
                 right=spelled(self.clock() - agent["since"]) if agent["state"] == "working" else "",
                 tail="dim",
             )
-            key = act = None
-            if there and agent["state"] in ("working", "waiting"):
-                key = ("agent", job["assignment_id"], agent["name"])
-                act = partial(self._foreground, *key)
-            rows.append(Row(line, key, act, enters=act is not None))
+            begun = there and agent["state"] in ("working", "waiting")
+            rows.append(self._agent_row(job, agent["name"], line, begun))
         if said := team_counts(board):
             rows.append(self._team_row(room, job, f"  {said}"))
         return rows
+
+    def _agent_row(self, job: dict, agent: str, line: Line, begun: bool) -> Row:
+        """One of a run's agents; where it has begun, Enter opens the session it works in."""
+        if not (begun and job["live"] and job["address"]):
+            return Row(line)
+        key = ("agent", job["assignment_id"], agent)
+        return Row(line, key, partial(self._foreground, *key), enters=True)
 
     def _team_row(self, room: int, job: dict, said: str) -> Row:
         view = View("team", (job_name(job), job["assignment_id"]))
