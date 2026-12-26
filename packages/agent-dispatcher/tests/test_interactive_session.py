@@ -4,9 +4,10 @@ provider peer. The child the check opens is run here at a pseudo-terminal of the
 import json
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
-from agent_dispatcher import cli, triage_terminal
+from agent_dispatcher import cli, interactive_session, overview, triage_terminal
 from agent_runtime import agent_runtime as runtime
 from agent_runtime import interactive_channel, interactive_launch, pilot_guest
 from agent_runtime import interactive_triage as interactive
@@ -202,6 +203,17 @@ def agent_session(monkeypatch):
     monkeypatch.setattr(controls, "require_operator", REQUIRE_OPERATOR)
     monkeypatch.setattr(runtime, "ps_entry", lambda _pid: (1, "node /opt/bin/claude"))
     return CHECK, "Agent sessions"
+
+
+@pytest.mark.spec("Interactive assignment settlement")
+def test_a_new_investigation_first_frees_the_slots_of_those_that_died(monkeypatch, capsys):
+    monkeypatch.setattr(interactive_session, "_route", lambda *_given: {})
+    monkeypatch.setattr(overview, "free_dead", lambda: ["triage-x"])
+    monkeypatch.setattr(cli, "selection", lambda *_given: None)
+    args = SimpleNamespace(issue=None, any=False)
+    interactive_session._open_investigation(args, None)
+    said = capsys.readouterr().out
+    assert "container delete triage-x" in said and "Candidate: none" in said
 
 
 def agent_investigates(monkeypatch):

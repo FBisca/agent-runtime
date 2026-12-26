@@ -730,20 +730,32 @@ def test_only_the_slot_of_a_run_whose_terminal_is_gone_is_freed_and_only_on_proo
         asked.append(reservation)
         if reservation == "r-unproven":
             raise controls.ControlError("nothing shows that it ended")
-        return {"released": True}
+        return {"released": True, "container": "triage-x"}
 
     monkeypatch.setattr(controls, "reconcile", reconcile)
-    assert overview.free_dead() is True
+    assert overview.free_dead() == ["triage-x"]
     assert asked == ["r-dead", "r-unproven"]
     status["unresolved_operations"] = holds[2:3]
-    assert overview.free_dead() is False, "that one stays the operator's"
+    assert overview.free_dead() is None, "that one stays the operator's"
+    status["unresolved_operations"] = holds
+    monkeypatch.setattr(
+        controls, "reconcile", lambda _hold: {"released": False, "container": "triage-x"}
+    )
+    assert overview.free_dead() is None, "it was free already"
+    monkeypatch.setattr(controls, "reconcile", reconcile)
+
+    order = []
+    monkeypatch.setattr(overview, "dispatcher_status", lambda: order.append("status") or status)
+    monkeypatch.setattr(overview, "live_terminals", lambda: order.append("terminals") or [row])
+    overview.free_dead()
+    assert order == ["status", "terminals"], "one that starts in between never seems gone"
 
     def unknown():
         raise ValueError("hc did not answer")
 
     asked.clear()
     monkeypatch.setattr(overview, "live_terminals", unknown)
-    assert overview.free_dead() is False and not asked
+    assert overview.free_dead() is None and not asked
 
 
 @pytest.mark.spec("Herdr triage visibility")

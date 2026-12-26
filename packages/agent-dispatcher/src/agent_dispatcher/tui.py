@@ -55,6 +55,7 @@ from .reading import REASONS, clean
 BACK = "Ctrl+] back"
 # Reading every project starts several programs for each checkout; reading the runs starts one.
 REFRESH_SECONDS = 60
+FREE_SECONDS = 300  # between two tries to free the slot of a run whose end is not proven
 RUNS_SECONDS = 0.35
 # How often a run that was chosen is looked at until it asks for its approval.
 ANSWER_SECONDS = 0.15
@@ -1078,21 +1079,11 @@ def refresh_quota() -> str:
     return "done"
 
 
-def read_overview() -> dict:
-    """The overview, once the slots of runs that died are free again."""
-    answer = overview.overview()
-    freed = overview.free_dead(answer["dispatcher"])
-    return overview.overview() if freed else answer
-
-
 def release(reservation: str) -> str:
     result = controls.reconcile(reservation)
     text = "released" if result["released"] else "already released, nothing changed"
     if container := result["container"]:
-        text += (
-            f"; if `container list --all` still shows {container}, remove it with "
-            f"`container delete {container}`"
-        )
+        text += f"; {overview.left_behind(container)}"
     return text
 
 
@@ -1146,6 +1137,8 @@ class Screen:
         # A successful run read cannot clear a project scan failure.
         self.scanned = self.outdated = False
         self.reading_runs = self.runs_again = False
+        self.freeing, self.free_again = False, 0.0
+        self.asked_free: set[str] = set()  # the dead runs whose slots were asked back last
         self.queue: dict | None = None
         self.queue_failure: str | None = None
         self.queue_loading = False
@@ -1193,7 +1186,7 @@ class Screen:
         else:
             self.loading = True
             self.picked.clear()
-            self.start(read_overview, partial(self._loaded, self.answer))
+            self.start(overview.overview, partial(self._loaded, self.answer))
             if queue and self.answer is None:
                 self._runs()  # the controls need not wait for the first project scan
         if queue and not self.queue_loading:
@@ -1293,9 +1286,30 @@ class Screen:
             job["assignment_id"] for job in ended
         }:
             self._read_queue()  # which passes over the issue it investigated
+        self._free_dead()
         self._report()
         if self.views[-1].kind == "job":
             self._load(self.views[-1])
+
+    def _free_dead(self) -> None:
+        """Free the slots of the triages that died, beside everything else: the proof can take a while.
+        One that was refused is asked for again only after some minutes."""
+        jobs = overview.triage_jobs(self._status() or {}, ("blocked",))
+        dead = {job["assignment_id"] for job in jobs if job.get("held")}
+        new = dead - self.asked_free or self.clock() >= self.free_again
+        if self.pick or self.freeing or not dead or not new:
+            return
+        self.freeing, self.asked_free = True, dead
+        self.free_again = self.clock() + FREE_SECONDS
+
+        def done(left, _error):
+            self.freeing = False
+            if left is not None:
+                said = "".join(f"; {overview.left_behind(each)}" for each in left)
+                self.notice = f"A triage that died gave its slot back{said}"
+                self._runs()
+
+        self.start(overview.free_dead, done)
 
     def _spared(self, answer: dict) -> dict:
         """The answer without the approvals that a choice made here gives: what was read before

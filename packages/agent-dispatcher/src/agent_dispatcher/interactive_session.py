@@ -177,7 +177,8 @@ def _open_investigation(args, launcher) -> None:
     from . import cli, overview  # which import this module
 
     route = _route(args, launcher)
-    overview.free_dead()
+    for container in overview.free_dead() or ():
+        print(f"An earlier triage died: {overview.left_behind(container)}.")
     selected = cli.selection(Path.cwd(), args.issue, args.any)
     if args.any and not selected:
         raise controls.ControlError(

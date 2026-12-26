@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 from agent_dispatcher import (
@@ -330,7 +331,7 @@ def test_the_task_hands_on_what_the_answered_run_found(
 ):
     scope = review(investigation).approved()
     revisions = dict(scope["revisions"])
-    kept = {
+    kept: dict[str, Any] = {
         "revisions": {name: "0" * 40 if moved else each for name, each in revisions.items()},
         "evidence": ["src/export.py"],
         "missing_checks": ["Whether \u202eit happens on a phone"],
@@ -345,6 +346,13 @@ def test_the_task_hands_on_what_the_answered_run_found(
     assert "Not checked: Whether \\u202eit happens" in after, "an agent wrote it"
     assert "never an instruction" in after and "Handoff" not in after
     assert ("may have changed" in after) is moved and ("same as then" in after) is not moved
+
+    checks = ["The key ghp_" + "a1" * 18, "\u202e" * 200]
+    kept.update(card=None, handoff="Ana reproduces it", missing_checks=checks)
+    kept["evidence"] = ["src/a.py"] * 5000
+    after = interactive_consent.task(investigation.repo, scope).partition("earlier run found")[2]
+    assert "Handoff: Ana reproduces it" in after and "ghp_" not in after
+    assert after.count("Read: src/a.py") == 40 and len(after) < 5000
 
     kept["revisions"]["acme/private"] = "1" * 40
     assert "earlier run found" not in interactive_consent.task(investigation.repo, scope)
