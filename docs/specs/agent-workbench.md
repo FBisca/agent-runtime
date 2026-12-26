@@ -183,6 +183,10 @@ The TUI and the panel SHALL list the triage runs under a header of their own and
 - WHEN some runs ended without a proposal
 - THEN one line counts them until the operator opens it, and every other run has a row with its outcome and, once it is over, how long ago that was; the line stays as the operator left it after a restart
 
+#### Scenario: a fresh start
+- WHEN the operator presses Clear under the list
+- THEN every finished run goes into that one line, also after a restart, and still opens from there; a run that goes on or whose proposal waits for the operator stays, and nothing of any run is removed
+
 #### Scenario: a run that is over
 - WHEN the operator presses Enter or Right on it
 - THEN the screen shows how it ended, when, how long it took and, without a proposal, why, and offers what can be read of it

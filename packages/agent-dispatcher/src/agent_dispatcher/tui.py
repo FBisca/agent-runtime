@@ -152,6 +152,7 @@ AGENT_LOOKS = {
 UPDATED = {"updated": "updated", "left": "issue left as it was"}
 # What `folds` keeps once the operator opens the runs that ended without a proposal.
 EARLIER = "runs without a proposal"
+CLEARED = "cleared "  # and the run, once the operator took it off the list
 # What the runtime says of an agent whose guest was never prepared: it is not installed.
 NOT_INSTALLED = "guest-unprepared"
 STATES = {"DRAFT": "needs approval", "APPROVED": "ready to start"}
@@ -1687,9 +1688,12 @@ class Screen:
             )
 
     def _run_rows(self, room: int) -> list[Row]:
-        """Every run in sight but those that ended with nothing to read, which fold into one line."""
+        """Every run in sight but those that ended with nothing to read or were cleared, which fold
+        into one line."""
         jobs = (self._status() or {}).get("interactive_jobs", ())
-        earlier = [job for job in jobs if job["phase"] in overview.ENDED and not job.get("result")]
+        over = [job for job in jobs if job["phase"] in overview.ENDED]
+        cleared = [job for job in over if CLEARED + job["assignment_id"] in self.folded]
+        earlier = [job for job in over if job in cleared or not job.get("result")]
         rows = []
         for job in jobs:
             if job not in earlier:
@@ -1698,10 +1702,19 @@ class Screen:
                     rows += past_limits(room, job) + self._team_rows(room, job)
         if earlier:
             opened = EARLIER in self.folded
-            said = f"{'▾' if opened else '▸'} {len(earlier)} without a proposal"
+            what = "earlier" if cleared else "without a proposal"
+            said = f"{'▾' if opened else '▸'} {len(earlier)} {what}"
             fold = partial(self._fold, EARLIER)
             rows.append(Row(Line(said, style="dim"), ("earlier",), fold, enters=not opened))
             rows += [self._job_row(room, job) for job in earlier] if opened else []
+        # One whose proposal still waits for the operator stays in sight.
+        done = [job for job in over if job not in earlier and not overview.is_held(job)]
+        if done:
+            line = action_line(room, "Clear", f"{len(done)} finished")
+            names = {
+                CLEARED + job["assignment_id"] for job in over if job in done or job in earlier
+            }
+            rows.append(Row(line, ("clear",), partial(self._clear, names)))
         return rows
 
     def _planned_rows(self, room: int, step: str) -> list[Row]:
@@ -3117,6 +3130,14 @@ class Screen:
     def _fold(self, repo: str) -> None:
         """Folds what is open or opens what is folded, and keeps that for the next start."""
         self.folded ^= {repo}
+        self._keep_folds()
+
+    def _clear(self, names: set[str]) -> None:
+        """Take finished runs off the list. Nothing of them is removed: they open from the one line."""
+        self.folded = {each for each in self.folded if each != EARLIER} | names
+        self._keep_folds()
+
+    def _keep_folds(self) -> None:
         if self.folds:
             try:
                 self.folds.parent.mkdir(parents=True, exist_ok=True)
