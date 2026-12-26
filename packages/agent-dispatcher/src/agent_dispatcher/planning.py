@@ -212,6 +212,8 @@ def runs(kind: str = "planning") -> list[Run]:
 
 def listed(kind: str = "planning") -> list[dict]:
     """Every run the operator has not set aside, as the screen shows a run of the Dispatcher."""
+    from . import building
+
     found, anew = [], set()
     for run in runs(kind):
         if run.phase == "set aside":
@@ -220,8 +222,8 @@ def listed(kind: str = "planning") -> list[dict]:
         gone = run.phase not in OVER and not live
         if gone and getattr(run, "renews", False):  # it is as built as before
             run = load(run.id)  # nobody else writes to it any more, and it may have ended well
-            if run.phase not in OVER:
-                run.enter("failed", VANISHED)
+            if run.phase not in OVER and isinstance(run, building.Build):
+                run.cut_short()
             gone = False
         if live and run.instead:
             anew.add(run.instead)

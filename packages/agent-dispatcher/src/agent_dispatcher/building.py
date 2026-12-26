@@ -119,7 +119,8 @@ UNSHOWN = {
     "recommendation": "Open the leader to read what it asks.",
     "why": "Its own words could not be shown here: they were empty, or may hold a secret.",
 }
-FINDS = re.compile(r"""^\s*(?:export\s+PATH=(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*)+""")
+FINDS = re.compile(r"""^\s*(?:(?:export\s+)?PATH=(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)?\s*)+""")
+CUT = "Get it ready did not finish"  # what a try says that brought nothing whole
 PULL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)")
 
 
@@ -138,7 +139,7 @@ class Build(planning.Run):
     became: str = ""  # what the owner did with that pull request: "merged" or "closed"
     clash: bool = False  # whether that one conflicts with the default branch now
     renews: bool = False  # whether it is only brought up to date, which its owner asked for
-    renewed: dict = field(default_factory=dict)  # when it was last, what was solved, what fails
+    renewed: dict = field(default_factory=dict)  # when it was last, and how it was checked
 
     COMMAND: ClassVar[str] = "build"
     BUSY: ClassVar[str] = "another plan is being built; one runs at a time"
@@ -153,8 +154,14 @@ class Build(planning.Run):
         request waits for its owner again."""
         if self.renews and phase in ("failed", "stopped"):
             self.renews = False
-            phase, note = "ready", _line(f"It was not brought up to date: {note}")
+            phase, note = "ready", _line(f"{CUT}: {note}")
         super().enter(phase, note)
+
+    def cut_short(self) -> None:
+        """Note that the try to bring it up to date ended with its terminal."""
+        self.renews, self.phase, self.ended = False, "ready", time.time()
+        self.note = f"{CUT}: {planning.VANISHED}"
+        self.save()
 
     CLOSED: ClassVar[str] = "No agent works on this step right now."
 
@@ -182,6 +189,7 @@ class Build(planning.Run):
             "checks": checks(self, card) if self.phase == "ready" else [],
             "pull": self.pull if self.phase == "ready" else "",
             "doing": self.note if self.renews else "",
+            "cut": self.note if self.note.startswith(CUT) and not self.became else "",
         }
 
     def close(self) -> None:
@@ -262,7 +270,9 @@ def renew(name: str) -> Build:
     it. Only they ask for that: it costs a run of all tests, so nothing does it by itself."""
     run = planning.load(name)
     if isinstance(run, Build) and run.renews and planning.ended_early(run):
-        run.enter("failed", planning.VANISHED)  # the try before this one
+        if time.time() - run.began < planning.OPEN_SECONDS:  # its terminal opens only now
+            raise Refused(run.BUSY)
+        run.cut_short()
     if not isinstance(run, Build) or run.phase != "ready" or not run.pull or run.became:
         raise Refused("only a build whose pull request waits for you can be made ready")
     planning.may_start("building", run.repository, run.cli)
@@ -474,7 +484,8 @@ def setup(name: str) -> int:
     starts are other people's programs. One thing it may do that an agent may not: unpack a package
     that holds agent settings of its own, in the run's home."""
     run, tree = planning.load(name), Path.cwd()
-    done = made_ready(run, run_place.folder(run.id) / "place" / "place.json", tree)
+    file, root = run_place.folder(run.id) / "place", os.environ.get("ORCHESTRATE_MAIN_ROOT", "")
+    done = made_ready(run, file / "place.json", tree, root)
     print(done.stdout[-4000:])
     if not done.returncode:
         whole = run.folder / "set-up" / tree.name
@@ -483,7 +494,7 @@ def setup(name: str) -> int:
     return done.returncode
 
 
-def made_ready(run: planning.Run, file: Path, tree: Path) -> subprocess.CompletedProcess:
+def made_ready(run: planning.Run, file: Path, tree: Path, root: str) -> subprocess.CompletedProcess:
     """Run the repository's own setup in this checkout, in this place."""
     said = json.loads(file.read_bytes())
     listed = json.loads((file.parent / "commands.json").read_bytes())
@@ -493,7 +504,6 @@ def made_ready(run: planning.Run, file: Path, tree: Path) -> subprocess.Complete
     opened.write_text(json.dumps(listed), encoding="utf-8")
     at = said["sandbox"].index("--settings") + 1
     said["sandbox"][at] = str(opened)
-    root = os.environ.get("ORCHESTRATE_MAIN_ROOT", "")
     told = (run.folder / "setup.sh").read_text(encoding="utf-8")
     if "sparse-checkout" in told:
         _git("sparse-checkout", "set", "--no-cone", "/*", cwd=tree)
@@ -1154,16 +1164,14 @@ def _current(run: Build) -> list[list]:
     said = []
     if run.renewed:
         at = time.strftime("%d %b, %H:%M", time.localtime(run.renewed["at"])).lstrip("0")
-        said = [[True, f"It has all of {run.main} from {at}, and GitHub's tests passed"]]
-        if run.renewed["fails"]:
-            names = ", ".join(run.renewed["fails"])
-            said = [
-                [False, f"It has all of {run.main} from {at}, and GitHub's tests fail: {names}"]
-            ]
-        elif run.renewed["fails"] is None:
-            said = [
-                [False, f"It has all of {run.main} from {at}, and nobody saw GitHub's tests pass"]
-            ]
+        tests = run.renewed["tests"]
+        how = {
+            "passed": "GitHub's tests passed",
+            "none": "GitHub ran no tests on it",
+            "waited for": "nobody saw GitHub's tests pass",
+        }
+        told = how[tests] if isinstance(tests, str) else f"GitHub's tests fail: {', '.join(tests)}"
+        said = [[tests == "passed", f"It has all of {run.main} from {at}, and {told}"]]
         if run.renewed["read"]:
             said.append([True, "What did not fit was solved, and another agent checked it"])
     if run.clash:

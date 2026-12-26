@@ -1884,6 +1884,9 @@ class Screen:
         names = [name for name in ("today", "after") if told[name]]
         if plan["phase"] == "ready":
             rows = self._in_seconds(room, told, "change", tuple(names))
+            rows += (
+                [*wrapped(room, inert(told["cut"]), "need"), Row(Line())] if told.get("cut") else []
+            )
             for well, says in told["checks"]:
                 for at, row in enumerate(wrapped(room - 2, inert(says))):
                     mark = ("✓ " if well else "! ") if not at else "  "

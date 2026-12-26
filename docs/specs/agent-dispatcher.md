@@ -1358,10 +1358,10 @@ A build whose pull request waits SHALL be brought up to date with the default br
 
 #### Scenario: S2
 - WHEN the owner asks for it and both sides fit together
-- THEN the merge is made and pushed without an agent, and the build waits again once GitHub's tests passed on it
+- THEN the merge is made and pushed without an agent, and the build waits again once GitHub's tests are over; it says whether they passed, failed, or none ran
 
 #### Scenario: S3
-- WHEN both sides changed the same place, or GitHub's tests fail on what fits as text
+- WHEN both sides changed the same place, or GitHub's tests fail on what fits as text and did not fail before
 - THEN one agent solves it in the sandbox, another one that can change nothing checks it, and only what that one passed is pushed; where both sides cannot be kept, the owner is asked
 
 #### Scenario: S4
@@ -1369,7 +1369,7 @@ A build whose pull request waits SHALL be brought up to date with the default br
 - THEN nothing unchecked was pushed, and the pull request waits for its owner as before, with why
 
 #### Scenario: S5
-- WHEN somebody else pushed to that branch, or the pull request is closed, comes from a protected branch or goes elsewhere
+- WHEN somebody else pushed to that branch, or the pull request was closed, also while it was solved, or it comes from a protected branch or goes elsewhere
 - THEN nothing is pushed, and never by force
 
 ### Requirement: No agent waits at a question about the run's own copy

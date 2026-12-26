@@ -3,7 +3,7 @@
 
 A change was built, reviewed and tested, and waits to be merged. Meanwhile the default branch got other changes, and the two do not fit together. You solve that. The change is meant to do this: {goal}
 
-- The code is in `{code}`, your folder. A merge of `{main}` into the change may be under way there.
+- The code is in `{code}`, your folder. The change ended at commit `{branch}`, and the default branch is at `{main}`. Their merge may be under way in your folder, or made already.
 - The change alone is what `git log {main}..{branch}` shows, and what came since is `git log {branch}..{main}`.
 
 What to solve comes as a line here. For each file:
