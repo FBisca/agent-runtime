@@ -9,4 +9,4 @@ Your plan is where you wrote it, in `{plans}/{slug}/`, and your card in `{card}`
 
 Change only what these words, the open concerns and that need. Do the work that is left, not the whole process again: a small change needs no other agent. Start `gather` only for what you have not read, and `decision` only for a choice that neither the owner nor the log has settled; you still decide nothing yourself. Keep the number of every decision that stands; a new one gets the next number. Leave out the section Open concerns: Dispatcher writes it.
 
-Every rule and limit of your first message holds, and so do its paths. Done when `plan check` exits 0, the brief and the card are true again and every agent you started is stopped. End with one line and nothing after it: `PLAN {slug}`.
+Every rule and limit of your first message holds, and so do its paths. Done when `plan check` exits 0, the brief and the card are true again and every agent you started is stopped. Then hand in `what: plan` with `content` {"name": "{slug}"}. That tool, `hand_in`, is how you answer now, also with a `what: question` for the owner, whatever your first message said about a last line or a file.

@@ -9,6 +9,6 @@ Settle each one now, before the owner reads the plan. Open the source it names f
 
 Change only what these concerns need. Keep the plan's folder and the number of every decision; a new decision gets the next number. Your rules still hold: you decide nothing yourself, so start `decision` when a concern opens a decision, and only then. Correct the card where it is no longer true.
 
-Write `{settled}` as one JSON object with one plain sentence for each concern on what you did, or why nothing: {"C1": "<sentence>"}. It names exactly these: {names}.
+Done when `plan check` exits 0 again and every agent you started is stopped. Then hand in the plan again, `what: plan`, with one more field in its `content`: `settled`, one plain sentence for each concern on what you did, or why nothing. It names exactly these: {names}.
 
-Done when `plan check` exits 0 again and every agent you started is stopped. End as before, with the line that begins with `PLAN`.
+{"name": "<the plan's folder>", "settled": {"C1": "<sentence>"}}

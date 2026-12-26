@@ -27,9 +27,8 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
-from functools import partial
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from agent_orchestrator import config
 
@@ -44,13 +43,15 @@ from . import (
     publishing,
     run_place,
     team_board,
-    triage,
     triage_sources,
     triage_terminal,
     trusted,
 )
 from .discovery import PreviewError
 from .places import Refused
+
+if TYPE_CHECKING:
+    from .leader import Leader
 
 RUN = re.compile(r"(planning|building)-[0-9a-f]{12}")
 LARGE, MEDIUM = "large", "medium"
@@ -64,23 +65,20 @@ SKILLS = ("start-planning", "orchestrate", "grilling")
 ROUNDS, TURN_SECONDS, WAIT_SECONDS = 4, 5_400, 2.0
 # How many questions one run may ask, and how long an agent that is told to end may take.
 QUESTIONS, END_SECONDS = 20, 5.0
-# How long an answer or an error must be the last thing in a session before it counts as the end of a
-# turn, how often the session is looked at, and how often its helpers are.
-SETTLE_SECONDS, ERROR_SECONDS, LOOK_SECONDS, HELPER_SECONDS = 4.0, 300.0, 0.5, 3.0
-# How long whoever typed into a session may be silent before the run goes on without them.
-PERSON_SECONDS = 600
+# How long an error must be the last thing in a session before it counts, how often the session is
+# looked at, and how often its helpers are.
+ERROR_SECONDS, LOOK_SECONDS, HELPER_SECONDS = 300.0, 0.5, 3.0
 # How long after an agent it started was last seen at work the runtime may take to wake it.
 WAKE_SECONDS = 30
 # How long a session may show nothing before its row says that it may wait for somebody.
 SILENT_SECONDS = 180
-OWN = ("lead", "reviewer")  # the agents a run starts itself
 OVER = ("ready", "failed", "stopped", "set aside")
 ROUTES = {"claude": "claude-code", "pi": "pi-openai"}
 # How long a run may take to open its terminal.
 OPEN_SECONDS = 60
 # A plan is read from text: pictures and films would only be copied.
 PICTURES = ("png", "jpg", "jpeg", "webp", "gif", "mp4", "mov", "pdf")
-PLAN = re.compile(r"PLAN (\d{4}-\d\d-\d\d-[a-z0-9][a-z0-9-]*)\s*\Z")
+PLAN = re.compile(r"\d{4}-\d\d-\d\d-[a-z0-9][a-z0-9-]*")
 
 
 class Failed(PreviewError):
@@ -124,12 +122,17 @@ class Run:
         return triage_terminal.named(self.id, self.repository, self.number, self.cli)
 
     @property
+    def reviewer(self) -> str:
+        """The name of the terminal its reviewer has under that one."""
+        return triage_terminal.named(f"review-{self.id}", self.repository, self.number, self.cli)
+
+    @property
     def folder(self) -> Path:
         return _runs(self.id.partition("-")[0]) / self.id
 
     def sessions(self, agent: str) -> list[str]:
         """The names of the terminals this one of its team may work in."""
-        return [agent]
+        return [self.reviewer if agent == "reviewer" else agent]
 
     @property
     def room(self) -> Path:
@@ -328,11 +331,11 @@ def _name(run: Run) -> str:
 
 
 def where(name: str, agent: str) -> tuple[str, str]:
-    """The live terminal this agent of a run works in, and its name. The agents the run starts itself
-    take turns in the run's own; each one those start has another under it."""
+    """The live terminal this agent of a run works in, and its name. The leader has the run's own;
+    every other one has another under it."""
     run = load(name)
     own = _terminal(run)
-    if agent in OWN:
+    if agent == "lead":
         return own, _name(run)
     names = run.sessions(agent)
     found = [
@@ -580,7 +583,8 @@ AGAIN = """
 them, and give them to `decision` as settled. Answer every concern in the brief, by a change or by why \
 not. Keep what still holds, check it against the code again, and write a whole new plan.
 """
-COPIES = ("desk", "given", "review")
+SEAT = "reviewer"  # what its reviewer's own terminal starts from
+COPIES = ("desk", "given", "review", "in", "in-review", SEAT)
 
 
 def lives(run: Run) -> bool:
@@ -636,6 +640,9 @@ def _stopped(*_) -> None:
 
 def _cleared(run: Run) -> None:
     """Drop the run's copies. What it wrote, its logs and the record of its places stay."""
+    from . import seat
+
+    seat.Beside(run.room / SEAT, run.reviewer).close()  # one that a killed run left open
     for each in (run.id, f"{run.id}-review"):
         run_place.close(each)
     for name in COPIES:
@@ -643,25 +650,44 @@ def _cleared(run: Run) -> None:
 
 
 def _plan(run: Run) -> None:
+    """Have the plan written, read by another agent and corrected, in sessions that stay open."""
+    from . import leader
+
     checkout = Path((run.folder / "checkout").read_text(encoding="utf-8"))
     board = team_board.Board(run.id)
     run.enter("preparing", "copies the repositories and the latest skills")
     desk = _desk(run, checkout)
-    file = run_place.create(run.id, "planning", run.repository, [desk.cwd], desk.read)
+    into = leader.folder(run.room / "in")
+    file = run_place.create(
+        run.id, "planning", run.repository, [desk.cwd], desk.read, hands_in=into
+    )
     home = Path(json.loads(file.read_bytes())["environment"]["HOME"])
     for each in desk.cwd.iterdir():  # so that the settings that name a repository by `~` hold too
         (home / each.name).symlink_to(each)
-    lead = Agent(run, board, "lead", file, desk.cwd)
-    whole = _prompt("plan-lead.md", desk.words)
-    goes_on = lead.resumed and _laid_out(run, desk)
-    begins = _prompt("plan-again.md", desk.words) if goes_on else whole
-    written = _corrected(run, board, desk, checkout, lead, Task(begins, whole))
-    _shown(run, board, written)
-    run.enter("reviewing", "another agent reads the plan and cannot change it")
-    reviewer, asks, weighs = _reviewed(run, board, desk, written.checked.ids)
-    came = {}
-    if gaps := [name for name, severity in weighs.items() if severity == BLOCKER]:
-        written, came = _settling(run, board, desk, checkout, (lead, reviewer), written, gaps)
+    does = ("plans", "waits while the plan is read")
+    lead = leader.Leader(run, board, "lead", file, desk.cwd, into, alone=False, doing=does)
+    with contextlib.ExitStack() as sessions:
+        sessions.callback(lead.close)
+        goes_on = lead.resumed and _laid_out(run, desk)
+        again = _told(run, "again", _prompt("plan-again.md", desk.words)) if goes_on else ""
+        lead.start(_prompt("plan-lead.md", desk.words), "Plan it now, and hand in the plan.", again)
+        written = _corrected(run, board, desk, checkout, lead, Task())
+        _shown(run, board, written)
+        run.enter("reviewing", "another agent reads the plan and cannot change it")
+        reviewer = _reviewer(run, board, desk)
+        sessions.callback(reviewer.close)
+        reviewer.meanwhile, lead.meanwhile = lead.look, reviewer.look
+        asks, weighs = _reviewed(board, reviewer, written.checked.ids)
+        came = {}
+        if gaps := [name for name, severity in weighs.items() if severity == BLOCKER]:
+            written, came = _settling(run, board, desk, checkout, (lead, reviewer), written, gaps)
+    _finished(run, written, asks, weighs, came)
+
+
+def _finished(
+    run: Run, written: "Written", asks: list[dict], weighs: dict[str, str], came: dict[str, dict]
+) -> None:
+    """Put what is open into the card and the brief, and have the plan wait for the owner."""
     card = written.card
     if card:
         # What the reviewer asks comes from outside the plan, so two of those always have room.
@@ -688,12 +714,10 @@ WRITTEN_CARD = "card-as-written.json"  # what the planner goes on from when the 
 
 @dataclass
 class Task:
-    """What the planner is told, and what what it then writes has to hold beside a whole plan."""
+    """What the planner is at, and what it hands in has to hold beside a whole plan."""
 
-    begins: str
-    anew: str = ""  # said instead where its earlier conversation cannot be opened again
     note: str = ""
-    holds: Callable[[plan_check.Checked], None] = lambda _checked: None
+    holds: Callable[[plan_check.Checked, dict], None] = lambda _checked, _given: None
 
 
 @dataclass
@@ -747,7 +771,7 @@ def _settling(  # noqa: PLR0913 - what one round between the two needs
     board: team_board.Board,
     desk: "Desk",
     checkout: Path,
-    agents: tuple["Agent", "Agent"],
+    agents: tuple["Leader", "Leader"],
     written: Written,
     gaps: list[str],
 ) -> tuple[Written, dict[str, dict]]:
@@ -757,28 +781,25 @@ def _settling(  # noqa: PLR0913 - what one round between the two needs
     lead, reviewer = agents
     raised = [row for row in (team_board.read(run.id) or {})["concerns"] if row["id"] in gaps]
     told = [{k: row[k] for k in ("id", "about", "concern", "suggestion")} for row in raised]
-    names, file = ", ".join(gaps), desk.cwd / "settled.json"
+    names = ", ".join(gaps)
     how: dict[str, str] = {}
 
-    def holds(checked: plan_check.Checked) -> None:
+    def holds(checked: plan_check.Checked, given: dict) -> None:
         logged = {each.id for each in checked.decisions}
         if gone := [x.id for x in written.checked.decisions if x.id not in logged]:
             raise plan_check.Refused(f"brief.md: {', '.join(gone)} left the log; keep each number")
-        try:
-            said = triage.parsed(_text(file).encode())
-        except ValueError:
-            said = None
+        said = given.get("settled")
         if not isinstance(said, dict) or set(said) != set(gaps):
-            raise plan_check.Refused(f"settled.json: write one object that names exactly {names}")
+            raise plan_check.Refused(f"`settled` must be one object that names exactly {names}")
         how.update({name: plan_concerns.plain(each) for name, each in said.items()})
 
     open_ = {"settled": False, "how": "", "why": "Its planner could not settle it."}
     came = {name: dict(open_) for name in gaps}
-    words = {"settled": str(file), "names": names, "concerns": _quoted(told)}
+    words = {"names": names, "concerns": _quoted(told)}
     note = f"settles {len(gaps)} concern{'' if len(gaps) == 1 else 's'} of the reviewer"
-    task = Task(_prompt("plan-settle.md", words), note=note, holds=holds)
     try:
-        better = _corrected(run, board, desk, checkout, lead, task)
+        lead.ask(_told(run, "settle", _prompt("plan-settle.md", words)))
+        better = _corrected(run, board, desk, checkout, lead, Task(note, holds))
         if written.card and not better.card:
             raise Failed("the corrected plan has no card that a person can read")
         earlier = run.room / "given" / "earlier"
@@ -795,7 +816,8 @@ def _settling(  # noqa: PLR0913 - what one round between the two needs
     plan = str(run.room / "given" / "plan")
     words = {"plan": plan, "earlier": str(earlier), "names": names, "concerns": _quoted(told)}
     with contextlib.suppress(Exception):  # it is then open, as nobody said that it is settled
-        came |= {k: came[k] | v for k, v in _rechecked(reviewer, words, gaps).items()}
+        reviewer.ask(_told(run, "recheck", _prompt("plan-recheck.md", words)))
+        came |= {k: came[k] | v for k, v in _rechecked(reviewer, gaps).items()}
     return better, came
 
 
@@ -803,24 +825,28 @@ def _quoted(rows: list[dict]) -> str:
     return f"```json\n{json.dumps(rows, ensure_ascii=False, indent=1)}\n```"
 
 
-def _rechecked(reviewer: "Agent", words: dict[str, str], gaps: list[str]) -> dict[str, dict]:
+def _told(run: Run, name: str, text: str) -> str:
+    """The line that asks for this: it is typed, and what it is about stands in a file, where the agents
+    and whoever looks at their sessions read it, and no agent can write."""
+    file = run.room / "given" / f"{name}.md"
+    file.write_text(text, encoding="utf-8")
+    return f"Read {file} and do what it says."
+
+
+def _rechecked(reviewer: "Leader", gaps: list[str]) -> dict[str, dict]:
     """What the reviewer says of each concern it raised, once its planner answered."""
-
-    def over(said: str) -> bool:
-        return _last_list(said) is not None
-
-    said = reviewer.turn(_prompt("plan-recheck.md", words), over)
     for left in (True, False):
+        what, given = reviewer.handed()
         found = {
             each["id"]: {"settled": each["settled"], "why": plan_concerns.plain(each.get("why"))}
-            for each in _last_list(said) or ()
+            for each in _rows(given, "settled") or ()
             if each.get("id") in gaps and isinstance(each.get("settled"), bool)
         }
-        if left and set(found) != set(gaps):
-            more = (
-                f"Give one entry for each of {words['names']}, in one JSON array, and end with it."
-            )
-            said = reviewer.turn(more, over)
+        if left and (what != "settled" or set(found) != set(gaps)):
+            reviewer.back(f"Hand in `settled`, with one entry for each of {', '.join(gaps)}.")
+            continue
+        break
+    reviewer.settled()
     return found
 
 
@@ -837,61 +863,55 @@ def _offered(run: Run) -> None:
     publishing.withdraw(old)
 
 
-def _corrected(  # noqa: PLR0913 - what a turn of the planner needs
+def _corrected(  # noqa: PLR0913 - what the planner is held to
     run: Run,
     board: team_board.Board,
     desk: "Desk",
     checkout: Path,
-    lead: "Agent",
+    lead: "Leader",
     task: Task,
 ) -> Written:
-    """The plan the lead writes, corrected until it holds, and its card."""
-
-    def over(said: str) -> bool:
-        return bool(PLAN.search(said)) or os.path.lexists(desk.question)
-
-    left_to_ask, unread = iter(range(QUESTIONS)), []
-
-    def answered(said: str) -> str:
-        while os.path.lexists(desk.question):
-            if next(left_to_ask, None) is None:
-                raise Failed(f"it asked more than {QUESTIONS} questions")
-            said = lead.turn(_asked(run, board, desk.question, unread), over)
-        return said
-
+    """The plan the lead hands in, corrected until it holds, and its card. Its questions on the way go
+    to the owner."""
     run.enter("planning", task.note)
-    said = lead.turn(task.begins, over, task.anew)
     whole: Written | None = None
-    for left in reversed(range(ROUNDS)):
+    left, asked, unread = ROUNDS, 0, []
+    while True:
         try:
-            said = answered(said)
-            found = _whole(run, desk, checkout, said)
-            task.holds(found.checked)
+            what, given = lead.handed()
+        except Failed:
+            if not whole:
+                raise
+            return whole  # one that held before its card was corrected is not lost for that
+        if what == "question":
+            if (asked := asked + 1) > QUESTIONS:
+                raise Failed(f"it asked more than {QUESTIONS} questions")
+            _asked(run, board, lead, given, unread)
+            continue
+        if what != "plan":
+            lead.back("Hand in the `plan`, or a `question` for the owner.")
+            continue
+        left -= 1
+        try:
+            found = _whole(run, desk, checkout, given)
+            task.holds(found.checked, given)
             whole = found
             wrong = _card(desk, whole)
         except plan_check.Refused as error:
             wrong = str(error)
             if not left and not whole:
                 raise Failed(f"the plan was still not whole: {wrong}") from error
-        if not wrong or not left:
-            break
+        if whole and not (wrong and left):
+            lead.settled("The plan is kept. Nothing else is asked of you now.")
+            _dismissed((run.reviewer,))
+            return whole
         run.enter("planning", f"corrects the plan: {_line(wrong)}")
-        try:
-            said = lead.turn(
-                f"The plan is not accepted yet. {wrong}\nCorrect it and end as before.", over
-            )
-        except Failed:
-            if not whole:
-                raise
-            break
-    # One that held before its card was corrected is not lost for that.
-    assert whole
-    return whole
+        lead.back(f"The plan is not accepted yet. {wrong}\nCorrect it and hand it in again.")
 
 
-def _whole(run: Run, desk: "Desk", checkout: Path, said: str) -> Written:
-    """The plan the lead ended with, once it holds."""
-    folder = _written(desk, said)
+def _whole(run: Run, desk: "Desk", checkout: Path, given: dict) -> Written:
+    """The plan the lead handed in, once it holds."""
+    folder = _written(desk, given)
     texts = [_text(folder / name) for name in ("plan.yaml", "brief.md")]
     checked = plan_check.checked(checkout, run.revisions["code"], *texts)
     return Written(folder.name, texts, checked)
@@ -917,7 +937,6 @@ class Desk:
     cwd: Path
     read: list[Path]
     plans: Path
-    question: Path
     card: Path
     words: dict[str, str]
 
@@ -962,7 +981,6 @@ def _desk(run: Run, checkout: Path) -> Desk:
         "prompts": str(given),
         "again": told,
         "before": str(given / "before"),
-        "question": str(desk / "question.json"),
         "card": str(desk / "card.json"),
         "date": date.today().isoformat(),
         "cli": run.cli,
@@ -970,7 +988,7 @@ def _desk(run: Run, checkout: Path) -> Desk:
         "large": MODELS[run.cli][LARGE],
     }
     read = [given, *(desk / _under_home(source) for source in sources if source != beside)]
-    return Desk(desk, read, plans, desk / "question.json", desk / "card.json", words)
+    return Desk(desk, read, plans, desk / "card.json", words)
 
 
 def _under_home(folder: Path) -> Path:
@@ -1078,40 +1096,44 @@ def _text(file: Path) -> str:
         raise plan_check.Refused(f"{file.name}: it is missing or no plain text") from error
 
 
-def _written(desk: Desk, said: str) -> Path:
-    """The folder the lead ended with."""
-    found = PLAN.search(said)
-    if not found:
-        raise plan_check.Refused("your last line must be PLAN and the name of the plan's folder")
-    folder = desk.plans / found[1]
+def _written(desk: Desk, given: dict) -> Path:
+    """The folder of the plan the lead handed in."""
+    name = given.get("name")
+    if not isinstance(name, str) or not PLAN.fullmatch(name):
+        raise plan_check.Refused("`name` must be the name of the plan's folder")
+    folder = desk.plans / name
     if folder.resolve() != folder or not folder.is_dir():  # nor behind a link
-        raise plan_check.Refused(f"{found[1]} is no folder in {desk.plans}")
+        raise plan_check.Refused(f"{name} is no folder in {desk.plans}")
     return folder
 
 
-def _asked(run: Run, board: team_board.Board, file: Path, unread: list[str]) -> str:
-    """Put the lead's question to the owner and wait for the answer, which is the lead's next turn.
+def _asked(
+    run: Run, board: team_board.Board, lead: "Leader", given: dict, unread: list[str]
+) -> None:
+    """Put the lead's question to the owner, wait for the answer and type it into the lead's session.
     `unread` holds what was sent back so far because a person could not follow it."""
-    try:
-        asked = triage.parsed(_text(file).encode())
-    except (ValueError, plan_check.Refused):
-        asked = None
-    file.unlink()
     name = f"Q{len((team_board.read(run.id) or {}).get('questions', ())) + 1}"
-    row = asked if isinstance(asked, dict) else {}
     try:
-        row = plan_card.put(run.folder, row, name)
+        row = plan_card.put(run.folder, given, name)
     except plan_check.Refused as error:
         if len(unread) < plan_card.TRIES:
             unread.append(str(error))
-            return f"Your question was not passed on: {error}. Write it again."
-        row = {k: _line(v) for k, v in plan_card.as_it_is(row).items()}
+            lead.back(f"Your question was not passed on: {error}. Hand it in again.")
+            return
+        row = {k: _line(v) for k, v in plan_card.as_it_is(given).items()}
     kept = board.tell({**row, "tell": "question", "id": name, "agent": "lead"})
     if not kept["kept"]:
-        return f"Your question was not passed on: {kept['refused']}. Write it again."
-    answer = _answered(run, board, name, row)
+        lead.back(f"Your question was not passed on: {kept['refused']}. Hand it in again.")
+        return
+    lead.keep("The owner is asked. End your turn: their answer comes here.")
+
+    def meanwhile() -> None:  # the owner can talk to it about the question before they answer
+        lead.look()
+        lead.meanwhile()
+
+    answer = _answered(run, board, name, row, meanwhile)
     run.enter("planning", "goes on with your answer")
-    return f"The owner answered your question: {answer}\nGo on from there."
+    lead.ask(f"The owner answered your question: {answer} Go on from there.")
 
 
 def _answered(
@@ -1132,43 +1154,67 @@ def _answered(
     return answer
 
 
-def _reviewed(
-    run: Run, board: team_board.Board, desk: Desk, ids: frozenset[str]
-) -> tuple["Agent", list[dict], dict[str, str]]:
-    """Let another agent read the plan where nothing of it can be written, and keep its concerns.
-    Returns it, what it asks the owner about them, and how much each of them weighs."""
-    own = run.room / "review"
+def _reviewer(run: Run, board: team_board.Board, desk: Desk) -> "Leader":
+    """Another agent, in a terminal of its own, that reads the plan where nothing of it can be written."""
+    from . import leader, seat
+
+    own, into = run.room / "review", leader.folder(run.room / "in-review")
     own.mkdir(mode=0o700)
-    read = [desk.cwd, run.room / "given"]
-    file = run_place.create(f"{run.id}-review", "planning", run.repository, [own], read, team=False)
+    file = run_place.create(
+        f"{run.id}-review",
+        "planning",
+        run.repository,
+        [own],
+        [desk.cwd, run.room / "given"],
+        team=False,
+        hands_in=into,
+    )
+    place, does = (
+        seat.Beside(run.room / SEAT, run.reviewer),
+        ("reads the plan", "has read the plan"),
+    )
+    reviewer = leader.Leader(run, board, "reviewer", file, own, into, place, doing=does)
     words = {**desk.words, "plan": str(run.room / "given" / "plan")}
+    goes_on = reviewer.resumed
+    again = _told(run, "review-again", _prompt("plan-review-again.md", words)) if goes_on else ""
+    line = "Read the plan now, and hand in your concerns."
+    reviewer.start(_prompt("plan-review.md", words), line, again)
+    return reviewer
 
-    reviewer = Agent(run, board, "reviewer", file, own)
 
-    def over(said: str) -> bool:
-        return _last_list(said) is not None
-
-    whole = _prompt("plan-review.md", words)
-    begins = _prompt("plan-review-again.md", words) if reviewer.resumed else whole
-    said = reviewer.turn(begins, over, whole)
-    for left in reversed(range(2)):
-        refused = _concerns(board, said)
+def _reviewed(
+    board: team_board.Board, reviewer: "Leader", ids: frozenset[str]
+) -> tuple[list[dict], dict[str, str]]:
+    """Keep the concerns it hands in. Returns what it asks the owner about them, and how much each of
+    them weighs."""
+    for left in (True, False):
+        what, given = reviewer.handed()
+        raised = _rows(given, "concerns") if what == "concerns" else None
+        refused = _concerns(board, raised)
         if not refused:
             break
         if not left:
             raise Failed("the plan is written, but its review could not be read")
-        said = reviewer.turn(f"{refused} {WHOLE}", over)
+        reviewer.back(f"{refused} {WHOLE}")
+    assert raised is not None
     # The concerns are kept. A question that the owner could not follow is asked for once more, and
     # is then left out: neither the plan nor a concern is lost for it.
-    asks, wrong = _raised(said, ids)
+    asks, wrong = _raised(raised, ids)
     if wrong:
+        reviewer.back(f"{wrong} {WHOLE}")
         with contextlib.suppress(Failed):
-            more = reviewer.turn(f"{wrong} {WHOLE}", over)
-            if len(_last_list(more) or ()) == len(_last_list(said) or ()):
+            more = _rows(reviewer.handed()[1], "concerns") or []
+            if len(more) == len(raised):
                 asks = {**asks, **_raised(more, ids)[0]}
-    raised = (_last_list(said) or [])[:8]
-    weighs = {f"C{at}": _weighs(each) for at, each in enumerate(raised, 1)}
-    return reviewer, [asks[each] for each in sorted(asks)], weighs
+    reviewer.settled("They are kept. Nothing else is asked of you now.")
+    weighs = {f"C{at}": _weighs(each) for at, each in enumerate(raised[:8], 1)}
+    return [asks[each] for each in sorted(asks)], weighs
+
+
+def _rows(given: dict, name: str) -> list[dict] | None:
+    """The list of objects that was handed in under this name."""
+    rows = given.get(name)
+    return rows if isinstance(rows, list) and all(isinstance(e, dict) for e in rows) else None
 
 
 BLOCKER = "blocker"
@@ -1182,15 +1228,13 @@ def _weighs(raised: dict) -> str:
     return severity if severity in ("choice", "note") else BLOCKER
 
 
-WHOLE = (
-    "Give the whole JSON array again, with every concern in the same order, and end with it alone."
-)
+WHOLE = "Hand in all of them again, with every concern in the same order."
 
 
-def _raised(said: str, ids: frozenset[str]) -> tuple[dict[str, dict], str]:
+def _raised(raised: list[dict], ids: frozenset[str]) -> tuple[dict[str, dict], str]:
     """What these concerns ask the owner, and what is wrong with the last one that cannot be asked."""
     asks, wrong = {}, ""
-    for at, each in enumerate((_last_list(said) or [])[:8], 1):
+    for at, each in enumerate(raised[:8], 1):
         try:
             if question := each.get("ask"):
                 asks[f"C{at}"] = plan_card.ask(question, f"C{at}", "reviewer", ids)
@@ -1202,11 +1246,10 @@ def _raised(said: str, ids: frozenset[str]) -> tuple[dict[str, dict], str]:
 ASIDE = ("ask", "severity")  # what the board does not hold: they are kept beside it
 
 
-def _concerns(board: team_board.Board, said: str) -> str:
-    """Keep what the reviewer raised; what is wrong with its answer, or ""."""
-    found = _last_list(said)
+def _concerns(board: team_board.Board, found: list[dict] | None) -> str:
+    """Keep what the reviewer raised; what is wrong with it, or ""."""
     if found is None:
-        return "Your answer did not end with a JSON array of objects."
+        return "Hand in `concerns`, with a list of objects under that name."
     for at, each in enumerate(found[:8], 1):
         fields = {name: _line(value) for name, value in each.items() if name not in ASIDE}
         if isinstance(about := fields.get("about"), str):
@@ -1217,25 +1260,14 @@ def _concerns(board: team_board.Board, said: str) -> str:
     return ""
 
 
-def _last_list(said: str) -> list[dict] | None:
-    """The list that ends an answer, whatever is said, or in brackets, before it."""
-    for at in (at for at, sign in enumerate(said) if sign == "["):
-        with contextlib.suppress(ValueError):
-            found, end = json.JSONDecoder().raw_decode(said, at)
-            if not said[end:].strip("` \n") and all(isinstance(each, dict) for each in found):
-                return found
-    return None
-
-
 SESSIONS = "sessions.json"  # each agent's conversation, by its client and its name
 SESSION = re.compile(r"[0-9a-f-]{36}")
 SILENT = "has not begun: its terminal may ask you something"
 
 
 class Agent:
-    """One agent this program starts itself, in its own interactive session on this terminal. A turn is
-    one run of its client, which this program ends once the agent has answered; the next turn opens the
-    same conversation again."""
+    """One agent this program starts itself: its client, its conversation, and what the board says of
+    it. How its session goes on is leader.py's."""
 
     def __init__(  # noqa: PLR0913 - each is one thing the agent is
         self,
@@ -1276,20 +1308,6 @@ class Agent:
         ours = {**kept.get(self._run.cli, {}), self._name: self._session}
         interactive_result._note(file, {**kept, self._run.cli: ours}, "its conversations")
 
-    def turn(self, message: str, over: Callable[[str], bool], anew: str = "") -> str:
-        """What the agent answers to this. `over` says of an answer whether it is one to end with: any
-        other goes back to it, unless the owner is talking to it or a helper of its own still works.
-        Where an earlier conversation cannot be opened, a new one begins with `anew`."""
-        at = self._read
-        try:
-            return self._turn(message, over)
-        except Failed:
-            if not anew or not self.resumed or self._read != at:
-                raise
-        self.resumed = False
-        self._opened()
-        return self._turn(anew, over)
-
     def _client(self, message: str) -> tuple[list[str], dict[str, str]]:
         """The program that opens its conversation, and what that finds around it."""
         from agent_runtime import pi_mcp, place
@@ -1304,34 +1322,6 @@ class Agent:
             except pi_mcp.PiMcpError as error:
                 raise Failed(f"Pi cannot be given the runtime's tools: {error}") from error
         return place.within(self._program(message), self._run.cli, env), env
-
-    def _turn(self, message: str, over: Callable[[str], bool]) -> str:
-        program, env = self._client(message)
-        self._tell("working")
-        stop = threading.Event()
-        helpers = threading.Thread(target=self._helpers, args=[stop], daemon=True)
-        with triage_terminal.lent() as lend:
-            child = subprocess.Popen(program, cwd=self._cwd, env=env, process_group=0)
-            try:
-                lend(child.pid)
-                if not self._alone:
-                    helpers.start()
-                said, why = self._followed(partial(_code, child, lend), over)
-            finally:
-                _end(child)
-                stop.set()
-                if helpers.ident:
-                    helpers.join()
-                if not self._alone:
-                    _dismissed()
-        self._begun = True
-        self._remembered()
-        if why:
-            self._tell("failed")
-            raise Failed(f"the {self._name} agent stopped: {why}")
-        self._doing = _line(said.strip().splitlines()[-1])
-        self._tell("done")
-        return said
 
     def _program(self, message: str) -> list[str]:
         said = [message] if message else []
@@ -1348,46 +1338,6 @@ class Agent:
             return self._run.room / "sessions"
         own = os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
         return Path(own) / "projects"
-
-    def _followed(
-        self, closed: Callable[[], int | None], over: Callable[[str], bool]
-    ) -> tuple[str, str]:
-        """Read along until the turn is over: the answer, or why there is none."""
-        said, last = "", Heard()
-        person = begun = False
-        late, since = time.monotonic() + TURN_SECONDS, time.monotonic()
-        while True:
-            code = closed()  # before the last look, so that nothing written until then is missed
-            for heard in map(_heard, self._lines()):
-                since = time.monotonic()
-                if heard.prompt:
-                    if not heard.prompt.startswith(PROGRAMS):
-                        person, begun = begun, True  # the first is this program's own
-                    said, last = heard.said, heard
-                elif heard.answer:
-                    said, last = heard.said or said, heard
-                if heard.doing and heard.doing != self._doing:
-                    self._doing = heard.doing
-                    self._tell("working")
-            quiet = time.monotonic() - since
-            if not begun and quiet > SILENT_SECONDS and self._doing != SILENT:
-                self._doing = SILENT
-                self._tell("waiting")
-            if last.ended and said and over(said) and (code is not None or quiet > SETTLE_SECONDS):
-                return said, ""
-            if code is not None:
-                return "", last.failed or (
-                    f"it ended with code {code}" if code else "its session was closed too early"
-                )
-            if last.failed and quiet > ERROR_SECONDS:
-                return "", last.failed
-            waits = (person or last.broken) and quiet < PERSON_SECONDS
-            waits = waits or time.monotonic() - self._busy < WAKE_SECONDS
-            if (last.ended or last.broken) and quiet > SETTLE_SECONDS and not waits:
-                return (said, "") if said else ("", "it gave no answer")
-            if time.monotonic() > late:
-                return "", f"it took longer than {TURN_SECONDS} seconds"
-            time.sleep(LOOK_SECONDS)
 
     def _lines(self) -> list[str]:
         """The whole lines its client added to the session since the last look."""
@@ -1407,12 +1357,15 @@ class Agent:
         self._board.tell(row)
 
     def _helpers(self, over: threading.Event) -> None:
-        """While the turn goes on, show each agent this one started, as hc lists it."""
+        """While its session is open, show each agent this one started, as hc lists it."""
         seen: set[str] = set()
         known: dict[tuple, str | None] = {}
         while not over.wait(HELPER_SECONDS):
             with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
-                listed = {each["name"]: each.get("status") for each in _started(known)}
+                listed = {
+                    each["name"]: each.get("status")
+                    for each in _started(known, (self._run.reviewer,))
+                }
                 if "working" in listed.values():
                     self._busy = time.monotonic()
                 seen |= set(listed)
@@ -1429,13 +1382,14 @@ class Agent:
         )
 
 
-def _started(known: dict[tuple, str | None]) -> list[dict]:
-    """Each live terminal that this one started, or that one of those did. `known` keeps who
-    started which, for one that only shows them: hc gives an old address to a new terminal."""
+def _started(known: dict[tuple, str | None], apart: tuple[str, ...] = ()) -> list[dict]:
+    """Each live terminal that this one started, or that one of those did, but those named `apart`.
+    `known` keeps who started which, for one that only shows them: hc gives an old address to a new
+    terminal."""
     me = os.environ.get("HC_TERMINAL_ID")
     if not me:
         return []
-    parents, live = {}, _live()
+    parents, live = {}, [each for each in _live() if each.get("name") not in apart]
     for each in live:
         key = (each["address"], each.get("name"))
         # One that closed meanwhile, or that hc is unclear about, hides none of the others.
@@ -1450,11 +1404,11 @@ def _started(known: dict[tuple, str | None]) -> list[dict]:
     return [{**each, "name": each.get("name") or each["address"]} for each in found]
 
 
-def _dismissed() -> None:
+def _dismissed(apart: tuple[str, ...] = ()) -> None:
     """End every agent still open that this run started: nobody reads its report any more."""
     unclear = (OSError, ValueError, KeyError, subprocess.SubprocessError)
     with contextlib.suppress(*unclear):
-        for each in _started({}):
+        for each in _started({}, apart):
             with contextlib.suppress(*unclear):
                 subprocess.run(["hc", "kill", each["address"]], capture_output=True, timeout=30)
 

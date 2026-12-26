@@ -229,3 +229,50 @@ def test_what_it_hands_in_unasked_goes_back(begun):
     begun.leader.look()
     said = json.loads((begun.leader._into / "1.reply.json").read_text())
     assert said == {"kept": False, "says": leader.UNASKED}
+
+
+def test_one_that_waits_for_its_helper_is_not_reminded(begun):
+    """The runtime wakes it with a line of its own when the helper has reported."""
+    real, woken = begun.sleep, "agent-runtime: 1 event: gather complete; call receive_events"
+    looked = []
+
+    def sleep(seconds):
+        real(seconds)
+        if begun.now < 600:  # its helper is seen at work
+            begun.leader._busy = begun.now
+        elif not looked:
+            looked.append(list(begun.typed))
+            begun.lines += map(json.dumps, (begun.user(woken), begun.answers()))
+
+    begun.sleep = sleep
+    begun.then = lambda _words: begun.lines.append(json.dumps(begun.answers("I wait for gather.")))
+    begun.leader.ask(ASKS)
+    with pytest.raises(Failed, match="handed nothing in"):
+        begun.leader.handed()
+    assert looked == [[ASKS]], "nothing was typed while the helper worked"
+
+
+def test_the_other_session_of_the_run_is_looked_after_meanwhile(begun):
+    seen = []
+    begun.leader.meanwhile = lambda: seen.append(begun.now)
+    hands(begun, begun.now + 5)
+    begun.leader.ask(ASKS)
+    begun.leader.handed()
+    assert len(seen) >= 5
+
+
+def test_an_earlier_conversation_that_cannot_be_opened_gives_way_to_a_new_one(world):
+    world.leader.resumed, world.leader._kept = True, world.leader._into
+    before = world.leader._session
+    world.leader.start("Your task.", "Plan it.", "Go on from there.")
+    assert world.opened == ["Go on from there."], "it knows its task"
+    for _ in range(2):
+        world.closed = 1
+        world.leader.look()
+    assert world.opened[-1] == "Your task.\n\nPlan it."
+    assert world.leader._session != before
+    for _ in range(2):
+        world.closed = 1
+        with contextlib.suppress(Failed):
+            world.leader.look()
+    assert len(world.opened) == 4, "and that one is opened once more, like any other"

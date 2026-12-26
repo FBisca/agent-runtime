@@ -78,7 +78,9 @@ class Beside:
         return None if drive.began(kept["pid"]) == kept["began"] else 0
 
     def close(self) -> None:
-        """End the client, by the moment it began: its number may be another program's by now."""
+        """End the client, by the moment it began: its number may be another program's by now. One that
+        has not begun finds nothing to begin with."""
+        (self._folder / "start.json").unlink(missing_ok=True)
         for sign in (signal.SIGTERM, signal.SIGKILL):
             for _ in range(50):
                 if self.ended() is not None or not (self._folder / "began.json").exists():
@@ -90,13 +92,13 @@ class Beside:
 
 def become(folder: Path) -> None:
     """Turn into the client: what ends it, ends this terminal."""
-    given = folder / "start.json"
-    said = json.loads(given.read_bytes())
-    given.unlink()  # it holds the surroundings of the run, which nobody needs twice
     kept = {"pid": os.getpid(), "began": drive.began(os.getpid())}
     new = folder / "began.json.new"
     new.write_text(json.dumps(kept), encoding="utf-8")
     new.replace(folder / "began.json")
+    given = folder / "start.json"
+    said = json.loads(given.read_bytes())  # after that note, so that whoever ends this finds it
+    given.unlink(missing_ok=True)  # it holds the run's surroundings, which nobody needs twice
     # This terminal's own names stay: by them the client's tools know where they are.
     own = {name: value for name, value in os.environ.items() if name.startswith("HC_")}
     env = {k: v for k, v in said["env"].items() if not k.startswith("HC_")} | own
