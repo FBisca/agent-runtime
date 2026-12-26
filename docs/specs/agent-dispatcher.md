@@ -864,7 +864,8 @@ Dispatcher SHALL let the operator choose any open issue of the configured reposi
 
 #### Scenario: S2
 - WHEN the operator chooses an issue
-- THEN Dispatcher shows what it says and offers to investigate it with each prepared agent, under the same approval and limits as the next issue, and to plan it where it is ready to plan and planning has a place
+- THEN Dispatcher shows what it says, with at most three sentences of its Next step on their own lines and whether GitHub has more, and offers to investigate it with each prepared agent, under the same approval and limits as the next issue, and to plan it where it is ready to plan and planning has a place
+- AND a plan started there gets the newest triage result kept for that issue
 
 #### Scenario: S3
 - WHEN the chosen issue has a status past triage or is paused
@@ -1259,6 +1260,11 @@ A triage that is done SHALL open with the problem in one sentence, one case toda
 #### Scenario: S3
 - WHEN a plan of the issue was started since
 - THEN its questions take no answer there, and the screen says where to give one
+
+#### Scenario: S4
+- WHEN an agent hands in a Next step over 320 characters
+- THEN it is refused with the limit, so that what is written on GitHub is at most three short sentences: what to do, who does it and the check that proves it done
+- AND the screen of a finished triage shows it, whether or not the proposal has a card
 
 ### Requirement: A build is read in seconds
 A build SHALL open with what it changes for people and how far each step is, by a plain name, and once it is done with what was checked and what a merge does. Its pull request SHALL have the title its planner wrote for it, as a Conventional Commit, and say what changed, why, what is not in it and how it was checked.

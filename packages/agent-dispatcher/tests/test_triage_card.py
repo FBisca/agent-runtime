@@ -241,3 +241,29 @@ def test_an_issue_that_is_planned_takes_no_answer_here(world, monkeypatch):  # n
     screen.press("enter")
     world.settle()
     assert "send the plan back" in " ".join(" ".join(text(screen)).replace("│", " ").split())
+
+
+@pytest.mark.parametrize("card", [None, {**CARD, "asks": []}], ids=["no-card", "card"])
+def test_a_finished_triage_shows_its_next_step(world, monkeypatch, card):  # noqa: F811
+    step = "Plan the fee. Ana checks the desk. Done when she pays 2 euros."
+    said = card and {**card, "answers": {}, "unvalidated": False, "unchecked": 0}
+    run, terminal = over("triage-1", "completed", result=1, card=said, next_step=step)
+    hc(monkeypatch, terminal, "done")
+    world.overview = answered(dispatcher={**status(), "planning": [], "interactive_jobs": [run]})
+    screen = world.screen()
+    select(screen, "app #7")
+    screen.press("right")
+    world.settle()
+    lines = [line.strip("│ ") for line in text(screen)]
+    at = lines.index("Next step")
+    assert lines[at + 1 : at + 4] == [
+        "Plan the fee.",
+        "Ana checks the desk.",
+        "Done when she pays 2 euros.",
+    ]
+
+
+def test_the_next_step_of_a_result_is_read_with_or_without_its_card(state):  # noqa: F811
+    assert interactive_result.step_of(ASSIGNMENT) == ""
+    retained(None)
+    assert interactive_result.step_of(ASSIGNMENT) == GOOD["next_step"]

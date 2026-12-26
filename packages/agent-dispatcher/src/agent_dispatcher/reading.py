@@ -22,6 +22,8 @@ REASONS = {
     "unverified-repository": "the checkout could not be verified",
     "unverified-revision": "its latest version could not be verified",
 }
+# How much of a Next step is shown where it is read before acting.
+SENTENCES, STEP_CHARS = 3, 320
 # An indent with a list item's mark, which the rest of its text stands under.
 LEAD = re.compile(r"\s*(?:(?:[-*]|\d+\.) +)?")
 LESS = ["less", "-R", "-+F", "-Ps↑↓ scroll  ← back"]
@@ -132,3 +134,18 @@ def proposal(kept: dict, said: str = "Proposal only. Nothing was published.") ->
         ),
     ]
     return "\n".join(lines) + "\n"
+
+
+def brief(step: str) -> tuple[list[str], bool]:
+    """A Next step as the few sentences somebody reads before they act, and whether it says more.
+
+    People, and triage before it was told to be short, write longer ones."""
+    said = [each for each in re.split(r"(?<=[^\d\s][.?!])\s+(?=\S)", step.strip()) if each]
+    shown: list[str] = []
+    for each in said[:SENTENCES]:
+        if sum(map(len, shown)) + len(each) > STEP_CHARS:
+            break
+        shown.append(each)
+    if said and not shown:
+        return [f"{said[0][: STEP_CHARS - 1].rstrip()}…"], True
+    return shown, len(shown) < len(said)

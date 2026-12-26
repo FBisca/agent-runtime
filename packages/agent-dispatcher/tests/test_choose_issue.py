@@ -707,3 +707,44 @@ def test_every_state_is_in_the_operators_words(machine, github, monkeypatch, tmp
 
 def test_backspace_reaches_the_screen_from_every_terminal():
     assert {tui.KEYS.get(key) for key in (curses.KEY_BACKSPACE, 127, 8)} == {"backspace"}
+
+
+def test_an_issue_page_shows_its_next_step_as_short_lines(world, ran, monkeypatch):  # noqa: F811
+    step = "Plan the switch. Ana checks both values. Done when a typo stops it. Then the rest."
+    monkeypatch.setattr(
+        issue_list,
+        "read",
+        lambda _: [listed(APP, 7, "Settings", next_step=step), listed(APP, 6, "B")],
+    )
+    screen = shows(world, pick=True)
+    assert "Settings" in whole(screen)
+    typed(world, screen, ["enter"])
+    lines = [line.strip() for line in text(screen, 46, 60)]
+    at = next(n for n, line in enumerate(lines) if line.startswith("Next step"))
+    assert lines[at].endswith("more on GitHub")
+    assert lines[at + 1 : at + 4] == [
+        "Plan the switch.",
+        "Ana checks both values.",
+        "Done when a typo stops it.",
+    ]
+    assert not any("Then the rest" in line for line in lines)
+
+
+def test_a_plan_from_the_issue_page_gets_what_triage_found(world, ran, monkeypatch):  # noqa: F811
+    from test_tui import over
+
+    ready = listed(APP, 7, "Settings", "ready to plan", plan_with=["claude-code"])
+    monkeypatch.setattr(issue_list, "read", lambda _: [ready])
+    given = []
+    monkeypatch.setattr(tui, "start_plan", lambda *said: given.append(said) or "")
+    screen = shows(world, pick=True)
+    runs = [
+        over(name, "completed", repository=APP, number=7, result=result)[0]
+        for name, result in (("triage-none", 0), ("triage-new", 1), ("triage-old", 1))
+    ]
+    screen.answer = answered(dispatcher={**status(), "planning": [], "interactive_jobs": runs})
+    assert "Settings" in whole(screen)
+    typed(world, screen, ["enter"])
+    select(screen, "Plan with Claude")
+    typed(world, screen, ["enter"])
+    assert [said[-1] for said in given] == ["triage-new"]
