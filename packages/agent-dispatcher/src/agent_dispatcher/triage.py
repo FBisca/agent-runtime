@@ -56,6 +56,7 @@ class Refused(PreviewError):
     """An input or a reply that yields no proposal; a reason code is all it says of either."""
 
     def __init__(self, reason: str, remedy: str = "collect the evidence again to propose anew"):
+        self.reason = reason
         super().__init__(
             f"the triage proposal was refused ({reason}); nothing was published and no other "
             f"worker is tried — {remedy}"
