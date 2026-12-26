@@ -258,6 +258,20 @@ def home(tmp_path_factory, tmp_path, monkeypatch):
 either_client = pytest.mark.parametrize("plan", ["claude", "pi"], indirect=True)
 
 
+def terminals_beneath(monkeypatch):
+    """Give a run's reviewer a terminal of its own, and return the programs opened in one."""
+    beside = []
+
+    def beneath(_name, program, cwd):
+        env = {**os.environ, "HC_TERMINAL_ID": "t9"}
+        beside.append(subprocess.Popen(program, cwd=cwd, env=env, start_new_session=True))
+        threading.Thread(target=beside[-1].wait, daemon=True).start()  # as a terminal does
+        return "t9"
+
+    monkeypatch.setattr(seat.triage_terminal, "beside", beneath)
+    return beside
+
+
 @pytest.fixture
 def plan(home, tmp_path, monkeypatch, request):
     """Hold a run whose agents take these turns, and return it with what each turn was given."""
@@ -267,18 +281,10 @@ def plan(home, tmp_path, monkeypatch, request):
     monkeypatch.setenv("PATH", f"{programs}{os.pathsep}{os.environ['PATH']}")
     (programs / "hc").write_text(HC.format(python=sys.executable, typed=programs / "typed"))
     (programs / "hc").chmod(0o700)
-    beside = []
+    beside = terminals_beneath(monkeypatch)
 
     def order(turn):
         return int(turn.name.removeprefix("turn-"))
-
-    def beneath(_name, program, cwd):  # the reviewer's own terminal
-        env = {**os.environ, "HC_TERMINAL_ID": "t9"}
-        beside.append(subprocess.Popen(program, cwd=cwd, env=env, start_new_session=True))
-        threading.Thread(target=beside[-1].wait, daemon=True).start()  # as a terminal does
-        return "t9"
-
-    monkeypatch.setattr(seat.triage_terminal, "beside", beneath)
 
     def held(*turns, held=None):
         (programs / "turns.json").write_text(json.dumps(turns))

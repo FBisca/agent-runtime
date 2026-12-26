@@ -10,6 +10,7 @@ import time
 
 import pytest
 import stand_ins
+import yaml
 from agent_dispatcher import (
     building,
     drive,
@@ -654,6 +655,40 @@ def test_a_checkout_is_set_up_in_the_sandbox(build, home, setup, phase):  # noqa
     settings.write_text(settings.read_text() + f"worktree:\n  setup: {json.dumps(setup)}\n")
     run = build(PLAN, ONE)
     assert run.phase == phase, run.note
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        'export PATH="$HOME/bin":$PATH && ./all PATH=x',
+        "PATH=~/a:$PATH ./all PATH=x",
+        "export PATH='/a b':$PATH; export PATH=/c && ./all PATH=x",
+    ],
+)
+def test_only_the_changes_of_path_that_a_check_begins_with_go(check):
+    assert building._pathless(check) == "./all PATH=x"
+
+
+@pytest.mark.spec("A plan built by a team of agents")
+def test_a_builder_is_told_no_check_that_its_session_refuses(build, home):  # noqa: F811
+    settings = home / "work/app/.orchestrate/config.yaml"
+    said = yaml.safe_load(settings.read_text())
+    path = 'export PATH="$HOME/.tools/shims:$PATH" && '
+    said["checks"] = {
+        "fast": f"{path}./lint . && (cd api && ./types)",
+        "affected": f"  export PATH=~/.tools:$PATH && {path}./tests {{base}}",
+        "full": {"run": f"{path}./all"},
+    }
+    settings.write_text(yaml.safe_dump(said))
+    run = build(PLAN, ONE)
+    assert run.phase == "ready", run.note
+    kept = yaml.safe_load(next(run.folder.glob("desk/**/.orchestrate/config.yaml")).read_text())
+    assert kept["checks"] == {
+        "fast": "./lint . && (cd api && ./types)",
+        "affected": "./tests {base}",
+        "full": {"run": "./all"},
+    }
+    assert yaml.safe_load(settings.read_text()) == said, "the owner's own stay as they are"
 
 
 def test_a_setup_that_was_cut_short_is_done_again(build, home, goes_on, tmp_path):  # noqa: F811

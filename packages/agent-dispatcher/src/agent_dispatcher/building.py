@@ -119,6 +119,10 @@ UNSHOWN = {
     "recommendation": "Open the leader to read what it asks.",
     "why": "Its own words could not be shown here: they were empty, or may hold a secret.",
 }
+FINDS = re.compile(
+    r"""^\s*(?:(?:export\s+)?PATH=(?:"[^"]*"|'[^']*'|[^\s;&|"'])+(?:\s*(?:&&|;)\s*|\s+))+"""
+)
+CUT = "Get it ready did not finish"  # what a try says that brought nothing whole
 PULL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)")
 
 
@@ -135,12 +139,31 @@ class Build(planning.Run):
     proof: dict = field(default_factory=dict)  # how what it built was checked
     own: dict = field(default_factory=dict)  # each step of its owner's: whether "done" or "open"
     became: str = ""  # what the owner did with that pull request: "merged" or "closed"
+    clash: bool = False  # whether that one conflicts with the default branch now
+    renews: bool = False  # whether it is only brought up to date, which its owner asked for
+    renewed: dict = field(default_factory=dict)  # when it was last, and how it was checked
 
     COMMAND: ClassVar[str] = "build"
     BUSY: ClassVar[str] = "another plan is being built; one runs at a time"
 
     def work(self) -> None:
-        _build(self)
+        from . import renewing  # which is written on top of this module
+
+        (renewing.renew if self.renews else _build)(self)
+
+    def enter(self, phase: str, note: str = "") -> None:
+        """One that was only brought up to date is as built as before, however that ended: its pull
+        request waits for its owner again."""
+        if self.renews and phase in ("failed", "stopped"):
+            self.renews = False
+            phase, note = "ready", _line(f"{CUT}: {note}")
+        super().enter(phase, note)
+
+    def cut_short(self) -> None:
+        """Note that the try to bring it up to date ended with its terminal."""
+        self.renews, self.phase, self.ended = False, "ready", time.time()
+        self.note = f"{CUT}: {planning.VANISHED}"
+        self.save()
 
     CLOSED: ClassVar[str] = "No agent works on this step right now."
 
@@ -149,7 +172,7 @@ class Build(planning.Run):
         if agent == DRIVE:
             return [self.drive]
         if not TICKET.fullmatch(agent):
-            return [agent]
+            return [self.reviewer if agent == "reviewer" else agent]
         slug = contract.slug_of(self.folder / "plan.yaml")
         return [worker_name(slug, agent[1:], tail) for tail in ("", "-review")]
 
@@ -167,11 +190,16 @@ class Build(planning.Run):
             "steps": _steps(card.get("steps", {}), board),
             "checks": checks(self, card) if self.phase == "ready" else [],
             "pull": self.pull if self.phase == "ready" else "",
+            "doing": self.note if self.renews else "",
+            "cut": self.note if self.note.startswith(CUT) and not self.became else "",
         }
 
     def close(self) -> None:
         """What a run that failed or was stopped has done so far stays, so that it can go on."""
+        from . import renewing
+
         _left(self)
+        renewing.dropped(self)
         if self.phase == "set aside" or (self.phase == "ready" and self.trunk):
             run_place.close(self.id)
             run_place.close(f"{self.id}-lead")
@@ -239,6 +267,22 @@ def again(name: str) -> Build:
     return run
 
 
+def renew(name: str) -> Build:
+    """Bring what the default branch got since into this build's pull request, before its owner merges
+    it. Only they ask for that: it costs a run of all tests, so nothing does it by itself."""
+    run = planning.load(name)
+    if isinstance(run, Build) and run.renews and planning.ended_early(run):
+        if time.time() - run.began < planning.OPEN_SECONDS:  # its terminal opens only now
+            raise Refused(run.BUSY)
+        run.cut_short()
+    if not isinstance(run, Build) or run.phase != "ready" or not run.pull or run.became:
+        raise Refused("only a build whose pull request waits for you can be made ready")
+    planning.may_start("building", run.repository, run.cli)
+    run.renews = True
+    planning.restarted(run, "building")
+    return run
+
+
 def notice_ended() -> None:
     """Note which of the pull requests that wait for the owner they merged or closed. One that GitHub
     does not tell about is looked at again the next time."""
@@ -256,10 +300,18 @@ def _look(run: Build) -> None:
     with contextlib.suppress(
         Failed, Refused, OSError, ValueError, KeyError
     ):  # such as without `gh`
-        seen = json.loads(_said("pr", "view", run.pull, "--json", "state", seconds=15))["state"]
+        asked = ("pr", "view", run.pull, "--json", "state,mergeable")
+        said = json.loads(_said(*asked, seconds=15))
+        seen, fits = said["state"], said.get("mergeable")
         now = planning.load(run.id)  # it may have been set aside meanwhile
-        if seen in ("MERGED", "CLOSED") and isinstance(now, Build) and now.phase == "ready":
-            now.became = seen.lower()
+        if not isinstance(now, Build) or now.phase != "ready":
+            return
+        # GitHub works that out anew after each change of either side, and says UNKNOWN until then.
+        if fits in ("CONFLICTING", "MERGEABLE") and now.clash != (fits == "CONFLICTING"):
+            now.clash = not now.clash
+            now.save()
+        if seen in ("MERGED", "CLOSED"):
+            now.became, now.clash = seen.lower(), False
             now.save()
             _told(team_board.Board(now.id), now, now.pull, _title(now), now.main, now.became)
 
@@ -372,7 +424,7 @@ def _agents(ticket) -> bool:
     return ticket.owner.strip().lower() == "agent"
 
 
-def _joined(run: Build, source: Path, code: Path) -> None:
+def _joined(run: Build, source: Path, code: Path, revision: str = "") -> None:
     """Give the copy the way to GitHub that its driver pushes by. Its agents have no login for it."""
     where = _git("remote", "get-url", "origin", cwd=source)
     _git("remote", "add", "origin", where, cwd=code)
@@ -383,25 +435,37 @@ def _joined(run: Build, source: Path, code: Path) -> None:
         raise Failed("GitHub does not say which branch is the default one")
     run.main = named[1]
     # Git offers GitHub only what a name stands for. Without one it gets all of the history again.
-    _git("update-ref", f"refs/remotes/origin/{run.main}", run.revisions["code"], cwd=code)
+    has = revision or run.revisions["code"]
+    _git("update-ref", f"refs/remotes/origin/{run.main}", has, cwd=code)
     _git("fetch", "-q", "--no-tags", "origin", cwd=code)
     # A worktree then keeps which files it holds in settings of its own, not in the shared ones.
     _git("config", "extensions.worktreeConfig", "true", cwd=code)
 
 
 def _settings(run: Build, code: Path, plans: Path) -> None:
-    """The repository's own settings, with its plans in this run and its setup in the sandbox."""
+    """The repository's own settings, with its plans in this run and its setup in the sandbox. Its
+    checks change no PATH: Claude refuses such a command whatever is allowed, and the place has the
+    programs on its own."""
     file = code / config.CONFIG_PATH
     said = yaml.safe_load(file.read_text(encoding="utf-8")) if file.is_file() else None
     said = said if isinstance(said, dict) else {}
     said["plans"] = {**(said.get("plans") or {}), "dir": str(plans)}
     said["archive"] = {"mode": "discard"}
+    if isinstance(checks := said.get("checks"), dict):
+        said["checks"] = {name: _pathless(check) for name, check in checks.items()}
     if setup := (said.get("worktree") or {}).get("setup"):
         (run.folder / "setup.sh").write_text(setup + "\n", encoding="utf-8")
         ours = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "build", "--setup", run.id]
         said["worktree"]["setup"] = shlex.join(ours)
     file.parent.mkdir(exist_ok=True)
     file.write_text(yaml.safe_dump(said, sort_keys=False), encoding="utf-8")
+
+
+def _pathless(check):
+    """This check without the changes of PATH that it begins with."""
+    if isinstance(check, dict):
+        return {name: _pathless(each) for name, each in check.items()}
+    return FINDS.sub("", check) if isinstance(check, str) else check
 
 
 def _trunk(run: Build, code: Path) -> None:
@@ -421,8 +485,19 @@ def setup(name: str) -> int:
     """Make the checkout this starts in ready for its ticket, in the run's sandbox: the installers it
     starts are other people's programs. One thing it may do that an agent may not: unpack a package
     that holds agent settings of its own, in the run's home."""
-    run = planning.load(name)
-    file = run_place.folder(run.id) / "place" / "place.json"
+    run, tree = planning.load(name), Path.cwd()
+    file, root = run_place.folder(run.id) / "place", os.environ.get("ORCHESTRATE_MAIN_ROOT", "")
+    done = made_ready(run, file / "place.json", tree, root)
+    print(done.stdout[-4000:])
+    if not done.returncode:
+        whole = run.folder / "set-up" / tree.name
+        whole.parent.mkdir(exist_ok=True)
+        whole.touch()
+    return done.returncode
+
+
+def made_ready(run: planning.Run, file: Path, tree: Path, root: str) -> subprocess.CompletedProcess:
+    """Run the repository's own setup in this checkout, in this place."""
     said = json.loads(file.read_bytes())
     listed = json.loads((file.parent / "commands.json").read_bytes())
     denied, packages = listed["filesystem"]["denyWrite"], f"{said['environment']['HOME']}/**/"
@@ -431,18 +506,11 @@ def setup(name: str) -> int:
     opened.write_text(json.dumps(listed), encoding="utf-8")
     at = said["sandbox"].index("--settings") + 1
     said["sandbox"][at] = str(opened)
-    root = os.environ.get("ORCHESTRATE_MAIN_ROOT", "")
     told = (run.folder / "setup.sh").read_text(encoding="utf-8")
     if "sparse-checkout" in told:
-        _git("sparse-checkout", "set", "--no-cone", "/*")
+        _git("sparse-checkout", "set", "--no-cone", "/*", cwd=tree)
     command = f"export ORCHESTRATE_MAIN_ROOT={shlex.quote(root)}\n{CHOOSE}{told}"
-    done = run_place.run_in(said, command, Path.cwd(), SETUP_SECONDS)
-    print(done.stdout[-4000:])
-    if not done.returncode:
-        whole = run.folder / "set-up" / Path.cwd().name
-        whole.parent.mkdir(exist_ok=True)
-        whole.touch()
-    return done.returncode
+    return run_place.run_in(said, command, tree, SETUP_SECONDS)
 
 
 # The orchestrator -------------------------------------------------------------------------------
@@ -719,6 +787,42 @@ def _short(said: str, most: int) -> str:
     return said[: most - 3].rsplit(" ", 1)[0].rstrip(" ,;:.") + "..."
 
 
+def ask_owner(
+    run: Build,
+    board: team_board.Board,
+    agent: leader.Leader | None,
+    said: dict,
+    unread: list[str] | None = None,
+) -> str:
+    """Put a question to the owner and wait for the answer. One they could not follow is refused
+    while `unread`, which counts those, has room; without it, it is asked as it is."""
+    waits = [
+        each for each in team_board.waiting(run.id) if each["question"] == said.get("question")
+    ]
+    name = f"Q{len((team_board.read(run.id) or {}).get('questions', ())) + 1}"
+    if waits:  # asked before the run was stopped
+        name, told = waits[0]["id"], waits[0]
+    else:
+        try:
+            told = plan_card.put(run.folder, said, name)
+        except plan_card.Refused as error:
+            if unread is not None and len(unread) < plan_card.TRIES:
+                unread.append(str(error))
+                raise
+            told = {k: _line(str(v)) for k, v in plan_card.as_it_is(said).items()}
+        asked = {"tell": "question", "id": name, "agent": "lead"}
+        if not board.tell({**asked, **told})["kept"]:  # empty, or it may hold a secret
+            told = UNSHOWN
+            kept = board.tell({**asked, **told})
+            if not kept["kept"]:
+                raise Failed(f"a question could not be shown: {kept['refused']}")
+    if agent:  # the owner can talk to it about the question before they answer
+        agent.keep("The owner is asked. End your turn: their answer comes here.")
+    answer = planning._answered(run, board, name, told, agent.look if agent else lambda: None)
+    run.enter("building", "goes on with your answer")
+    return answer
+
+
 class Lead:
     """Who answers what the driver asks: an agent that can read the run and change nothing of it, and
     the owner where it should not decide."""
@@ -884,34 +988,7 @@ class Lead:
         return said
 
     def ask(self, said: dict, unread: list[str] | None = None) -> str:
-        """Put a question to the owner and wait for the answer. One they could not follow is refused
-        while `unread`, which counts those, has room; without it, it is asked as it is."""
-        run = self._run
-        waits = [
-            each for each in team_board.waiting(run.id) if each["question"] == said["question"]
-        ]
-        name = f"Q{len((team_board.read(run.id) or {}).get('questions', ())) + 1}"
-        if waits:  # asked before the run was stopped
-            name, told = waits[0]["id"], waits[0]
-        else:
-            try:
-                told = plan_card.put(run.folder, said, name)
-            except plan_card.Refused as error:
-                if unread is not None and len(unread) < plan_card.TRIES:
-                    unread.append(str(error))
-                    raise
-                told = {k: _line(str(v)) for k, v in plan_card.as_it_is(said).items()}
-            asked = {"tell": "question", "id": name, "agent": "lead"}
-            if not self._board.tell({**asked, **told})["kept"]:  # empty, or it may hold a secret
-                told = UNSHOWN
-                kept = self._board.tell({**asked, **told})
-                if not kept["kept"]:
-                    raise Failed(f"a question could not be shown: {kept['refused']}")
-        if self._agent:  # the owner can talk to it about the question before they answer
-            self._agent.keep("The owner is asked. End your turn: their answer comes here.")
-        answer = planning._answered(run, self._board, name, told, self.look)
-        self._run.enter("building", "goes on with your answer")
-        return answer
+        return ask_owner(self._run, self._board, self._agent, said, unread)
 
     def _instructed(self) -> tuple[leader.Leader, str, bool]:
         """The leader in its own place, where it can read all of the run and write none of it, its
@@ -1079,7 +1156,29 @@ def checks(run: Build, card: dict) -> list[list]:
         "merged": [True, "You merged it"],
         "closed": [False, "Its pull request was closed, so nothing of it is live"],
     }
-    return [*_whole(run, card), *_proven(run), live[run.became]]
+    return [*_whole(run, card), *_proven(run), *_current(run), live[run.became]]
+
+
+def _current(run: Build) -> list[list]:
+    """Whether it still fits the default branch, as far as anybody looked."""
+    if run.became:
+        return []
+    said = []
+    if run.renewed:
+        at = time.strftime("%d %b, %H:%M", time.localtime(run.renewed["at"])).lstrip("0")
+        tests = run.renewed.get("tests", "waited for")
+        how = {
+            "passed": "GitHub's tests passed",
+            "none": "GitHub ran no tests on it",
+            "waited for": "nobody saw GitHub's tests pass",
+        }
+        told = how[tests] if isinstance(tests, str) else f"GitHub's tests fail: {', '.join(tests)}"
+        said = [[tests == "passed", f"It has all of {run.main} from {at}, and {told}"]]
+        if run.renewed["read"]:
+            said.append([True, "What did not fit was solved, and another agent checked it"])
+    if run.clash:
+        said = [[False, f"It conflicts with {run.main}: choose Get it ready before you merge"]]
+    return said
 
 
 def _whole(run: Build, card: dict) -> list[list]:

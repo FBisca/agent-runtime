@@ -80,13 +80,25 @@ def github(_name, argv) -> int:  # noqa: PLR0912 - one branch per command
         ]
         print(json.dumps(found))
         return 0
+    if what == ("run", "view"):
+        print("test_one: expected 3, got 2")
+        return 0
     pull = pulls[argv[2].rpartition("/")[2]]
     head = git(origin, "rev-parse", pull["head"])
     if what == ("pr", "view"):
-        clean = {"mergeStateStatus": "CLEAN", "mergeable": "MERGEABLE", "files": []}
+        clean: dict = {"mergeStateStatus": "CLEAN", "mergeable": _fits(pull, head), "files": []}
+        clean |= {"headRefName": pull["head"], "isCrossRepository": False}
         print(json.dumps({"mergeCommit": None, **clean, **pull, "headRefOid": head}))
     elif what == ("pr", "checks"):
-        print(json.dumps([{"name": "ci", "bucket": "pass", "link": "", "description": ""}]))
+        looks = read("looks.json", [["ci pass"]])  # what each look sees; the last one stays
+        keep("looks.json", looks[1:] or looks)
+        if not looks[0]:
+            print("no checks reported on this branch", file=sys.stderr)
+            return 1
+        link = "https://github.com/acme/app/actions/runs/5/job/6"
+        rows = [each.split() for each in looks[0]]
+        rows = [{"name": n, "bucket": b, "link": link, "description": ""} for n, b in rows]
+        print(json.dumps(rows))
     elif what == ("pr", "ready"):
         pull["isDraft"] = "--undo" in argv
     elif what == ("pr", "edit"):
@@ -102,6 +114,12 @@ def github(_name, argv) -> int:  # noqa: PLR0912 - one branch per command
         raise SystemExit(f"no stand-in for gh {argv}")
     keep("pulls.json", pulls)
     return 0
+
+
+def _fits(pull, head) -> str:
+    tried = ["git", "merge-tree", "--write-tree", pull["baseRefName"], head]
+    said = subprocess.run(tried, cwd=world() / "origin", capture_output=True)
+    return "CONFLICTING" if said.returncode == 1 else "MERGEABLE"
 
 
 def runtime(_name, argv) -> int:
