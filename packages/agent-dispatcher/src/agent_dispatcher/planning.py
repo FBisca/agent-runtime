@@ -74,6 +74,7 @@ WAKE_SECONDS = 30
 # How long a session may show nothing before its row says that it may wait for somebody.
 SILENT_SECONDS = 180
 OVER = ("ready", "failed", "stopped", "set aside")
+VANISHED = "its terminal closed"
 ROUTES = {"claude": "claude-code", "pi": "pi-openai"}
 # How long a run may take to open its terminal.
 OPEN_SECONDS = 60
@@ -217,6 +218,11 @@ def listed(kind: str = "planning") -> list[dict]:
             continue
         live = run.phase not in OVER and (lives(run) or time.time() - run.began < OPEN_SECONDS)
         gone = run.phase not in OVER and not live
+        if gone and getattr(run, "renews", False):  # it is as built as before
+            run = load(run.id)  # nobody else writes to it any more, and it may have ended well
+            if run.phase not in OVER:
+                run.enter("failed", VANISHED)
+            gone = False
         if live and run.instead:
             anew.add(run.instead)
         board = team_board.read(run.id)
@@ -252,6 +258,7 @@ def listed(kind: str = "planning") -> list[dict]:
                 "open_asks": _open(run, board) if live else [],
                 "told": told,
                 "became": getattr(run, "became", ""),
+                "clash": getattr(run, "clash", False),
             }
         )
     for each in found:
@@ -346,7 +353,7 @@ def where(name: str, agent: str) -> tuple[str, str]:
     every other one has another under it."""
     run = load(name)
     own = _terminal(run)
-    if agent == "lead":
+    if agent in ("lead", "merger"):
         return own, _name(run)
     names = run.sessions(agent)
     found = [
@@ -620,7 +627,7 @@ def _settled(kind: str = "planning") -> None:
         if each.phase not in OVER:
             if lives(each) or time.time() - each.began < OPEN_SECONDS:
                 raise Refused(each.BUSY)
-            each.enter("failed", "its terminal closed")
+            each.enter("failed", VANISHED)
             publishing.move(each, each.label)
         if any((each.room / name).exists() for name in COPIES):
             each.close()
@@ -649,7 +656,7 @@ The owner had sent an earlier version of this plan back. That version is in `{be
 it has to be settled in the plan.
 """
 SEAT = "reviewer"  # what its reviewer's own terminal starts from
-COPIES = ("desk", "given", "review", "in", "in-review", SEAT)
+COPIES = ("desk", "given", "review", "in", "in-review", SEAT, "renew")
 
 
 def lives(run: Run) -> bool:

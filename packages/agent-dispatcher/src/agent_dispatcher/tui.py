@@ -593,6 +593,12 @@ def start_build(run: str) -> str:
     return "opened; its pull request waits for you when it is built"
 
 
+def get_ready(run: str) -> str:
+    """Have what the default branch got since brought into the pull request of this build."""
+    run_command([sys.executable, "-P", "-m", "agent_dispatcher.cli", "build", "--renew", run], 120)
+    return "opened; its pull request waits for you again once it is tested"
+
+
 def answer_choice(start: dict, over: threading.Event) -> str | None:
     """Approve the run the operator chose once it asks; what is left for them to do, or "", and None
     where the run was never approved.
@@ -882,7 +888,8 @@ def plan_look(run: dict) -> tuple[str, str, str]:
         return PLAN_LOOKS[run["phase"]]
     if run["assignment_id"].startswith("building-"):
         ended = {"merged": ("✓", "merged", "ok"), "closed": ("○", "PR closed", "dim")}
-        return ended.get(run.get("became") or "", ("✓", "PR to merge", "need"))
+        waits = ("!", "PR conflicts", "need") if run.get("clash") else ("✓", "PR to merge", "need")
+        return ended.get(run.get("became") or "", waits)
     if run.get("build"):  # nothing of it waits any more
         return "✓", "built" if run.get("built") else "approved", "ok"
     return PLAN_LOOKS["ready"]
@@ -1809,6 +1816,12 @@ class Screen:
                 work = work_on(name) if built else partial(go_on, name)
                 start = None if self.starting else partial(self._start, "Go on", work)
                 actions.append(Row(line, ("again", name), start))
+            if built and plan["phase"] == "ready" and not plan.get("became"):
+                why = "solves the conflict" if plan.get("clash") else "with what is new since"
+                line = action_line(inner, "Get it ready", why)
+                work = partial(get_ready, name)
+                start = None if self.starting else partial(self._start, "Get it ready", work)
+                actions.append(Row(line, ("ready", name), start))
             line = action_line(inner, "Set aside", issue_name(plan))
             act = partial(self._act, "set aside", partial(planning.set_aside, name))
             actions.append(Row(line, ("aside", name), act))
@@ -1904,6 +1917,8 @@ class Screen:
             rows += wrapped(room, f"Enter opens the agent's session. {BACK}.", "dim")
         rows += [Row(Line())] if steps else []
         if plan["live"]:
+            if told.get("doing"):
+                rows += wrapped(room, inert(told["doing"][:1].upper() + told["doing"][1:]), "work")
             parts = ("Needs you  ", "dim"), ("nothing", "ok")
             rows += [] if plan["phase"] == "asking" else [Row(phrase(room, *parts))]
         elif plan["note"]:
@@ -1913,6 +1928,8 @@ class Screen:
     def _leading_rows(self, room: int, plan: dict) -> list[Row]:
         """Who leads a build that goes on, and the drive under it, each with a session to open."""
         agents = plan["board"]["agents"] if plan["board"] else ()
+        if plan["told"].get("doing"):
+            return self._fitting_rows(room, plan, agents)
         states = [each["state"] for each in agents if each["name"] == "lead"]
         if not plan["live"] or not states or states[0] not in ("working", "waiting"):
             return []
@@ -1924,6 +1941,17 @@ class Screen:
         ):
             line = phrase(room, *parts, right=right, tail="dim")
             rows.append(self._agent_row(plan, agent, line, True))
+        return rows
+
+    def _fitting_rows(self, room: int, plan: dict, agents) -> list[Row]:
+        """Who fits a finished build to the default branch, each with a session to open."""
+        rows = []
+        for agent, name in (("merger", "Solves what does not fit"), ("reviewer", "Checks it")):
+            states = [each["state"] for each in agents if each["name"] == agent]
+            if plan["live"] and states and states[0] in ("working", "waiting"):
+                mark, style = AGENT_LOOKS[states[0]]
+                line = phrase(room, (f"{mark} ", style), (name, ""), right=states[0], tail="dim")
+                rows.append(self._agent_row(plan, agent, line, True))
         return rows
 
     def _in_seconds(self, room: int, said: dict, first: str, names: tuple) -> list[Row]:
@@ -2675,7 +2703,12 @@ class Screen:
         word = f"{word} {waited}".strip()
         if not item["plan"]:
             # A triage job belongs to a repository's issue, not to a plan.
-            job = self._job(item["assignment_id"]) if kind == overview.HELD else None
+            job = (
+                self._job(item["assignment_id"])
+                if kind in (overview.HELD, overview.BUILT)
+                else None
+            )
+            word = f"PR conflicts {waited}".strip() if job and job.get("clash") else word
             word = f"your decision {waited}".strip() if job and job.get("asks") else word
             name, word = str(item["project"]), " ".join(filter(None, (item["ticket"], word)))
         line = fit(room, name, word, "head")._replace(tail="need")

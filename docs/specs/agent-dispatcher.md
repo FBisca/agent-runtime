@@ -1345,6 +1345,33 @@ A run SHALL build one approved plan without a person present, in the plan's plac
 - WHEN a ticket's checkout is set up
 - THEN the repository's own setup runs in the sandbox, where it can choose which files are checked out and change nothing else of Git's settings; one that failed or was cut short starts no agent
 
+#### Scenario: S10
+- WHEN a check of the repository's settings begins by setting `PATH`, which Claude never runs unasked
+- THEN the agents are told that check without it, for the sandbox finds the programs already
+
+### Requirement: A finished build made ready to merge
+A build whose pull request waits SHALL be brought up to date with the default branch only when its owner asks for it, and SHALL never be merged into that branch. A move of the default branch alone starts nothing.
+
+#### Scenario: S1
+- WHEN GitHub says that the pull request conflicts with the default branch
+- THEN the build says so where it waits, without a test or an agent
+
+#### Scenario: S2
+- WHEN the owner asks for it and both sides fit together
+- THEN the merge is made and pushed without an agent, and the build waits again once GitHub's tests passed on it
+
+#### Scenario: S3
+- WHEN both sides changed the same place, or GitHub's tests fail on what fits as text
+- THEN one agent solves it in the sandbox, another one that can change nothing checks it, and only what that one passed is pushed; where both sides cannot be kept, the owner is asked
+
+#### Scenario: S4
+- WHEN it cannot be solved, is stopped, or its terminal vanishes
+- THEN nothing unchecked was pushed, and the pull request waits for its owner as before, with why
+
+#### Scenario: S5
+- WHEN somebody else pushed to that branch, or the pull request is closed, comes from a protected branch or goes elsewhere
+- THEN nothing is pushed, and never by force
+
 ### Requirement: No agent waits at a question about the run's own copy
 The Dispatcher SHALL answer Claude's question whether a repository is trusted for the copies a started run makes, and for no other folder.
 

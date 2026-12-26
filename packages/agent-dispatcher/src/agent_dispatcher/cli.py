@@ -328,6 +328,7 @@ def build_command(args: argparse.Namespace) -> int:
                 print(f"{run.id}  {run.phase:<10} {run.repository}#{run.number} {run.title}")
             return 0
         begin = building.again if args.plan.startswith("building-") else building.start
+        begin = building.renew if args.renew else begin
         run = begin(args.plan)
     except (PreviewError, controls.ControlError, ValueError) as error:
         print(f"agent-dispatcher: {error}", file=sys.stderr)
@@ -501,6 +502,10 @@ def _team_parsers(commands) -> None:
     build.add_argument(
         "plan", nargs="?", metavar="RUN", help="a planning run, or a build to go on with"
     )
+    build.add_argument(
+        "--renew", action="store_true",
+        help="bring what the default branch has now into this build's pull request, before you merge",
+    )  # fmt: skip
     build.add_argument("--run", help=argparse.SUPPRESS)
     build.add_argument("--setup", help=argparse.SUPPRESS)
 
