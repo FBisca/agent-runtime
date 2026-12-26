@@ -2,46 +2,115 @@
 
 # agent-runtime
 
-**Let your coding agent delegate to other coding agents, as plain MCP tool calls.**
+**Take coding work from an issue to a pull request with a team of agents. You make the decisions.**
 
 [![ci](https://github.com/FBisca/agent-runtime/actions/workflows/ci.yml/badge.svg)](https://github.com/FBisca/agent-runtime/actions/workflows/ci.yml)
 [![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 ![python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)
-![dependencies: none](https://img.shields.io/badge/dependencies-none-brightgreen.svg)
+[![specs: tested](https://img.shields.io/badge/specs-every%20requirement%20tested-brightgreen.svg)](docs/specs/)
 
-[Install](docs/install.md) · [Usage](docs/usage.md) · [Architecture](docs/architecture.md) · [Pi](docs/pi.md) · [Contributing](CONTRIBUTING.md)
+[Quick start](#quick-start) · [Runtime](#agent-runtime-1) · [Orchestrator](#agent-orchestrator) · [Dispatcher](#agent-dispatcher) · [Docs](#documentation)
 
 </div>
+
+![Three tools that stack: agent-dispatcher is the control panel, agent-orchestrator drives an approved plan, agent-runtime starts the workers in Claude Code, Codex and Pi](docs/assets/overview.png)
+
+One coding agent is easy to run. With five, you become the one who copies prompts between terminals,
+checks who is stuck and remembers what was reviewed. This repo has three tools that take over that work.
+Each needs only the ones below it, so you can start with the first and stop there.
+
+| | What it is | Use it when |
+|---|---|---|
+| **[agent-runtime](#agent-runtime-1)** | An MCP server that lets one agent start, message and hear back from others | You want Codex to review what Claude wrote, without leaving Claude |
+| **[agent-orchestrator](#agent-orchestrator)** | A driver, in plain Python, that takes an approved plan through build, review and CI | The work is several tickets, and you don't want to supervise each one |
+| **[agent-dispatcher](#agent-dispatcher)** | A terminal control panel over your issues, plans, agents and quotas | You have several projects going and want one place to decide |
+
+## agent-runtime
+
+**One agent can talk to agents in any harness.** Works with any coding agent that speaks MCP; tested with Claude Code, Codex and Pi.
+
+![A lead agent calls spawn, message and receive_events on agent-runtime, which runs Claude Code, Codex and Pi workers; reports come back as tool results and are kept in SQLite](docs/assets/architecture.png)
+
+- **Mix agents.** Ask Claude and Codex the same question, have one review the other, or hand the boring parts to a cheaper model.
+- **Get results, not screens.** A worker hands in its report through a tool, and the lead gets it as a tool result. Nobody polls or reads a terminal.
+- **Durable.** Assignments, reports, messages and tasks live in a local SQLite store. Retries are safe, and a `/clear` or a server restart loses nothing.
+- **Stay in control.** Hooks and the server decide who may spawn, message or stop. Each worker starts with only its own provider's credentials.
+- **No Python dependencies.** The runtime uses the standard library only.
+
+Ask in plain words, and your agent makes the calls:
+
+| You say | Your agent calls |
+|---|---|
+| "Ask Codex to review this diff" | `spawn(cli="codex", task=…)`, then `receive_events()` |
+| "Have Claude and Codex both try this" | two `spawn`s, one `receive_events()` |
+| "Tell the reviewer to also check tests" | `message(to="codex-review", text=…)` |
+| "What is it doing?" | `status(name=…)` |
 
 ![A Claude lead delegating one question to a Claude judge and a Codex judge](docs/assets/demo.gif)
 
 <p align="center"><em>A Claude lead asks a Claude judge and a Codex judge the same question, then merges their verdicts (<a href="docs/assets/demo.mp4">full-quality MP4</a>).</em></p>
 
-Works with any coding agent that speaks MCP; tested with Claude Code, Codex and Pi.
+<details>
+<summary><b>All ten tools</b></summary>
 
-## Why
+| Tool | What it does |
+|---|---|
+| `spawn` | Start a worker on a task, in its own pane |
+| `receive_events` | Return pending reports, messages and attention events; wait for new events only when none are ready and more can arrive |
+| `message` | Send text to a teammate or the lead |
+| `resume` | Give an idle or finished worker another assignment |
+| `report` | (worker) Send progress or the result to the lead |
+| `task` | Shared team tasks with dependencies and atomic claims |
+| `stop` | End a worker once its work is accepted |
+| `status` | Diagnostic: a worker's state |
+| `list` | Diagnostic: the workers you started |
+| `collect` | Diagnostic: read a worker's screen when no report arrived |
 
-- **Mix agents.** Have Codex review what Claude wrote, ask both the same question, or hand the boring parts to a cheaper model.
-- **Results, not screen-scraping.** Workers report back through a tool; the lead gets the report as a tool result, never by reading a terminal.
-- **Durable.** Assignments, reports, messages and tasks live in a local SQLite store. Retries are safe, and a `/clear` or a server restart loses nothing.
-- **Guarded.** Hooks and the server decide who may spawn, message or stop, and each worker launches with only its own provider's credentials.
-- **No dependencies.** The runtime is Python standard library only.
-- **Measured.** Same plan, same repo, same day: orchestrator-driven tickets cost ~6× less than manual implementer + review subagents ($4.83 vs $32.07 per ticket), with zero owner interventions ([benchmark](evals/method-cost/README.md)).
+Upgrading from `wait`? Use `receive_events` with the same arguments. Rename tool-specific settings such as `[mcp_servers.agent-runtime.tools.wait]` in Codex. Existing `agent-runtime call wait` scripts still work.
 
-## How it works
+</details>
 
-![agent-runtime architecture](docs/assets/architecture.png)
+More in [Usage](docs/usage.md) and [Architecture](docs/architecture.md).
 
-1. The **lead** (your coding agent) calls `spawn`. Each **worker** starts in its own terminal pane, run by [Herdr](https://herdr.dev/core/)'s `hc`.
-2. The worker does the job and calls `report`.
-3. The lead calls `receive_events` to get the report. If the report is ready, the call returns immediately; the lead never polls a pane.
-4. After reviewing the result, the lead calls `stop` to terminate the worker, or `resume` for follow-up work. A complete report ends the assignment, not the reusable worker process; the bounded Stop guard reminds a lead to clean up completed workers before ending its turn.
+## agent-orchestrator
 
-More in [Architecture](docs/architecture.md).
+**Code drives the plan, agents write the code.** The driver is a program, not a prompt: which ticket is next, whether a review passed and what happens after a red CI run are decided the same way every time.
+
+![An approved plan goes to the driver, which for every ticket runs build, then review and CI together; findings go back to the builder, and a ticket that passes waits for your merge](docs/assets/orchestrator.png)
+
+- **Red first, or it doesn't count.** Each scenario in the plan must map to a test that the ticket changed, with the output of that test failing before the fix. The driver checks this itself.
+- **Reviewed by another agent.** Every ticket gets a review while its CI runs. Blocking findings and CI failures go back to the builder until both pass.
+- **Built to be interrupted.** Each run has a ledger on disk. Stop the driver, restart it, and it goes on from there.
+- **Quiet until it's stuck.** The lead is asked only when a ticket can't go on, with the evidence and a menu of actions. You merge the pull requests.
+- **The right model for each ticket.** Routes choose the CLI, model and effort by ticket size, and separately for building and reviewing.
+- **Specs that stay true.** When the plan is done, its requirements are written into the living spec.
+
+**What it saved us:** on one day, in one repository and from one plan, tickets cost **$4.83 each** with the orchestrator and **$32.07 each** with hand-run subagents. That is five tickets, not a study, and cheaper model routing explains much of it. The [method and data](evals/method-cost/README.md) are in the repo.
+
+## agent-dispatcher
+
+**One screen for every project, agent and decision.** It fits a phone, so you can approve a plan from the sofa.
+
+![Dispatcher's main screen with quotas, what needs you, the next issue and running plans, beside a plan waiting for approval that shows today, after, who it affects and one question](docs/assets/dispatcher.png)
+
+<p align="center"><em>Dispatcher's own screens, drawn with sample data.</em></p>
+
+- **From issue to pull request.** Pick an issue and agents investigate it, plan it and build it. You approve in between, and you merge at the end.
+- **Decide in seconds.** Each plan opens with what changes, one case today and after, who notices, and the few questions only you can answer.
+- **See who is doing what.** Every running plan shows its agents, their step and their time. Open an agent's live session, type to it, and leave it working.
+- **Know what quota is left.** Each subscription shows what is left of its week next to how much of the week is left.
+- **Contained.** Triage runs in a container, planning and building in a sandbox. Nothing starts without you, and it never merges into your default branch.
+
+> [!NOTE]
+> Dispatcher is the youngest of the three. It runs on macOS, and its agents' prompts are still **unvalidated**: no live run has been evaluated yet. Read what it proposes before you approve it.
+
+Everything it does is in the [Dispatcher guide](packages/agent-dispatcher/README.md).
 
 ## Quick start
 
-You need Python 3.11+, Herdr's [`hc`](https://herdr.dev/core/) on your `PATH`, and a host agent.
+You need Python 3.11+, [Herdr](https://herdr.dev/core/)'s `hc` on your `PATH`, and Claude Code, Codex or Pi.
+
+### 1. The runtime
 
 **Claude Code**
 
@@ -57,41 +126,34 @@ git clone https://github.com/FBisca/agent-runtime.git
 cd agent-runtime && ./install.sh   # prints the block to paste into ~/.codex/config.toml
 ```
 
-**Pi:** see [Pi](docs/pi.md). `./install.sh --components runtime,pi` links the shims and prints the Pi
-wiring; Pi itself comes from its [official installer](https://pi.dev/docs/latest/quickstart), which the
-installer names when it cannot find `pi` and never runs.
+**Pi:** run `./install.sh --components runtime,pi`, then follow [Pi](docs/pi.md).
 
-The installer never writes, reads or prints a harness's configuration or credentials: it prints the
-block to add, says when a config is already there (and leaves it), and `./install.sh uninstall
---components <list>` removes only the shims and release it made, keeping the rest.
+The installer never writes, reads or prints a harness's configuration or credentials. It prints the
+block for you to add, and `./install.sh uninstall --components <list>` removes only what it made.
 
-Then ask in plain words, from inside an `hc` terminal:
+Now open your agent inside an `hc` terminal and say *"Ask Codex to review this diff"*.
 
-| You say | Lead calls |
-|---|---|
-| "Ask Codex to review this diff" | `spawn(cli="codex", task=…)`, then `receive_events()` |
-| "Have Claude and Codex both try this" | two `spawn`s, one `receive_events()` |
-| "Tell the reviewer to also check tests" | `message(to="codex-review", text=…)` |
-| "What is it doing?" | `status(name=…)` |
+### 2. The orchestrator
 
-Full setup in [Install](docs/install.md), roles, profiles and scripting in [Usage](docs/usage.md).
+It runs from a checkout, with [uv](https://docs.astral.sh/uv/) and an authenticated `gh`:
 
-## Tools
+```sh
+git clone https://github.com/FBisca/agent-runtime.git   # skip it if you have one
+cd agent-runtime && uv sync --frozen --all-packages
+export AGENT_RUNTIME_HOME="$PWD"
+```
 
-Upgrading from `wait`? Use `receive_events` with the same arguments. Rename tool-specific settings such as `[mcp_servers.agent-runtime.tools.wait]` in Codex. Existing `agent-runtime call wait` scripts still work.
+Say which models to use in a [route file](packages/agent-orchestrator/src/agent_orchestrator/models.md), and add the
+[agent-skills](https://github.com/FBisca/agent-skills#install) that write and launch plans. Then, in your
+own repository, `start-planning` turns a feature into a plan for you to approve, and `orchestrate` builds it.
 
-| Tool | What it does |
-|---|---|
-| `spawn` | Start a worker on a task, in its own pane |
-| `receive_events` | Return pending reports, messages and attention events; wait for new events only when none are ready and more can arrive |
-| `message` | Send text to a teammate or the lead |
-| `resume` | Give an idle or finished worker another assignment |
-| `report` | (worker) Send progress or the result to the lead |
-| `task` | Shared team tasks with dependencies and atomic claims |
-| `stop` | End a worker once its work is accepted |
-| `status` | Diagnostic: a worker's state |
-| `list` | Diagnostic: the workers you started |
-| `collect` | Diagnostic: read a worker's screen when no report arrived |
+### 3. The dispatcher
+
+Follow its [install steps](packages/agent-dispatcher/README.md#install), then open it:
+
+```sh
+hc run --name dispatcher agent-dispatcher tui
+```
 
 ## Documentation
 
@@ -100,6 +162,7 @@ Upgrading from `wait`? Use `receive_events` with the same arguments. Rename tool
 | [Install](docs/install.md) | Requirements, Claude Code, Codex, Codex lead hooks |
 | [Usage](docs/usage.md) | Worker roles, launch flags, CLI profiles for other providers, `agent-runtime call` |
 | [Pi](docs/pi.md) | Pi as a lead and a worker, host policy, model routing |
+| [Dispatcher](packages/agent-dispatcher/README.md) | The control panel: screens, keys, sandboxes, quotas |
 | [Architecture](docs/architecture.md) | Components, hooks and the Stop guard, adding a host or a server |
 | [Specs](docs/specs/) | The living contracts: every requirement, traced to a test |
 | [Contributing](CONTRIBUTING.md) | How it is built, running the tests |
