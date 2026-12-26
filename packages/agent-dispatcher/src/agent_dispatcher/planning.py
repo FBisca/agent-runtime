@@ -72,6 +72,7 @@ PERSON_SECONDS = 600
 WAKE_SECONDS = 30
 # How long a session may show nothing before its row says that it may wait for somebody.
 SILENT_SECONDS = 180
+OWN = ("lead", "reviewer")  # the agents a run starts itself
 OVER = ("ready", "failed", "stopped", "set aside")
 ROUTES = {"claude": "claude-code", "pi": "pi-openai"}
 # How long a run may take to open its terminal.
@@ -218,6 +219,7 @@ def listed(kind: str = "planning") -> list[dict]:
                 "note": "its terminal is gone" if gone else run.note,
                 "live": live,
                 "address": _terminal(run) if live else "",
+                "child": _name(run),
                 "began_at": run.began,
                 "ended_at": run.ended,
                 "plan": run.plan,
@@ -310,6 +312,41 @@ def _name(run: Run) -> str:
     with contextlib.suppress(OSError):
         return (run.folder / "name").read_text(encoding="utf-8")
     return run.id[:32]  # opened before the name was kept
+
+
+def where(name: str, agent: str) -> tuple[str, str]:
+    """The live terminal this agent of a run works in, and its name. The agents the run starts itself
+    take turns in the run's own; each one those start has another under it."""
+    run = load(name)
+    own = _terminal(run)
+    if agent in OWN:
+        return own, _name(run)
+    for each in _live() if own else ():
+        if agent in (each.get("name"), each["address"]) and _is_under(each["address"], own):
+            return each["address"], agent
+    raise Refused(f"{agent} has finished, and its session closed with it.")
+
+
+def _live() -> list[dict]:
+    said = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=15)
+    return [each for each in json.loads(said.stdout)["terminals"] if each.get("state") == "live"]
+
+
+def _parent(address: str) -> str | None:
+    """Who started this terminal, which the list does not say."""
+    asked = ["hc", "get", address, "--json"]
+    said = subprocess.run(asked, capture_output=True, text=True, timeout=15)
+    return json.loads(said.stdout).get("parent")
+
+
+def _is_under(address: str, top: str) -> bool:
+    seen = set()
+    while address and address not in seen:  # an old address given to a new terminal could go round
+        seen.add(address)
+        with contextlib.suppress(OSError, ValueError, AttributeError, subprocess.SubprocessError):
+            if (address := _parent(address) or "") == top:
+                return True
+    return False
 
 
 def _terminal(run: Run) -> str:
@@ -1356,17 +1393,13 @@ def _started(known: dict[tuple, str | None]) -> list[dict]:
     me = os.environ.get("HC_TERMINAL_ID")
     if not me:
         return []
-    said = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, timeout=15)
-    parents = {}
-    live = [e for e in json.loads(said.stdout)["terminals"] if e.get("state") == "live"]
-    for each in live:  # the list does not say whose child a terminal is
+    parents, live = {}, _live()
+    for each in live:
         key = (each["address"], each.get("name"))
         # One that closed meanwhile, or that hc is unclear about, hides none of the others.
         with contextlib.suppress(OSError, ValueError, AttributeError, subprocess.SubprocessError):
             if key not in known:
-                asked = ["hc", "get", each["address"], "--json"]
-                one = subprocess.run(asked, capture_output=True, text=True, timeout=15)
-                known[key] = json.loads(one.stdout).get("parent")
+                known[key] = _parent(each["address"])
             parents[each["address"]] = known[key]
     ours, found = {me}, []
     while more := [e for e in live if e not in found and parents.get(e["address"]) in ours]:

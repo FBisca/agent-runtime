@@ -1074,6 +1074,10 @@ A step that Dispatcher starts SHALL show its agent's own interactive session in 
 - WHEN Pi has no login on this Mac for the models that plan and build
 - THEN nothing starts, and the refusal names the command that signs it in
 
+#### Scenario: S7
+- WHEN the operator chooses an agent that is at work, or the terminal of a run
+- THEN that session itself opens in place of the screen, with its colours and its keys and in the size of the window, and one key leads back while the agent goes on; an agent that has finished meanwhile is said to have
+
 ### Requirement: Plans drawn in Dispatcher
 The screen SHALL show each plan a team writes with its team, its questions and its decisions, and offer what the operator can do with it.
 

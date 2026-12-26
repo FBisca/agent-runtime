@@ -697,6 +697,24 @@ def test_a_terminal_that_got_a_helpers_old_address_is_not_ended(home, monkeypatc
     assert not hc.ended
 
 
+@pytest.mark.spec("Every step in the agent's own session")
+def test_each_agent_is_found_in_the_terminal_it_works_in(home, monkeypatch):
+    """The lead is in the run's own; `gather` is under it, and the one of another run is not."""
+    run = waiting("planning")
+    (run.folder / "name").write_text("plan-app-7-claude-0a")
+    (run.folder / "terminal").write_text("t1")
+    Terminals(monkeypatch, {"t9": None, "t1": "t0", "t2": "t1", "t3": "t2"})
+    monkeypatch.setattr(planning, "lives", lambda _run: True)
+    (row,) = planning.listed()
+    assert (row["address"], row["child"]) == ("t1", "plan-app-7-claude-0a")
+    assert planning.where(run.id, "lead") == ("t1", "plan-app-7-claude-0a")
+    assert planning.where(run.id, "reviewer") == ("t1", "plan-app-7-claude-0a")
+    assert planning.where(run.id, "t3") == ("t3", "t3")
+    for name in ("t9", "gather"):
+        with pytest.raises(planning.Refused, match=f"{name} has finished"):
+            planning.where(run.id, name)
+
+
 @pytest.fixture
 def signals():
     both = (signal.SIGTERM, signal.SIGHUP)

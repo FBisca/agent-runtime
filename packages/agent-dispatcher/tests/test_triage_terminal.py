@@ -7,6 +7,7 @@ import re
 import select
 import sys
 import termios
+import time
 
 import pytest
 from agent_dispatcher import controls, triage_terminal
@@ -151,7 +152,8 @@ def test_outside_an_hc_terminal_nothing_is_opened(hc, monkeypatch):
 
 
 @pytest.mark.spec("Operate one investigation in Herdr")
-def test_return_key_reaches_only_the_inner_hc_attachment(hc, terminal):
+@pytest.mark.parametrize("typed", [b"\x1d", b"\x1b[93;5u", b"\x1b[93:125;69:1u", b"\x1b[27;5;93~"])
+def test_return_key_reaches_only_the_inner_hc_attachment(hc, terminal, typed):
     import threading
 
     screen, own = terminal
@@ -162,7 +164,8 @@ def test_return_key_reaches_only_the_inner_hc_attachment(hc, terminal):
         f"with open({str(hc.root / 'input')!r},'wb') as out:\n"
         "    out.write(os.read(0,128))\n"
     )
-    keys = threading.Timer(0.3, os.write, (screen, b"hello\x1d"))
+    os.write(screen, b"\n\x1b")  # typed at the screen before it, and no key for the agent
+    keys = threading.Timer(0.3, os.write, (screen, b"hello" + typed))
     keys.start()
     try:
         triage_terminal.attach("t9", keyboard=own)
@@ -184,6 +187,33 @@ def test_a_conversation_that_cannot_be_opened_says_why(hc, terminal):
         triage_terminal.attach("t9", keyboard=terminal[1])
 
     assert "warned first" not in str(refused.value)
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_the_session_follows_the_size_of_the_window_it_is_shown_in(hc, terminal):
+    import threading
+
+    screen, own = terminal
+    (hc.root / "hc").write_text(
+        f"#!{sys.executable}\nimport os,signal,time\n"
+        "def now(*_):\n"
+        f"    open({str(hc.root / 'size')!r},'w').write(str(tuple(os.get_terminal_size(0))))\n"
+        "    os._exit(0)\n"
+        "signal.signal(signal.SIGWINCH, now)\n"
+        f"open({str(hc.root / 'ready')!r},'w').close()\n"
+        "time.sleep(10)\n"
+    )
+
+    def turned():
+        while not (hc.root / "ready").exists():
+            time.sleep(0.01)
+        termios.tcsetwinsize(screen, (20, 91))
+
+    window = threading.Thread(target=turned)
+    window.start()
+    triage_terminal.attach("t9", keyboard=own)
+    window.join()
+    assert (hc.root / "size").read_text() == "(91, 20)"
 
 
 def read_all(descriptor):

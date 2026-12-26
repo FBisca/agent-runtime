@@ -2261,7 +2261,7 @@ def test_start_review_and_attach_are_bound_to_the_displayed_choice(world, monkey
     assert world.ran[-1] == ("approve", "bbb234")
     refreshed(screen, world, triage(job_now))
     screen = world.screen()
-    assert r"Ctrl+\ back" in shown(screen, "Open conversation")
+    assert "Ctrl+] back" in shown(screen, "Open conversation")
     select(screen, "↳ Open conversation")
     screen.press("enter")
     assert world.ran[-1] == ("attach", "t9", job_now["child"])
