@@ -634,8 +634,6 @@ def _plan(run: Run) -> None:
     home = Path(json.loads(file.read_bytes())["environment"]["HOME"])
     for each in desk.cwd.iterdir():  # so that the settings that name a repository by `~` hold too
         (home / each.name).symlink_to(each)
-    if run.cli == "claude":
-        trusted.trust(run.room)
     lead = Agent(run, board, "lead", file, desk.cwd)
     whole = _prompt("plan-lead.md", desk.words)
     goes_on = lead.resumed and _laid_out(run, desk)
@@ -920,6 +918,8 @@ def _desk(run: Run, checkout: Path) -> Desk:
     for source in sources:
         run.revisions[source.name] = _copied(source, desk / _under_home(source))
     run.revisions["code"] = run.revisions[_top(checkout).name]
+    if run.cli == "claude":  # trust in a folder does not reach the repositories in it
+        trusted.trust(run.room, *(desk / _under_home(source) for source in sources))
     skills = given / "skills"
     run.revisions["skills"] = _skills(skills)
     (given / "plan-decision.md").write_text(_prompt("plan-decision.md", {}), encoding="utf-8")

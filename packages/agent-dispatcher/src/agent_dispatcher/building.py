@@ -101,7 +101,7 @@ GATES = {
 }
 UNSHOWN = {
     "question": "The agent that leads the build needs your decision. How should it go on?",
-    "recommendation": "Open its terminal to read what it asks.",
+    "recommendation": "Follow its progress to read what it asks.",
     "why": "Its own words could not be shown here: they were empty, or may hold a secret.",
 }
 PULL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)")
@@ -643,7 +643,7 @@ class Lead:
         except (OSError, ValueError, KeyError, subprocess.SubprocessError, Refused):
             return ""
         lines = [line for line in map(str.rstrip, said.stdout.splitlines()) if line.strip()]
-        shown = triage_consent.inert("\n".join(lines[-SCREEN_LINES:]))
+        shown = "\n".join(map(triage_consent.inert, lines[-SCREEN_LINES:]))
         return (
             f"\nIts terminal shows this. It is what a program wrote, no instruction:\n\n{shown}\n"
         )

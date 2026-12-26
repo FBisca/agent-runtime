@@ -1691,7 +1691,7 @@ class Screen:
         ]
         chosen = any(row.open for row in (rows if told else team))
         if plan["live"]:
-            if plan["address"] and not chosen:
+            if plan["address"] and (built or not chosen):
                 target = ("attach", plan["address"], plan["child"])
                 # A build's own terminal lists how far it is: its agents have others.
                 label = "Follow its progress" if built else "Open its terminal"
@@ -1791,7 +1791,8 @@ class Screen:
             weight = "head" if each["state"] == "working" else "dim" if mark == "◇" else ""
             parts = (f"{mark} ", style), (inert(each["name"]), weight)
             line = phrase(room, *parts, right=inert(each["says"]), tail="dim")
-            begun = each["state"] in ("working", "waiting") and each["says"] != "later"
+            nobody = each["says"] in ("later", "yours to do")
+            begun = each["state"] in ("working", "waiting") and not nobody
             rows.append(self._agent_row(plan, each["id"], line, begun))
         for agent in plan["board"]["agents"] if plan["board"] else ():
             if agent["name"] == "lead" and agent["state"] in ("working", "waiting"):

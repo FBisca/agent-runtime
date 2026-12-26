@@ -189,7 +189,7 @@ def test_the_lead_is_shown_the_prompt_an_agent_waits_at(home, monkeypatch):  # n
     said = subprocess.CompletedProcess([], 0, "\n  Trust this?\x1b[31m\n\n> No\n", "")
     monkeypatch.setattr(building.subprocess, "run", lambda *_a, **_k: said)
     shown = lead._screen("T1")
-    assert "Trust this?" in shown and "> No" in shown and "\x1b" not in shown
+    assert "Trust this?" in shown and "\n> No" in shown and "\x1b" not in shown
     monkeypatch.setattr(planning, "where", lambda *_a: (_ for _ in ()).throw(places.Refused("x")))
     assert lead._screen("T1") == ""
 

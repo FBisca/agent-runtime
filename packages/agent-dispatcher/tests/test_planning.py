@@ -293,6 +293,15 @@ def judges(settled=True, why="S2 covers it."):
 
 
 @either_client
+def test_only_the_copies_of_a_plan_are_trusted_and_only_for_claude(plan, home):
+    (home / ".claude.json").write_text("{}")
+    run, _given = plan({"said": "I give up."})
+    kept = json.loads((home / ".claude.json").read_text()).get("projects", {})
+    ours = {str(run.room / each) for each in ("", "desk/work/app", "desk/work/plans")}
+    assert set(kept) == (ours if run.cli == "claude" else set())
+
+
+@either_client
 def test_a_plan_is_corrected_reviewed_and_waits_for_the_owner(plan):
     unsaid = BRIEF.replace("Rejected: an empty file. ", "")
     run, given = plan(

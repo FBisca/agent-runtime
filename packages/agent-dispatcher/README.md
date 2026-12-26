@@ -271,7 +271,7 @@ Under **Team** on a plan, Enter on an agent that is at work opens that very sess
 in place of Dispatcher. On a build it is Enter on a step that has begun, or on the agent
 that decides while it is at work. `Ctrl+]` brings you back, and the agent goes on. An
 agent that has finished has no session left to open. **Follow its progress** shows a
-build's own terminal while no agent works yet.
+build's own terminal.
 
 Claude asks once for each repository whether you trust it, also for a copy. Dispatcher
 answers that for the copies it makes for a run you started, in `~/.claude.json`, and for

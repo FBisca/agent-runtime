@@ -72,7 +72,7 @@ def _write(file: Path, said: dict) -> None:
     descriptor, name = tempfile.mkstemp(dir=file.parent, prefix=f"{file.name}.dispatcher-")
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
-            json.dump(said, stream, indent=2, ensure_ascii=False)
+            json.dump(said, stream, indent=2)  # escaped: half an emoji cannot be written as it is
         os.chmod(name, file.stat().st_mode & 0o777)
         os.replace(name, file)
     except BaseException:

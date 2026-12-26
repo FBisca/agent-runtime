@@ -224,6 +224,7 @@ STEPS = [
     {"id": "T1", "name": "Fee for a late book", "state": "done", "says": "done"},
     {"id": "T2", "name": "Fee on the receipt", "state": "working", "says": "in review"},
     {"id": "T3", "name": "Fee in the yearly report", "state": "waiting", "says": "later"},
+    {"id": "T4", "name": "Tell the readers", "state": "waiting", "says": "yours to do"},
 ]
 
 
@@ -236,7 +237,7 @@ def carded(phase="building", asks=(), **over):
 def test_a_build_under_way_shows_its_steps_by_name_and_that_nothing_is_needed(world):  # noqa: F811
     screen = shows(world, builds=[carded()])
     said = opened(world, screen, "app #7")
-    assert said.index(str(CARD["change"])) < said.index("1 of 3 done") < said.index("in review")
+    assert said.index(str(CARD["change"])) < said.index("1 of 4 done") < said.index("in review")
     assert "● Fee on the receipt" in said and "Needs you nothing" in said
     assert "T1" not in said, "no number of the plan"
 
@@ -251,7 +252,7 @@ def test_a_step_under_way_opens_its_agent_and_so_does_the_lead(world, monkeypatc
     screen = shows(world, builds=[run])
     said = opened(world, screen, "app #7")
     assert "Enter opens the agent's session. Ctrl+] back." in said
-    assert "Follow its progress" not in said and "Open its terminal" not in said
+    assert "Follow its progress" in said, "its own terminal can be reached too"
     keys = [row.key for row in screen._planned_card(screen.views[-1], 60) if row.key]
     agents = [key[2] for key in keys if key[0] == "agent"]
     assert agents == (["T2", "lead"] if phase == "building" else ["T2"])

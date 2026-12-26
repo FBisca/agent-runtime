@@ -33,6 +33,12 @@ def test_only_the_runs_own_copies_are_trusted_and_the_rest_stays(file, tmp_path)
     assert file.stat().st_ino == before, "written again for nothing"
 
 
+def test_half_an_emoji_that_a_program_cut_is_kept(file, tmp_path):
+    file.write_text('{"title": "cut \\ud83d"}')
+    trusted.trust(tmp_path / "copy")
+    assert json.loads(file.read_text())["title"] == "cut \ud83d"
+
+
 def test_it_waits_while_claude_writes_the_file(file, tmp_path):
     lock = tmp_path.resolve() / ".claude.json.lock"
     lock.mkdir()
