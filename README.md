@@ -29,9 +29,10 @@ Each needs only the ones below it, so you can start with the first and stop ther
 
 **One agent can talk to agents in any harness.** Works with any coding agent that speaks MCP; tested with Claude Code, Codex and Pi.
 
-![A lead agent calls spawn, message and receive_events on agent-runtime, which runs Claude Code, Codex and Pi workers; reports come back as tool results and are kept in SQLite](docs/assets/architecture.png)
+![A lead agent calls spawn, message and receive_events on agent-runtime, which runs Claude Code, Codex and Pi workers, or another lead with its own team; reports and messages come back as tool results and are kept in SQLite](docs/assets/architecture.png)
 
 - **Mix agents.** Ask Claude and Codex the same question, have one review the other, or hand the boring parts to a cheaper model.
+- **Leads can start leads.** When work continues in another repository, your lead starts a second one there. It runs its own team, and messages back the decisions it can't settle alone.
 - **Get results, not screens.** A worker hands in its report through a tool, and the lead gets it as a tool result. Nobody polls or reads a terminal.
 - **Durable.** Assignments, reports, messages and tasks live in a local SQLite store. Retries are safe, and a `/clear` or a server restart loses nothing.
 - **Stay in control.** Hooks and the server decide who may spawn, message or stop. Each worker starts with only its own provider's credentials.
@@ -44,6 +45,7 @@ Ask in plain words, and your agent makes the calls:
 | "Ask Codex to review this diff" | `spawn(cli="codex", task=…)`, then `receive_events()` |
 | "Have Claude and Codex both try this" | two `spawn`s, one `receive_events()` |
 | "Tell the reviewer to also check tests" | `message(to="codex-review", text=…)` |
+| "Start a lead in the API repo for the other half" | `spawn(kind="lead", cwd=…, task=…)` |
 | "What is it doing?" | `status(name=…)` |
 
 ![A Claude lead delegating one question to a Claude judge and a Codex judge](docs/assets/demo.gif)
@@ -55,7 +57,7 @@ Ask in plain words, and your agent makes the calls:
 
 | Tool | What it does |
 |---|---|
-| `spawn` | Start a worker on a task, in its own pane |
+| `spawn` | Start a worker on a task, or another lead, in its own pane |
 | `receive_events` | Return pending reports, messages and attention events; wait for new events only when none are ready and more can arrive |
 | `message` | Send text to a teammate or the lead |
 | `resume` | Give an idle or finished worker another assignment |
@@ -70,7 +72,7 @@ Upgrading from `wait`? Use `receive_events` with the same arguments. Rename tool
 
 </details>
 
-More in [Usage](docs/usage.md) and [Architecture](docs/architecture.md).
+The tools reach every agent through one MCP server. Hooks in Claude Code (and in Codex, where you turn them on) and an extension in Pi add what a tool can't do: they keep a lead from ending its turn with reports unread, and Pi's extension also wakes an idle lead. More in [Usage](docs/usage.md) and [Architecture](docs/architecture.md).
 
 ## agent-orchestrator
 
