@@ -60,6 +60,16 @@ def launch(job: dict, program: list[str], *, env=None, cwd=None) -> dict:
     return {**job, "address": address, "child": name}
 
 
+def beside(name: str, program: list[str], cwd) -> str:
+    """Open `program` in a terminal under this one and return its address. It leads no agents, so the
+    team of the agent on this terminal stays that agent's, and it ends with this one's program."""
+    boundary, calls = controls.child_boundary()
+    try:
+        return boundary.open_child(name, program, str(cwd), dict(os.environ), calls.Context())
+    except calls.ToolError as error:
+        raise controls.ControlError(str(error)) from error
+
+
 def lead(name: str, program: list[str], cwd) -> str:
     """Open `program` as an agent team's lead under this terminal, where it goes on when this one ends;
     its address, or nothing where it cannot stand under this one."""

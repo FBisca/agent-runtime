@@ -108,10 +108,16 @@ def test_the_session_that_opens_is_the_one_found_for_that_agent(monkeypatch):
 
 
 @pytest.mark.spec("Every step in the agent's own session")
-def test_no_agent_opens_while_its_session_waits_for_an_answer(world):  # noqa: F811
-    screen = shows(world, plan("asking"))
+def test_the_agents_can_be_opened_while_a_question_waits(world):  # noqa: F811
+    """Whoever is asked can talk to the one that asks before they answer."""
+    team = [
+        {"name": "lead", "state": "waiting", "doing": "asks", "since": 999_940.0},
+        {"name": "reviewer", "state": "waiting", "doing": "has read the plan", "since": 999_940.0},
+    ]
+    screen = shows(world, plan("asking", board={**BOARD, "agents": team}))
     view = tui.View("planned", ("app #7", RUN))
-    assert not [row.key for row in screen._planned_card(view, 60) if (row.key or " ")[0] == "agent"]
+    keys = {row.key for row in screen._planned_card(view, 60) if row.key}
+    assert {("agent", RUN, "lead"), ("agent", RUN, "reviewer")} <= keys
 
 
 @pytest.mark.spec("Every step in the agent's own session")

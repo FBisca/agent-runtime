@@ -13,7 +13,7 @@ import stand_ins
 from agent_dispatcher import building, drive, leader, places, planning, run_place, team_board
 from test_plan_card import ASK
 from test_plan_check import BRIEF, PLAN
-from test_planning import STAND_IN, home, quick  # noqa: F401 - the same repositories and settings
+from test_planning import HC, STAND_IN, home, quick  # noqa: F401 - the same repositories and settings
 
 pytestmark = [
     pytest.mark.integration,
@@ -39,18 +39,6 @@ BOTH = {
     "T1": {"satisfies": ["S1"], "test": "tests/test_one.py"},
     "T2": {"satisfies": ["S2"], "test": "tests/test_two.py"},
 }
-
-
-# The terminals: none is listed, and what is typed into one is kept for the stand-in in it.
-HC = """\
-#!{python}
-import json, sys
-if sys.argv[1] == "send":
-    with open("{typed}", "a") as file:
-        file.write(sys.argv[3] + "\\n")
-else:
-    print(json.dumps({{"terminals": []}}))
-"""
 
 
 # For a test of how the agents of a client are started. What a build is held to is the same for both.
@@ -396,7 +384,7 @@ def test_a_leader_that_dies_is_opened_once_more_in_its_conversation(build, tmp_p
 @pytest.mark.spec("Every step in the agent's own session")
 def test_a_leader_that_dies_again_stops_the_build(build, goes_on, tmp_path):
     run = build(PLAN, STUCK, {"dies": True}, {"dies": True}, RETRY)
-    assert run.phase == "failed" and "Go on opens it again" in run.note
+    assert run.phase == "failed" and "session closed twice" in run.note
     assert len(kept(tmp_path, "opened")) == 2
     assert goes_on().phase == "ready", "and it goes on from there"
 

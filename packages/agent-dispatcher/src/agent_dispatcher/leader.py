@@ -1,4 +1,5 @@
 """The leader of a run: one interactive session, open on the run's terminal from its start to its end.
+A plan's reviewer is one too, in a terminal of its own.
 
 Whoever looks there can read it and talk to it at any time. What the run needs of it is typed into that
 session, which `hc` holds back while somebody has an unfinished line there, and it hands in its answer
@@ -11,12 +12,12 @@ import contextlib
 import math
 import os
 import subprocess
+import threading
 import time
 from collections.abc import Callable
-from functools import partial
 from pathlib import Path
 
-from . import planning, team_board, triage_terminal
+from . import planning, seat, team_board
 from .planning import Failed
 
 # How long it may be silent after an answer before it is reminded, and after a person spoke to it.
@@ -43,20 +44,27 @@ class Leader(planning.Agent):
         file: Path,
         cwd: Path,
         into: Path,
+        place: seat.Beside | None = None,  # a terminal of its own, not the run's
+        alone: bool = True,
+        doing: tuple[str, str] = ("decides", "watches over the run"),  # when asked, and when not
     ):
-        super().__init__(run, board, name, file, cwd, alone=True)
+        super().__init__(run, board, name, file, cwd, alone)
         self._into = into
-        self._held: contextlib.ExitStack | None = None  # its open session, and how it is ended
-        self._closed: Callable[[], int | None] = lambda: None
+        self._seat = place or seat.Here(run)
+        self._does, self._who = doing, "leader" if name == "lead" else name
+        self.meanwhile: Callable[[], object] = lambda: None  # looks after another one of the run
+        self._held = False  # whether its session is open there
         self._line = ""  # what it was asked and has not answered
         self._said = ""  # what is typed next: that line, or a reminder of it
         self._ours: set[str] = set()  # all this program told it, which no person typed
         self._task = ""  # what a conversation of its own begins with
+        self._anew = ""  # what it is asked where the conversation it had cannot be opened again
         self._failed = ""  # why its model stopped, until it says more
         self._took = False  # whether its session has the line
         self._typing: subprocess.Popen | None = None
         self._due = math.inf  # when that is typed
         self._pending = ""  # what it handed in and was not told about yet
+        self._over = threading.Event()  # nobody looks after its helpers any more
         self._ends = 0  # how often its session ended since something came of it
         self._answers = self._talks = False
         self._since = self._ready = self._spoke = time.monotonic()
@@ -69,6 +77,12 @@ class Leader(planning.Agent):
         self._read_along()
         self._open("" if told else BEGINS, told)
 
+    def start(self, task: str, line: str, again: str = "") -> None:
+        """Open its session with its task and the first line. A conversation that goes on knows the
+        task, and is asked `again` instead."""
+        self._task, self._anew = task, line
+        self.ask(again if again and self.resumed else line)
+
     def _open(self, message: str = "", told: bool = True) -> None:
         self._read_along()
         self._begun = self._kept is not None
@@ -77,12 +91,11 @@ class Leader(planning.Agent):
         if message:
             self._ours.add(message)
         program, env = self._client(message)
-        held = contextlib.ExitStack()
-        lend = held.enter_context(triage_terminal.lent())
-        child = subprocess.Popen(program, cwd=self._cwd, env=env, process_group=0)
-        held.callback(planning._end, child)
-        lend(child.pid)
-        self._held, self._closed = held, partial(planning._code, child, lend)
+        self._seat.open(program, self._cwd, env)
+        self._held = True
+        if not self._alone:
+            self._over = threading.Event()
+            threading.Thread(target=self._helpers, args=[self._over], daemon=True).start()
         self._answers, self._since = bool(message), time.monotonic()
         self._spoke, self._failed, self._took = self._since, "", False
         self._ready, self._due = self._since + READY_SECONDS, math.inf
@@ -106,22 +119,27 @@ class Leader(planning.Agent):
             self._typing.wait()
             self._typing = None
         if self._held:
-            held, self._held = self._held, None
-            held.close()
+            self._held = False
+            self._over.set()
+            self._seat.close()
         self._read_along()
         if self._kept is not None:
             self._remembered()
 
     def _tend(self) -> None:
-        over = self._held is not None and self._closed() is not None
+        over = self._held and self._seat.ended() is not None
         self._read_along()
         if over:
             self._shut()
             self._ends += 1
             if self._ends == 1:
                 self._open(self._line)
+            elif self._line and self._anew and self.resumed and not self._took:
+                self.resumed, self._ends, self._line = False, 0, self._anew
+                self._opened()  # a conversation that cannot be opened is lost: another begins
+                self._open(self._line)
             elif self._line:
-                raise Failed("the leader's session closed twice; Go on opens it again")
+                raise Failed(f"the {self._who}'s session closed twice before it handed in")
             else:  # whoever sits there closed it, and it opens again once it is needed
                 self._now("waiting", "closed; opens again when it is needed")
         elif self._typing and (code := self._typing.poll()) is not None:
@@ -153,7 +171,7 @@ class Leader(planning.Agent):
                 self._now("working", heard.doing)
 
     def _now(self, state: str, doing: str = "") -> None:
-        self._doing = doing or ("decides" if state == "working" else "watches over the run")
+        self._doing = doing or self._does[state != "working"]
         self._tell(state)
 
     # What it is asked, and what it hands in --------------------------------------------------------
@@ -164,7 +182,7 @@ class Leader(planning.Agent):
         self._line, self._ends, self._took, self._failed = line, 0, False, ""
         self._spoke = time.monotonic()
         self._now("working")
-        if self._held and planning._terminal(self._run):
+        if self._held and self._seat.address:
             self._say(line)
         else:
             self._shut()
@@ -179,7 +197,7 @@ class Leader(planning.Agent):
         """hc waits while somebody has an unfinished line there, and refuses where a prompt is open."""
         self._due, self._since = math.inf, time.monotonic()
         self._typing = subprocess.Popen(
-            ["hc", "send", planning._terminal(self._run), self._said],
+            ["hc", "send", self._seat.address, self._said],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )  # fmt: skip
 
@@ -188,19 +206,24 @@ class Leader(planning.Agent):
         reminded = 0
         while True:
             self._tend()
+            self.meanwhile()
             for name, what, content in self._waiting():
                 self._pending, self._ends = name, 0
+                # From here on, a new conversation would not know what is asked.
+                self._anew = ""
                 return what, content
             now = time.monotonic()
             if now - self._spoke > planning.TURN_SECONDS:
-                raise Failed("the leader has said nothing for too long; look at its session")
+                raise Failed(f"the {self._who} has said nothing for too long; look at its session")
             waits = self._answers or self._typing or self._due < math.inf or not self._held
+            # The runtime wakes it with the report of a helper of its own.
+            waits = waits or now - self._busy < planning.WAKE_SECONDS
             if not waits and now - self._since > self._patience():
                 if self._failed:
-                    raise Failed(f"the leader stopped: {self._failed}")
+                    raise Failed(f"the {self._who} stopped: {self._failed}")
                 if reminded == REMINDS:
                     did = "handed nothing in" if self._took else "never got what it was asked"
-                    raise Failed(f"the leader {did}")
+                    raise Failed(f"the {self._who} {did}")
                 reminded += 1
                 self._say(REMINDER if self._took else self._line)
             time.sleep(planning.LOOK_SECONDS)

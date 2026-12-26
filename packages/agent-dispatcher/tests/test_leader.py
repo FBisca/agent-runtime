@@ -5,7 +5,7 @@ import contextlib
 import json
 
 import pytest
-from agent_dispatcher import building, leader, planning, team_board
+from agent_dispatcher import building, leader, planning, seat, team_board
 from agent_dispatcher.planning import Failed
 
 BUILD = "building-0123456789ab"
@@ -94,7 +94,7 @@ def world(request, tmp_path, monkeypatch):
     monkeypatch.setattr(planning, "_terminal", lambda _run: "t1")
     monkeypatch.setattr(planning.Agent, "_client", lambda _agent, said: ([made.cli, said], {}))
     lent = contextlib.nullcontext(lambda _pid: None)
-    monkeypatch.setattr(leader.triage_terminal, "lent", lambda: lent)
+    monkeypatch.setattr(seat.triage_terminal, "lent", lambda: lent)
 
     def lines(agent):
         agent._kept = agent._kept or (tmp_path / "kept" if made.lines else None)
@@ -229,3 +229,61 @@ def test_what_it_hands_in_unasked_goes_back(begun):
     begun.leader.look()
     said = json.loads((begun.leader._into / "1.reply.json").read_text())
     assert said == {"kept": False, "says": leader.UNASKED}
+
+
+def test_one_that_waits_for_its_helper_is_not_reminded(begun):
+    """The runtime wakes it with a line of its own when the helper has reported."""
+    real, woken = begun.sleep, "agent-runtime: 1 event: gather complete; call receive_events"
+    looked = []
+
+    def sleep(seconds):
+        real(seconds)
+        if begun.now < 600:  # its helper is seen at work
+            begun.leader._busy = begun.now
+        elif not looked:
+            looked.append(list(begun.typed))
+            begun.lines += map(json.dumps, (begun.user(woken), begun.answers()))
+
+    begun.sleep = sleep
+    begun.then = lambda _words: begun.lines.append(json.dumps(begun.answers("I wait for gather.")))
+    begun.leader.ask(ASKS)
+    with pytest.raises(Failed, match="handed nothing in"):
+        begun.leader.handed()
+    assert looked == [[ASKS]], "nothing was typed while the helper worked"
+
+
+def test_the_other_session_of_the_run_is_looked_after_meanwhile(begun):
+    seen = []
+    begun.leader.meanwhile = lambda: seen.append(begun.now)
+    hands(begun, begun.now + 5)
+    begun.leader.ask(ASKS)
+    begun.leader.handed()
+    assert len(seen) >= 5
+
+
+def test_an_earlier_conversation_that_cannot_be_opened_gives_way_to_a_new_one(world):
+    world.leader.resumed, world.leader._kept = True, world.leader._into
+    before = world.leader._session
+    world.leader.start("Your task.", "Plan it.", "Go on from there.")
+    assert world.opened == ["Go on from there."], "it knows its task"
+    for _ in range(2):
+        world.closed = 1
+        world.leader.look()
+    assert world.opened[-1] == "Your task.\n\nPlan it."
+    assert world.leader._session != before
+
+
+def test_a_later_request_is_never_replaced_by_the_first_one(world):
+    world.leader.resumed, world.leader._kept = True, world.leader._into
+    world.leader.start("Your task.", "Plan it.", "Go on from there.")
+    hands(world, world.now + 1, "plan")
+    assert world.leader.handed() == ("plan", {})
+    world.leader.settled()
+    world.deaf = True
+    world.leader.ask("Settle it.")
+    world.closed = 1
+    world.leader.look()
+    world.closed = 1
+    with pytest.raises(Failed, match="closed twice"):
+        world.leader.look()
+    assert world.opened == ["Go on from there.", "Settle it."]

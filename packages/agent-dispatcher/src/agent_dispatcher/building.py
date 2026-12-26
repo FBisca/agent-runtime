@@ -494,12 +494,7 @@ def _driver(run: Build, desk: Desk) -> Generator[Driver]:
 def _held(run: Build) -> subprocess.Popen | None:
     """Open the drive's terminal; where there is none to put it under, hold it without one."""
     holds = [sys.executable, "-P", "-m", "agent_dispatcher.drive", str(run.folder)]
-    for _ in range(50):  # the one before may still be closing, and has the name until then
-        with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
-            if any(each.get("name") == run.drive for each in planning._live()):
-                time.sleep(0.2)
-                continue
-        break
+    planning.free(run.drive)
     try:
         if triage_terminal.lead(run.drive, holds, run.folder):
             return None

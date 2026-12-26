@@ -2086,8 +2086,6 @@ class Screen:
                 parts = (f"  {mark} ", style), (triage_consent.inert(each["name"]), "")
                 says = triage_consent.inert(each["says"])
                 rows.append(Row(phrase(room, *parts, right=says, tail="dim")))
-        # While it asks, its session is closed until the operator has answered.
-        there = opens and job["phase"] != "asking"
         for agent in board["agents"] if not told else ():
             mark, style = AGENT_LOOKS[agent["state"]]
             line = phrase(
@@ -2098,7 +2096,7 @@ class Screen:
                 right=spelled(self.clock() - agent["since"]) if agent["state"] == "working" else "",
                 tail="dim",
             )
-            begun = there and agent["state"] in ("working", "waiting")
+            begun = opens and agent["state"] in ("working", "waiting")
             rows.append(self._agent_row(job, agent["name"], line, begun))
         if said := team_counts(board):
             rows.append(self._team_row(room, job, f"  {said}"))
