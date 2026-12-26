@@ -6,6 +6,7 @@ import json
 import subprocess
 import threading
 from datetime import datetime, timezone
+from functools import cache
 from types import SimpleNamespace
 
 import pytest
@@ -236,9 +237,23 @@ def world(monkeypatch):
     return built
 
 
+@cache
+def styles():
+    """The styles the screen can be drawn in, as `palette` makes them in a terminal."""
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("start_color", "use_default_colors", "init_pair"):
+            patch.setattr(tui.curses, name, lambda *_: None)
+        patch.setattr(tui.curses, "color_pair", lambda number: number << 8)
+        return frozenset(tui.palette())
+
+
 def text(screen, width=46, height=60):
     """The screen as the lines a person reads, each row's state after two spaces."""
-    return [f"{line.left}  {line.right}".rstrip() for line in screen.frame(width, height)]
+    lines = list(screen.frame(width, height))
+    for line in lines:  # one that is not there ends the program once it is drawn
+        used = {line.style, line.edge, line.tail or "", *(style for *_, style in line.spans)}
+        assert used <= styles(), f"no such style: {used - styles()} in {line.left!r}"
+    return [f"{line.left}  {line.right}".rstrip() for line in lines]
 
 
 def shown(screen, part, **size):
