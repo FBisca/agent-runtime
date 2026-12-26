@@ -586,6 +586,21 @@ An agent started in a place SHALL reach only what the place opens, whichever CLI
 - WHEN the place file is unreadable or of another version, its folder is writable to the agents, the CLI has no launcher (`codex`), an agent would start outside the work folders, or the repository's Claude settings start a program
 - THEN nothing starts and the error says why
 
+### Requirement: An agent hands in through a tool
+An agent in a place whose program takes something SHALL hand it in with the tool `hand_in` and be told in its result whether it was kept, so that nobody reads it out of a conversation or ends one for it.
+
+#### Scenario: a place that takes something
+- WHEN a place is created with `hands_in`, the folder of the program that supervises the run
+- THEN its agents have `hand_in`; without a team they have that tool alone, with Claude as with Pi; an agent of any other place, or of none, has no such tool
+
+#### Scenario: what is handed in
+- WHEN an agent calls it with `what` and `content`
+- THEN the program finds both in that folder, and what it answers is the tool's result: kept, or as an error what to correct
+
+#### Scenario: nobody takes it
+- WHEN the program answers nothing for 60 seconds
+- THEN the agent is told to hand it in once more, and nothing of the call is left
+
 ### Requirement: Call command
 `agent-runtime call <tool> --lead L --json '<args>'` SHALL run a dispatch tool from an hc terminal and print its JSON result.
 

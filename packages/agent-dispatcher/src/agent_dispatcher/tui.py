@@ -1749,11 +1749,10 @@ class Screen:
         ]
         chosen = any(row.open for row in (rows if told else team))
         if plan["live"]:
-            if plan["address"] and (built or not chosen):
+            led = any(row.key and row.key[0] == "agent" and row.key[2] == "lead" for row in rows)
+            if plan["address"] and not (led if built else chosen):
                 target = ("attach", plan["address"], plan["child"])
-                # A build's own terminal lists how far it is: its agents have others.
-                label = "Follow its progress" if built else "Open its terminal"
-                line = action_line(inner, label, BACK)
+                line = action_line(inner, "Open its terminal", BACK)
                 act = partial(self._foreground, *target)
                 actions.append(Row(line, target, act, enters=True))
             line = action_line(inner, "Stop", issue_name(plan), "bad")
@@ -1844,20 +1843,17 @@ class Screen:
             full, some = (cells_ * n // len(steps) for n in (done, busy))
             bar = ("▰" * full, "ok"), ("▰" * some, "work"), ("▱" * (cells_ - full - some), "dim")
             rows += [Row(phrase(room, *bar, right=count)), Row(Line())]
+        team = self._leading_rows(room, plan)
+        rows += team
+        under = "  └ " if team else ""  # the drive starts the agents of the steps
         for each in steps:
             mark, style = AGENT_LOOKS[each["state"]]
             weight = "head" if each["state"] == "working" else "dim" if mark == "◇" else ""
-            parts = (f"{mark} ", style), (inert(each["name"]), weight)
+            parts = (under, "dim"), (f"{mark} ", style), (inert(each["name"]), weight)
             line = phrase(room, *parts, right=inert(each["says"]), tail="dim")
             nobody = each["says"] in ("later", "yours to do")
             begun = each["state"] in ("working", "waiting") and not nobody
             rows.append(self._agent_row(plan, each["id"], line, begun))
-        for agent in plan["board"]["agents"] if plan["board"] else ():
-            if agent["name"] == "lead" and agent["state"] in ("working", "waiting"):
-                mark, style = AGENT_LOOKS[agent["state"]]
-                parts = (f"{mark} ", style), ("The agent that decides", "")
-                line = phrase(room, *parts, right="at work", tail="dim")
-                rows.append(self._agent_row(plan, "lead", line, plan["phase"] != "asking"))
         if any(row.open for row in rows):
             rows += wrapped(room, f"Enter opens the agent's session. {BACK}.", "dim")
         rows += [Row(Line())] if steps else []
@@ -1866,6 +1862,22 @@ class Screen:
             rows += [] if plan["phase"] == "asking" else [Row(phrase(room, *parts))]
         elif plan["note"]:
             rows += wrapped(room, inert(plan["note"]), "need")
+        return rows
+
+    def _leading_rows(self, room: int, plan: dict) -> list[Row]:
+        """Who leads a build that goes on, and the drive under it, each with a session to open."""
+        agents = plan["board"]["agents"] if plan["board"] else ()
+        states = [each["state"] for each in agents if each["name"] == "lead"]
+        if not plan["live"] or not states or states[0] not in ("working", "waiting"):
+            return []
+        says = "decides" if states[0] == "working" else "watches"
+        rows = []
+        for agent, parts, right in (
+            ("lead", (("● ", "work"), ("Leader", "")), says),
+            ("drive", (("└ ", "dim"), ("● ", "work"), ("Drive", "")), "runs"),
+        ):
+            line = phrase(room, *parts, right=right, tail="dim")
+            rows.append(self._agent_row(plan, agent, line, True))
         return rows
 
     def _in_seconds(self, room: int, said: dict, first: str, names: tuple) -> list[Row]:

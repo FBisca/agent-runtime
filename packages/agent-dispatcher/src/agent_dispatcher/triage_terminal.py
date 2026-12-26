@@ -150,6 +150,10 @@ LEFT_ON = "\x1b[<u\x1b[>4;0m" + "".join(
 RESTORED = f"{LEFT_ON}\x1b[?25h\x1b[0m\r\n".encode()
 
 
+# Whether another program has this terminal's screen now, so that nothing is written over it.
+LENT: list[bool] = []
+
+
 @contextmanager
 def lent(*, keyboard=0, screen=1):
     """Lend this terminal to a program: call what this gives with the id of its process group, which
@@ -168,9 +172,11 @@ def lent(*, keyboard=0, screen=1):
 
     with suppress(termios.error):  # what was typed before was not meant for this program
         termios.tcflush(keyboard, termios.TCIFLUSH)
+    LENT.append(True)
     try:
         yield lend
     finally:
+        LENT.pop()
         with suppress(OSError, termios.error):  # a closed terminal has nothing left to restore
             os.tcsetpgrp(keyboard, os.getpgrp())
             termios.tcsetattr(keyboard, termios.TCSANOW, before)

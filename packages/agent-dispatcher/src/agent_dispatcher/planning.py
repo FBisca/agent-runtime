@@ -150,7 +150,7 @@ class Run:
         with contextlib.suppress(OSError):  # its terminal may be gone
             if sys.stdout.isatty():  # what Herdr lists it as, between one session and the next
                 os.write(sys.stdout.fileno(), triage_terminal.status_report(state))
-            print(f"{time.strftime('%H:%M')}  {phase}{f': {note}' if note else ''}", flush=True)
+        _says(f"{time.strftime('%H:%M')}  {phase}{f': {note}' if note else ''}")
 
     def told(self, board: dict | None) -> dict | None:
         """How far it is, in words for its owner; a plan has its card for that."""
@@ -163,6 +163,13 @@ class Run:
     def close(self) -> None:
         """What is dropped once the run is over: its copies."""
         _cleared(self)
+
+
+def _says(line: str) -> None:
+    """A line in the run's own terminal, unless an agent has its screen now."""
+    if not triage_terminal.LENT:
+        with contextlib.suppress(OSError):  # its terminal may be gone
+            print(line, flush=True)
 
 
 def _class(kind: str) -> type[Run]:
@@ -1097,14 +1104,20 @@ def _asked(run: Run, board: team_board.Board, file: Path, unread: list[str]) -> 
     return f"The owner answered your question: {answer}\nGo on from there."
 
 
-def _answered(run: Run, board: team_board.Board, name: str, asked: dict) -> str:
+def _answered(
+    run: Run,
+    board: team_board.Board,
+    name: str,
+    asked: dict,
+    meanwhile: Callable[[], object] = lambda: None,
+) -> str:
     """Show the question in the run's terminal too, and wait for the answer given in Dispatcher."""
     run.waits = name
     run.enter("asking", "waits for your answer in Dispatcher")
-    with contextlib.suppress(OSError):
-        for each in ("question", "recommendation", "why"):
-            print(f"       {_line(str(asked.get(each, '')))}", flush=True)
+    for each in ("question", "recommendation", "why"):
+        _says(f"       {_line(str(asked.get(each, '')))}")
     while (answer := board.answer_to(name)) is None:
+        meanwhile()
         time.sleep(WAIT_SECONDS)
     return answer
 
@@ -1267,20 +1280,23 @@ class Agent:
         self._opened()
         return self._turn(anew, over)
 
-    def _turn(self, message: str, over: Callable[[str], bool]) -> str:
+    def _client(self, message: str) -> tuple[list[str], dict[str, str]]:
+        """The program that opens its conversation, and what that finds around it."""
         from agent_runtime import pi_mcp, place
 
         env = {**os.environ, place.VARIABLE: str(self._file)}
         # However long the owner took to answer, the client goes on without a question of its own.
         env["CLAUDE_CODE_RESUME_THRESHOLD_MINUTES"] = "1000000"
-        if (
-            self._run.cli == "pi" and not self._alone
-        ):  # which finds the runtime's tools in its own settings only
+        # Pi finds the runtime's tools in its own settings only.
+        if self._run.cli == "pi" and (place.load(env) or {}).get("servers"):
             try:
                 pi_mcp.ensure(env)
             except pi_mcp.PiMcpError as error:
                 raise Failed(f"Pi cannot be given the runtime's tools: {error}") from error
-        program = place.within(self._program(message), self._run.cli, env)
+        return place.within(self._program(message), self._run.cli, env), env
+
+    def _turn(self, message: str, over: Callable[[str], bool]) -> str:
+        program, env = self._client(message)
         self._tell("working")
         stop = threading.Event()
         helpers = threading.Thread(target=self._helpers, args=[stop], daemon=True)
@@ -1308,12 +1324,13 @@ class Agent:
         return said
 
     def _program(self, message: str) -> list[str]:
+        said = [message] if message else []
         if self._run.cli == "claude":
             session = ["--resume" if self._begun else "--session-id", self._session]
             options = ["--effort", EFFORT, "--model", self._model]
-            return ["claude", *options, *session, message]
+            return ["claude", *options, *session, *said]
         session = ["--session-dir", str(self._sessions()), "--session-id", self._session]
-        return ["pi", "--thinking", EFFORT, "--model", self._model, *session, message]
+        return ["pi", "--thinking", EFFORT, "--model", self._model, *session, *said]
 
     def _sessions(self) -> Path:
         """Where the agent's client keeps its conversations."""

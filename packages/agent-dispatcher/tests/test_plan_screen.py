@@ -125,8 +125,7 @@ def test_a_terminal_without_an_agent_to_choose_opens_by_the_name_it_was_given(
     screen = shows(world, plan(assignment_id=name, board=None))
     opened(world, screen, "app #7 · Claude")
     assert "Ctrl+] back" in seen(screen)
-    label = "Open its terminal" if name == RUN else "Follow its progress"
-    opened(world, screen, label)
+    opened(world, screen, "Open its terminal")
     assert world.ran == [("attach", "t4", "plan-app-7-claude-0a")]
 
 
