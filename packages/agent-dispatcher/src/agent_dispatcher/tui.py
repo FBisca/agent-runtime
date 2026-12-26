@@ -1341,12 +1341,7 @@ class Screen:
 
     def _follow_merged(self) -> None:
         """Do what is due for each build that was merged, beside everything else."""
-        builds = (self._status() or {}).get("building", ())
-        due = [
-            each
-            for each in builds
-            if each.get("became") == "merged" and not (each.get("after") or {}).get("closed")
-        ]
+        due = (self._status() or {}).get("follows")
         if self.pick or self.looks_after or not due or self.clock() < self.follow_again:
             return
         self.looks_after, self.follow_again = True, self.clock() + FOLLOW_SECONDS

@@ -222,12 +222,14 @@ def project_plans(checkouts: list[Path], pool, errors: list, built: frozenset[Pa
     without those that Dispatcher `built` itself, whose build has a row of its own.
 
     Every checkout shares one ledger, so the plan file's own time tells the copies of a slug apart."""
-    newest = {}
-    for checkout, (entries, error) in zip(checkouts, pool.map(plan_files, checkouts)):
+    newest, read = {}, list(zip(checkouts, pool.map(plan_files, checkouts)))
+    every = [entry for _, (entries, _) in read for _, entry in entries]
+    over = {each["slug"] for each in every if Path(each["path"]).parent.resolve() in built}
+    for checkout, (entries, error) in read:
         if error:
             errors.append(error)
         for moved, entry in entries:
-            if Path(entry["path"]).parent.resolve() in built:
+            if entry["slug"] in over:  # also the copy that another checkout has of it
                 continue
             if entry["slug"] not in newest or moved > newest[entry["slug"]][0]:
                 newest[entry["slug"]] = (moved, checkout, entry)
@@ -322,6 +324,7 @@ def names(repos) -> dict[Path, str]:
 def dispatcher_status() -> dict:
     from . import (  # which import modules that import this one
         building,
+        following,
         interactive_result,
         planning,
         team_board,
@@ -338,6 +341,7 @@ def dispatcher_status() -> dict:
                 job["card"] = interactive_result.card_of(job["assignment_id"])
                 job["plan_with"] = planning.offered(job["repository"])
         status["building"] = planning.listed("building")
+        status["follows"] = following.due()
         status["planning"] = planning.listed()
         for plan in status["planning"]:
             made = building.of(plan["assignment_id"]) if plan["phase"] == "ready" else None

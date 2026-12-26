@@ -572,6 +572,9 @@ def test_a_plan_that_dispatcher_built_is_not_listed_as_one_to_approve(
     repo = machine.repository("app")
     machine.plan(repo, "2026-12-26-keep-last-row")
     machine.plan(repo, "other")
+    machine.plan(
+        machine.worktree(repo, "elsewhere"), "2026-12-26-keep-last-row", modified=3_000_000
+    )
     machine.open(repo)
     run = building.Build("building-0123456789ab", "acme/app", 7, "x", "claude", phase=phase)
     run.plan, run.became = "2026-12-26-keep-last-row", became

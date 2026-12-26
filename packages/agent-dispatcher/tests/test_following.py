@@ -2,6 +2,7 @@
 
 import fcntl
 import json
+from datetime import datetime, timezone
 
 import pytest
 import yaml
@@ -17,6 +18,8 @@ pytestmark = [
     pytest.mark.integration,
     pytest.mark.spec("An issue followed after the merge"),
 ]
+EARLIER, LATER = "2020-01-01T10:00:00Z", "2126-12-26T10:00:00Z"  # than the build began
+MERGED = datetime.now(timezone.utc).isoformat()
 APP, PHONE, PLANS = "acme/app", "acme/phone", "acme/plans"
 PULL = f"https://github.com/{APP}/pull/9"
 LATE = {
@@ -48,21 +51,14 @@ class GitHub:
         self.status = {"total_count": 0, "state": "pending"}
         self.said, self.sent = [], []
         self.public: set[str] = set()
+        self.fails: tuple[str, ...] = ()  # what GitHub refuses now: parts of what is asked
 
     def __call__(self, *args, given=None):
-        if args[0] == "repo":
-            kind = "PUBLIC" if args[2] in self.public else "PRIVATE"
-            branch = {"name": "main"}
-            return json.dumps(
-                {"visibility": kind, "nameWithOwner": args[2], "defaultBranchRef": branch}
-            )
-        if args[0] == "label":
-            names = ("bug", "progress", publishing.REVIEW, publishing.AFTER)
-            return json.dumps([{"name": each} for each in names])
-        if args[0] == "pr":
-            return json.dumps(
-                {"mergeCommit": {"oid": "abc"}, "mergedAt": "2026-12-26T14:07:49+00:00"}
-            )
+        asked = " ".join(args)
+        if any(each in asked for each in self.fails):
+            raise publishing.Trouble(f"GitHub refused {args[0]}")
+        if args[0] != "api":
+            return json.dumps(self.named(*args))
         where = next(each for each in args if each.startswith(("repos/", "search/")))
         if given is not None or "DELETE" in args:
             return self.changed(where, given)
@@ -87,6 +83,16 @@ class GitHub:
         kind = "Organization" if repository == PHONE else "User"
         return json.dumps({"owner": {"type": kind}})
 
+    def named(self, what, _view, repository, *_):
+        if what == "label":
+            names = ("bug", "progress", publishing.REVIEW, publishing.AFTER)
+            return [{"name": each} for each in names]
+        if what == "pr":
+            return {"mergeCommit": {"oid": "abc"}, "mergedAt": MERGED}
+        kind = "PUBLIC" if repository in self.public else "PRIVATE"
+        branch = {"name": "main"}
+        return {"visibility": kind, "nameWithOwner": repository, "defaultBranchRef": branch}
+
     def changed(self, where, given):
         if where.endswith("/labels"):
             self.issue["labels"] += given["labels"]
@@ -99,7 +105,9 @@ class GitHub:
         else:
             repository = "/".join(where.split("/")[1:3])
             self.sent.append((repository, given))
-            made = {"number": 50, "html_url": f"https://github.com/{repository}/issues/50"}
+            at = 49 + len(self.sent)
+            made = {"number": at, "html_url": f"https://github.com/{repository}/issues/{at}"}
+            made |= {"state": "open", "created_at": LATER}
             self.others[repository].append({**given, **made})
             return json.dumps(made)
         return json.dumps([])
@@ -116,6 +124,7 @@ def github(home, monkeypatch):  # noqa: F811
     settings.write_text("repos:\n  app: ../app\n  phone: ../phone\n")
     found = GitHub()
     monkeypatch.setattr(publishing, "_gh", found)
+    monkeypatch.setattr(controls.runtime_boundary(), "require_operator", lambda: None)
     return found
 
 
@@ -147,6 +156,9 @@ def told():
 def test_nothing_happens_until_the_published_rules_allow_it(github, merged):
     for github.rules in ("", "# Issues\n"):
         assert not following.follow()
+    github.fails = ("api",)
+    assert not following.follow(), "and no trouble with it is shown"
+    assert publishing.status(merged) == publishing.FINISHED
     assert "status:ready-to-review" in github.issue["labels"] and not github.sent
     assert now().after == {} and now().github == {}
 
@@ -192,16 +204,169 @@ def test_a_step_that_was_left_open_gets_an_issue_where_the_fix_belongs(github, m
     assert "Left over: The phone shows it. It is in phone#50" in told()
 
 
-@pytest.mark.parametrize("there", [{"body": f"See {APP}#7."}, {"title": "the phone shows IT"}])
-def test_one_that_has_an_issue_already_gets_no_second_one(github, merged, there):
+THREE = {
+    "number": 3,
+    "title": "Rows",
+    "body": None,
+    "state": "open",
+    "created_at": EARLIER,
+    "html_url": f"https://github.com/{PHONE}/issues/3",
+}
+
+
+@pytest.mark.parametrize(
+    ("there", "covers"),
+    [
+        ({"body": f"See {APP}#7.", "created_at": LATER}, True),
+        ({"title": "the phone shows IT"}, True),
+        ({"title": "The phone shows it", "body": f"See {APP}#7.", "state": "closed"}, True),
+        ({"title": "The phone shows it", "state": "closed"}, False),
+        ({"body": f"Unlike {APP}#7, this is about colours."}, False),
+    ],
+)
+def test_one_that_has_an_issue_already_gets_no_second_one(github, merged, there, covers):
     other = {"number": 4, "title": "Rows", "body": f"See {APP}#71.", "html_url": "x"}
-    url = f"https://github.com/{PHONE}/issues/3"
-    github.others[PHONE] = [
-        other,
-        {"number": 3, "title": "Rows", "body": None, "html_url": url} | there,
-    ]
+    github.others[PHONE] = [{**THREE, **other}, THREE | there]
     following.follow()
-    assert not github.sent and now().after["filed"] == {"T2": url}
+    if covers:
+        assert not github.sent and now().after["filed"] == {"T2": THREE["html_url"]}
+    else:
+        ((_, issue),) = github.sent
+        assert (
+            f"Look at this one first, it may be about the same: {THREE['html_url']}"
+            in issue["body"]
+        )
+
+
+@pytest.fixture
+def two(merged):
+    """Two steps are left over: T2 for the phone, and T3 for wherever `where` says."""
+
+    def give(where="in ../phone"):
+        third = {"id": "T3", "owner": where, "delivers": "# The phone prints it.", "paths": []}
+        plan = {**PLANNED, "tickets": [*PLANNED["tickets"], third]}
+        (merged.folder / "plan.yaml").write_text(yaml.safe_dump(plan))
+
+    give()
+    return give
+
+
+def test_each_of_two_steps_gets_an_issue_of_its_own(github, merged, two):
+    following.follow()
+    following.follow()
+    assert [issue["title"] for _, issue in github.sent] == ["The phone shows it", "Step 3 of #7"]
+    assert len(set(now().after["filed"].values())) == 2
+    assert "## What\n\nThe phone prints it." in github.sent[1][1]["body"]
+
+
+def test_a_step_that_cannot_be_filed_stops_nothing_else(github, merged, two, home):  # noqa: F811
+    two("in ../app")
+    settings = home / "work/plans/.orchestrate/config.yaml"
+    settings.write_text(settings.read_text() + "  gone: ../gone\n")
+    github.public, github.deployed = {PHONE}, ["success"]
+    following.follow()
+    assert [where for where, _ in github.sent] == [APP] and now().after["live"] == "yes"
+    assert "'The phone shows it' has no issue yet" in now().github["_follow"]
+
+
+def test_the_paths_of_a_step_name_no_repository(github, merged):
+    plan = {**PLANNED, "tickets": [{**LATE, "owner": "Ana", "paths": ["src/phone/a.py"]}]}
+    (merged.folder / "plan.yaml").write_text(yaml.safe_dump(plan))
+    following.follow()
+    assert [where for where, _ in github.sent] == [APP]
+
+
+def test_an_issue_that_was_closed_early_loses_no_step(github, merged):
+    github.issue["state"], github.fails = "closed", ("repos/acme/phone/issues --input",)
+    following.follow()
+    assert now().after["closed"] and not github.sent
+    github.fails = ()
+    following.follow()
+    assert len(github.sent) == 1 and not following.due()
+
+
+@pytest.mark.parametrize("how", ["set aside", "it works"])
+def test_what_is_left_over_is_seen_to_after_its_build_left_the_screen(github, merged, how):
+    if how == "it works":
+        github.public = {PHONE}
+        assert "has no issue yet" in following.close(BUILD, "12 rows gave 12.")
+        github.public = set()
+    else:
+        planning.set_aside(BUILD)
+    assert now().phase == "set aside" and following.due() and not github.sent
+    following.follow()
+    assert len(github.sent) == 1 and not following.due()
+    moved = "status:verify" in github.issue["labels"]
+    assert moved == (how == "set aside")
+
+
+def test_an_old_build_that_was_set_aside_before_stays_as_it_is(github, merged):
+    merged.phase = "set aside"
+    merged.save()
+    assert not following.due() and not following.follow() and not github.sent
+
+
+def test_no_session_of_an_agent_follows_anything(github, merged, monkeypatch):
+    runtime = controls.runtime_boundary()
+
+    def agent():
+        raise runtime.ControlError("only the operator")
+
+    monkeypatch.setattr(runtime, "require_operator", agent)
+    assert not following.follow() and not github.sent
+    assert "status:ready-to-review" in github.issue["labels"]
+
+
+@pytest.mark.parametrize("state", ["success", "failure", "pending"])
+def test_what_another_tool_says_of_the_commit_is_no_deployment(github, merged, state):
+    github.status = {"total_count": 1, "state": state}
+    following.follow()
+    assert now().after["live"] == "" and CARD["live"] in told()
+
+
+def test_a_label_that_could_not_be_taken_off_is_tried_again(github, merged):
+    github.fails = ("DELETE",)
+    following.follow()
+    assert {"status:verify", "status:ready-to-review"} <= set(github.issue["labels"])
+    assert not now().after["moved"]
+    github.fails = ()
+    following.follow()
+    assert "status:ready-to-review" not in github.issue["labels"] and now().after["moved"]
+
+
+def test_what_never_went_live_is_not_said_to_be_on_its_way(github, merged):
+    github.deployed = ["pending"]
+    following.follow()
+    run = now()
+    run.after["merged"] = 1.0
+    run.save()
+    assert "GitHub never said that it is live" in told()
+
+
+def test_in_public_an_issue_says_no_more_than_the_pull_request(github, merged):
+    github.public = {APP, PHONE}
+    following.follow()
+    ((_, issue),) = github.sent
+    assert "12 rows" not in issue["body"] and merged.plan not in issue["body"]
+
+
+def test_the_words_of_its_owner_are_posted_once(github, merged):
+    github.fails = ("PATCH",)
+    for _ in range(2):
+        with pytest.raises(publishing.Trouble):
+            following.close(BUILD, "12 rows gave 12.")
+    github.fails = ()
+    following.close(BUILD, "12 rows gave 12.")
+    assert len(github.said) == 1 and github.issue["state"] == "closed"
+
+
+def test_two_screens_do_not_close_it_at_once(github, merged, monkeypatch):
+    monkeypatch.setattr(following, "WAIT_SECONDS", 0.3)
+    with open(merged.folder / "after.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with pytest.raises(building.Refused, match="at work on this issue"):
+            following.close(BUILD, "12 rows gave 12.")
+    assert not github.said
 
 
 def test_a_step_that_its_owner_did_is_not_left_over(github, merged):
@@ -286,7 +451,6 @@ def test_what_is_live_waits_for_its_owner_who_says_what_they_saw(world, monkeypa
 def test_the_screen_follows_a_merged_build_now_and_then(world, monkeypatch):  # noqa: F811
     asked = []
     monkeypatch.setattr(following, "follow", lambda: asked.append(1) and False)
-    shows(world, builds=[built("ready")])
-    assert not asked
-    shows(world, builds=[built("ready", became="merged")])
-    assert asked == [1]
+    for due in (False, True):
+        shows(world, builds=[built("ready", became="merged")], follows=due)
+        assert asked == [1] * due

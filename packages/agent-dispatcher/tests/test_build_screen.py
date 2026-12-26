@@ -20,8 +20,9 @@ def build(phase="building", **over):
     return plan(phase, assignment_id=BUILD, board=TEAM, note="", **over)
 
 
-def shows(world, plans=(), builds=()):  # noqa: F811
+def shows(world, plans=(), builds=(), follows=False):  # noqa: F811
     said = {**status(), "planning": list(plans), "building": list(builds), "interactive_jobs": []}
+    said["follows"] = follows
     world.queue = {"queue": {"workspace": "/work", "next": None, "triage": None, "by_step": {}}}
     world.agents = {"claude-code": None, "pi-openai": None}
     world.overview = answered(needs=overview.run_needs(said, {}), dispatcher=said)
