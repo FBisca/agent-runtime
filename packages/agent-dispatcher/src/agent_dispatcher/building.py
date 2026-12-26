@@ -55,6 +55,7 @@ CLOSED = (
     " a new try starts in a new terminal.\n"
 )
 DRIVE = "drive"
+GONE_SECONDS = 5  # what the drive's terminal needs to say how the driver ended
 SCREEN_LINES = 30  # what the lead gets of a terminal that waits at a prompt
 TICKET = re.compile(r"T\d+[A-Za-z]?")
 # Whatever a repository calls its default branch, these are never merged into.
@@ -436,6 +437,7 @@ class Driver:
 
     def __init__(self, run: Build, held: subprocess.Popen | None):
         self._file, self._held, self._since = run.folder / drive.KEPT, held, time.monotonic()
+        self._gone = 0.0  # since when it is not there and nobody said what it ended with
 
     def poll(self) -> int | None:
         """What it ended with, or None while it goes on."""
@@ -448,8 +450,9 @@ class Driver:
                 raise Failed("the drive did not start in its terminal") from None
             return None
         if "code" not in kept and drive.began(kept["pid"]) != kept["began"]:
-            with contextlib.suppress(FileNotFoundError):  # it may have been written just now
-                kept = {"code": -1, **json.loads(self._file.read_bytes())}
+            self._gone = self._gone or time.monotonic()
+            if time.monotonic() - self._gone > GONE_SECONDS:  # its terminal went with it
+                kept = {**kept, "code": -1}
         return kept.get("code")
 
 

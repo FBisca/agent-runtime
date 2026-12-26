@@ -188,6 +188,9 @@ def test_an_unacceptable_final_result_completes_nothing(state, answer, reason):
         ({"missing_checks": []}, "missing_checks"),
         ({RAW: 1}, "exactly the fields .*card"),
         ({"labels": 1, "handoff": 1}, "labels .*handoff"),
+        ({"next_step": "Ask\u00a0Ana."}, "next_step .*no-break space"),
+        ({"next_step": " "}, "next_step .*1 to 2000"),
+        ({"next_step": RAW * 5_000}, "at most 40000 bytes"),
     ],
 )
 def test_a_refusal_says_which_field_to_correct_and_how(state, changes, says):
@@ -195,6 +198,16 @@ def test_a_refusal_says_which_field_to_correct_and_how(state, changes, says):
     with pytest.raises(triage.Refused, match=f"{says}.*call triage_propose again") as refused:
         offer(reply(**changes))
     assert RAW not in str(refused.value)
+
+
+def test_a_project_that_asks_for_an_assessment_is_told_to_keep_it(state):
+    offered = {name: each for name, each in MARKED.items() if name != "handoff"}
+    for taxonomy in (True, False):
+        with pytest.raises(triage.Refused, match="exactly the fields") as refused:
+            interactive_result.retain(
+                ASSIGNMENT, json.dumps(offered).encode(), served(), **SCOPE, taxonomy=taxonomy
+            )
+        assert ("assessment" in str(refused.value)) is taxonomy
 
 
 def test_the_limits_are_told_before_the_first_try():
