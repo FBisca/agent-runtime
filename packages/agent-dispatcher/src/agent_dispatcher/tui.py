@@ -619,23 +619,73 @@ def update_client(provider: str, version: str) -> str:
     return "installed"
 
 
-def consequence(offered: list[str], ordinary: bool | None = True) -> str:
-    """What choosing one of these agents for an issue approves, said before it is chosen."""
-    to = " or ".join(f"{COMPANIES[provider]} ({AGENTS[provider]})" for provider in offered)
-    personal = " Pi must use your personal ChatGPT plan." if "pi-openai" in offered else ""
-    updates = (
-        "Dispatcher updates labels and Next step. Where enabled it can also correct "
-        "type and Effort, replace classifications and publish questions with a pause."
+def message_rows(room: int, text: str, failed: bool, hint: str) -> list[Row]:
+    """Two lines for a long diagnostic. Only a confirmed refusal rules out a start."""
+    lines = wrapped(room, text, "need" if failed else "dim")
+    if len(lines) <= 2 or not failed:
+        return lines
+    refused = re.match(
+        r"(?:Investigate(?: again)?|Check) with (Claude|Pi)(?: limit review)?, ", text
     )
-    then = {
-        True: updates,
-        False: "It is past triage or paused, so what the agent proposes waits for your word.",
-        None: updates + " Paused or past triage, it waits for you.",
-    }[ordinary]
-    return (
-        f"Choosing {'one' if len(offered) > 1 else AGENTS[offered[0]]} approves it: this issue, related issues and your repositories’ code go to "
-        f"{to}.{personal} {then}"
-    )
+    if (
+        refused
+        and "service-unavailable;" in text
+        and "`container system" in text
+        and "nothing was started and no other route is tried" in text
+    ):
+        title = f"{refused[1]} didn’t start · Check Container"
+        return [
+            Row(fit(room, title, style="need")),
+            Row(
+                phrase(
+                    room, ("Try ", "work"), ("container system start", ""), right=hint, tail="dim"
+                )
+            ),
+        ]
+    first, second = lines[:2]
+    summary = fit(room, second.line.left + "…", hint, "need")._replace(tail="dim")
+    return [first, Row(summary)]
+
+
+def limit_word(reason: str) -> str:
+    return {
+        "daily-discontinuity": "Daily usage unknown",
+        "sample-stale": "Quota stale",
+        "daily-limit-reached": "Daily limit reached",
+        "weekly-reserve": "Weekly reserve",
+    }.get(reason, reason.replace("-", " "))
+
+
+def scope_fact(room: int, label: str, value: str) -> list[Row]:
+    if room < 7 + cells(value):
+        return wrapped(room, f"{label}: {value}")
+    return [Row(phrase(room, (f"{label:7}", "dim"), (value, "")))]
+
+
+def consequence(room: int, view: View, key: tuple, limits: list[str]) -> list[Line]:
+    """The selected action's destination and scope, pinned above the key hints."""
+    _, _, provider, issue, held = key
+    agent, company = AGENTS[provider], COMPANIES[provider]
+    if held:
+        title = f"{agent} · Review only · one run"
+    else:
+        title = f"Enter approves one {agent} run"
+    rows = [Row(Line("─" * room, style="dim")), *wrapped(room, title, "head")]
+    if limits:
+        rows += wrapped(room, "Limit: " + ", ".join(map(limit_word, limits)), "need")
+    if issue:
+        rows += wrapped(room, f"{company} ← {issue}", "work")
+        rows += scope_fact(room, "Sends", "issue, related issues & repo code")
+        if provider == "pi-openai":
+            rows += wrapped(room, "Requires your personal ChatGPT plan", "dim")
+        if view.kind == "issue" and not view.data["ordinary"]:
+            rows += wrapped(room, "No automatic edits · waits for you", "dim")
+        else:
+            rows += scope_fact(room, "Edits", "labels, type, Effort & Next step")
+            rows += scope_fact(room, "Choice", "post question & pause")
+            if view.kind == "run":
+                rows += wrapped(room, "Paused or past triage: waits for you", "dim")
+    return [row.line for row in rows]
 
 
 def limits_on(status: dict, provider: str) -> list[str]:
@@ -1109,6 +1159,7 @@ class Screen:
         self.standing: set[tuple] = set()
         self.lapsed: set[tuple] = set()
         self.size = (46, 40)
+        self.previewed: tuple | None = None
 
     # What is read
 
@@ -2409,9 +2460,6 @@ class Screen:
                 rows.append(Row(line, ("plan", provider, named), self._chosen(start)))
         if not installed:
             return [*rows, *wrapped(room, "No agent is prepared to investigate.", "dim")]
-        plain = [name for name in installed if not self._busy(name) and not limits_on(status, name)]
-        if plain:
-            rows += wrapped(room, consequence(plain, issue["ordinary"]), "dim")
         for provider in installed:
             rows += self._agent_rows(
                 room, "Investigate", target, workspace, provider, named, "list"
@@ -2484,12 +2532,6 @@ class Screen:
         parts = (f"{'▾' if opened else '▸'} ", "work"), (menu, "head")
         line = phrase(room, *parts, right=target, tail="dim")
         rows = [Row(line, ("menu", menu), partial(self._toggle, menu), enters=not opened)]
-        status = self._status() or {}
-        busy = {job["route"] for job in overview.triage_jobs(status, overview.RUNNING_PHASES)}
-        plain = [name for name in installed if name not in busy and not limits_on(status, name)]
-        if opened and issue and plain:
-            said = consequence(plain, None if chosen else True)
-            rows += wrapped(room, said, "dim", "  ")
         for provider in installed if opened else ():
             rows += self._agent_rows(room, menu, target, workspace, provider, issue, chosen)
         return rows
@@ -2504,16 +2546,26 @@ class Screen:
         if self._busy(provider):
             return [Row(fit(room, f"{before}{verb}{agent}", "conversation open", "dim"))]
         held = limits_on(status, provider)
-        said = f"{agent} is held: {', '.join(held)}. “Anyway” is for that one run and asks first."
-        rows = wrapped(room, said, "dim", "  ") if held else []
-        name = f"{agent} anyway" if held else agent
+        if held:
+            name = f"Review {agent} limit"
+            hint = ", ".join(map(limit_word, held))
+        else:
+            name = (verb or ("Run " if issue else "")) + agent
+            hint = COMPANIES[provider] if issue else ""
         key = ("start", workspace, provider, issue, bool(held))
-        label = f"{menu} with {name}, {target}"
+        mode = " limit review" if held else ""
+        label = f"{menu} with {agent}{mode}, {target}"
         how = {"any_open": True} if chosen else {}
         start = partial(self._begin, label, provider, workspace, issue, **how)
         start = self._chosen(start) if chosen == "list" else start
-        line = phrase(room, (before, "work"), (f"{verb}{name}", "head"))
-        return [*rows, Row(line, key, None if self.starting else start)]
+        space = room - cells(before + name) - 1
+        if hint == "Daily usage unknown" and space < cells(hint):
+            hint = "Usage unknown"
+        hint = shorten(hint, space)
+        line = phrase(
+            room, (before, "work"), (name, "head"), right=hint, tail="need" if held else "dim"
+        )
+        return [Row(line, key, None if self.starting else start)]
 
     def _update_row(self, room: int, provider: str, has: str, newest: str) -> Row:
         """What installs a newer client in the agent's guest."""
@@ -2809,7 +2861,7 @@ class Screen:
 
     # The frame and the keys
 
-    def _layout(self) -> tuple[list[Line], list[Row], list[Line], int]:
+    def _layout(self, *, drawing=False) -> tuple[list[Line], list[Row], list[Line], int]:
         """(head, body rows, foot, rows of the body in sight) at the size last drawn."""
         width, height = self.size
         room = max(min(width, WIDTH) - 2, 6)  # a card needs its borders and a cell between them
@@ -2817,6 +2869,23 @@ class Screen:
         head = self._head(view, room)
         foot = self._foot(room, height)
         rows = self._rows(view, room)
+        if drawing:
+            self.previewed = None
+            if view.selected is None and not view.lost:
+                view.selected = next((row.key for row in rows if row.open), None)
+        key = view.selected
+        if key and key[0] == "start" and (key[3] or key[4]):
+            at = self._found(view, rows)
+            if at is not None and rows[at].open:
+                scope = consequence(room, view, key, limits_on(self._status() or {}, key[2]))
+                if len(head) + len(scope) + len(foot) >= height or width < 8:
+                    self.previewed = None
+                    scope = [fit(room, "Resize to see what Enter does", style="need")]
+                elif drawing:
+                    self.previewed = key
+                if key != self.previewed:
+                    rows[at] = rows[at]._replace(open=None)
+                foot = scope + foot
         return head, rows, foot, max(height - len(head) - len(foot), 1)
 
     def _head(self, view: View, room: int) -> list[Line]:
@@ -2882,13 +2951,21 @@ class Screen:
             return []
         return [row.line for row in self._told(min(WIDTH, width - WIDTH - 4), issue, height)]
 
-    def _foot(self, room: int, height: int) -> list[Line]:
-        said = []
+    def _messages(self):
         for outcome in self.outcomes:
-            said += wrapped(room, outcome["text"], "need" if outcome["failed"] else "dim")
-        said += wrapped(room, self.notice, "need")
+            yield outcome["text"], outcome["failed"]
+        if self.notice:
+            yield self.notice, True
         if self.failure:
-            said += wrapped(room, f"overview failed: {self.failure} — press g to retry", "need")
+            yield f"overview failed: {self.failure} — press g to retry", True
+
+    def _foot(self, room: int, height: int) -> list[Line]:
+        hint = "[^E] Details" if self.views[-1].kind == "issues" else "[?] Details"
+        said = [
+            row
+            for text, failed in self._messages()
+            for row in message_rows(room, text, failed, hint)
+        ]
         # Always there, so that a read starting or ending moves no other line.
         reading = "loading the overview…" if self.loading or self.again else ""
         kind = self.views[-1].kind
@@ -2937,12 +3014,9 @@ class Screen:
 
     def frame(self, width: int, height: int) -> list[Line]:
         self.size = (width, height)
-        head, rows, foot, room = self._layout()
+        head, rows, foot, room = self._layout(drawing=True)
         view = self.views[-1]
         at = self._found(view, rows)
-        if at is None and not view.lost:
-            at = next((index for index, row in enumerate(rows) if row.open), None)
-            view.selected = None if at is None else rows[at].key
         last = max(len(rows) - room, 0)
         top = last if view.top is None else min(view.top, last)
         if at is not None and view.pinned:
@@ -2958,6 +3032,11 @@ class Screen:
 
     def press(self, key: str) -> bool:
         """Does what `key` does on the screen as drawn; False when it asks to leave."""
+        if key == "\x05" or (key == "?" and self.views[-1].kind != "issues"):
+            details = "\n\n".join(text for text, failed in self._messages() if failed)
+            if details:
+                self._page(lambda: details, "txt")
+            return True
         self.notice = ""
         if self.views[-1].kind == "issues":
             return self._find(self.views[-1], key)
