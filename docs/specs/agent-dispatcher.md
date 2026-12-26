@@ -532,7 +532,7 @@ The dispatcher SHALL finish without routine questions by making a validated reco
 
 #### Scenario: an uncited, malformed or unsupported success claim is offered as the final result
 - WHEN an uncited, malformed or unsupported success claim is offered as the final result
-- THEN it cannot become a completed proposal
+- THEN it cannot become a completed proposal, and the refusal names each field to correct and its rule, without repeating what was offered
 
 #### Scenario: a valid proposal completes and the guest is destroyed
 - WHEN a valid proposal completes and the guest is destroyed
