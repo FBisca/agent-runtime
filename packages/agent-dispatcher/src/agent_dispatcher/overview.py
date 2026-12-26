@@ -217,8 +217,9 @@ def archive_waiting(path: Path) -> str | None:
     return task.get("pr") if task.get("gate") == "awaiting-merge" else None
 
 
-def project_plans(checkouts: list[Path], pool, errors: list):
-    """(shown plan, what it holds for the operator) of the repository's active plans, newest first.
+def project_plans(checkouts: list[Path], pool, errors: list, held: set[Path] = frozenset()):
+    """(shown plan, what it holds for the operator) of the repository's active plans, newest first,
+    without those `held` by a build of Dispatcher's own, which has a row of its own.
 
     Every checkout shares one ledger, so the plan file's own time tells the copies of a slug apart."""
     newest = {}
@@ -226,6 +227,8 @@ def project_plans(checkouts: list[Path], pool, errors: list):
         if error:
             errors.append(error)
         for moved, entry in entries:
+            if Path(entry["path"]).parent.resolve() in held:
+                continue
             if entry["slug"] not in newest or moved > newest[entry["slug"]][0]:
                 newest[entry["slug"]] = (moved, checkout, entry)
     args = SimpleNamespace(state_dir=yaml_plan.DEFAULT_STATE)
@@ -585,12 +588,13 @@ def overview() -> dict:
     folders = [row["cwd"] for row in terminals or () if row.get("cwd")]
     building.notice_ended()
     status = with_times(with_children(dispatcher_status(), terminals))
+    held = building.holds()
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
         repos = repositories(folders + driven(errors), pool, errors)
         named = names(repos)
         for repo, checkouts in repos.items():
-            rows = project_plans(checkouts, pool, errors)
+            rows = project_plans(checkouts, pool, errors, held)
             if rows:
                 projects.append((named[repo], repo, rows))
     projects.sort(key=lambda row: (workbench_needs.order_key(row[2][0][0]), row[0]))

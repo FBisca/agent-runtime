@@ -30,6 +30,10 @@ The workbench is a person's view of the dispatcher and every project's plans fro
 - WHEN several checkouts of a repository hold the same plan slug
 - THEN the plan is listed once, from the checkout whose copy has the newest activity
 
+#### Scenario: a plan that Dispatcher built
+- WHEN a build of Dispatcher's own stands for a plan, or its pull request was merged
+- THEN the plan is not listed as one that waits for approval; one whose build was set aside without a merge is
+
 ### Requirement: Partial overview
 The overview SHALL report what it could read when a part of it fails.
 

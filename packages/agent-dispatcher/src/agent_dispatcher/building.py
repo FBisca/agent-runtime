@@ -296,6 +296,19 @@ def notice_ended() -> None:
             list(pool.map(_look, waits))
 
 
+def holds() -> set[Path]:
+    """The folders of the plans that a build of Dispatcher's own stands for. Each was built from a copy,
+    so its folder still reads as one that nobody approved. A build set aside without a merge holds none:
+    its plan can be built another way."""
+    found = set()
+    for run in planning.runs("building"):
+        if isinstance(run, Build) and (run.became == "merged" or run.phase != "set aside"):
+            with contextlib.suppress(OSError, ValueError):  # its repository may be gone
+                checkout = Path((run.folder / "checkout").read_text(encoding="utf-8"))
+                found.add((config.load(checkout).plans_dir / run.plan).resolve())
+    return found
+
+
 def _look(run: Build) -> None:
     with contextlib.suppress(
         Failed, Refused, OSError, ValueError, KeyError
