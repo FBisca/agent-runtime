@@ -62,8 +62,8 @@ def test_a_finished_build_says_what_was_checked_and_its_pull_request_does_too(bu
     assert said["checks"][0][1] == "All 2 steps are in"
     assert said["checks"][-1][1] == CARD["live"]
     body = list(pulls().values())[-1]["body"]
-    assert body.startswith(f"**{CARD['change']}**") and "- ✓ All 2 steps are in" in body
-    assert body.index("- !") < body.index("For acme/app#7.")
+    assert body.startswith(f"{CARD['change']}\n") and "Another agent checked it" in body
+    assert body.index(CARD["live"]) < body.index("For acme/app#7.")
 
 
 def test_a_build_of_one_step_says_what_was_checked_of_it(build):  # noqa: F811
@@ -141,7 +141,10 @@ def test_what_was_left_out_is_not_said_to_be_in(build, owner):  # noqa: F811
     apart = TWO.replace("    blocked_by: [T1]\n", "")
     run = build(apart, {**BOTH, "T1": STUCK["T1"]}, SKIP, card=NAMED)
     assert run.phase == "ready", run.note
-    assert told()["checks"][0] == [False, "Left out: Fee for a late book"]
+    assert told()["checks"][:2] == [
+        [True, "1 of 2 steps are in"],
+        [False, "Left out: Fee for a late book"],
+    ]
 
 
 def test_reviews_and_tests_are_counted_from_what_the_orchestrator_kept(tmp_path, monkeypatch):

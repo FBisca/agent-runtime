@@ -10,7 +10,17 @@ import time
 
 import pytest
 import stand_ins
-from agent_dispatcher import building, drive, leader, places, planning, run_place, team_board
+from agent_dispatcher import (
+    building,
+    drive,
+    leader,
+    overview,
+    places,
+    plan_card,
+    planning,
+    run_place,
+    team_board,
+)
 from test_plan_card import ASK
 from test_plan_check import BRIEF, PLAN
 from test_planning import HC, STAND_IN, home, quick  # noqa: F401 - the same repositories and settings
@@ -38,6 +48,14 @@ ONE = {"T1": {"satisfies": ["S1", "S2"], "test": "tests/test_export.py"}}
 BOTH = {
     "T1": {"satisfies": ["S1"], "test": "tests/test_one.py"},
     "T2": {"satisfies": ["S2"], "test": "tests/test_two.py"},
+}
+
+
+CARDED = {
+    **{name: "A late book costs a fee" for name in plan_card.SAYS},
+    "pull_request": "feat(desk): charge a fee for a late book",
+    "steps": {"T1": "Fee for a late book", "T2": "Fee on the receipt"},
+    "asks": [],
 }
 
 
@@ -298,12 +316,90 @@ def test_a_build_without_what_was_left_out_says_so(build, owner, contract, note)
 
 
 def test_a_ticket_of_a_person_waits_for_them_and_the_build_goes_on(build, owner):
-    asked = owner("I made the key.")
+    asked = owner("Do it", "Done.")
     mine = TWO.replace("    size: small\n    difficulty: simple\n", "    owner: Ana\n", 1)
     run = build(mine, BOTH)
     assert run.phase == "ready", run.note
-    assert len(asked) == 1 and asked[0].startswith("Step 1 is yours to do")
+    assert asked == ['Is "Step 1" done?'] * 2, "an order is no answer"
+    kept = json.loads((run.folder / "asks.json").read_text())
+    assert [each["short"] for each in kept["Q2"]["options"]] == ["done", "open"]
+    assert kept["Q2"]["example"][-1] == "You said: Do it"
+    assert run.own == {"T1": "done"} and building.checks(run, {})[0] == [True, "All 2 steps are in"]
+    assert "(done by its owner)" in list(pulls().values())[-1]["body"]
     assert [each["baseRefName"] for each in pulls().values()] == ["trunk/keep-last-row", "main"]
+
+
+def test_a_step_its_owner_leaves_open_is_nowhere_said_to_be_built(build, owner):
+    owner("Leave it open")
+    mine = TWO.replace("    blocked_by: [T1]\n", "    blocked_by: [T1]\n    owner: Ana\n")
+    head, tail = mine.split("    owner: Ana\n")
+    mine = (
+        head + "    owner: Ana\n" + tail.replace("    size: small\n    difficulty: simple\n", "", 1)
+    )
+    run = build(mine, BOTH, card=CARDED)
+    assert run.phase == "ready", run.note
+    kept = json.loads((run.folder / "asks.json").read_text())
+    assert [each["short"] for each in kept["Q1"]["options"]] == ["open", "done"]
+    assert building.checks(run, {"steps": CARDED["steps"]})[:2] == [
+        [True, "1 of 2 steps are in"],
+        [False, "Not built here: Fee on the receipt"],
+    ]
+    said = run.told(team_board.read(run.id))
+    assert [each["says"] for each in said["steps"]] == ["done", "left open"]
+    last = list(pulls().values())[-1]
+    changed, _, rest = last["body"].partition("## Not in this pull request")
+    assert "Fee for a late book" in changed and "Fee on the receipt" not in changed
+    assert "**Fee on the receipt:**" in rest and "(not built here)" in rest
+
+
+@pytest.mark.parametrize(
+    ("card", "title"),
+    [
+        (CARDED, "feat(desk): charge a fee for a late book"),
+        ({**CARDED, "pull_request": "Something else"}, "feat: an export holds every row"),
+        (None, "feat: an export holds every row"),
+    ],
+)
+def test_the_last_pull_request_has_the_title_and_the_parts_its_owner_wants(build, card, title):
+    run = build(TWO, BOTH, card=card)
+    assert run.phase == "ready", run.note
+    last = list(pulls().values())[-1]
+    assert last["title"] == title
+    parts = [line for line in last["body"].splitlines() if line.startswith("## ")]
+    whole = ["## Why", "## What changed", "## When it is merged", "## How it was checked"]
+    assert parts == (whole if card else [whole[1], whole[3]])
+
+
+def test_a_long_goal_ends_at_a_word_in_a_title():
+    run = building.Build(BUILD, REPOSITORY, 7, "Last row", "claude")
+    run.goal = "Every export holds each of its rows, the last one too, and says how many it has."
+    assert building._title(run) == (
+        "feat: every export holds each of its rows, the last one too, and says how..."
+    )
+
+
+def test_what_the_owner_merged_waits_for_them_no_more(build, monkeypatch):
+    run = build(TWO, BOTH)
+
+    def needs():
+        return overview.run_needs({"building": planning.listed("building")}, {})
+
+    def merged():
+        (each,) = planning.listed("building")
+        return each["merged"], each["told"]["checks"][-1]
+
+    building.notice_merged()
+    assert len(needs()) == 1 and merged() == (False, [False, "Nothing is live until you merge it"])
+    kept = pulls()
+    list(kept.values())[-1]["state"] = "MERGED"
+    (stand_ins.world() / "pulls.json").write_text(json.dumps(kept))
+    with monkeypatch.context() as now:
+        now.setattr(building, "_said", lambda *_a, **_k: "not now")
+        building.notice_merged()
+    assert len(needs()) == 1
+    building.notice_merged()
+    assert not needs() and merged() == (True, [True, "You merged it"])
+    assert planning.load(run.id).phase == "ready"
 
 
 @pytest.mark.spec("A plan sent back goes on where it was")

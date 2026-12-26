@@ -23,9 +23,35 @@ CARD = {
     "after": "2 late books cost 4 euros",
     "affects": "31 readers with a late book",
     "live": "at the desk, the day it is merged",
+    "pull_request": "feat(desk): charge a fee for a late book",
     "steps": {},
     "asks": [{"about": "D14", **ASK}],
 }
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "A late book costs its reader a fee",
+        "feat: Charge a fee",
+        "feat(desk): charge a fee.",
+        "feature(desk): charge a fee",
+        "feat(desk):charge a fee",
+        "feat(desk): charge a fee\nand more",
+        "feat(desk): build T2",
+        "feat(desk): charge a fee for #12",
+        "feat(desk): charge a fee " + "again " * 12,
+        None,
+    ],
+)
+def test_the_title_of_the_pull_request_is_a_conventional_commit(tmp_path, title):
+    with pytest.raises(plan_card.Refused, match="pull_request"):
+        plan_card.card(json.dumps({**CARD, "pull_request": title}), {"D14"})
+    plan_card.keep(tmp_path, {**CARD, "pull_request": title, "asks": []})
+    assert shown(tmp_path)["pull_request"] == "", "one kept otherwise still shows its card"
+    for holds in (CARD["pull_request"], "fix!: x", "chore(app-core): keep `fee()` as it is"):
+        said = plan_card.card(json.dumps({**CARD, "pull_request": holds}), {"D14"})
+        assert said["pull_request"] == holds
 
 
 def shown(folder):

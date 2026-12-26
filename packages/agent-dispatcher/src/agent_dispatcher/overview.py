@@ -339,6 +339,7 @@ def dispatcher_status() -> dict:
         for plan in status["planning"]:
             made = building.of(plan["assignment_id"]) if plan["phase"] == "ready" else None
             plan["build"] = made.id if made else ""
+            plan["built"] = bool(made and made.phase == "ready")
             offered = planning.offered(plan["repository"], "building")
             plan["can_build"] = not made and plan["route"] in offered
         return status
@@ -495,7 +496,7 @@ def run_needs(status: dict, live: dict | None) -> list[dict]:
         _run_need(kind, run, run["ended_at"])
         for kind, step in ((PLANNED, "planning"), (BUILT, "building"))
         for run in status.get(step, ())
-        if run["phase"] == "ready" and not run.get("build")
+        if run["phase"] == "ready" and not run.get("build") and not run.get("merged")
     ]
     return held + triage_needs(status) + waits
 
@@ -548,9 +549,12 @@ def with_runs(projects: dict, runs: dict) -> dict:
 
 
 def overview() -> dict:
+    from . import building  # which imports modules that import this one
+
     errors: list = []
     terminals, live = listed_terminals(errors)
     folders = [row["cwd"] for row in terminals or () if row.get("cwd")]
+    building.notice_merged()
     status = with_times(with_children(dispatcher_status(), terminals))
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:

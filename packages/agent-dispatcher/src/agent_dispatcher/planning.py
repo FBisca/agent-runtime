@@ -251,6 +251,7 @@ def listed(kind: str = "planning") -> list[dict]:
                 "card": plan_card.kept(run.folder) if run.phase == "ready" else None,
                 "open_asks": _open(run, board) if live else [],
                 "told": told,
+                "merged": getattr(run, "merged", False),
             }
         )
     for each in found:
