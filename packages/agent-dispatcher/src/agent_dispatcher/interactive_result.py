@@ -336,6 +336,7 @@ def quotes_answer(repository: str, number: int, step: str) -> bool:
         for line in note.splitlines():
             if line.startswith(("- My answer: ", "- Before that I wrote: ")):
                 line = line.split(": ", 1)[1].partition(" · The question was ")[0]
+            line = re.sub(r"^\s*(?:[-*+•]|\d+[.)])\s+", "", line)
             answer = " ".join(line.casefold().split()).rstrip(".!?")
             if answer and (
                 answer == public.rstrip(".!?")

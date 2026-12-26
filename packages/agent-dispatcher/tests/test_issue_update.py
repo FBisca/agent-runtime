@@ -199,6 +199,8 @@ def test_no_automatic_reclassification_after_triage(classified, label):
     "answer",
     [
         "Use my private example.",
+        "- Use my private example.",
+        "2. Use my private example.",
         '- My answer: Use my private example. · The question was "Which?"',
         '- My answer: Another. · The question was "Where?"\nUse my private example.',
         '- Before that I wrote: Use my private example. · The question was "Which?"',
