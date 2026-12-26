@@ -437,7 +437,6 @@ class Driver:
 
     def __init__(self, run: Build, held: subprocess.Popen | None):
         self._file, self._held, self._since = run.folder / drive.KEPT, held, time.monotonic()
-        self._gone = 0.0  # since when it is not there and nobody said what it ended with
 
     def poll(self) -> int | None:
         """What it ended with, or None while it goes on."""
@@ -449,11 +448,15 @@ class Driver:
             if time.monotonic() - self._since > planning.OPEN_SECONDS:
                 raise Failed("the drive did not start in its terminal") from None
             return None
-        if "code" not in kept and drive.began(kept["pid"]) != kept["began"]:
-            self._gone = self._gone or time.monotonic()
-            if time.monotonic() - self._gone > GONE_SECONDS:  # its terminal went with it
-                kept = {**kept, "code": -1}
-        return kept.get("code")
+        if "code" in kept or drive.began(kept["pid"]) == kept["began"]:
+            return kept.get("code")
+        # Waited for here, so that nobody is asked or merges for a driver that is not there.
+        until = time.monotonic() + GONE_SECONDS
+        while "code" not in (kept := json.loads(self._file.read_bytes())):
+            if time.monotonic() >= until:
+                return -1  # its terminal went with it
+            time.sleep(0.1)
+        return kept["code"]
 
 
 @contextlib.contextmanager

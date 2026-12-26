@@ -1692,7 +1692,10 @@ class Screen:
         into one line."""
         jobs = (self._status() or {}).get("interactive_jobs", ())
         over = [job for job in jobs if job["phase"] in overview.ENDED]
-        cleared = [job for job in over if CLEARED + job["assignment_id"] in self.folded]
+        # One whose proposal still waits for the operator stays in sight.
+        waits = {n["assignment_id"] for n in self._needs() if n["kind"] == overview.HELD}
+        settled = [job for job in over if job["assignment_id"] not in waits]
+        cleared = [job for job in settled if CLEARED + job["assignment_id"] in self.folded]
         earlier = [job for job in over if job in cleared or not job.get("result")]
         rows = []
         for job in jobs:
@@ -1707,13 +1710,9 @@ class Screen:
             fold = partial(self._fold, EARLIER)
             rows.append(Row(Line(said, style="dim"), ("earlier",), fold, enters=not opened))
             rows += [self._job_row(room, job) for job in earlier] if opened else []
-        # One whose proposal still waits for the operator stays in sight.
-        done = [job for job in over if job not in earlier and not overview.is_held(job)]
-        if done:
+        if done := [job for job in settled if job not in earlier]:
             line = action_line(room, "Clear", f"{len(done)} finished")
-            names = {
-                CLEARED + job["assignment_id"] for job in over if job in done or job in earlier
-            }
+            names = {CLEARED + job["assignment_id"] for job in settled}
             rows.append(Row(line, ("clear",), partial(self._clear, names)))
         return rows
 
@@ -3129,15 +3128,24 @@ class Screen:
 
     def _fold(self, repo: str) -> None:
         """Folds what is open or opens what is folded, and keeps that for the next start."""
-        self.folded ^= {repo}
-        self._keep_folds()
+        opened = repo in self.folded
+        kept = self._kept_folds()
+        self._keep_folds(kept - {repo} if opened else kept | {repo})
 
     def _clear(self, names: set[str]) -> None:
         """Take finished runs off the list. Nothing of them is removed: they open from the one line."""
-        self.folded = {each for each in self.folded if each != EARLIER} | names
-        self._keep_folds()
+        self._keep_folds((self._kept_folds() | names) - {EARLIER})
+        self.views[-1].selected, self.views[-1].pinned = ("earlier",), True
 
-    def _keep_folds(self) -> None:
+    def _kept_folds(self) -> set[str]:
+        """What is folded now, with what another open screen kept since this one started."""
+        if self.folds:
+            with contextlib.suppress(OSError, ValueError, TypeError):
+                return set(json.loads(self.folds.read_text(encoding="utf-8")))
+        return self.folded
+
+    def _keep_folds(self, folded: set[str]) -> None:
+        self.folded = folded
         if self.folds:
             try:
                 self.folds.parent.mkdir(parents=True, exist_ok=True)
