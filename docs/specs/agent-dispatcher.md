@@ -798,7 +798,12 @@ Dispatcher SHALL let the operator start and review a check or the eligible queue
 
 #### Scenario: the operator opens Investigate and has not chosen an agent
 - WHEN the operator opens Investigate and has not chosen an agent
-- THEN Dispatcher says what choosing one approves and which company it is sent to, and nothing is approved
+- THEN the agent actions sit together with the provider or reason for review on the right, and nothing is approved
+
+#### Scenario: the cursor moves between investigation actions
+- WHEN the operator highlights an agent for the queue issue, an issue they picked or a repeat investigation
+- THEN a pinned preview identifies the issue, provider, data shared and possible GitHub edits or review, including the personal ChatGPT requirement for Pi
+- AND it says whether Enter approves one run or only requests review; a direct start requires the matching preview to have fit on screen
 
 #### Scenario: a limit holds the chosen run, or its choice cannot be answered
 - WHEN a limit holds the chosen run by the time it asks, or Dispatcher closed or could not answer for it
@@ -899,7 +904,7 @@ Dispatcher SHALL let the operator run one displayed assignment past any limit th
 
 #### Scenario: a quota, reserve, stale or missing reading, pause or capacity limit holds a start the operator asked for
 - WHEN a quota, reserve, stale or missing reading, pause or capacity limit holds a start the operator asked for
-- THEN Dispatcher names each limit that holds it and offers to run anyway
+- THEN Dispatcher names each limit that holds it and offers to review an exception for that run only
 
 #### Scenario: the operator accepts running anyway in their own terminal
 - WHEN the operator accepts running anyway in their own terminal
