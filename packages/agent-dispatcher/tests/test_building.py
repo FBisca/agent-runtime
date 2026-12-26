@@ -79,6 +79,8 @@ def build(home, tmp_path, monkeypatch, request):  # noqa: F811
             for file in ("SKILL.md", "rules.md"):
                 (own / file).write_text(name)
 
+    (home / ".claude.json").write_text("{}")
+
     def held(contract, tickets, *turns, name=BUILD, card=None):
         (world / "tickets.json").write_text(json.dumps(tickets))
         (programs / "turns.json").write_text(json.dumps(turns))
@@ -137,6 +139,59 @@ def test_a_small_ticket_ends_in_one_pull_request_that_the_owner_merges(build):
     assert run.pull == pull["url"]
     assert "For acme/app#7." in pull["body"] and "T1 is done" in pull["body"]
     assert "tests/test_export.py" not in on("main")
+    kept = json.loads((run_place.Path.home() / ".claude.json").read_text()).get("projects", {})
+    ours = [str(run.folder), str(run.folder / "desk/work/app")] if run.cli == "claude" else []
+    assert [each for each in kept if kept[each]["hasTrustDialogAccepted"]] == ours
+
+
+def test_the_copy_does_not_get_from_github_what_it_has(home, tmp_path, monkeypatch):  # noqa: F811
+    run = building.Build(BUILD, REPOSITORY, 7, "Last row", "claude")
+    code = tmp_path / "code"
+    run.revisions["code"] = planning._copied(home / "work/app", code, whole=True)
+    other = tmp_path / "other"  # somebody's branch, with one commit the copy lacks
+    planning._git("clone", "-q", str(home / "work/app.git"), str(other))
+    who = ("-c", "user.name=Ana", "-c", "user.email=ana@example.com")
+    planning._git(*who, "commit", "-q", "--allow-empty", "-m", "more", cwd=other)
+    planning._git("push", "-q", "origin", "HEAD:refs/heads/more", cwd=other)
+    told = tmp_path / "packets"
+    monkeypatch.setenv("GIT_TRACE_PACKET", str(told))
+    building._joined(run, home / "work/app", code)
+    assert f"have {run.revisions['code']}" in told.read_text()
+    assert planning._git("rev-parse", "origin/main", cwd=code) == run.revisions["code"]
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_a_step_opens_the_session_that_works_on_it(home, monkeypatch):  # noqa: F811
+    """Its builder's or its reviewer's, by the names the orchestrator gives them."""
+    run = building.Build(BUILD, REPOSITORY, 7, "Last row", "claude", phase="building")
+    run.save()
+    (run.folder / "terminal").write_text("t1")
+    (run.folder / "plan.yaml").write_text(PLAN)
+    live = [
+        {"address": "t2", "name": "keep-last-row-t1", "status": "idle"},
+        {"address": "t3", "name": "keep-last-row-t1-review", "status": "working"},
+        {"address": "t4", "name": "keep-last-row-t10", "status": "working"},
+    ]
+    monkeypatch.setattr(planning, "_live", lambda: live)
+    monkeypatch.setattr(planning, "_parent", lambda address: "t1" if address != "t1" else None)
+    assert planning.where(run.id, "T1") == ("t3", "keep-last-row-t1-review")
+    live[0]["status"], live[1]["status"] = "blocked", "done"
+    assert planning.where(run.id, "T1") == ("t2", "keep-last-row-t1")
+    with pytest.raises(places.Refused, match="No agent works on this step"):
+        planning.where(run.id, "T2")
+
+
+def test_the_lead_is_shown_the_prompt_an_agent_waits_at(home, monkeypatch):  # noqa: F811
+    run = building.Build(BUILD, REPOSITORY, 7, "Last row", "claude")
+    run.save()
+    lead = building.Lead(run, team_board.Board(run.id), None)  # ty: ignore[invalid-argument-type]
+    monkeypatch.setattr(planning, "where", lambda _run, ticket: ("t2", ticket))
+    said = subprocess.CompletedProcess([], 0, "\n  Trust this?\x1b[31m\n\n> No\n", "")
+    monkeypatch.setattr(building.subprocess, "run", lambda *_a, **_k: said)
+    shown = lead._screen("T1")
+    assert "Trust this?" in shown and "\n> No" in shown and "\x1b" not in shown
+    monkeypatch.setattr(planning, "where", lambda *_a: (_ for _ in ()).throw(places.Refused("x")))
+    assert "terminal is closed" in lead._screen("T1"), "a build that goes on has a new one"
 
 
 def test_a_larger_plan_goes_through_a_trunk_into_one_pull_request(build):

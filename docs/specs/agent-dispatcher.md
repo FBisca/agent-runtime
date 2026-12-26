@@ -1095,7 +1095,7 @@ A step that Dispatcher starts SHALL show its agent's own interactive session in 
 - THEN nothing starts, and the refusal names the command that signs it in
 
 #### Scenario: S7
-- WHEN the operator chooses an agent that is at work, or the terminal of a run
+- WHEN the operator chooses an agent that is at work, a step of a build that has begun, or the terminal of a run
 - THEN that session itself opens in place of the screen, with its colours and its keys and in the size of the window, and one key leads back while the agent goes on; an agent that has finished meanwhile is said to have
 
 ### Requirement: Plans drawn in Dispatcher
@@ -1292,6 +1292,17 @@ A run SHALL build one approved plan without a person present, in the plan's plac
 #### Scenario: S8
 - WHEN a ticket's checkout is set up
 - THEN the repository's own setup runs in the sandbox, where it can choose which files are checked out and change nothing else of Git's settings; one that failed or was cut short starts no agent
+
+### Requirement: No agent waits at a question about the run's own copy
+The Dispatcher SHALL answer Claude's question whether a repository is trusted for the copies a started run makes, and for no other folder.
+
+#### Scenario: S1
+- WHEN a run that Claude plans or builds has made its copies
+- THEN they are trusted before an agent starts in them, in the file where Claude keeps that, and nothing else in it changes
+
+#### Scenario: S2
+- WHEN Claude writes that file at the same time, or it cannot be read
+- THEN the run waits for it, or says so, and leaves the file as it is
 
 ### Requirement: Builds drawn in Dispatcher
 The screen SHALL show each build as it shows a plan, with its tickets and pull requests, and offer what the operator can do with it.
