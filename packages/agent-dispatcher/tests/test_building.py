@@ -211,6 +211,7 @@ def test_a_larger_plan_goes_through_a_trunk_into_one_pull_request(build):
     board = team_board.read(run.id)
     assert board is not None
     assert [(row["name"], row["state"]) for row in board["agents"]] == [
+        ("lead", "done"),
         ("T1", "done"),
         ("T2", "done"),
     ]
@@ -306,15 +307,36 @@ def test_a_build_that_failed_goes_on_from_where_it_stood(build, goes_on, tmp_pat
     run = goes_on()
     assert run.phase == "ready", run.note
     assert len(pulls()) == 3 and pulls()["3"]["baseRefName"] == "main"
-    turns = (tmp_path / "programs").glob("turn-*")
-    first, *_, last = [
-        json.loads(each.read_text())[0]
-        for each in sorted(turns, key=lambda each: int(each.name.partition("-")[2]))
-    ]
+    first, *others = map(json.loads, (tmp_path / "programs/rests").read_text().splitlines())
     told = "# Answer what the build of a plan asks"
-    assert told in first[-1] and told not in last[-1], "its lead knows its task"
+    assert told in first[-1] and all(told not in each[-1] for each in others), "it knows its task"
     named = "--session-id"
-    assert first[first.index(named) + 1] in last, "in the conversation it had"
+    assert all(first[first.index(named) + 1] in each for each in others), "in the one it had"
+
+
+@either_client
+@pytest.mark.spec("Every step in the agent's own session")
+def test_the_leader_stays_open_and_its_drive_stands_under_it(build, owner, monkeypatch, tmp_path):
+    """From the start, while a question waits for the owner, and after each decision."""
+    opened = []
+
+    def lead(name, program, cwd):
+        opened.append(name)
+        subprocess.Popen(program, cwd=cwd, stdout=subprocess.DEVNULL, start_new_session=True)
+        return "t5"
+
+    monkeypatch.setattr(building.triage_terminal, "lead", lead)
+    owner("Go on.")
+    asks = decides(question="Is it fine?", recommendation="Yes", why="It is small.")
+    run = build(PLAN, STUCK, asks, RETRY)
+    assert run.phase == "ready", run.note
+    assert opened == [run.drive] == run.sessions("drive") and run.drive.startswith("drive-app-7-")
+    begins, asking, after = (tmp_path / "programs/rests").read_text().splitlines()
+    assert "nothing needs a decision yet" in begins
+    for each in (asking, after):
+        assert "decision" not in each, "it is only opened again"
+    log = (run.folder / "driver.log").read_text()
+    assert "T1" in log and json.loads((run.folder / "driver.json").read_bytes())["code"] == 0
 
 
 def test_a_trunk_that_holds_other_work_is_left_alone(build, home):  # noqa: F811
@@ -451,7 +473,7 @@ def test_a_driver_that_outlived_its_run_is_ended_and_no_other_program(tmp_path, 
         (run.folder / "driver.json").write_text('{"pid": 1')
         building._left(run)
         assert program.poll() is None, "the number is another program's by now"
-        kept["began"] = building._began(program.pid)
+        kept["began"] = building.drive.began(program.pid)
         (run.folder / "driver.json").write_text(json.dumps(kept))
         threading.Thread(target=program.wait, daemon=True).start()  # as its new parent does
         building._left(run)
