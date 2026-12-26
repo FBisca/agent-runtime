@@ -5,7 +5,7 @@ import contextlib
 import json
 
 import pytest
-from agent_dispatcher import building, leader, planning, team_board
+from agent_dispatcher import building, leader, planning, seat, team_board
 from agent_dispatcher.planning import Failed
 
 BUILD = "building-0123456789ab"
@@ -94,7 +94,7 @@ def world(request, tmp_path, monkeypatch):
     monkeypatch.setattr(planning, "_terminal", lambda _run: "t1")
     monkeypatch.setattr(planning.Agent, "_client", lambda _agent, said: ([made.cli, said], {}))
     lent = contextlib.nullcontext(lambda _pid: None)
-    monkeypatch.setattr(leader.triage_terminal, "lent", lambda: lent)
+    monkeypatch.setattr(seat.triage_terminal, "lent", lambda: lent)
 
     def lines(agent):
         agent._kept = agent._kept or (tmp_path / "kept" if made.lines else None)

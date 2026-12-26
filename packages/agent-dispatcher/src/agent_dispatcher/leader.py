@@ -11,12 +11,11 @@ import contextlib
 import math
 import os
 import subprocess
+import threading
 import time
-from collections.abc import Callable
-from functools import partial
 from pathlib import Path
 
-from . import planning, team_board, triage_terminal
+from . import planning, seat, team_board
 from .planning import Failed
 
 # How long it may be silent after an answer before it is reminded, and after a person spoke to it.
@@ -43,11 +42,13 @@ class Leader(planning.Agent):
         file: Path,
         cwd: Path,
         into: Path,
+        place: seat.Beside | None = None,  # a terminal of its own, not the run's
+        alone: bool = True,
     ):
-        super().__init__(run, board, name, file, cwd, alone=True)
+        super().__init__(run, board, name, file, cwd, alone)
         self._into = into
-        self._held: contextlib.ExitStack | None = None  # its open session, and how it is ended
-        self._closed: Callable[[], int | None] = lambda: None
+        self._seat = place or seat.Here(run)
+        self._held = False  # whether its session is open there
         self._line = ""  # what it was asked and has not answered
         self._said = ""  # what is typed next: that line, or a reminder of it
         self._ours: set[str] = set()  # all this program told it, which no person typed
@@ -57,6 +58,7 @@ class Leader(planning.Agent):
         self._typing: subprocess.Popen | None = None
         self._due = math.inf  # when that is typed
         self._pending = ""  # what it handed in and was not told about yet
+        self._over = threading.Event()  # nobody looks after its helpers any more
         self._ends = 0  # how often its session ended since something came of it
         self._answers = self._talks = False
         self._since = self._ready = self._spoke = time.monotonic()
@@ -77,12 +79,11 @@ class Leader(planning.Agent):
         if message:
             self._ours.add(message)
         program, env = self._client(message)
-        held = contextlib.ExitStack()
-        lend = held.enter_context(triage_terminal.lent())
-        child = subprocess.Popen(program, cwd=self._cwd, env=env, process_group=0)
-        held.callback(planning._end, child)
-        lend(child.pid)
-        self._held, self._closed = held, partial(planning._code, child, lend)
+        self._seat.open(program, self._cwd, env)
+        self._held = True
+        if not self._alone:
+            self._over = threading.Event()
+            threading.Thread(target=self._helpers, args=[self._over], daemon=True).start()
         self._answers, self._since = bool(message), time.monotonic()
         self._spoke, self._failed, self._took = self._since, "", False
         self._ready, self._due = self._since + READY_SECONDS, math.inf
@@ -106,14 +107,15 @@ class Leader(planning.Agent):
             self._typing.wait()
             self._typing = None
         if self._held:
-            held, self._held = self._held, None
-            held.close()
+            self._held = False
+            self._over.set()
+            self._seat.close()
         self._read_along()
         if self._kept is not None:
             self._remembered()
 
     def _tend(self) -> None:
-        over = self._held is not None and self._closed() is not None
+        over = self._held and self._seat.ended() is not None
         self._read_along()
         if over:
             self._shut()
@@ -164,7 +166,7 @@ class Leader(planning.Agent):
         self._line, self._ends, self._took, self._failed = line, 0, False, ""
         self._spoke = time.monotonic()
         self._now("working")
-        if self._held and planning._terminal(self._run):
+        if self._held and self._seat.address:
             self._say(line)
         else:
             self._shut()
@@ -179,7 +181,7 @@ class Leader(planning.Agent):
         """hc waits while somebody has an unfinished line there, and refuses where a prompt is open."""
         self._due, self._since = math.inf, time.monotonic()
         self._typing = subprocess.Popen(
-            ["hc", "send", planning._terminal(self._run), self._said],
+            ["hc", "send", self._seat.address, self._said],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )  # fmt: skip
 
@@ -195,6 +197,8 @@ class Leader(planning.Agent):
             if now - self._spoke > planning.TURN_SECONDS:
                 raise Failed("the leader has said nothing for too long; look at its session")
             waits = self._answers or self._typing or self._due < math.inf or not self._held
+            # The runtime wakes it with the report of a helper of its own.
+            waits = waits or now - self._busy < planning.WAKE_SECONDS
             if not waits and now - self._since > self._patience():
                 if self._failed:
                     raise Failed(f"the leader stopped: {self._failed}")

@@ -352,6 +352,16 @@ def _live() -> list[dict]:
     return [each for each in json.loads(said.stdout)["terminals"] if each.get("state") == "live"]
 
 
+def free(name: str) -> None:
+    """Wait a little for the terminal that had this name before, which may still be closing."""
+    for _ in range(50):
+        with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
+            if any(each.get("name") == name for each in _live()):
+                time.sleep(0.2)
+                continue
+        break
+
+
 def _parent(address: str) -> str | None:
     """Who started this terminal, which the list does not say."""
     asked = ["hc", "get", address, "--json"]
