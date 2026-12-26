@@ -77,7 +77,18 @@ TOOLS = (
         "name": "triage_propose",
         "description": "Hand in the one proposal that completes this triage. If it is refused, fix "
         "what the refusal names and call again. Once it is accepted the session ends.",
-        "parameters": {"type": "object", "properties": _PROPOSAL, "required": list(_PROPOSAL)},
+        "parameters": {
+            "type": "object",
+            "properties": {
+                **_PROPOSAL,
+                "assessment": {
+                    "type": "object",
+                    "properties": {"type": _TEXT, "effort": _TEXT},
+                    "required": ["type", "effort"],
+                },
+            },
+            "required": list(_PROPOSAL),
+        },
     },
 )
 TOOL_NAMES = tuple(str(tool["name"]) for tool in TOOLS)

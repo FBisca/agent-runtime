@@ -87,6 +87,41 @@ def offer(reply=GOOD, assignment=ASSIGNMENT, evidence=None):
     return interactive_result.retain(assignment, response, evidence or served(), **SCOPE)
 
 
+def test_only_an_opted_in_investigation_accepts_a_typed_assessment():
+    assessment = {"type": "Task", "effort": "High"}
+    reply = {**GOOD, "labels": ["debt", "impact:medium", "needs:visual"], "assessment": assessment}
+    with pytest.raises(triage.Refused):
+        offer(reply)
+    interactive_result.retain(
+        ASSIGNMENT, json.dumps(reply).encode(), served(), taxonomy=True, **SCOPE
+    )
+    kept = interactive_result.reopen(ASSIGNMENT)
+    assert kept["assessment"] == assessment
+    assert "Task · High effort" in interactive_result.render(kept)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"assessment": {"type": "Bug", "effort": "Urgent"}},
+        {"labels": ["impact:high", "impact:low"]},
+        {"labels": ["independent", "needs:visual"]},
+        {"labels": ["independent", "needs-decision"]},
+        {"labels": ["needs:product"]},
+        {"labels": ["needs-decision", "status:ready-to-plan"]},
+        {"labels": ["needs-decision"], "next_step": "Wait for the owner."},
+        {"labels": ["needs:product", "needs-decision"], "next_step": "What do you want?"},
+        {"labels": ["debt"]},
+    ],
+)
+def test_an_inconsistent_assessment_is_refused_before_it_can_be_kept(change):
+    reply = {**GOOD, "assessment": {"type": "Bug", "effort": "Low"}, **change}
+    with pytest.raises(triage.Refused, match="assessment"):
+        interactive_result.retain(
+            ASSIGNMENT, json.dumps(reply).encode(), served(), taxonomy=True, **SCOPE
+        )
+
+
 def test_what_needs_a_person_is_recorded_and_the_assignment_completes(monkeypatch):
     def start(*args, **kwargs):
         raise AssertionError("a proposal starts no specialist and sends nothing")
@@ -308,6 +343,16 @@ def test_what_was_settled_is_not_settled_again(operator, tmp_path, monkeypatch, 
         with pytest.raises(PreviewError, match="nothing waits"):
             issue_update.settle(tmp_path, ASSIGNMENT, leave=leave)
     assert interactive_result.update_of(ASSIGNMENT) == noted
+
+
+@pytest.mark.spec("Issue update after triage")
+def test_dismiss_a_published_question_without_touching_github(operator, tmp_path):
+    receipt = {**UPDATED, "added": ["needs-decision"]}
+    interactive_result.note_update(ASSIGNMENT, {**receipt, "pending_decision": True})
+    with pytest.raises(PreviewError, match="nothing waits"):
+        issue_update.settle(tmp_path, ASSIGNMENT)
+    assert "GitHub unchanged" in issue_update.settle(tmp_path, ASSIGNMENT, leave=True)
+    assert interactive_result.update_of(ASSIGNMENT) == receipt
 
 
 @pytest.mark.spec("Issue update after triage")

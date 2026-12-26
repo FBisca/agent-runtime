@@ -144,7 +144,7 @@ def test_a_discussion_not_read_to_its_end_is_watched_by_its_date(
 
 
 @pytest.fixture
-def pushed(investigation):
+def pushed(investigation, request):
     """A commit GitHub publishes that this checkout has not fetched; `origin` reaches it."""
     env, binaries = investigation.env, Path(investigation.env["PATH"])
     git, upstream = (binaries / "git").resolve(), investigation.home / "upstream"
@@ -157,6 +157,9 @@ def pushed(investigation):
 
     run("clone", "-q", str(investigation.repo), str(upstream), cwd=investigation.home)
     (upstream / "AGENTS.md").write_text("Read rules/triage.md before you triage.\n")
+    if getattr(request, "param", None) == "taxonomy":
+        (upstream / "company").mkdir(exist_ok=True)
+        (upstream / "company/issues.md").write_text("<!-- dispatcher:issue-taxonomy-v1 -->\n")
     run("add", "-A")
     run("commit", "-qm", "pushed later")
     revision = run("rev-parse", "HEAD")
@@ -272,6 +275,24 @@ def test_only_the_review_fetches_and_never_at_the_operators_terminal(
     with pytest.raises(interactive_triage.Refused):
         grant.authorize(ID, "acme/app", moved)
     assert len(ran) == 1
+
+
+@pytest.mark.spec("Project rules in triage")
+@pytest.mark.parametrize("pushed", ["taxonomy"], indirect=True)
+def test_the_published_policy_discloses_native_edits_and_supplies_the_current_assessment(
+    investigation, subscription, operator, pushed, monkeypatch
+):
+    from agent_dispatcher import taxonomy
+
+    before = {"type": "Task", "effort": "High", "id": "not-for-the-guest"}
+    monkeypatch.setattr(taxonomy, "current", lambda *_: before, raising=False)
+    grant = review(investigation)
+    approved = grant.approved()
+    assert approved["issue"]["taxonomy"] == before
+    assert "type and Effort" in operator.shown()[-1]
+    task = interactive_consent.task(investigation.repo, approved)
+    assert '"assessment"' in task and "Task · High effort" in task
+    assert "not-for-the-guest" not in task and "writes nothing in that case" not in task
 
 
 @pytest.mark.spec("Project rules in triage")

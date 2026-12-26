@@ -302,6 +302,7 @@ def _investigate(args, launcher, refusals) -> None:
             route=route,
             revisions=dict(scope["revisions"]),
             terminal=terminal,
+            taxonomy="taxonomy" in scope["issue"],
         )
         jobs.retained(args.attend)
 

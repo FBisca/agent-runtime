@@ -483,7 +483,8 @@ def is_held(job: dict) -> bool:
     from . import interactive_result  # which imports modules that import this one
 
     state = (job.get("update") or {}).get("state")
-    return job["phase"] in ENDED and state in interactive_result.WAITS
+    published = state == "updated" and job["update"].get("pending_decision")
+    return job["phase"] in ENDED and (state in interactive_result.WAITS or bool(published))
 
 
 def run_needs(status: dict, live: dict | None) -> list[dict]:

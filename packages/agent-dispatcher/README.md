@@ -965,13 +965,26 @@ The one-shot pilot and the previews are unchanged.
 
 Once the guest is gone, Dispatcher applies the kept proposal to the issue you started:
 it **adds the labels** and **writes “Next step”**, then reads the issue again to check
-both. It never removes a label, closes the issue or edits anything else, and the agent
-itself cannot write to GitHub.
+both. The agent itself cannot write to GitHub. Dispatcher never closes the issue.
+
+A workspace opts into classification with `<!-- dispatcher:issue-taxonomy-v1 -->` on its own
+line in its published `company/issues.md`. This requires GitHub's Bug, Feature and Task types
+and an Effort field with Low, Medium and High options. On an open issue still in triage,
+Dispatcher may correct both fields and replace superseded type labels (`bug`, `feature`,
+`debt`, `docs`, `chore`), impact (`impact:low`, `impact:medium`, `impact:high`) and attention
+(`needs:product`, `needs:prototype`, `needs:visual`, `needs:approach` or `independent`).
+It preserves unrelated labels. Independence must be confirmed again and never grants approval.
+
+An opted-in decision posts `needs-decision` first, then the assessment and a public question
+and recommendation in Next step. **Answer and continue** still asks for your decision.
+It does not lift the pause. Resolve it on GitHub; until then new proposals wait for review.
+**Dismiss question** clears the local request without changing anything on GitHub.
+Edits are separate requests. An interrupted or unverified change needs inspection, not a retry.
 
 It writes nothing, and says why with the proposal, when:
 
-- the issue changed after the run started, or while it was being updated
-- the proposal needs your decision (`needs-decision`)
+- the issue changed before the write, was already paused or was past triage
+- the proposal needs your decision (`needs-decision`) and the workspace has not opted in
 - it proposes a status that isn’t triage’s to give, such as `status:ready-to-build`
 - it would give the issue a second type or status, or a label the repository doesn’t have
 - the issue’s repository is public, because the agent may have read private code
@@ -985,7 +998,7 @@ automation of yours.
 
 **Apply proposal** settles what waits for your word, but can’t create a label, publish what
 may be a secret, reopen a closed issue or give an issue two statuses. If a change to GitHub is
-cut off or can’t be checked, Dispatcher says that it doesn’t know, and applying again is safe.
+cut off or can’t be checked, Dispatcher says that it doesn’t know, so check the issue first.
 
 ### Interactive readiness check
 
@@ -1102,7 +1115,7 @@ and returns, printing the assignment id. In that child:
    read what it asks and [write your answer](#writing-to-an-agent). The same agent then
    investigates the issue again with it. The answer stays on this Mac and goes to that agent
    and to any later run of the issue. Dispatcher doesn't post it, but what follows from it is
-   written as the Next step. If that run
+   proposed as the Next step. If that run
    ends without a proposal, the question waits again and your answer still reaches the next run.
 
 The tools' requests leave the guest over its one relay, for a name this Mac

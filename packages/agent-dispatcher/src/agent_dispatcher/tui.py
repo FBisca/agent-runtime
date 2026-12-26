@@ -375,8 +375,9 @@ def job_line(room: int, job: dict, over: str = "") -> Line:
     mark, word, style = JOB_LOOKS.get(job["phase"], ("·", job["phase"], ""))
     if job.get("result"):
         state = (job.get("update") or {}).get("state")
-        word = "not applied" if overview.is_held(job) else UPDATED.get(state, "proposal")
-        style = "need" if overview.is_held(job) else style
+        word = UPDATED.get(state, "proposal")
+        if overview.is_held(job):
+            word, style = ("asks you" if state == "updated" else "not applied"), "need"
     # The times stand in a column of their own where there is room for one.
     right = f"{word} {over:>{8 if room >= 50 else 0}}" if over else word
     name = (
@@ -619,11 +620,14 @@ def consequence(offered: list[str], ordinary: bool | None = True) -> str:
     """What choosing one of these agents for an issue approves, said before it is chosen."""
     to = " or ".join(f"{COMPANIES[provider]} ({AGENTS[provider]})" for provider in offered)
     personal = " Pi must use your personal ChatGPT plan." if "pi-openai" in offered else ""
+    updates = (
+        "Dispatcher updates labels and Next step. Where enabled it can also correct "
+        "type and Effort, replace classifications and publish questions with a pause."
+    )
     then = {
-        True: "Dispatcher then adds labels and a Next step to the issue.",
+        True: updates,
         False: "It is past triage or paused, so what the agent proposes waits for your word.",
-        None: "Dispatcher then adds labels and a Next step to the issue, or waits for your word "
-        "where it is past triage or paused.",
+        None: updates + " Paused or past triage, it waits for you.",
     }[ordinary]
     return (
         f"Choosing {'one' if len(offered) > 1 else AGENTS[offered[0]]} approves it: this issue, related issues and your repositories’ code go to "
@@ -2194,7 +2198,7 @@ class Screen:
         )
 
     def _settle_rows(self, room: int, job: dict) -> list[Row]:
-        """The operator's word on a proposal that was not applied."""
+        """The operator’s word on an unapplied proposal or a published question."""
         workspace, assignment = self._workspace(), job["assignment_id"]
         # A later run of the same issue replaces what this one proposed.
         waits = [need["assignment_id"] for need in self._needs() if need["kind"] == overview.HELD]
@@ -2205,8 +2209,13 @@ class Screen:
             line = action_line(room, "Answer and continue", f"with {AGENTS[job['route']]}", "need")
             reply = partial(self._reply, job, workspace)
             answers.append(Row(line, ("answer", assignment), reply, enters=True))
-        offers = [("Leave issue as it is", "leave", True)]
-        if workspace:
+        posted = (job.get("update") or {}).get("pending_decision")
+        offers = (
+            [("Dismiss question", "dismiss", True)]
+            if posted
+            else [("Leave issue as it is", "leave", True)]
+        )
+        if workspace and not posted:
             offers.insert(0, ("Apply proposal", "apply", False))
         return answers + [
             Row(

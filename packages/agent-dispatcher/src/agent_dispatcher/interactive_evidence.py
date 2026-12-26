@@ -54,7 +54,8 @@ class Reader:
         self._assignment = assignment_id
         scope = grant.approved()
         self._selected = (scope["repository"], scope["number"])
-        self._reads_as = scope["issue"]
+        self._reads_as = dict(scope["issue"])
+        self._reads_as.pop("taxonomy", None)  # native fields are checked separately before writing
         self._approved = {name.casefold(): (name, at) for name, at in scope["revisions"]}
         self._evidence: dict[str, None] = {}
         self._gaps: dict[Gap, None] = {}

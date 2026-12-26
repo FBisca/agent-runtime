@@ -30,6 +30,7 @@ from agent_dispatcher import (
     interactive_result,
     issue_update,
     overview,
+    taxonomy,
     triage,
 )
 from agent_runtime import interactive_channel
@@ -393,7 +394,9 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
     }
     assert offered == {
         "triage_read": {"read"}.union(*interactive_evidence.READS.values()),
-        "triage_propose": triage.FIELDS | interactive_result.ADDED | {interactive_result.CARD},
+        "triage_propose": triage.FIELDS
+        | interactive_result.ADDED
+        | {interactive_result.CARD, "assessment"},
     }
     # The operator approved this very scope, and nothing was copied by hand afterwards.
     shown = world.operator.shown()[-1]
@@ -468,12 +471,17 @@ def test_a_proposal_held_back_for_its_card_is_kept_when_the_session_ends(world, 
 
 @MAC
 @pytest.mark.spec("Issue update after triage")
-@pytest.mark.parametrize("decide", [False, True], ids=["applied", "held-for-a-decision"])
+@pytest.mark.parametrize(
+    "decide", [False, True, "publish"], ids=["applied", "held-for-a-decision", "published-decision"]
+)
 def test_the_host_updates_the_issue_once_the_guest_is_gone(world, guest, monkeypatch, decide):
     # The command runs in a process of its own: what it sends is kept in a file.
     investigation, log = world.investigation, guest.root / "sent"
     log.touch()
-    names = [{"name": name} for name in ("bug", "status:ready-to-plan", "needs-decision")]
+    names = [
+        {"name": name}
+        for name in ("bug", "status:ready-to-plan", "needs-decision", "needs:product")
+    ]
     investigation.answers[f"repos/{APP}/labels?per_page=100&page=1"] = [names]
     investigation.answers[f"repos/{APP}"] = [{"private": True}]
     investigation.publish()
@@ -482,20 +490,47 @@ def test_the_host_updates_the_issue_once_the_guest_is_gone(world, guest, monkeyp
         assert not (guest.root / "container.json").exists(), "the guest is still there"
         log.write_text(f"{log.read_text()}{method} {endpoint}\n")
         if "labels" in payload:
-            payload = {"labels": [{"name": name} for name in payload["labels"]]}
+            payload = {
+                "labels": [
+                    *investigation.selected.get("labels", []),
+                    *({"name": name} for name in payload["labels"]),
+                ]
+            }
         investigation.selected.update(payload)
         investigation.publish()
 
     monkeypatch.setattr(issue_update, "send", send)
     labels = ["bug", "needs-decision" if decide else "status:ready-to-plan"]
-    guest([read("issue", repository=APP, number=7), propose(labels=labels)])
+    proposal = propose(labels=labels)
+    if decide == "publish":
+        assessment = {"type": "Bug", "effort": "Medium"}
+        monkeypatch.setattr(taxonomy, "enabled", lambda *_: True)
+        monkeypatch.setattr(
+            taxonomy,
+            "current",
+            lambda *_: {**assessment, "id": "issue7", "types": {"Bug": "bug-id"}},
+        )
+        proposal = propose(
+            assessment=assessment,
+            labels=["needs-decision", "needs:product"],
+            next_step="Keep the header? Keep it even for an empty export.",
+        )
+    guest([read("issue", repository=APP, number=7), proposal])
 
     run = world.investigate()
 
     assert run.child.report(seconds=30) == 0, run.child.shown
     noted, sent = interactive_result.update_of(run.assignment), log.read_text().splitlines()
     assert noted is not None
-    if decide:
+    if decide == "publish":
+        assert noted["state"] == "updated", noted
+        assert set(noted["added"]) == {"needs-decision", "needs:product"}
+        assert world.kept(run.assignment)["assessment"] == {"type": "Bug", "effort": "Medium"}
+        job = next(
+            each for each in overview.dispatcher_status()["interactive_jobs"] if each["result"]
+        )
+        assert overview.is_held(job) and job["asks"]
+    elif decide:
         assert (noted["state"], sent) == ("held", [])
         assert b"Not applied: it needs your decision" in run.child.shown
         [job] = [

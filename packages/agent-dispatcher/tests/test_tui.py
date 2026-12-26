@@ -1554,12 +1554,12 @@ def test_a_held_proposal_is_settled_from_what_needs_you(world, monkeypatch, verb
     assert settled == [(("/plans", "kept"), {"leave": leave})]
 
 
-def asking(world, monkeypatch, said, *, running=(), **quotas):
+def asking(world, monkeypatch, said, *, running=(), update=HELD, **quotas):
     """The card of a run whose proposal asks the operator something, who then types `said`."""
     kept, terminal = over("kept", "completed", result=1, route="pi-openai")
     hc(monkeypatch, terminal, "words")
     needs = [{**need("triage_held", "acme/app", ticket="#7"), "assignment_id": "kept"}]
-    jobs = [*running, {**kept, "update": HELD, "asks": True}]
+    jobs = [*running, {**kept, "update": update, "asks": True}]
     world.overview = answer(needs=needs, dispatcher={**ready(**quotas), "interactive_jobs": jobs})
     offering(world, monkeypatch)
     noted = []
@@ -1570,6 +1570,10 @@ def asking(world, monkeypatch, said, *, running=(), **quotas):
     select(screen, "acme/app")
     screen.press("enter")
     world.settle()
+    if update["state"] == "updated":
+        shown = " ".join(text(screen))
+        assert "Apply proposal" not in shown and "Leave issue as it is" not in shown
+        assert "Updated on GitHub" in shown and "Dismiss question" in shown
     select(screen, "↳ Answer and continue")
     screen.press("enter")
     world.settle()
@@ -1577,8 +1581,20 @@ def asking(world, monkeypatch, said, *, running=(), **quotas):
 
 
 @pytest.mark.spec("Answer to a held decision")
-def test_an_answer_starts_the_same_agent_again_at_one_word(world, monkeypatch):
-    _, noted = asking(world, monkeypatch, "Keep it.")
+@pytest.mark.parametrize("posted", [False, True])
+def test_an_answer_starts_the_same_agent_again_at_one_word(world, monkeypatch, posted):
+    update = (
+        {
+            **HELD,
+            "state": "updated",
+            "reason": "",
+            "added": ["needs-decision"],
+            "pending_decision": True,
+        }
+        if posted
+        else HELD
+    )
+    _, noted = asking(world, monkeypatch, "Keep it.", update=update)
     assert noted == [("kept", "Keep it.")]
     assert world.ran == [("pi-openai", "/plans", "acme/app#7")]
     assert [start["issue"] for start in world.chosen] == ["acme/app#7"], "typing it approves it"
@@ -2293,7 +2309,7 @@ def test_choosing_an_agent_for_an_issue_approves_that_run_and_says_so_first(
     screen = world.screen(menu="Investigate")
     said = " ".join(" ".join(text(screen)).split())
     assert "Choosing one approves it" in said and "Anthropic (Claude) or OpenAI (Pi)" in said
-    assert "then adds labels and a Next step to the issue" in said
+    assert "type and Effort" in said and "Next step" in said
     assert "personal ChatGPT" in said
 
     select(screen, f"↳ {agent}")

@@ -364,6 +364,7 @@ def render(result: dict, said: str = UNPUBLISHED) -> str:
     lines = [
         said,
         f"Issue: {issue['repository']}#{issue['number']}",
+        *([f"{a['type']} · {a['effort']} effort"] if (a := result.get("assessment")) else []),
         f"Labels: {', '.join(result['labels']) or 'none'}",
         f"Next step: {result['next_step']}",
         *(f"Cites: {cited}" for cited in result["evidence"]),

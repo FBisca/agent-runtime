@@ -1,4 +1,4 @@
-"""Apply one kept proposal to the issue it is about: its labels and its Next step, nothing else.
+"""Apply one kept proposal to its issue: labels, Next step and opted-in classification.
 
 The proposal is the guest's, so it is only data. This host decides what of it may be written, and
 only while the issue still reads as it did when the operator started the run. What it cannot
@@ -10,13 +10,14 @@ import re
 import subprocess
 from pathlib import Path
 
-from . import controls, interactive_consent, interactive_result, triage_evidence
+from . import controls, interactive_consent, interactive_result, taxonomy, triage_evidence
 from .discovery import PreviewError
 from .queue import route as step_of
 
 # Where triage may move an issue by itself. Every other status follows a step of a person's.
 STATUSES = {"status:ready-to-plan", "status:verify"}
-TYPES = {"bug", "feature", "debt", "chore", "docs"}
+TYPES = set(taxonomy.KINDS)
+UPDATE = "mutation($input:UpdateIssueInput!){updateIssue(input:$input){issue{id}}}"
 LABEL_PAGES = 5
 FENCE = re.compile(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})")
 CODE = re.compile(r"(?<!`)`[^`\n]+`(?!`)")
@@ -40,6 +41,10 @@ def settle(root: Path, assignment: str, *, leave: bool = False) -> str:
     leave the issue alone. Returns what became of it."""
     controls.runtime_boundary().require_operator()
     with interactive_result.settling(assignment) as noted:
+        if leave and noted and noted["state"] == "updated" and noted.get("pending_decision"):
+            del noted["pending_decision"]
+            interactive_result.note_update(assignment, noted)
+            return "Question dismissed here. GitHub unchanged."
         if not noted or noted["state"] not in interactive_result.WAITS:
             raise PreviewError("nothing waits for you here: the proposal was settled")
         if leave:
@@ -71,6 +76,8 @@ def _write(root: Path, assignment: str, approved: dict | None, noted: dict) -> N
     added = list(dict.fromkeys([*noted["added"], *done["added"]]))
     stepped = noted["next_step"] or done["next_step"]
     outcome = {**done, "state": state, "added": added, "next_step": stepped}
+    if state == "updated" and "assessment" in kept and "needs-decision" in added:
+        outcome["pending_decision"] = True
     interactive_result.note_update(assignment, outcome)
 
 
@@ -107,19 +114,35 @@ def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = 
     """
     repository, number = kept["issue"]["repository"], kept["issue"]["number"]
     try:
-        (before, stamp), body, added = _decided(checkout, kept, approved)
+        (before, stamp), body, added, removed, native = _decided(checkout, kept, approved)
     except PreviewError as error:
         return outcome_of("held", str(error), seen=seen)
     endpoint, lost = f"repos/{repository}/issues/{number}", ""
+    assessment = kept.get("assessment", {})
+    patch = taxonomy.changes(native, assessment) if native else {}
     try:
-        if body != before.body:
-            send(checkout, "PATCH", endpoint, {"body": body})
-        if added:
-            send(checkout, "POST", f"{endpoint}/labels", {"labels": added})
+        ready = [name for name in added if native and name in STATUSES]
+        rest = [name for name in added if name not in ready]
+        _send_changes(
+            checkout, endpoint, native, patch, body if body != before.body else None, rest, removed
+        )
+        if ready:
+            fields = taxonomy.current(checkout, repository, number)
+            labels = (set(stamp.labels) - set(removed)) | set(rest)
+            now = triage_evidence.read_issue(checkout, repository, number)
+            if (
+                fields != {**native, **assessment}
+                or not _same(now.get("body") or "", body)
+                or now["state"] != "open"
+                or {row["name"] for row in now["labels"]} != labels
+            ):
+                raise PreviewError("classification not confirmed before the status change")
+            send(checkout, "POST", f"{endpoint}/labels", {"labels": ready})
     except PreviewError as error:
         lost = str(error)
     try:
         after, stamped, _ = triage_evidence.read_thread(checkout, repository, number)
+        checked = taxonomy.current(checkout, repository, number) if native else None
     except PreviewError:
         return outcome_of("unknown", "the issue could not be read back; check it", seen=seen)
     known = approved or (seen and stamp.updated_at and stamp.updated_at <= seen)
@@ -127,11 +150,73 @@ def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = 
         seen = stamped.updated_at or seen
     arrived = [label for label in added if label in stamped.labels]
     stepped = body != before.body and _same(after.body, body)
+    if checked:
+        expected = (set(stamp.labels) - set(removed)) | set(added)
+        if (
+            checked != {**native, **assessment}
+            or set(stamped.labels) != expected
+            or stamped.state != "open"
+            or after.title != before.title
+            or not _same(after.body, body)
+        ):
+            return outcome_of(
+                "failed",
+                lost or "classification incomplete; check the issue",
+                arrived,
+                stepped,
+                seen,
+            )
     if arrived == added and _same(after.body, body):
-        return outcome_of("updated", "", added, stepped, seen)
+        changes = [f"{assessment['type']} · {assessment['effort']} effort"] if patch else []
+        if removed:
+            changes.append(f"removed {', '.join(removed)}")
+        return outcome_of("updated", "; ".join(changes), added, stepped, seen)
     said = "only part of it arrived" if arrived or stepped else "nothing changed"
     why = f"{said}: {lost or 'the issue does not say it'}"
     return outcome_of("failed", why, arrived, stepped, seen)
+
+
+def _send_changes(checkout, endpoint, native, patch, body, added, removed) -> None:
+    # Publish a pause first. Never send a ready status after an unconfirmed field change.
+    if native and "needs-decision" in added:
+        send(checkout, "POST", f"{endpoint}/labels", {"labels": ["needs-decision"]})
+        added = [name for name in added if name != "needs-decision"]
+    if patch:
+        change = {"id": native["id"], **patch}
+        if body is not None:
+            change["body"] = body
+        send(checkout, "POST", "graphql", {"query": UPDATE, "variables": {"input": change}})
+    elif body is not None:
+        send(checkout, "PATCH", endpoint, {"body": body})
+    for name in removed:
+        send(checkout, "DELETE", f"{endpoint}/labels/{name}", {})
+    if added:
+        send(checkout, "POST", f"{endpoint}/labels", {"labels": added})
+
+
+def _classification(checkout, kept, had, expected, automatic):
+    if "assessment" not in kept:
+        if expected:
+            raise Held("assessment missing; investigate again")
+        return None, []
+    assessment, labels, step = kept["assessment"], kept["labels"], kept["next_step"]
+    if not taxonomy.valid(assessment, labels, step) or (automatic and not expected):
+        raise Held("invalid or unapproved assessment; investigate again")
+    if automatic and step_of(set(had))[0] != "triage":
+        raise Held("the issue was past triage or paused already")
+    if set(had) & {"blocked", "needs-decision"} and (
+        "independent" in labels or any(name.startswith("status:") for name in labels)
+    ):
+        raise Held("resolve the pause on GitHub first")
+    if any(name.startswith("status:") for name in had) and "needs-decision" in labels:
+        raise Held("review the existing status on GitHub first")
+    repository, number = kept["issue"]["repository"], kept["issue"]["number"]
+    if interactive_result.quotes_answer(repository, number, step):
+        raise Held("its Next step may quote your private answer; edit it on GitHub")
+    native = taxonomy.current(checkout, repository, number)
+    if expected and native != expected:
+        raise Held("the issue type or Effort changed after approval; investigate again")
+    return native, taxonomy.obsolete(had, labels, assessment["type"])
 
 
 def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple:
@@ -142,19 +227,26 @@ def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple:
     read = triage_evidence.read_thread(checkout, repository, number)
     if read[1].state != "open":
         raise Held("the issue is closed")
-    if approved and interactive_consent.reads_as(read) != approved:
+    original = dict(approved or {})
+    expected = original.pop("taxonomy", None)
+    if approved and interactive_consent.reads_as(read) != original:
         raise Held("the issue changed after this run started")
     before, had = read[0], read[1].labels
+    native, removed = _classification(checkout, kept, had, expected, approved is not None)
     if unknown := [label for label in kept["labels"] if label not in known]:
         raise Held(f"the repository has no label {', '.join(unknown)}")
     if approved:
-        _require_ordinary(kept["labels"], had)
+        _require_ordinary(kept["labels"], had, classified=native is not None)
         if triage_evidence.github(checkout, f"repos/{repository}").get("private") is not True:
             raise Held("the repository is public and the run could read private code")
     statuses = {label for label in [*had, *kept["labels"]] if label.startswith("status:")}
     if len(statuses) > 1:
         raise Held(f"it would leave the issue with {' and '.join(sorted(statuses))}")
-    added = [label for label in kept["labels"] if label not in had]
+    added = [
+        label
+        for label in kept["labels"]
+        if label not in had and not (native and label in ("bug", "feature"))
+    ]
     step = _plain(kept["next_step"])
     body = with_next_step(before.body, step)
     if with_next_step(body, step) != body:
@@ -166,7 +258,7 @@ def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple:
     labels = tuple(sorted(label["name"] for label in now.get("labels", [])))
     if (now.get("body") or "", now["state"], labels) != (before.body, "open", had):
         raise Held("the issue changed while it was being read")
-    return read[:2], body, added
+    return read[:2], body, added, removed, native
 
 
 def outcome_of(state: str, reason: str, added=(), next_step=False, seen: str | None = "") -> dict:
@@ -198,15 +290,14 @@ def _labels(checkout: Path, repository: str) -> set[str]:
     return found
 
 
-def _require_ordinary(proposed: list[str], had: tuple[str, ...]) -> None:
-    """Refuse labels that only the operator can settle. None of the issue's own is ever taken off,
-    so another type would stand beside the one it has."""
-    if "needs-decision" in proposed:
+def _require_ordinary(proposed: list[str], had: tuple[str, ...], *, classified: bool) -> None:
+    """Only opted-in assessments can replace earlier types or publish a decision."""
+    if not classified and "needs-decision" in proposed:
         raise Held("it needs your decision")
     statuses = [label for label in proposed if label.startswith("status:")]
     if not STATUSES.issuperset(statuses):
         raise Held(f"{statuses[0]} is yours to give")
-    if len(types := sorted(TYPES.intersection([*had, *proposed]))) > 1:
+    if not classified and len(types := sorted(TYPES.intersection([*had, *proposed]))) > 1:
         raise Held(f"it would leave the issue with the types {' and '.join(types)}")
 
 
