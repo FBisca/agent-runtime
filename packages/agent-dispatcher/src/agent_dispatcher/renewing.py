@@ -56,7 +56,9 @@ def _renewed(run: building.Build) -> str:
     run.enter("preparing", f"copies the pull request and what {run.main} has now")
     dropped(run)
     desk = _desk(run)
-    names, red = desk.clashes(), set(_failing(_tests(run) or []))
+    if (before := _tests(run)) is None:
+        raise Failed("GitHub does not say how its tests went until now; try again")
+    names, red = desk.clashes(), set(_failing(before))
     with contextlib.ExitStack() as sessions:
         team = Team(run, desk, sessions)
         if names:
@@ -405,15 +407,15 @@ def _tested(run: building.Build, head: str, meanwhile: Callable[[], None]) -> li
         if now < ask:
             time.sleep(min(planning.LOOK_SECONDS, CHECK_SECONDS))
             continue
-        ask, tests = now + CHECK_SECONDS, None
+        ask, tests, seen = now + CHECK_SECONDS, None, None
         with contextlib.suppress(Failed, ValueError):  # it did not answer; the next look asks again
             seen = json.loads(building._said("pr", "view", run.pull, "--json", "state,headRefOid"))
-            if seen["state"] != "OPEN":
-                raise Refused("you merged or closed it meanwhile")
-            if seen["headRefOid"] == head:
-                tests = _tests(run)
-            elif now - since > BEGIN_SECONDS:
-                raise Refused("somebody else changed the pull request meanwhile")
+        if seen and seen["state"] != "OPEN":
+            raise Refused("you merged or closed it meanwhile")
+        if seen and seen["headRefOid"] == head:
+            tests = _tests(run)
+        elif seen and now - since > BEGIN_SECONDS:
+            raise Refused("somebody else changed the pull request meanwhile")
         # A quick one may be over before the others begin; and one may begin only after another ended.
         done = tests is not None and all(each["bucket"] != "pending" for each in tests)
         if done and whole and now - since > BEGIN_SECONDS:

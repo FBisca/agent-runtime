@@ -657,6 +657,18 @@ def test_a_checkout_is_set_up_in_the_sandbox(build, home, setup, phase):  # noqa
     assert run.phase == phase, run.note
 
 
+@pytest.mark.parametrize(
+    "check",
+    [
+        'export PATH="$HOME/bin":$PATH && ./all PATH=x',
+        "PATH=~/a:$PATH ./all PATH=x",
+        "export PATH='/a b':$PATH; export PATH=/c && ./all PATH=x",
+    ],
+)
+def test_only_the_changes_of_path_that_a_check_begins_with_go(check):
+    assert building._pathless(check) == "./all PATH=x"
+
+
 @pytest.mark.spec("A plan built by a team of agents")
 def test_a_builder_is_told_no_check_that_its_session_refuses(build, home):  # noqa: F811
     settings = home / "work/app/.orchestrate/config.yaml"

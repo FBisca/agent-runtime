@@ -219,6 +219,39 @@ def test_one_closed_while_it_was_solved_gets_nothing_more(renew, home, monkeypat
     assert "is not open any more" in run.note and git("rev-parse", TRUNK) == before
 
 
+@pytest.mark.parametrize(
+    "change", [{"state": "MERGED"}, {"state": "CLOSED"}, {"headRefOid": "b" * 40}]
+)
+def test_one_that_changes_while_github_tests_it_is_waited_for_no_longer(
+    renew,
+    home,  # noqa: F811
+    monkeypatch,
+    change,
+):
+    monkeypatch.setattr(renewing, "BEGIN_SECONDS", 0.3)
+    monkeypatch.setattr(renewing, "CHECK_SECONDS", 0.05)
+    moves(home, {"src/other.py": "y = 2\n"})
+    real, began = building._said, []
+
+    def said(*args, **given):
+        if args[-1] == "state,headRefOid":
+            began.append(1)
+            return json.dumps({**json.loads(real(*args, **given)), **change})
+        return real(*args, **given)
+
+    monkeypatch.setattr(building, "_said", said)
+    run = renew(looks=[["unit pass"], ["unit pending"]])
+    assert run.phase == "ready" and "meanwhile" in run.note and began
+    assert run.renewed["tests"] == "waited for"
+
+
+def test_what_failed_before_has_to_be_known(renew, home, monkeypatch):  # noqa: F811
+    before = git("rev-parse", TRUNK)
+    moves(home, {"src/other.py": "y = 2\n"})
+    monkeypatch.setattr(renewing, "_tests", lambda _run: None)
+    assert "try again" in renew().note and git("rev-parse", TRUNK) == before
+
+
 def test_what_no_agent_may_change_is_its_owners_to_solve(renew, home, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(renewing.Desk, "clashes", lambda _desk: [".claude/settings.json"])
     run = renew()

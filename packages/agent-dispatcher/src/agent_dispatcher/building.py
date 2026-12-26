@@ -119,7 +119,9 @@ UNSHOWN = {
     "recommendation": "Open the leader to read what it asks.",
     "why": "Its own words could not be shown here: they were empty, or may hold a secret.",
 }
-FINDS = re.compile(r"""^\s*(?:(?:export\s+)?PATH=(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)?\s*)+""")
+FINDS = re.compile(
+    r"""^\s*(?:(?:export\s+)?PATH=(?:"[^"]*"|'[^']*'|[^\s;&|"'])+(?:\s*(?:&&|;)\s*|\s+))+"""
+)
 CUT = "Get it ready did not finish"  # what a try says that brought nothing whole
 PULL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)")
 
@@ -1164,7 +1166,7 @@ def _current(run: Build) -> list[list]:
     said = []
     if run.renewed:
         at = time.strftime("%d %b, %H:%M", time.localtime(run.renewed["at"])).lstrip("0")
-        tests = run.renewed["tests"]
+        tests = run.renewed.get("tests", "waited for")
         how = {
             "passed": "GitHub's tests passed",
             "none": "GitHub ran no tests on it",
