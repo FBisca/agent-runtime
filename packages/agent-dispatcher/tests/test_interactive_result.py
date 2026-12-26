@@ -346,6 +346,16 @@ def test_what_was_settled_is_not_settled_again(operator, tmp_path, monkeypatch, 
 
 
 @pytest.mark.spec("Issue update after triage")
+def test_dismiss_a_published_question_without_touching_github(operator, tmp_path):
+    receipt = {**UPDATED, "added": ["needs-decision"]}
+    interactive_result.note_update(ASSIGNMENT, {**receipt, "pending_decision": True})
+    with pytest.raises(PreviewError, match="nothing waits"):
+        issue_update.settle(tmp_path, ASSIGNMENT)
+    assert "GitHub unchanged" in issue_update.settle(tmp_path, ASSIGNMENT, leave=True)
+    assert interactive_result.update_of(ASSIGNMENT) == receipt
+
+
+@pytest.mark.spec("Issue update after triage")
 def test_leaving_an_issue_keeps_the_doubt_about_an_earlier_try(operator, tmp_path):
     interactive_result.note_update(ASSIGNMENT, {**HELD, "state": "unknown", "reason": "offline"})
     said = issue_update.settle(tmp_path, ASSIGNMENT, leave=True)

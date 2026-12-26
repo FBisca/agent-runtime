@@ -972,6 +972,7 @@ It preserves unrelated labels. Independence must be confirmed again and never gr
 An opted-in decision posts `needs-decision` first, then the assessment and a public question
 and recommendation in Next step. **Answer and continue** still asks for your decision.
 It does not lift the pause. Resolve it on GitHub; until then new proposals wait for review.
+**Dismiss question** clears the local request without changing anything on GitHub.
 Edits are separate requests. An interrupted or unverified change needs inspection, not a retry.
 
 It writes nothing, and says why with the proposal, when:

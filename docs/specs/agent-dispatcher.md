@@ -572,7 +572,8 @@ Dispatcher SHALL let the operator answer a proposal that asks for a decision and
 
 #### Scenario: a published decision still needs the operator
 - WHEN a completed update published the decision pause
-- THEN Dispatcher offers Answer and continue, not Apply proposal, and the pause stays on GitHub
+- THEN Dispatcher offers Answer and continue or a local dismissal, not Apply proposal, and the pause stays on GitHub
+- AND a previously settled proposal without an assessment stays settled
 
 #### Scenario: the operator answers a proposal that needs a decision
 - WHEN the operator types an answer to a proposal that needs a decision

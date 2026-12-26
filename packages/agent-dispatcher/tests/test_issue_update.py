@@ -195,17 +195,42 @@ def test_no_automatic_reclassification_after_triage(classified, label):
     assert not classified.writes
 
 
-def test_a_private_answer_cannot_be_echoed_on_the_issue(classified, monkeypatch):
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Use my private example.",
+        '- My answer: Use my private example. · The question was "Which?"',
+        '- My answer: Another. · The question was "Where?"\nUse my private example.',
+        '- Before that I wrote: Use my private example. · The question was "Which?"',
+    ],
+)
+def test_a_private_answer_cannot_be_echoed_on_the_issue(classified, monkeypatch, answer):
     from agent_dispatcher import interactive_result
 
-    monkeypatch.setattr(
-        interactive_result, "answers", lambda *_: [(["Which?"], "Use my private example.")]
-    )
+    monkeypatch.setattr(interactive_result, "answers", lambda *_: [(["Which?"], answer)])
     done = applied(
         {**approved(), "taxonomy": NATIVE},
         **{**CHOICE, "next_step": "Which? Use my private example."},
     )
     assert done["state"] == "held" and not classified.writes
+
+
+@pytest.mark.parametrize("answer", ["A", "2", "Yes", "No", "plan"])
+def test_a_short_answer_is_not_a_substring_ban_on_the_next_step(classified, monkeypatch, answer):
+    from agent_dispatcher import interactive_result
+
+    monkeypatch.setattr(interactive_result, "answers", lambda *_: [(["Which?"], answer)])
+    classified.issue["labels"].append({"name": "needs-decision"})
+    done = issue_update.apply(
+        HERE,
+        proposal(
+            assessment=CHOICE["assessment"],
+            labels=["debt"],
+            next_step="Now check yesterday's 20 rows before planning.",
+        ),
+        None,
+    )
+    assert done["state"] == "updated", done
 
 
 def test_a_pause_is_not_given_a_ready_status_even_on_manual_apply(classified):

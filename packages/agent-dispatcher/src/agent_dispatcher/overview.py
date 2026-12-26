@@ -483,11 +483,7 @@ def is_held(job: dict) -> bool:
     from . import interactive_result  # which imports modules that import this one
 
     state = (job.get("update") or {}).get("state")
-    published = (
-        state == "updated"
-        and job.get("asks")
-        and "needs-decision" in job["update"].get("added", ())
-    )
+    published = state == "updated" and job["update"].get("pending_decision")
     return job["phase"] in ENDED and (state in interactive_result.WAITS or bool(published))
 
 

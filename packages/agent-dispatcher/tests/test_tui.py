@@ -1573,7 +1573,7 @@ def asking(world, monkeypatch, said, *, running=(), update=HELD, **quotas):
     if update["state"] == "updated":
         shown = " ".join(text(screen))
         assert "Apply proposal" not in shown and "Leave issue as it is" not in shown
-        assert "Updated on GitHub" in shown
+        assert "Updated on GitHub" in shown and "Dismiss question" in shown
     select(screen, "↳ Answer and continue")
     screen.press("enter")
     world.settle()
@@ -1584,7 +1584,15 @@ def asking(world, monkeypatch, said, *, running=(), update=HELD, **quotas):
 @pytest.mark.parametrize("posted", [False, True])
 def test_an_answer_starts_the_same_agent_again_at_one_word(world, monkeypatch, posted):
     update = (
-        {**HELD, "state": "updated", "reason": "", "added": ["needs-decision"]} if posted else HELD
+        {
+            **HELD,
+            "state": "updated",
+            "reason": "",
+            "added": ["needs-decision"],
+            "pending_decision": True,
+        }
+        if posted
+        else HELD
     )
     _, noted = asking(world, monkeypatch, "Keep it.", update=update)
     assert noted == [("kept", "Keep it.")]

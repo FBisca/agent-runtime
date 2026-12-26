@@ -41,6 +41,10 @@ def settle(root: Path, assignment: str, *, leave: bool = False) -> str:
     leave the issue alone. Returns what became of it."""
     controls.runtime_boundary().require_operator()
     with interactive_result.settling(assignment) as noted:
+        if leave and noted and noted["state"] == "updated" and noted.get("pending_decision"):
+            del noted["pending_decision"]
+            interactive_result.note_update(assignment, noted)
+            return "Question dismissed here. GitHub unchanged."
         if not noted or noted["state"] not in interactive_result.WAITS:
             raise PreviewError("nothing waits for you here: the proposal was settled")
         if leave:
@@ -72,6 +76,8 @@ def _write(root: Path, assignment: str, approved: dict | None, noted: dict) -> N
     added = list(dict.fromkeys([*noted["added"], *done["added"]]))
     stepped = noted["next_step"] or done["next_step"]
     outcome = {**done, "state": state, "added": added, "next_step": stepped}
+    if state == "updated" and "assessment" in kept and "needs-decision" in added:
+        outcome["pending_decision"] = True
     interactive_result.note_update(assignment, outcome)
 
 
@@ -205,10 +211,8 @@ def _classification(checkout, kept, had, expected, automatic):
     if any(name.startswith("status:") for name in had) and "needs-decision" in labels:
         raise Held("review the existing status on GitHub first")
     repository, number = kept["issue"]["repository"], kept["issue"]["number"]
-    public = " ".join(step.casefold().split())
-    for _, answer in interactive_result.answers(repository, number):
-        if " ".join(answer.casefold().split()) in public:
-            raise Held("its Next step may quote your private answer; edit it on GitHub")
+    if interactive_result.quotes_answer(repository, number, step):
+        raise Held("its Next step may quote your private answer; edit it on GitHub")
     native = taxonomy.current(checkout, repository, number)
     if expected and native != expected:
         raise Held("the issue type or Effort changed after approval; investigate again")

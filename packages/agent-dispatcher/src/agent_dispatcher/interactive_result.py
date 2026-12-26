@@ -78,7 +78,7 @@ choice of the owner's, propose "needs-decision" instead. Propose "needs-decision
 that belongs to the project's owner; next_step then says the choice and what you recommend. The
 host asks them.
 """
-LEGACY_DECISION = "The host writes nothing when it asks for a decision.\n"
+LEGACY_DECISION = "Omit assessment. The host writes nothing when it asks for a decision.\n"
 
 
 class Unavailable(PreviewError):
@@ -323,7 +323,26 @@ def update_of(assignment: str) -> dict | None:
     if isinstance(noted, dict) and "seen" not in noted:  # a build that did not keep it
         date = datetime.fromtimestamp(written, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         noted = {**noted, "seen": date}
-    return noted if _shaped(noted, UPDATE) else None
+    shape = UPDATE
+    if isinstance(noted, dict) and "pending_decision" in noted:
+        shape = {**UPDATE, "pending_decision": bool}
+    return noted if _shaped(noted, shape) else None
+
+
+def quotes_answer(repository: str, number: int, step: str) -> bool:
+    """Check individual card and free-text answers, not the agent's question or fragments of words."""
+    public = " ".join(step.casefold().split())
+    for _, note in answers(repository, number):
+        for line in note.splitlines():
+            if line.startswith(("- My answer: ", "- Before that I wrote: ")):
+                line = line.split(": ", 1)[1].partition(" · The question was ")[0]
+            answer = " ".join(line.casefold().split()).rstrip(".!?")
+            if answer and (
+                answer == public.rstrip(".!?")
+                or (len(answer) >= 4 and re.search(rf"(?<!\w){re.escape(answer)}(?!\w)", public))
+            ):
+                return True
+    return False
 
 
 def investigated() -> dict[tuple[str, int], str]:
@@ -431,7 +450,9 @@ def _checked(response: bytes, served: dict, remedy: str, taxonomy: bool) -> dict
         raise triage.Refused("oversized", remedy)
     reply = triage.parsed(response)
     card = reply.pop(CARD, None) if isinstance(reply, dict) else None
-    assessment = reply.pop("assessment", None) if taxonomy and isinstance(reply, dict) else None
+    if isinstance(reply, dict) and "assessment" in reply and not taxonomy:
+        raise triage.Refused("unexpected-assessment", "omit assessment in this workspace")
+    assessment = reply.pop("assessment", None) if isinstance(reply, dict) else None
     if not isinstance(reply, dict) or set(reply) != triage.FIELDS | ADDED:
         raise triage.Refused("malformed", remedy)
     added = {name: reply.pop(name) for name in ADDED}

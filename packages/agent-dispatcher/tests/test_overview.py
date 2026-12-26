@@ -754,6 +754,8 @@ def test_a_published_question_still_needs_an_answer_but_not_another_write():
         "result": True,
         "asks": True,
     }
+    assert not overview.is_held(posted), "a legacy manual Apply already settled it"
+    posted["update"] = {**posted["update"], "pending_decision": True}
     assert overview.is_held(posted)
     assert overview.is_held({**posted, "answered": True}), "answer kept but no newer result"
     assert not overview.is_held({**posted, "update": {"state": "updated", "added": []}})

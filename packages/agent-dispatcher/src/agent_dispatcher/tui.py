@@ -2181,7 +2181,7 @@ class Screen:
         )
 
     def _settle_rows(self, room: int, job: dict) -> list[Row]:
-        """The operator's word on a proposal that was not applied."""
+        """The operator’s word on an unapplied proposal or a published question."""
         workspace, assignment = self._workspace(), job["assignment_id"]
         # A later run of the same issue replaces what this one proposed.
         waits = [need["assignment_id"] for need in self._needs() if need["kind"] == overview.HELD]
@@ -2192,10 +2192,13 @@ class Screen:
             line = action_line(room, "Answer and continue", f"with {AGENTS[job['route']]}", "need")
             reply = partial(self._reply, job, workspace)
             answers.append(Row(line, ("answer", assignment), reply, enters=True))
-        if (job.get("update") or {}).get("state") == "updated":
-            return answers
-        offers = [("Leave issue as it is", "leave", True)]
-        if workspace:
+        posted = (job.get("update") or {}).get("pending_decision")
+        offers = (
+            [("Dismiss question", "dismiss", True)]
+            if posted
+            else [("Leave issue as it is", "leave", True)]
+        )
+        if workspace and not posted:
             offers.insert(0, ("Apply proposal", "apply", False))
         return answers + [
             Row(
