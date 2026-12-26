@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import controls, prompts, triage, triage_consent, triage_evidence, triage_routes
+from . import taxonomy as classifications
 from .discovery import PreviewError
 
 QUESTION_LIMIT = 10
@@ -75,8 +76,9 @@ rules let triage give for what you found. If they have none for it, next_step sa
 happen next and who does it, because no run picks the issue up again until it changes; if that is a
 choice of the owner's, propose "needs-decision" instead. Propose "needs-decision" only for a choice that no rule, decision or source settles and
 that belongs to the project's owner; next_step then says the choice and what you recommend. The
-host writes nothing in that case and asks them.
+host asks them.
 """
+LEGACY_DECISION = "The host writes nothing when it asks for a decision.\n"
 
 
 class Unavailable(PreviewError):
@@ -91,6 +93,7 @@ def retain(
     route: dict,
     revisions: dict[str, str],
     terminal: str,
+    taxonomy: bool = False,
 ) -> dict:
     """Check the conversation's final reply and keep it as this assignment's one result.
 
@@ -106,7 +109,9 @@ def retain(
         "route": triage_routes.name_of(route),
         "revisions": revisions,
         "terminal": terminal,
-        **_checked(response, served, f"triage {issue['repository']}#{issue['number']} by hand"),
+        **_checked(
+            response, served, f"triage {issue['repository']}#{issue['number']} by hand", taxonomy
+        ),
     }
     _publish(path, json.dumps(result).encode())
     return result
@@ -127,7 +132,10 @@ def reopen(assignment: str) -> dict:
     result = triage.parsed(kept)
     if isinstance(result, dict):
         result.setdefault(CARD, None)  # kept by a build that asked for none
-    if not (_shaped(result, RECORD) and result["assignment"] == assignment):
+    shape = RECORD
+    if isinstance(result, dict) and "assessment" in result:
+        shape = {**RECORD, "assessment": {"type": str, "effort": str}}
+    if not (_shaped(result, shape) and result["assignment"] == assignment):
         raise Unavailable(
             f"the retained result {path} is damaged — read the conversation in Herdr instead"
         )
@@ -347,6 +355,7 @@ def said_of(noted: dict | None) -> str:
     did += ["wrote the Next step"] if noted["next_step"] else []
     changed, why = "; ".join(did), noted["reason"]
     if noted["state"] == "updated":
+        changed = "; ".join(filter(None, (why, changed)))
         if not changed:
             return "The issue already says this."
         return f"Updated on GitHub: {changed}."
@@ -416,12 +425,13 @@ def _publish(path: Path, record: bytes, taken: str = "") -> None:
         ) from error
 
 
-def _checked(response: bytes, served: dict, remedy: str) -> dict:
+def _checked(response: bytes, served: dict, remedy: str, taxonomy: bool) -> dict:
     """The offered final result as a proposal, or a refusal that repeats none of it."""
     if len(response) > triage.OUTPUT_BYTES:
         raise triage.Refused("oversized", remedy)
     reply = triage.parsed(response)
     card = reply.pop(CARD, None) if isinstance(reply, dict) else None
+    assessment = reply.pop("assessment", None) if taxonomy and isinstance(reply, dict) else None
     if not isinstance(reply, dict) or set(reply) != triage.FIELDS | ADDED:
         raise triage.Refused("malformed", remedy)
     added = {name: reply.pop(name) for name in ADDED}
@@ -431,7 +441,15 @@ def _checked(response: bytes, served: dict, remedy: str) -> dict:
         and (handoff is None or triage.is_line(handoff, HANDOFF_CHARS))
     ):
         raise triage.Refused("malformed", remedy)
-    return {**triage.checked(reply, served, remedy), **added, CARD: _card(card)}
+    result = triage.checked(reply, served, remedy)
+    if taxonomy:
+        if not classifications.valid(assessment, result["labels"], result["next_step"]):
+            raise triage.Refused(
+                "invalid-assessment",
+                "check type, effort and labels; a decision needs a question ending in ? followed by your recommendation",
+            )
+        result["assessment"] = assessment
+    return {**result, **added, CARD: _card(card)}
 
 
 def _card(said) -> dict | None:

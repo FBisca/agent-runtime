@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from agent_dispatcher import interactive_consent, issue_update, triage_evidence
+from agent_dispatcher import interactive_consent, issue_update, taxonomy, triage_evidence
 from agent_dispatcher.discovery import PreviewError
 
 pytestmark = pytest.mark.spec("Issue update after triage")
@@ -85,6 +85,178 @@ def proposal(**over):
 
 def applied(scope=None, **over):
     return issue_update.apply(HERE, proposal(**over), scope or approved())
+
+
+NATIVE: dict = {
+    "type": "Bug",
+    "effort": "Low",
+    "id": "issue7",
+    "types": {"Bug": "b", "Task": "t", "Feature": "f"},
+}
+
+
+@pytest.mark.parametrize("bad", [None, "moved", "partial", "hidden"])
+def test_effort_is_read_by_field_name_only_on_the_expected_issue(monkeypatch, bad):
+    issue = {
+        "number": 7,
+        "state": "OPEN",
+        "id": "issue7",
+        "repository": {"nameWithOwner": "other/repo" if bad == "moved" else REPO},
+        "viewerCanType": True,
+        "viewerCanSetFields": bad != "hidden",
+        "issueType": {"name": "Bug"},
+        "issueFieldValues": {
+            "pageInfo": {"hasNextPage": bad == "partial"},
+            "nodes": [
+                {"name": "High", "field": {"name": "Priority"}},
+                {"name": "Low", "field": {"name": "Effort"}},
+            ],
+        },
+    }
+    repo = {
+        "issue": issue,
+        "issueTypes": {"nodes": [{"id": i, "name": n} for n, i in NATIVE["types"].items()]},
+        "issueFields": {
+            "nodes": [
+                {"name": "Effort", "options": [{"name": n} for n in ("Low", "Medium", "High")]}
+            ]
+        },
+    }
+    monkeypatch.setattr(taxonomy, "read", lambda *_: json.dumps({"data": {"repository": repo}}))
+    if bad:
+        with pytest.raises(PreviewError):
+            taxonomy.current(HERE, REPO, 7)
+    else:
+        assert taxonomy.current(HERE, REPO, 7) == NATIVE
+
+
+@pytest.fixture
+def classified(github, monkeypatch):
+    made = github(labels=("keep-me", "bug", "impact:low", "independent"))
+    monkeypatch.setattr(taxonomy, "current", lambda *_: dict(made.native))
+    monkeypatch.setattr(
+        issue_update, "_labels", lambda *_: set(LABELS) | taxonomy.IMPACT | taxonomy.ATTENTION
+    )
+    made.native = dict(NATIVE)
+
+    def send(checkout, method, endpoint, payload):
+        if endpoint == "graphql":
+            assert method == "POST" and "updateIssue(" in payload["query"]
+            data = payload["variables"]["input"]
+            assert data["id"] == "issue7"
+            assert data["issueTypeId"] == "t"
+            assert data["issueFieldUpdates"] == [
+                {"fieldName": "Effort", "operation": "SET", "value": "High"}
+            ]
+            assert set(data) <= {"id", "issueTypeId", "issueFieldUpdates", "body"}
+            if "body" in data:
+                made.issue["body"] = data["body"]
+            made.native.update(type="Task", effort="High")
+            made.writes.append((method, endpoint, payload))
+        elif method == "DELETE":
+            assert endpoint.startswith("repos/acme/app/issues/7/labels/")
+            made.issue["labels"].remove({"name": endpoint.split("/")[-1]})
+            made.writes.append((method, endpoint, payload))
+        else:
+            made.send(checkout, method, endpoint, payload)
+
+    monkeypatch.setattr(issue_update, "send", send)
+    return made
+
+
+CHOICE: dict = {
+    "assessment": {"type": "Task", "effort": "High"},
+    "labels": ["debt", "impact:high", "needs:product", "needs:prototype", "needs-decision"],
+    "next_step": "Which interaction? Try the shorter one first.",
+}
+
+
+def test_an_assessment_replaces_only_its_own_labels_and_publishes_the_pause(classified):
+    done = applied({**approved(), "taxonomy": NATIVE}, **CHOICE)
+    assert done["state"] == "updated", done
+    assert set(classified.names()) == {"keep-me", *CHOICE["labels"]}
+    assert CHOICE["next_step"] in classified.issue["body"]
+    assert classified.native == {**NATIVE, **CHOICE["assessment"]}
+    assert "needs-decision" in classified.writes[0][2]["labels"], "pause before other edits"
+    assert not any(name.startswith("status:") for name in classified.names())
+
+
+@pytest.mark.parametrize("pause", ["needs-decision", "blocked"])
+def test_a_pause_withdraws_independence_even_without_another_attention_label(classified, pause):
+    done = applied({**approved(), "taxonomy": NATIVE}, **{**CHOICE, "labels": [pause]})
+    assert done["state"] == "updated"
+    assert pause in classified.names() and "independent" not in classified.names()
+
+
+@pytest.mark.parametrize("label", ["needs-decision", "blocked", "status:ready-to-plan"])
+def test_no_automatic_reclassification_after_triage(classified, label):
+    classified.issue["labels"].append({"name": label})
+    assert applied({**approved(), "taxonomy": NATIVE}, **CHOICE)["state"] == "held"
+    assert not classified.writes
+
+
+def test_a_private_answer_cannot_be_echoed_on_the_issue(classified, monkeypatch):
+    from agent_dispatcher import interactive_result
+
+    monkeypatch.setattr(
+        interactive_result, "answers", lambda *_: [(["Which?"], "Use my private example.")]
+    )
+    done = applied(
+        {**approved(), "taxonomy": NATIVE},
+        **{**CHOICE, "next_step": "Which? Use my private example."},
+    )
+    assert done["state"] == "held" and not classified.writes
+
+
+def test_a_pause_is_not_given_a_ready_status_even_on_manual_apply(classified):
+    classified.issue["labels"].append({"name": "needs-decision"})
+    done = issue_update.apply(
+        HERE, proposal(assessment=CHOICE["assessment"], labels=["status:ready-to-plan"]), None
+    )
+    assert done["state"] == "held" and not classified.writes
+
+
+def test_an_agent_cannot_apply_a_ready_status_to_an_unconfirmed_native_change(
+    classified, monkeypatch
+):
+    send = issue_update.send
+
+    def failed(*args):
+        send(*args)
+        if args[2] == "graphql":
+            classified.native["effort"] = "Low"
+
+    monkeypatch.setattr(issue_update, "send", failed)
+    done = applied(
+        {**approved(), "taxonomy": NATIVE},
+        assessment=CHOICE["assessment"],
+        labels=["status:ready-to-plan"],
+    )
+    assert done["state"] == "failed" and "status:ready-to-plan" not in classified.names()
+
+
+def test_a_changed_effort_holds_the_whole_proposal(classified):
+    classified.native["effort"] = "Medium"
+    done = applied({**approved(), "taxonomy": NATIVE}, **CHOICE)
+    assert done["state"] == "held" and "changed" in done["reason"]
+    assert not classified.writes
+
+
+@pytest.mark.parametrize("lost", ["type", "effort", "label", "withdrawal"])
+def test_a_partial_classification_is_never_success(classified, monkeypatch, lost):
+    send = issue_update.send
+
+    def partial(checkout, method, endpoint, data):
+        if method == "DELETE" and lost == "withdrawal":
+            return
+        send(checkout, method, endpoint, data)
+        if endpoint == "graphql" and lost in ("type", "effort"):
+            classified.native[lost] = NATIVE[lost]
+        if "labels" in data and lost == "label" and "needs:product" in classified.names():
+            classified.issue["labels"].remove({"name": "needs:product"})
+
+    monkeypatch.setattr(issue_update, "send", partial)
+    assert applied({**approved(), "taxonomy": NATIVE}, **CHOICE)["state"] == "failed"
 
 
 def test_labels_are_added_and_the_next_step_written_then_read_back(github):

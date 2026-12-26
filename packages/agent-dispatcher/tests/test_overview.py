@@ -747,6 +747,19 @@ def test_of_the_triage_jobs_only_an_approval_or_a_blocker_needs_you(machine, sho
 
 
 @pytest.mark.spec("Issue update after triage")
+def test_a_published_question_still_needs_an_answer_but_not_another_write():
+    posted = {
+        **job("new", "completed", 7),
+        "update": {"state": "updated", "added": ["needs-decision"]},
+        "result": True,
+        "asks": True,
+    }
+    assert overview.is_held(posted)
+    assert overview.is_held({**posted, "answered": True}), "answer kept but no newer result"
+    assert not overview.is_held({**posted, "update": {"state": "updated", "added": []}})
+
+
+@pytest.mark.spec("Issue update after triage")
 def test_a_proposal_held_for_the_operator_is_a_need_until_it_is_settled(
     machine, shown, monkeypatch
 ):

@@ -521,6 +521,11 @@ Both interactive routes SHALL use the normal spending policy with no hard-cap cl
 ### Requirement: Interactive triage result
 The dispatcher SHALL finish without routine questions by making a validated recommendation available through Dispatcher.
 
+#### Scenario: the published workspace policy opts into issue taxonomy v1
+- WHEN the project's committed company/issues.md opts in and the operator starts an investigation
+- THEN the task includes the current type and Effort, the proposal requires both with consistent impact, attention and pause labels, and its reader shows the assessment
+- AND other workspaces and earlier proposals need no assessment
+
 #### Scenario: the issue needs reproduction, deeper investigation or a product decision
 - WHEN the issue needs reproduction, deeper investigation or a product decision
 - THEN the proposal records the missing evidence, open question or recommended handoff instead of waiting, escalating or starting a specialist
@@ -534,14 +539,24 @@ The dispatcher SHALL finish without routine questions by making a validated reco
 - THEN the operator can reopen the scoped structured result and retained Herdr history without keeping a guest or a separate transcript store
 
 ### Requirement: Issue update after triage
-Dispatcher SHALL apply a completed proposal to the investigated issue by adding its labels and writing its Next step, and change nothing else on GitHub.
+Dispatcher SHALL apply a completed proposal only to the investigated issue’s labels and Next step, also correcting native type, Effort and classification labels where its published workspace policy opts in.
+
+#### Scenario: an opted-in assessment supersedes an earlier classification
+- WHEN the open private issue is still in triage and matches the approved discussion, labels, type and Effort
+- THEN the host may correct its native type and Effort and replace obsolete classification labels, preserving the report, unrelated labels and other fields
+- AND it verifies the result on GitHub, distinguishes incomplete and unreadable updates from success and never retries automatically
+
+#### Scenario: the assessment needs a decision
+- WHEN the opted-in proposal states a question followed by a recommendation
+- THEN the host posts needs-decision before the assessment and Next step, with no ready status or removal of a pause
+- AND a previously paused, changed or post-triage issue waits for review without a write
 
 #### Scenario: the issue still reads as it did when the run was approved
 - WHEN the guest is gone and the issue still reads as it did when the run was approved
 - THEN the host adds the labels, writes the Next step and calls the issue updated only after reading them back
 
 #### Scenario: the proposal needs the operator or the issue changed
-- WHEN the proposal needs a decision, a status or type that is the operator's to give, or the issue changed
+- WHEN a workspace without the opt-in needs a decision, a status or type is the operator's to give, or the issue changed
 - THEN nothing is written and the reason is kept with the proposal
 
 #### Scenario: a run or an update is cut off after the proposal is kept
@@ -554,6 +569,10 @@ Dispatcher SHALL apply a completed proposal to the investigated issue by adding 
 
 ### Requirement: Answer to a held decision
 Dispatcher SHALL let the operator answer a proposal that asks for a decision and hand the answer to a new run of that issue, without writing it to GitHub itself.
+
+#### Scenario: a published decision still needs the operator
+- WHEN a completed update published the decision pause
+- THEN Dispatcher offers Answer and continue, not Apply proposal, and the pause stays on GitHub
 
 #### Scenario: the operator answers a proposal that needs a decision
 - WHEN the operator types an answer to a proposal that needs a decision

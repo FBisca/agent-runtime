@@ -103,6 +103,11 @@ def proposal(kept: dict, said: str = "Proposal only. Nothing was published.") ->
         "",
         f"> {inert(said)}",
         "",
+        *(
+            [f"**Type** {inert(a['type'])} · {inert(a['effort'])} effort"]
+            if (a := kept.get("assessment"))
+            else []
+        ),
         f"**Labels** {inert(', '.join(kept['labels'])) or 'none'}",
         f"**Coverage** {'complete' if kept['complete'] else 'incomplete'}",
         *section("Next step", [inert(kept["next_step"])]),
