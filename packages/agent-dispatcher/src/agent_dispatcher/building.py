@@ -120,7 +120,7 @@ UNSHOWN = {
     "why": "Its own words could not be shown here: they were empty, or may hold a secret.",
 }
 FINDS = re.compile(
-    r"""^\s*(?:(?:export\s+)?PATH=(?:"[^"]*"|'[^']*'|[^\s;&|"'])+(?:\s*(?:&&|;)\s*|\s+))+"""
+    r"""^\s*(?:(?:export\s+)?PATH=(?:"[^"]*"|'[^']*'|[^\s;&|"'(`])+(?:\s*(?:&&|;)\s*|\s+))+"""
 )
 CUT = "Get it ready did not finish"  # what a try says that brought nothing whole
 PULL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)")
@@ -141,6 +141,7 @@ class Build(planning.Run):
     became: str = ""  # what the owner did with that pull request: "merged" or "closed"
     clash: bool = False  # whether that one conflicts with the default branch now
     renews: bool = False  # whether it is only brought up to date, which its owner asked for
+    after: dict = field(default_factory=dict)  # what became of its issue since the merge
     renewed: dict = field(default_factory=dict)  # when it was last, and how it was checked
 
     COMMAND: ClassVar[str] = "build"
@@ -294,6 +295,19 @@ def notice_ended() -> None:
     if waits:
         with ThreadPoolExecutor(8) as pool:
             list(pool.map(_look, waits))
+
+
+def holds() -> frozenset[Path]:
+    """The folders of the plans that a build of Dispatcher's own stands for. Each was built from a copy,
+    so its folder still reads as one that nobody approved. A build set aside without a merge holds none:
+    its plan can be built another way."""
+    found = set()
+    for run in planning.runs("building"):
+        if isinstance(run, Build) and (run.became == "merged" or run.phase != "set aside"):
+            with contextlib.suppress(OSError, ValueError):  # its repository may be gone
+                checkout = Path((run.folder / "checkout").read_text(encoding="utf-8"))
+                found.add((config.load(checkout).plans_dir / run.plan).resolve())
+    return frozenset(found)
 
 
 def _look(run: Build) -> None:
@@ -1156,7 +1170,10 @@ def checks(run: Build, card: dict) -> list[list]:
         "merged": [True, "You merged it"],
         "closed": [False, "Its pull request was closed, so nothing of it is live"],
     }
-    return [*_whole(run, card), *_proven(run), *_current(run), live[run.became]]
+    from . import following  # which is written on top of this module
+
+    since = following.rows(run, card) if run.became == "merged" else []
+    return [*_whole(run, card), *_proven(run), *_current(run), live[run.became], *since]
 
 
 def _current(run: Build) -> list[list]:
@@ -1186,7 +1203,7 @@ def _whole(run: Build, card: dict) -> list[list]:
     if not run.proof:
         return []
     names, left = card.get("steps", {}), run.proof["left"]
-    unsaid = _owned(run.folder / "plan.yaml") - {*run.own, *left}  # by an earlier version
+    unsaid = _unconfirmed(run)
     kinds = {"Left out": left, "Not built here": _open(run), "Not confirmed": sorted(unsaid)}
     done = run.proof["done"] - len(_open(run)) - len(unsaid)
     if out := sum(map(len, kinds.values())):
@@ -1198,6 +1215,11 @@ def _whole(run: Build, card: dict) -> list[list]:
         for kind, some in kinds.items()
     }
     return [[True, count], *([False, f"{kind}: {some}"] for kind, some in said.items() if some)]
+
+
+def _unconfirmed(run: Build) -> frozenset[str]:
+    """The owner's steps that they said nothing clear about, as in a build of an earlier version."""
+    return _owned(run.folder / "plan.yaml") - {*run.own, *run.proof.get("left", ())}
 
 
 def _open(run: Build) -> list[str]:

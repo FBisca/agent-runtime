@@ -217,15 +217,20 @@ def archive_waiting(path: Path) -> str | None:
     return task.get("pr") if task.get("gate") == "awaiting-merge" else None
 
 
-def project_plans(checkouts: list[Path], pool, errors: list):
-    """(shown plan, what it holds for the operator) of the repository's active plans, newest first.
+def project_plans(checkouts: list[Path], pool, errors: list, built: frozenset[Path] = frozenset()):
+    """(shown plan, what it holds for the operator) of the repository's active plans, newest first,
+    without those that Dispatcher `built` itself, whose build has a row of its own.
 
     Every checkout shares one ledger, so the plan file's own time tells the copies of a slug apart."""
-    newest = {}
-    for checkout, (entries, error) in zip(checkouts, pool.map(plan_files, checkouts)):
+    newest, read = {}, list(zip(checkouts, pool.map(plan_files, checkouts)))
+    every = [entry for _, (entries, _) in read for _, entry in entries]
+    over = {each["slug"] for each in every if Path(each["path"]).parent.resolve() in built}
+    for checkout, (entries, error) in read:
         if error:
             errors.append(error)
         for moved, entry in entries:
+            if entry["slug"] in over:  # also the copy that another checkout has of it
+                continue
             if entry["slug"] not in newest or moved > newest[entry["slug"]][0]:
                 newest[entry["slug"]] = (moved, checkout, entry)
     args = SimpleNamespace(state_dir=yaml_plan.DEFAULT_STATE)
@@ -319,6 +324,7 @@ def names(repos) -> dict[Path, str]:
 def dispatcher_status() -> dict:
     from . import (  # which import modules that import this one
         building,
+        following,
         interactive_result,
         planning,
         team_board,
@@ -335,6 +341,7 @@ def dispatcher_status() -> dict:
                 job["card"] = interactive_result.card_of(job["assignment_id"])
                 job["plan_with"] = planning.offered(job["repository"])
         status["building"] = planning.listed("building")
+        status["follows"] = following.due()
         status["planning"] = planning.listed()
         for plan in status["planning"]:
             made = building.of(plan["assignment_id"]) if plan["phase"] == "ready" else None
@@ -517,6 +524,12 @@ def is_held(job: dict) -> bool:
     return job["phase"] in ENDED and (state in interactive_result.WAITS or bool(published))
 
 
+def to_check(run: dict) -> bool:
+    """Whether what was built is live, and its issue waits for what its owner sees."""
+    after = run.get("after") or {}
+    return after.get("live") == "yes" and not after.get("closed")
+
+
 def run_needs(status: dict, live: dict | None) -> list[dict]:
     """What the dispatcher's own runs hold for the operator."""
     # With no listing, whether a slot's worker is alive is unknown.
@@ -525,7 +538,8 @@ def run_needs(status: dict, live: dict | None) -> list[dict]:
         _run_need(kind, run, run["ended_at"])
         for kind, step in ((PLANNED, "planning"), (BUILT, "building"))
         for run in status.get(step, ())
-        if run["phase"] == "ready" and not run.get("build") and not run.get("became")
+        if run["phase"] == "ready" and not run.get("build")
+        if not run.get("became") or to_check(run)
     ]
     return held + triage_needs(status) + waits
 
@@ -585,12 +599,13 @@ def overview() -> dict:
     folders = [row["cwd"] for row in terminals or () if row.get("cwd")]
     building.notice_ended()
     status = with_times(with_children(dispatcher_status(), terminals))
+    built = building.holds()
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
         repos = repositories(folders + driven(errors), pool, errors)
         named = names(repos)
         for repo, checkouts in repos.items():
-            rows = project_plans(checkouts, pool, errors)
+            rows = project_plans(checkouts, pool, errors, built)
             if rows:
                 projects.append((named[repo], repo, rows))
     projects.sort(key=lambda row: (workbench_needs.order_key(row[2][0][0]), row[0]))

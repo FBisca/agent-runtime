@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 import yaml
-from agent_dispatcher import cli, controls, interactive_result, overview, triage_terminal
+from agent_dispatcher import building, cli, controls, interactive_result, overview, triage_terminal
 from agent_orchestrator import plan_layout
 from agent_orchestrator.driver.state import repo_key
 
@@ -554,6 +554,36 @@ def test_a_plan_waiting_for_approval_or_its_first_start_needs_nothing(machine, s
 
     assert sorted(plan["state"] for plan in listed(answer)) == ["APPROVED", "DRAFT"]
     assert answer["needs_you"] == []
+
+
+@pytest.mark.spec("Machine overview")
+@pytest.mark.parametrize(
+    ("phase", "became", "listed_too"),
+    [
+        ("ready", "", False),
+        ("set aside", "merged", False),
+        ("set aside", "closed", True),
+        ("set aside", "", True),
+    ],
+)
+def test_a_plan_that_dispatcher_built_is_not_listed_as_one_to_approve(
+    machine, shown, phase, became, listed_too
+):
+    repo = machine.repository("app")
+    machine.plan(repo, "2026-12-26-keep-last-row")
+    machine.plan(repo, "other")
+    machine.plan(
+        machine.worktree(repo, "elsewhere"), "2026-12-26-keep-last-row", modified=3_000_000
+    )
+    machine.open(repo)
+    run = building.Build("building-0123456789ab", "acme/app", 7, "x", "claude", phase=phase)
+    run.plan, run.became = "2026-12-26-keep-last-row", became
+    run.save()
+    (run.folder / "checkout").write_text(str(repo))
+
+    slugs = {plan["slug"] for plan in listed(shown())}
+
+    assert slugs == ({"other", run.plan} if listed_too else {"other"})
 
 
 @pytest.mark.spec("Overview needs you")

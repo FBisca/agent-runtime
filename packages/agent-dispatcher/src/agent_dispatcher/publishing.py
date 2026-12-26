@@ -127,7 +127,8 @@ def move(run, *only: str) -> None:
     wanted, issue = status(run), f"repos/{run.repository}/issues/{run.number}"
     said = json.loads(_gh("api", issue))
     had = [each["name"] for each in said["labels"] if each["name"].startswith("status:")]
-    if said["state"] != "open" or AFTER in had or (only and not set(had) & set(only)):
+    kept = AFTER in had and wanted != AFTER  # with both, one of them could not be taken off
+    if said["state"] != "open" or kept or (only and not set(had) & set(only)):
         return
     if run.label != wanted:
         run.label = wanted
@@ -154,9 +155,13 @@ def status(run) -> str:
     for each in sorted(every, key=lambda each: -each.began):
         if (each.repository, each.number) != (run.repository, run.number):
             continue
-        if isinstance(each, building.Build) and each.phase != "set aside":
+        if isinstance(each, building.Build) and (
+            each.phase != "set aside" or (each.id == run.id and each.after.get("owes"))
+        ):
             if each.renews:  # it is built, and only brought up to date
                 return FINISHED
+            if each.became == "merged":  # which moves an issue only where the rules let it
+                return AFTER if each.after.get("allowed") else FINISHED
             return {"ready": FINISHED, "failed": BUILT, "stopped": BUILT}.get(each.phase, BUILDING)
         if each.phase == "ready":
             return REVIEW

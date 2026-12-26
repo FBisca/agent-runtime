@@ -261,6 +261,7 @@ def listed(kind: str = "planning") -> list[dict]:
                 "told": told,
                 "became": getattr(run, "became", ""),
                 "clash": getattr(run, "clash", False),
+                "after": getattr(run, "after", {}),
             }
         )
     for each in found:
@@ -319,14 +320,16 @@ def stop(name: str) -> str:
 def set_aside(name: str) -> str:
     """Take a run that is over off the screen; its files stay on this Mac. The plan of a build that was
     merged goes with it: nothing of it is left to do."""
-    from . import building
+    from . import building, following
 
     building.notice_ended()
     run = load(name)
     if run.phase not in OVER and lives(run):
         raise Refused("this run still goes on; stop it first")
-    built, before = run.COMMAND != Run.COMMAND, publishing.status(run)
+    built, before, still = run.COMMAND != Run.COMMAND, publishing.status(run), ""
     finished = built and run.phase == "ready"
+    if isinstance(run, building.Build) and run.became == "merged":
+        still = following.leave(run)
     _aside(run)
     if isinstance(run, building.Build) and run.became == "merged":
         with contextlib.suppress(Refused):  # it may not be kept any more
@@ -335,7 +338,7 @@ def set_aside(name: str) -> str:
         publishing.withdraw(run)
     if not finished:  # what its pull request came to says how far that issue is
         publishing.move(run, before, run.label)
-    return f"Set aside. Its files stay in {run.folder}."
+    return f"Set aside. Its files stay in {run.folder}.{still}"
 
 
 def _aside(run: Run) -> None:
