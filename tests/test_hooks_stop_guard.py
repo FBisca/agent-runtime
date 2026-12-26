@@ -275,6 +275,7 @@ class StopGuardTests(StopGuardCase):
         for variant in (
             {},
             {"server": "agent-runtime"},
+            {"server": "plugin_agent-runtime_agent-runtime"},
             {"tool": "mcp__plugin_agent-runtime_agent-runtime__receive_events"},
             {"status": "pending"},
         ):  # status values are undocumented: anything non-terminal exempts

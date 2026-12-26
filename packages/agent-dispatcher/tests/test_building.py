@@ -195,7 +195,7 @@ def test_the_lead_is_shown_the_prompt_an_agent_waits_at(home, monkeypatch):  # n
 
 
 def test_a_larger_plan_goes_through_a_trunk_into_one_pull_request(build):
-    run = build(TWO, BOTH)
+    run = build(TWO, {**BOTH, "T1": {**BOTH["T1"], "cut": 9}})  # an agent may name its commit short
     assert run.phase == "ready", run.note
     one, two, last = pulls().values()
     trunk = "trunk/keep-last-row"
