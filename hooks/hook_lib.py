@@ -291,7 +291,8 @@ TERMINAL_STATUSES = ("completed", "failed", "killed", "stopped", "cancelled")
 
 def running_wait_task(payload):
     """True when background_tasks holds an unfinished agent-runtime `receive_events` MCP task.
-    Plugin servers are named `plugin:<plugin>:<server>`; a manually added one is just `<server>`. Status
+    Plugin servers are named `plugin:<plugin>:<server>`; a manually added one is just `<server>`, and the one a
+    place brings has the plugin's name as its tools spell it. Status
     values are undocumented, so anything but a terminal status counts as running. Other shapes: no exemption
     (any backgrounded wait exempts)."""
     tasks = payload.get("background_tasks")
@@ -308,7 +309,7 @@ def running_wait_task(payload):
         if (
             isinstance(server, str)
             and isinstance(tool, str)
-            and server.rsplit(":", 1)[-1] == "agent-runtime"
+            and server.rsplit(":", 1)[-1] in ("agent-runtime", "plugin_agent-runtime_agent-runtime")
             and tool.rsplit("__", 1)[-1] == "receive_events"
         ):
             return True

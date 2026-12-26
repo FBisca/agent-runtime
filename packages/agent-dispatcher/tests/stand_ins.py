@@ -180,4 +180,4 @@ def _built(name, held) -> dict:
     git(folder, "add", "-A", asked["test"])
     git(folder, "commit", "-q", "-m", f"feat: {unit}")
     report |= {"status": "COMPLETE", "acceptance_met": True, "covers": covers, "red": red}
-    return {**report, "head": git(folder, "rev-parse", "HEAD")}
+    return {**report, "head": git(folder, "rev-parse", "HEAD")[: asked.get("cut")]}

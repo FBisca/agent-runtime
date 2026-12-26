@@ -222,7 +222,8 @@ def arguments(place, cli, program, hidden=()):
         else:
             given.append(word)
     if cli == "claude":
-        servers = json.dumps({"mcpServers": place["servers"]})
+        named = {_as_plugin(name): server for name, server in place["servers"].items()}
+        servers = json.dumps({"mcpServers": named})
         settings = json.dumps(claude_settings(place, hidden))
         ours = ["--strict-mcp-config", "--mcp-config", servers]
         ours += ["--permission-mode", "dontAsk", "--settings", settings]
@@ -240,6 +241,13 @@ def arguments(place, cli, program, hidden=()):
         if (skills := Path(".agents/skills").absolute()).is_dir():  # which no agent can change
             given = ["--skill", str(skills), *given]
     return [program[0], *ours, *given]
+
+
+def _as_plugin(name):
+    """The name Claude gives a server that the runtime's plugin brings. Here the place brings it, but
+    a role lists the tools it may use, and the plugin's hooks theirs, by that name: under any other an
+    agent with a role cannot hand in its work."""
+    return f"plugin_agent-runtime_{name}"
 
 
 def _own(name, usual):
@@ -321,7 +329,7 @@ def claude_settings(place, hidden=()):
             ],
             "allow": [
                 "Bash",
-                *(f"mcp__{name}" for name in place["servers"]),
+                *(f"mcp__{_as_plugin(name)}" for name in place["servers"]),
                 "Skill",
                 "Task",
                 "TodoWrite",
