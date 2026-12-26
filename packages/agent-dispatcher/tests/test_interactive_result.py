@@ -521,6 +521,9 @@ def test_the_operators_answers_are_kept_for_the_next_run_of_that_issue(state):
     ]
     assert interactive_result.asked({**asks, "open_questions": []}) == [asks["next_step"]]
     assert interactive_result.answers("acme/app", 8) == []
+    before = interactive_result.found_before("Acme/App", 7)
+    assert before is not None and before["assignment"] == "second", "the one answered last"
+    assert interactive_result.found_before("acme/app", 8) is None
     assert interactive_result.investigated() == {}, "an answer is no sight of the issue"
     assert interactive_result.answered("first") and not interactive_result.answered("plain")
 

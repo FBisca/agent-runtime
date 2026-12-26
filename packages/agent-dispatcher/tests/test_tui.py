@@ -1469,6 +1469,42 @@ def test_a_slot_held_after_its_run_ended_is_still_the_operators_to_reconcile(wor
     assert world.ran == [("reconcile", "a")]
 
 
+@pytest.mark.spec("Interactive assignment settlement")
+def test_the_screen_frees_the_slot_of_a_run_that_died_and_shows_it(world, monkeypatch):
+    dead = {**job("was-running", "blocked"), "held": True}
+    world.overview = triage(dead, holds=[{**hold("a"), "assignment_id": "was-running"}])
+    tries = []
+
+    def free():
+        tries.append(world.now)
+        if len(tries) < 3:
+            return None  # not proven yet
+        world.overview = triage(job("was-running", "failed"))
+        return ["triage-x"]
+
+    monkeypatch.setattr(overview, "free_dead", free)
+    screen = world.screen()
+    assert len(tries) == 1 and "Reconcile slot" in "\n".join(text(screen))
+    screen.refresh()
+    world.settle()
+    assert len(tries) == 1, "not at every look"
+    for _ in range(2):
+        world.now += tui.FREE_SECONDS
+        screen.refresh()
+        world.settle()
+    assert len(tries) == 3 and "Reconcile slot" not in "\n".join(text(screen))
+    assert "gave its slot back" in screen.notice and "container delete triage-x" in screen.notice
+
+
+@pytest.mark.spec("Interactive assignment settlement")
+def test_a_screen_without_a_dead_run_asks_for_no_slot(world, monkeypatch):
+    monkeypatch.setattr(overview, "free_dead", lambda: pytest.fail("nothing died"))
+    world.overview = triage(
+        {**job("runs", "investigating"), "held": True}, {**job("over", "failed"), "held": False}
+    )
+    world.screen()
+
+
 def hc(monkeypatch, listed, said=""):
     """`hc` answering for one terminal; returns the commands that ran."""
     ran = []

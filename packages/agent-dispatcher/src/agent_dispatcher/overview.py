@@ -444,6 +444,35 @@ def held_slots(status: dict, live: dict) -> list[dict]:
     ]
 
 
+def free_dead() -> list[str] | None:
+    """Free the slot of every triage whose terminal is gone, such as after a restart. Returns the
+    containers that are left of them, or None where no slot was freed.
+
+    The runtime does it only on proof that the run's machine ended. Without that the slot stays held,
+    and is the operator's to settle. The status is read before the terminals: a run that starts in
+    between then has a terminal that is not known here, and none that seems gone."""
+    try:
+        status = with_children(dispatcher_status(), live_terminals())
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        return None  # what lives is unknown
+    dead = {job["assignment_id"] for job in triage_jobs(status, ("blocked",))}
+    freed = []
+    for hold in status.get("unresolved_operations", ()):
+        if hold.get("assignment_id") in dead:
+            with contextlib.suppress(controls.ControlError, OSError):
+                freed.append(controls.reconcile(hold["reservation_id"]))
+    freed = [each for each in freed if each["released"]]
+    return [each["container"] for each in freed if each["container"]] if freed else None
+
+
+def left_behind(container: str) -> str:
+    """What to do about a container that may still hold what its agent read."""
+    return (
+        f"if `container list --all` still shows {container}, remove it with "
+        f"`container delete {container}`"
+    )
+
+
 def triage_needs(status: dict) -> list[dict]:
     """One item for each job that waits on a decision or cannot go on, named by its assignment,
     and one for each issue whose latest proposal waits for the operator and that no run is

@@ -707,6 +707,57 @@ def test_a_job_keeps_its_address_only_while_hc_lists_its_own_child_there(
     ]
 
 
+@pytest.mark.spec("Interactive assignment settlement")
+def test_only_the_slot_of_a_run_whose_terminal_is_gone_is_freed_and_only_on_proof(
+    machine, monkeypatch
+):
+    jobs = [
+        {**job("lives", "investigating", 1), "address": "t1", "held": True},
+        {**job("dead", "investigating", 2), "address": "t2", "held": True},
+        {**job("unproven", "blocked", 3), "address": "t3", "held": True},
+        {**job("starts", "preparing", 4), "address": None, "held": True},
+        {**job("ended", "completed", 5), "address": "t5", "held": False},
+    ]
+    names = [each["assignment_id"] for each in jobs]
+    holds = [{"reservation_id": f"r-{name}", "assignment_id": name} for name in names]
+    status = {**IDLE, "unresolved_operations": holds, "interactive_jobs": jobs}
+    monkeypatch.setattr(controls, "request", lambda _action: status)
+    row = {"address": "t1", "name": triage_terminal.child_name(jobs[0]), "state": "live"}
+    machine.terminals.write_text(json.dumps({"terminals": [row]}), encoding="utf-8")
+    asked = []
+
+    def reconcile(reservation):
+        asked.append(reservation)
+        if reservation == "r-unproven":
+            raise controls.ControlError("nothing shows that it ended")
+        return {"released": True, "container": "triage-x"}
+
+    monkeypatch.setattr(controls, "reconcile", reconcile)
+    assert overview.free_dead() == ["triage-x"]
+    assert asked == ["r-dead", "r-unproven"]
+    status["unresolved_operations"] = holds[2:3]
+    assert overview.free_dead() is None, "that one stays the operator's"
+    status["unresolved_operations"] = holds
+    monkeypatch.setattr(
+        controls, "reconcile", lambda _hold: {"released": False, "container": "triage-x"}
+    )
+    assert overview.free_dead() is None, "it was free already"
+    monkeypatch.setattr(controls, "reconcile", reconcile)
+
+    order = []
+    monkeypatch.setattr(overview, "dispatcher_status", lambda: order.append("status") or status)
+    monkeypatch.setattr(overview, "live_terminals", lambda: order.append("terminals") or [row])
+    overview.free_dead()
+    assert order == ["status", "terminals"], "one that starts in between never seems gone"
+
+    def unknown():
+        raise ValueError("hc did not answer")
+
+    asked.clear()
+    monkeypatch.setattr(overview, "live_terminals", unknown)
+    assert overview.free_dead() is None and not asked
+
+
 @pytest.mark.spec("Herdr triage visibility")
 @pytest.mark.spec("Quiet triage notifications")
 @pytest.mark.spec("Interactive assignment settlement")
