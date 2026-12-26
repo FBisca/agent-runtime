@@ -350,6 +350,22 @@ def test_the_leader_stays_open_and_its_drive_stands_under_it(build, owner, monke
     assert "T1" in log and drive.began(drives["pid"]) != drives["began"], "it ends with the build"
 
 
+def test_a_driver_that_just_ended_has_a_moment_to_say_how(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    run = building.Build(BUILD, REPOSITORY, 7, "", "pi")
+    run.folder.mkdir(parents=True)
+    file, over = run.folder / drive.KEPT, {"pid": os.getpid(), "began": "another day"}
+    file.write_text(json.dumps(over))
+    driver = building.Driver(run, None)
+    word = threading.Timer(0.3, file.write_text, [json.dumps({**over, "code": 0})])
+    word.start()
+    assert driver.poll() == 0
+    word.join()
+    file.write_text(json.dumps(over))
+    monkeypatch.setattr(building, "GONE_SECONDS", 0)
+    assert driver.poll() == -1, "nobody is left who could"
+
+
 def kept(tmp_path, name):
     file = tmp_path / "programs" / name
     return file.read_text().splitlines() if file.exists() else []
