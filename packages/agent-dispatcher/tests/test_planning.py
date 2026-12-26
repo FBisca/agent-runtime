@@ -1285,6 +1285,320 @@ def test_a_conversation_that_is_lost_begins_anew(plan, sent_back, home, gone):
     assert "start-planning/SKILL.md" in told[-1] and "**Sent back.**" in told[-1]
 
 
+@pytest.fixture
+def goes_on(monkeypatch):
+    """What the operator's press on Go on opens."""
+    monkeypatch.setattr(controls.runtime_boundary(), "require_operator", lambda: None)
+    monkeypatch.setattr(team_board, "_require_operator", lambda: None)
+    monkeypatch.setattr(planning.shutil, "which", lambda _name: "/x")
+    monkeypatch.setattr(planning, "_signed_in", lambda _provider: True)
+    monkeypatch.setattr(planning, "opened", lambda run: run)
+    issue = {"title": "Last row", "url": "https://example.com/7", "body": "", "comments": []}
+    monkeypatch.setattr(planning, "_gh", lambda *_args: issue)
+    return planning.go_on
+
+
+DIES = {"dies": True}
+
+
+@GOES_ON
+@either_client
+def test_a_plan_that_failed_goes_on_with_what_was_written(plan, goes_on):
+    run, first = plan({**DIES, "files": files(BETTER)}, DIES)
+    assert run.phase == "failed" and not (run.folder / "desk").exists(), run.note
+    kept = json.loads((run.folder / "sessions.json").read_bytes())[run.cli]["lead"]
+    again, given = plan(PLANNED, SOUND, held=goes_on(run.id))
+    assert (again.id, again.phase) == (run.id, "ready"), again.note
+    assert kept in given[0][0] and given[0][2] == first[0][2], "the same conversation and paths"
+    said = given[0][0][-1]
+    assert "Go on with your plan" in said and "start-planning/SKILL.md" not in said
+    assert not re.search(r"\{\w+\}", said) and "The code is the same" in said
+    assert told(again) == BETTER, "it had written that before it ended"
+    assert not (again.folder / "draft").exists(), "the plan is whole"
+    (shown,) = planning.listed()
+    assert [ask["id"] for ask in shown["card"]["asks"]] == ["D1"]
+
+
+@GOES_ON
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_plan_that_goes_on_knows_what_became_of_its_question(
+    plan, goes_on, monkeypatch, answered
+):
+    def stopped(run, _board, name, *_given):
+        run.waits = name
+        run.enter("asking")
+        if answered:
+            team_board.answer(run.id, name, "Keep it.")
+        raise SystemExit
+
+    with monkeypatch.context() as now:
+        now.setattr(planning, "_answered", stopped)
+        run, _ = plan({"hands": ["question", ASK]})
+    assert run.phase == "stopped"
+    run, given = plan(WRITTEN, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    said = given[0][0][-1]
+    assert ASK["question"] in said
+    assert ("with: Keep it." in said, "have not answered" in said) == (answered, not answered)
+
+
+@GOES_ON
+@either_client
+def test_a_reviewer_that_was_stopped_goes_on_too(plan, goes_on):
+    run, _ = plan(WRITTEN, DIES, DIES)
+    assert run.phase == "failed", run.note
+    kept = json.loads((run.folder / "sessions.json").read_bytes())[run.cli]["reviewer"]
+    run, given = plan(PLANNED, REVIEWED, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    said = given[1][0]
+    assert kept in said and "Go on with your review" in said[-1]
+    assert not re.search(r"\{\w+\}", said[-1])
+
+
+@GOES_ON
+def test_what_was_raised_before_a_plan_went_on_is_not_left_open(plan, goes_on, monkeypatch):
+    def fails(*_given):
+        raise planning.Failed("GitHub did not answer")
+
+    with monkeypatch.context() as now:
+        now.setattr(planning, "_finished", fails)
+        run, _ = plan(WRITTEN, REVIEWED)
+    run, _ = plan(PLANNED, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    assert came(run) == [] and "## Open concerns" not in (run.folder / "brief.md").read_text()
+
+
+@GOES_ON
+@either_client
+def test_a_plan_sent_back_that_was_stopped_still_knows_the_owners_words(plan, sent_back, goes_on):
+    run = planning.again(sent_back.id, "Count the rows first.")
+    run, _ = plan(DIES, DIES, held=run)
+    assert run.phase == "failed", run.note
+    run, given = plan(PLANNED, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    for turn, begins in zip(
+        given[:2], ("# Go on with your plan", "# Go on with your review"), strict=True
+    ):
+        assert begins in turn[0][-1] and "before/remarks.md" in turn[0][-1]
+    assert planning.load(sent_back.id).phase == "set aside"
+
+
+@GOES_ON
+def test_a_plan_whose_mac_went_down_keeps_what_it_had(plan, goes_on, home, monkeypatch):
+    seen, corrected = [], planning._corrected
+
+    def looks(run, *given):
+        whole = corrected(run, *given)
+        seen.append(json.loads((run.room / "sessions.json").read_bytes())["claude"])
+        return whole
+
+    monkeypatch.setattr(planning, "_corrected", looks)
+    run, _ = plan(WRITTEN, SOUND)
+    assert "lead" in seen[0], "its conversation is known while it is still open"
+    run.phase, run.ended, run.began = "planning", None, 1.0
+    run.save()
+    desk = planning._desk(run, home / "work/app")
+    (desk.plans / SLUG).mkdir()
+    (desk.plans / SLUG / "brief.md").write_text("Half of it.")
+    outside = home / "2026-12-25-outside"
+    outside.mkdir()
+    (outside / "brief.md").write_text("Of this Mac.")
+    (desk.plans / outside.name).symlink_to(outside)
+    (desk.plans / "2026-12-25-itself").symlink_to(desk.plans / "2026-12-25-itself")
+    desk.card.symlink_to(outside / "brief.md")
+    monkeypatch.setattr(planning, "lives", lambda _run: True)
+    with pytest.raises(planning.Refused, match="can go on"):
+        goes_on(run.id)
+    monkeypatch.setattr(planning, "lives", lambda _run: False)
+    assert goes_on(run.id).phase == "starting" and not (run.folder / "desk").exists()
+    assert drafted(run) == {f"{SLUG}/brief.md": "Half of it."}, "nothing behind a link"
+    assert planning.load(run.id).ended is None and planning.load(run.id).began > 1.0
+
+
+def drafted(run):
+    kept = run.folder / "draft"
+    return {
+        str(each.relative_to(kept)): each.read_text() for each in kept.rglob("*") if each.is_file()
+    }
+
+
+@pytest.fixture
+def ended(plan, goes_on):
+    """A plan that failed with a draft."""
+    run, _ = plan({**DIES, "files": files(BETTER)}, DIES)
+    assert run.phase == "failed" and drafted(run)[f"{SLUG}/brief.md"] == BETTER
+    return run
+
+
+def another(home):
+    """A plan of somebody else that was published meanwhile."""
+    published = home / "work/plans/app/2026-12-24-another"
+    published.mkdir()
+    for name in ("plan.yaml", "brief.md"):
+        (published / name).write_text("Of somebody else.")
+    git(home / "work/plans", "add", "-A")
+    git(home / "work/plans", "commit", "-q", "-m", "another")
+    git(home / "work/plans", "push", "-q", "origin", "main")
+
+
+@GOES_ON
+def test_what_its_planner_did_not_write_is_no_draft(plan, goes_on, home):
+    another(home)
+    run, _ = plan(DIES, DIES)
+    assert run.phase == "failed" and not (run.folder / "draft").exists()
+    run, given = plan(WRITTEN, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    assert "No file you had written was kept" in given[0][0][-1]
+
+
+@GOES_ON
+def test_a_draft_outlives_an_attempt_that_never_reached_its_planner(plan, goes_on, ended, home):
+    wrote, skills = drafted(ended), home / "work/skills"
+    another(home)
+    skills.rename(home / "work/gone")
+    run, _ = plan(held=goes_on(ended.id))
+    assert run.phase == "failed" and drafted(run) == wrote, "what is published is no draft"
+    (home / "work/gone").rename(skills)
+    run, given = plan(PLANNED, SOUND, held=goes_on(ended.id))
+    assert run.phase == "ready", run.note
+    assert told(run) == BETTER and "where you left it" in given[0][0][-1]
+
+
+@GOES_ON
+def test_a_clean_up_that_was_cut_short_costs_no_draft(ended):
+    wrote = drafted(ended)
+    left = ended.folder / "desk/work/plans/app" / SLUG
+    left.mkdir(parents=True)
+    (left / "brief.md").write_text("Half removed.")
+    planning._settled()
+    assert drafted(ended) == wrote and not (ended.folder / "desk").exists()
+
+
+@GOES_ON
+def test_a_draft_that_cannot_be_written_stays_on_the_desk(plan, goes_on, ended, home, monkeypatch):
+    wrote, desk = drafted(ended), planning._desk(ended, home / "work/app")
+    (desk.plans / SLUG).mkdir()
+    (desk.plans / SLUG / "brief.md").write_text("Newer.")
+
+    def full(*_given, **_more):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as now:
+        now.setattr(Path, "write_text", full)
+        ended.close()
+    assert drafted(ended) == wrote and (desk.plans / SLUG).exists()
+    ended.close()
+    assert drafted(ended) == {f"{SLUG}/brief.md": "Newer."} and not desk.cwd.exists()
+
+
+@GOES_ON
+@pytest.mark.parametrize("gone", [True, False], ids=["gone", "cannot be opened"])
+def test_a_new_planner_is_told_of_the_draft(plan, goes_on, ended, home, gone):
+    turns = [PLANNED, SOUND]
+    if gone:
+        for each in [*home.rglob("*.jsonl")]:
+            each.unlink()
+    else:
+        turns = [*[{"mute": True, "code": 1}] * 2, *turns]
+    run, given = plan(*turns, held=goes_on(ended.id))
+    assert run.phase == "ready", run.note
+    said = given[-2][0][-1]
+    assert "start-planning/SKILL.md" in said and "**Begun before.**" in said and SLUG in said
+    assert told(run) == BETTER
+
+
+@GOES_ON
+def test_a_plan_that_goes_on_hears_what_is_new(plan, goes_on, ended, home, monkeypatch):
+    issue = {"title": "Last row", "url": "https://example.com/7", "body": "Now with a header."}
+    monkeypatch.setattr(planning, "_gh", lambda *_args: {**issue, "comments": []})
+    answers = [(["Which rows?"], "All of them.")]
+    monkeypatch.setattr(planning.interactive_result, "answers", lambda *_args: answers)
+    run = goes_on(ended.id)
+    assert "Now with a header." in (run.folder / "issue.json").read_text()
+    (home / "work/app/src/export.py").write_text("x = 2\n")
+    git(home / "work/app", "commit", "-q", "-am", "newer")
+    git(home / "work/app", "push", "-q", "origin", "main")
+    (home / "work/skills").rename(home / "work/gone")
+    plan(held=run)  # it copies the newer code and fails before its planner hears of it
+    (home / "work/gone").rename(home / "work/skills")
+    run, given = plan(PLANNED, SOUND, held=goes_on(ended.id))
+    assert run.phase == "ready", run.note
+    said = given[0][0][-1]
+    assert "The code is newer" in said and "answers.md" in said and "**Answered.**" in said
+
+
+@GOES_ON
+def test_a_plan_that_goes_on_shows_nothing_of_the_attempt_before(plan, goes_on, monkeypatch):
+    def fails(_run):
+        raise planning.Failed("GitHub did not answer")
+
+    with monkeypatch.context() as now:
+        now.setattr(planning, "_offered", fails)
+        run, _ = plan(WRITTEN, REVIEWED)
+    assert (run.folder / "card.json").exists() and (run.folder / "concerns.json").exists()
+    begun, board = [], team_board.Board(run.id)
+    board.tell({"tell": "agent", "name": "gather", "state": "working", "doing": "for lead"})
+    desk = planning._desk
+
+    def looks(run, *given):
+        begun.append((team_board.read(run.id), {each.name for each in run.folder.iterdir()}))
+        return desk(run, *given)
+
+    monkeypatch.setattr(planning, "_desk", looks)
+    run, _ = plan(PLANNED, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    ((rows, kept),) = begun
+    assert not rows["agents"] and not rows["decisions"] and not rows["concerns"]
+    assert not kept & {"card.json", "card-as-written.json", "concerns.json"}
+
+
+@GOES_ON
+def test_a_plan_that_was_planned_again_since_does_not_go_on(plan, sent_back, goes_on):
+    failed = planning.again(sent_back.id, "Count.")
+    failed.enter("failed")
+    failed.id, older = "planning-aaaaaaaaaaaa", failed.id
+    failed.save()
+    planning.load(older).enter("set aside")
+    newer = planning.again(sent_back.id, "Count again.")
+    newer.enter("ready")
+    with pytest.raises(planning.Refused, match=f"planned again since, as {newer.id}"):
+        goes_on(failed.id)
+    newer.enter("stopped")
+    assert goes_on(failed.id).phase == "starting"
+
+
+@GOES_ON
+def test_only_the_operator_lets_a_plan_go_on_and_once_its_agents_are_gone(
+    goes_on, ended, monkeypatch
+):
+    with monkeypatch.context() as now:
+        now.setattr(planning, "lives", lambda _run: True)
+        with pytest.raises(planning.Refused, match="still closes its agents"):
+            goes_on(ended.id)
+    runtime = controls.runtime_boundary()
+
+    def refuses():
+        raise runtime.ControlError("Agent sessions cannot")
+
+    monkeypatch.setattr(runtime, "require_operator", refuses)
+    with pytest.raises((PreviewError, controls.ControlError), match="Agent sessions cannot"):
+        goes_on(ended.id)
+    assert planning.load(ended.id).phase == "failed"
+
+
+@GOES_ON
+def test_only_a_plan_that_ended_early_goes_on(sent_back, goes_on):
+    with pytest.raises(planning.Refused, match="only a plan that failed or was stopped"):
+        goes_on(sent_back.id)
+    run = planning.again(sent_back.id, "Count.")
+    run.enter("stopped")
+    build = building.Build("building-0123456789ab", REPOSITORY, 7, "Last row", "pi")
+    build.of = sent_back.id
+    build.save()
+    with pytest.raises(planning.Refused, match="has a build"):
+        goes_on(run.id)
+
+
 @GOES_ON
 @either_client
 def test_a_reviewer_that_goes_on_beside_a_new_planner_is_told_where_all_is(plan, sent_back, home):

@@ -186,6 +186,16 @@ def test_a_plan_is_stopped_while_it_goes_on_and_set_aside_after(world, monkeypat
     assert ended == [(word, RUN)]
 
 
+@pytest.mark.parametrize("phase", ["failed", "stopped"])
+def test_a_plan_that_ended_early_goes_on(world, monkeypatch, phase):  # noqa: F811
+    ran = []
+    monkeypatch.setattr(tui, "run_command", lambda argv, *_a, **_k: ran.append(argv[4:]) or "")
+    screen = shows(world, plan(phase))
+    opened(world, screen, "#7")
+    opened(world, screen, "Go on")
+    assert ran == [["plan", "--go-on", RUN]]
+
+
 def triaged(**over):
     done = {"address": None, "child": None, "ran_at": None, "result": 1}
     times = {"ended_at": None, "began_at": None, "board": None}

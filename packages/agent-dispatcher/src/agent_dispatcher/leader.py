@@ -61,6 +61,7 @@ class Leader(planning.Agent):
         self._anew = ""  # what it is asked where the conversation it had cannot be opened again
         self._failed = ""  # why its model stopped, until it says more
         self._took = False  # whether its session has the line
+        self.heard = False  # whether it had any of them: it then knows what this run told it
         self._typing: subprocess.Popen | None = None
         self._due = math.inf  # when that is typed
         self._pending = ""  # what it handed in and was not told about yet
@@ -123,8 +124,6 @@ class Leader(planning.Agent):
             self._over.set()
             self._seat.close()
         self._read_along()
-        if self._kept is not None:
-            self._remembered()
 
     def _tend(self) -> None:
         over = self._held and self._seat.ended() is not None
@@ -160,6 +159,7 @@ class Leader(planning.Agent):
                 # hc may set a line it types in a tag of its own.
                 ours = any(each in heard.prompt for each in self._ours)
                 self._took = self._took or bool(self._line and self._line in heard.prompt)
+                self.heard = self.heard or self._took
                 self._talks = not (ours or heard.prompt.startswith(planning.PROGRAMS))
                 self._answers = not heard.broken
             elif heard.ended or heard.broken or heard.failed:

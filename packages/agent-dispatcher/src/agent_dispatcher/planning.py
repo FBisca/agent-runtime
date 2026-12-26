@@ -11,6 +11,7 @@ on in the same conversations. Nothing is approved, published or built.
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -104,6 +105,8 @@ class Run:
     ended: float | None = None
     plan: str = ""
     instead: str = ""  # the run whose plan was sent back for this one
+    goes_on: bool = False  # whether it was started again after it had ended without a plan
+    read: str = ""  # the commit of the code that its planner was told of last
     root: str = ""  # the first of the runs that this one goes on from, where its agents worked
     goal: str = ""
     tickets: int = 0
@@ -164,8 +167,8 @@ class Run:
         _plan(self)
 
     def close(self) -> None:
-        """What is dropped once the run is over: its copies."""
-        _cleared(self)
+        """What is dropped once the run is over: its copies, but not a plan that is half written."""
+        _cleared(self, () if _drafted(self) else ("desk",))
 
 
 def _says(line: str) -> None:
@@ -397,18 +400,25 @@ def start(checkout: Path, repository: str, number: int, cli: str, triaged: str =
     run = Run(f"planning-{secrets.token_hex(6)}", repository, number, _line(issue["title"]), cli)
     run.unvalidated = prompts.unvalidated("planning")
     _kept(run)
-    (run.folder / "issue.json").write_text(json.dumps(issue), encoding="utf-8")
+    _about(run, issue)
     if found:
         (run.folder / "triage.md").write_text(found, encoding="utf-8")
-    if said := interactive_result.answers(repository, number):
+    (run.folder / "checkout").write_text(str(checkout.resolve()), encoding="utf-8")
+    return opened(run)
+
+
+def _about(run: Run, issue: dict | None = None) -> None:
+    """Keep the issue as it is now, and what its owner answered triage about it."""
+    if issue is None:
+        issue = _gh("issue", "view", str(run.number), "-R", run.repository, "--json", ISSUE)
+    (run.folder / "issue.json").write_text(json.dumps(issue), encoding="utf-8")
+    if said := interactive_result.answers(run.repository, run.number):
         lines = [
             line
             for asked, words in said
             for line in (*(f"An agent asked: {json.dumps(each)}" for each in asked), "", words, "")
         ]
         (run.folder / "answers.md").write_text("\n".join(lines), encoding="utf-8")
-    (run.folder / "checkout").write_text(str(checkout.resolve()), encoding="utf-8")
-    return opened(run)
 
 
 def again(name: str, remarks: str) -> Run:
@@ -433,6 +443,7 @@ def again(name: str, remarks: str) -> Run:
         before.cli,
         instead=name,
         root=before.root or before.id,
+        read=before.read or before.revisions.get("code", ""),
     )
     run.unvalidated = prompts.unvalidated("planning")
     _kept(run)
@@ -445,6 +456,42 @@ def again(name: str, remarks: str) -> Run:
     for each in ("plan.yaml", "brief.md"):
         shutil.copyfile(before.folder / each, old / each)
     (old / "remarks.md").write_text(_remarks(name, remarks), encoding="utf-8")
+    return opened(run)
+
+
+def go_on(name: str) -> Run:
+    """Go on with a plan that failed or was stopped, in the conversations of its agents and with what
+    they had written. Only the operator does this."""
+    from . import building
+
+    run = load(name)
+    if run.COMMAND != Run.COMMAND or not ended_early(run):
+        raise Refused("only a plan that failed or was stopped can go on")
+    if made := building.of(run.instead) if run.instead else None:
+        raise Refused(f"the plan before this one has a build, {made.id}; set that aside first")
+    may_start("planning", run.repository, run.cli)
+    ours, over = run.root or run.id, ("failed", "stopped", "set aside")
+    for each in runs():  # the same planner may have written another one since
+        if (each.root or each.id) == ours and each.id not in (run.id, run.instead):
+            if each.phase not in over:
+                raise Refused(f"this plan was planned again since, as {each.id}")
+    _about(run)
+    run.goes_on = True
+    return restarted(run, "planning")
+
+
+def ended_early(run: Run) -> bool:
+    """Whether it failed or was stopped. One whose terminal vanished still says that it goes on."""
+    return run.phase in ("failed", "stopped") or (run.phase not in OVER and not lives(run))
+
+
+def restarted(run: Run, kind: str) -> Run:
+    free(_name(run))
+    if lives(run):
+        raise Refused("this run still closes its agents; try again in a moment")
+    run.phase, run.note, run.began, run.ended = "starting", "", time.time(), None
+    run.unvalidated = run.unvalidated or prompts.unvalidated(kind)
+    _kept(run)
     return opened(run)
 
 
@@ -583,6 +630,16 @@ AGAIN = """
 them, and give them to `decision` as settled. Answer every concern in the brief, by a change or by why \
 not. Keep what still holds, check it against the code again, and write a whole new plan.
 """
+BEGUN = """
+**Begun before.** An earlier attempt at this plan ended early. What its planner had written is in \
+{folders}, and its card in `{card}`. Check that against the code, keep what holds and finish it, instead \
+of writing it from nothing.
+"""
+SENT_BACK = """
+The owner had sent an earlier version of this plan back. That version is in `{before}`, and \
+`{before}/remarks.md` holds what they said and what a reviewer had raised. Their words decide, and all of \
+it has to be settled in the plan.
+"""
 SEAT = "reviewer"  # what its reviewer's own terminal starts from
 COPIES = ("desk", "given", "review", "in", "in-review", SEAT)
 
@@ -638,7 +695,7 @@ def _stopped(*_) -> None:
     sys.exit(1)
 
 
-def _cleared(run: Run) -> None:
+def _cleared(run: Run, keep: tuple[str, ...] = ()) -> None:
     """Drop the run's copies. What it wrote, its logs and the record of its places stay."""
     from . import seat
 
@@ -646,7 +703,8 @@ def _cleared(run: Run) -> None:
     for each in (run.id, f"{run.id}-review"):
         run_place.close(each)
     for name in COPIES:
-        run_place._removed(run.room / name)
+        if name not in keep:
+            run_place._removed(run.room / name)
 
 
 def _plan(run: Run) -> None:
@@ -655,6 +713,12 @@ def _plan(run: Run) -> None:
 
     checkout = Path((run.folder / "checkout").read_text(encoding="utf-8"))
     board = team_board.Board(run.id)
+    if run.goes_on:
+        board.forget("agents", "decisions", "concerns")
+        for name in ("card.json", WRITTEN_CARD, "concerns.json"):  # of a plan that did not wait yet
+            (run.folder / name).unlink(missing_ok=True)
+        for each in (run.id, f"{run.id}-review"):  # each gets its place anew
+            run_place._removed(run_place.folder(each))
     run.enter("preparing", "copies the repositories and the latest skills")
     desk = _desk(run, checkout)
     into = leader.folder(run.room / "in")
@@ -668,8 +732,13 @@ def _plan(run: Run) -> None:
     lead = leader.Leader(run, board, "lead", file, desk.cwd, into, alone=False, doing=does)
     with contextlib.ExitStack() as sessions:
         sessions.callback(lead.close)
-        goes_on = lead.resumed and _laid_out(run, desk)
-        again = _told(run, "again", _prompt("plan-again.md", desk.words)) if goes_on else ""
+        sessions.callback(lambda: _has_read(run, lead))
+        again = ""
+        laid = lead.resumed and _laid_out(run, desk)
+        if laid:
+            again = _told(run, "again", _prompt("plan-again.md", desk.words))
+        if run.goes_on:
+            again = _going_on(run, desk, laid)
         lead.start(_prompt("plan-lead.md", desk.words), "Plan it now, and hand in the plan.", again)
         written = _corrected(run, board, desk, checkout, lead, Task())
         _shown(run, board, written)
@@ -731,6 +800,30 @@ class Written:
     given: str = ""  # that card, word for word
 
 
+def _has_read(run: Run, lead: "Leader") -> None:
+    if lead.heard:
+        run.read = run.revisions["code"]
+        run.save()
+
+
+def _going_on(run: Run, desk: "Desk", laid: bool) -> str:
+    """The line for a planner whose run goes on. One that begins anew hears of the draft in its task."""
+    drafts = _drafts_back(run, desk)
+    if drafts:
+        folders = " and ".join(f"`{each}`" for each in drafts)
+        desk.words["again"] += BEGUN.format(folders=folders, card=desk.card)
+    words = {
+        "asked": _last_asked(run),
+        "code_now": _code_now(run.read, run.revisions["code"]),
+        "wrote": LEFT if drafts or laid else GONE,
+    }
+    return _told(run, "on", _prompt("plan-on.md", {**desk.words, **words}))
+
+
+LEFT = "What you had written is where you left it. Look at it first, for the last change may be missing."
+GONE = "No file you had written was kept, so write the plan and the card again from what you know."
+
+
 def _laid_out(run: Run, desk: "Desk") -> bool:
     """Put the plan that was sent back where its planner wrote it, and its card. False where that
     plan is not there, and the planner has to begin anew."""
@@ -744,11 +837,98 @@ def _laid_out(run: Run, desk: "Desk") -> bool:
         (folder / name).write_text(plan_concerns.without(said), encoding="utf-8")
     if (kept := before.folder / WRITTEN_CARD).exists():
         shutil.copyfile(kept, desk.card)
-    was, now = before.revisions.get("code"), run.revisions["code"]
-    same = "The code is the same as before."
-    newer = f"The code is newer than what you read: it was at {was} and is at {now}. Check again what the plan stands on."
-    desk.words |= {"slug": before.plan, "code_now": same if was == now else newer}
+    now = _code_now(run.read or before.revisions.get("code", ""), run.revisions["code"])
+    desk.words |= {"slug": before.plan, "code_now": now}
     return True
+
+
+def _code_now(was: str, now: str) -> str:
+    if was == now:
+        return "The code is the same as before."
+    return (
+        f"The code is newer than what you read: it was at {was or 'an earlier commit'} and is at {now}."
+        " Check again what the plan stands on."
+    )
+
+
+DESK, DRAFT = "desk.json", "draft"  # what the plans were when it began, and what it left unfinished
+DRAFTS = 8  # more plans than one run writes
+
+
+def _texts(folder: Path) -> dict[str, str]:
+    """What of a plan stands in this folder, and can be read."""
+    found = {}
+    with contextlib.suppress(OSError, RuntimeError):  # a link that leads to itself
+        if PLAN.fullmatch(folder.name) and folder.resolve() == folder:  # nor behind a link
+            for name in ("plan.yaml", "brief.md"):
+                with contextlib.suppress(plan_check.Refused):
+                    found[name] = _text(folder / name)
+    return found
+
+
+def _mark(said: dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps(said, sort_keys=True).encode()).hexdigest()
+
+
+def _drafted(run: Run) -> bool:
+    """Keep what the planner of a run that ended early had written, before its copies go: once, for
+    what is on the desk after that is half removed, or half made by a run that goes on. False where
+    it could not be kept."""
+    desk, draft, fresh = (run.folder / name for name in (DESK, DRAFT, f"{DRAFT}.new"))
+    if run.phase == "ready":
+        desk.unlink(missing_ok=True)
+        run_place._removed(draft)
+        return True
+    try:
+        began = json.loads(desk.read_bytes())
+        wrote = {}
+        for each in Path(began["plans"]).iterdir():
+            if (said := _texts(each)) and began["had"].get(each.name) != _mark(said):
+                wrote[each.name] = said
+            if len(wrote) == DRAFTS:
+                break
+        if wrote:
+            run_place._removed(fresh)
+            for name, said in wrote.items():
+                (fresh / name).mkdir(parents=True, mode=0o700)
+                for file, text in said.items():
+                    (fresh / name / file).write_text(text, encoding="utf-8")
+            with contextlib.suppress(plan_check.Refused):
+                (fresh / "card.json").write_text(_text(Path(began["card"])), encoding="utf-8")
+            run_place._removed(draft)
+            fresh.rename(draft)
+    except (FileNotFoundError, ValueError, KeyError):  # it ended before it had a desk
+        pass
+    except OSError:
+        return False
+    desk.unlink(missing_ok=True)
+    return True
+
+
+def _drafts_back(run: Run, desk: "Desk") -> list[str]:
+    """Put what its planner had written where it wrote it. Returns where that is."""
+    draft, found = run.folder / DRAFT, []
+    for each in sorted(draft.iterdir()) if draft.is_dir() else ():
+        if said := _texts(each):
+            (desk.plans / each.name).mkdir(exist_ok=True)
+            for file, text in said.items():
+                (desk.plans / each.name / file).write_text(text, encoding="utf-8")
+            found.append(str(desk.plans / each.name))
+    if (draft / "card.json").exists():
+        shutil.copyfile(draft / "card.json", desk.card)
+    return found
+
+
+def _last_asked(run: Run) -> str:
+    """What became of the last question it put to the owner, for a planner that may not have heard."""
+    rows = (team_board.read(run.id) or {}).get("questions", ())
+    row = next((each for each in rows if each["id"] == run.waits), None)
+    if not row:
+        return ""
+    asked = json.dumps(row["question"], ensure_ascii=False)
+    if row["answer"] is None:
+        return f"You had asked the owner {asked}, and they have not answered. Hand that question in again if you still need the answer."
+    return f"The owner answered the last question you asked, {asked}, with: {row['answer']}"
 
 
 def _shown(run: Run, board: team_board.Board, written: Written) -> None:
@@ -971,13 +1151,15 @@ def _desk(run: Run, checkout: Path) -> Desk:
     run.revisions["skills"] = _skills(skills)
     (given / "plan-decision.md").write_text(_prompt("plan-decision.md", {}), encoding="utf-8")
     (given / "issue.md").write_text(_issue(run), encoding="utf-8")
-    told = ""
+    told = back = answered = ""
     if (run.folder / "before").is_dir():
         shutil.copytree(run.folder / "before", given / "before")
         told = AGAIN.format(before=given / "before")
+        back = SENT_BACK.format(before=given / "before")
     if (run.folder / "answers.md").exists():
         shutil.copyfile(run.folder / "answers.md", given / "answers.md")
-        told = ANSWERED.format(answers=given / "answers.md") + told
+        answered = ANSWERED.format(answers=given / "answers.md")
+        told = answered + told
     run.save()
     code, plans = desk / _under_home(_top(checkout)), desk / _under_home(ours.plans_dir)
     plans.mkdir(parents=True, exist_ok=True)
@@ -992,12 +1174,17 @@ def _desk(run: Run, checkout: Path) -> Desk:
         "prompts": str(given),
         "again": told,
         "before": str(given / "before"),
+        "sent_back": back,
+        "answered": answered,
         "card": str(desk / "card.json"),
         "date": date.today().isoformat(),
         "cli": run.cli,
         "medium": MODELS[run.cli][MEDIUM],
         "large": MODELS[run.cli][LARGE],
     }
+    had = {each.name: _mark(said) for each in plans.iterdir() if (said := _texts(each))}
+    kept = {"plans": str(plans), "card": words["card"], "had": had}
+    interactive_result._note(run.folder / DESK, kept, "what its plans were")
     read = [given, *(desk / _under_home(source) for source in sources if source != beside)]
     return Desk(desk, read, plans, desk / "card.json", words)
 
@@ -1186,8 +1373,10 @@ def _reviewer(run: Run, board: team_board.Board, desk: Desk) -> "Leader":
     )
     reviewer = leader.Leader(run, board, "reviewer", file, own, into, place, doing=does)
     words = {**desk.words, "plan": str(run.room / "given" / "plan")}
-    goes_on = reviewer.resumed
-    again = _told(run, "review-again", _prompt("plan-review-again.md", words)) if goes_on else ""
+    again = ""
+    if reviewer.resumed:
+        name = "review-on" if run.goes_on else "review-again"
+        again = _told(run, name, _prompt(f"plan-{name}.md", words))
     line = "Read the plan now, and hand in your concerns."
     reviewer.start(_prompt("plan-review.md", words), line, again)
     return reviewer
@@ -1355,6 +1544,8 @@ class Agent:
         if self._kept is None:
             named = "*" if self._run.cli == "pi" else "*/"
             self._kept = next(self._sessions().glob(f"{named}{self._session}.jsonl"), None)
+            if self._kept is not None:  # at once: a run that is killed notes nothing at its end
+                self._remembered()
         if self._kept is None:
             return []
         with open(self._kept, "rb") as stream:
