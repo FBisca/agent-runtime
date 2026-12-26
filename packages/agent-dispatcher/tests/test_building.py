@@ -316,16 +316,22 @@ def test_a_build_without_what_was_left_out_says_so(build, owner, contract, note)
 
 
 def test_a_ticket_of_a_person_waits_for_them_and_the_build_goes_on(build, owner):
-    asked = owner("Do it", "Done.")
+    asked = owner("Do it", "Yes", "I did it in src/key.ts", "Done.")
     mine = TWO.replace("    size: small\n    difficulty: simple\n", "    owner: Ana\n", 1)
     run = build(mine, BOTH)
     assert run.phase == "ready", run.note
-    assert asked == ['Is "Step 1" done?'] * 2, "an order is no answer"
+    assert asked == ['Is "Step 1" done?'] * 4, "neither an order nor a yes to the advice counts"
     kept = json.loads((run.folder / "asks.json").read_text())
-    assert [each["short"] for each in kept["Q2"]["options"]] == ["done", "open"]
+    assert [each["short"] for each in kept["Q2"]["options"]] == ["open", "done"]
+    assert "steps after it" in kept["Q2"]["options"][0]["why"]
     assert kept["Q2"]["example"][-1] == "You said: Do it"
+    assert kept["Q4"]["example"] == [
+        *kept["Q1"]["example"],
+        "What you wrote is neither of the two",
+    ]
     assert run.own == {"T1": "done"} and building.checks(run, {})[0] == [True, "All 2 steps are in"]
-    assert "(done by its owner)" in list(pulls().values())[-1]["body"]
+    body = list(pulls().values())[-1]["body"]
+    assert "(done by its owner)" in body and "passed on each step an agent built" in body
     assert [each["baseRefName"] for each in pulls().values()] == ["trunk/keep-last-row", "main"]
 
 
@@ -374,8 +380,49 @@ def test_a_long_goal_ends_at_a_word_in_a_title():
     run = building.Build(BUILD, REPOSITORY, 7, "Last row", "claude")
     run.goal = "Every export holds each of its rows, the last one too, and says how many it has."
     assert building._title(run) == (
-        "feat: every export holds each of its rows, the last one too, and says how..."
+        "feat: every export holds each of its rows, the last one too, and says how many"
     )
+    run.goal = "CSV exports hold every row."
+    assert building._title(run) == "feat: CSV exports hold every row"
+    run.goal = "Fixes #12 for @ana."
+    assert building._title(run) == "feat: build what issue 7 asks for"
+
+
+def test_a_step_with_words_only_its_planner_follows_is_still_asked():
+    said = building._whether("Key", "`src/key.ts` holds it", False, "")
+    assert said["example"] == ["Step: Key", "The plan leaves it to you"]
+    plan_card.ask(said, "Q1", "agent")
+
+
+def test_the_one_pull_request_of_a_small_plan_has_its_title_and_text_once(build):
+    run = build(PLAN, ONE, card={**CARDED, "steps": {"T1": "Fee for a late book"}})
+    (pull,) = pulls().values()
+    assert pull["title"] == CARDED["pull_request"] and pull["body"].count("## What changed") == 1
+    building._introduced(run, None)  # ty: ignore[invalid-argument-type]
+    assert list(pulls().values()) == [pull]
+
+
+def test_a_step_that_an_earlier_version_took_for_done_is_asked_about(
+    build, owner, goes_on, monkeypatch
+):
+    def refuses(*_given):
+        raise planning.Failed("GitHub did not answer")
+
+    owner("Done.", "Leave it open")
+    mine = TWO.replace("    size: small\n    difficulty: simple\n", "    owner: Ana\n", 1)
+    with monkeypatch.context() as now:
+        now.setattr(building, "_opened", refuses)
+        run = build(mine, BOTH, card=CARDED)
+    assert run.phase == "failed"
+    run.own = {}
+    run.save()
+    assert building.checks(run, CARDED)[:2] == [
+        [True, "1 of 2 steps are in"],
+        [False, "Not confirmed: Fee for a late book"],
+    ]
+    run = goes_on()
+    assert run.phase == "ready" and run.own == {"T1": "open"}, run.note
+    assert building.checks(run, CARDED)[1] == [False, "Not built here: Fee for a late book"]
 
 
 def test_what_the_owner_merged_waits_for_them_no_more(build, monkeypatch):
@@ -386,20 +433,69 @@ def test_what_the_owner_merged_waits_for_them_no_more(build, monkeypatch):
 
     def merged():
         (each,) = planning.listed("building")
-        return each["merged"], each["told"]["checks"][-1]
+        return each["became"], each["told"]["checks"][-1]
 
-    building.notice_merged()
-    assert len(needs()) == 1 and merged() == (False, [False, "Nothing is live until you merge it"])
-    kept = pulls()
-    list(kept.values())[-1]["state"] = "MERGED"
-    (stand_ins.world() / "pulls.json").write_text(json.dumps(kept))
+    def became(state):
+        kept = pulls()
+        list(kept.values())[-1]["state"] = state
+        (stand_ins.world() / "pulls.json").write_text(json.dumps(kept))
+
+    building.notice_ended()
+    assert len(needs()) == 1 and merged() == ("", [False, "Nothing is live until you merge it"])
+    became("MERGED")
+    with monkeypatch.context() as now:
+        now.setenv("PATH", "/nowhere")  # no `gh`
+        building.notice_ended()
     with monkeypatch.context() as now:
         now.setattr(building, "_said", lambda *_a, **_k: "not now")
-        building.notice_merged()
+        building.notice_ended()
     assert len(needs()) == 1
-    building.notice_merged()
-    assert not needs() and merged() == (True, [True, "You merged it"])
+    overview.overview()
+    assert not needs() and merged() == ("merged", [True, "You merged it"])
     assert planning.load(run.id).phase == "ready"
+    board = team_board.read(run.id)
+    assert board is not None and board["pull_requests"][-1]["state"] == "merged"
+    became("CLOSED")
+    building.notice_ended()
+    assert merged()[0] == "merged", "one that ended is not asked about again"
+
+
+@pytest.mark.parametrize("phase", ["failed", "stopped", "set aside"])
+def test_only_a_build_that_waits_is_looked_up(build, monkeypatch, phase):
+    run = build(PLAN, ONE)
+    looked = []
+    monkeypatch.setattr(building, "_said", lambda *said, **_k: looked.append(said) or "{}")
+    run.enter(phase)
+    building.notice_ended()
+    assert not looked
+
+
+def test_a_build_set_aside_while_github_answers_stays_aside(build, monkeypatch):
+    run = build(PLAN, ONE)
+
+    def answers(*_said, **_more):
+        planning._aside(planning.load(run.id))
+        return '{"state": "MERGED"}'
+
+    monkeypatch.setattr(building, "_said", answers)
+    building.notice_ended()
+    now = planning.load(run.id)
+    assert isinstance(now, building.Build) and (now.phase, now.became) == ("set aside", "")
+
+
+def test_a_plan_goes_aside_with_its_merged_build_and_only_then(build):
+    run = build(PLAN, ONE)
+    plan = planning.Run(PLANNED, REPOSITORY, 7, "Last row", "claude", "ready")
+    plan.save()
+    (plan.folder / "checkout").write_text((run.folder / "checkout").read_text())
+    kept = pulls()
+    for state, left in (("CLOSED", "ready"), ("MERGED", "set aside")):
+        run.became, run.phase = "", "ready"
+        run.save()
+        kept["1"]["state"] = state
+        (stand_ins.world() / "pulls.json").write_text(json.dumps(kept))
+        planning.set_aside(run.id)
+        assert planning.load(PLANNED).phase == left
 
 
 @pytest.mark.spec("A plan sent back goes on where it was")

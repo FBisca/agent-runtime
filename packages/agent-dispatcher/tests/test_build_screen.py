@@ -71,13 +71,15 @@ def test_a_built_plan_leaves_a_pull_request_that_waits(world):  # noqa: F811
 
 
 def test_a_merged_build_and_its_plan_say_so_and_wait_for_nobody(world):  # noqa: F811
-    done = build("ready", merged=True)
+    done = build("ready", became="merged")
     screen = shows(world, [plan("ready", build=BUILD, built=True)], [done])
     said = seen(screen)
     assert "merged" in said and "built" in said
     assert "Needs you" not in said and "waits" not in said and "to merge" not in said
     assert "✓ built" in opened(world, screen, "app #7")
     assert "✓ merged" in opened(world, shows(world, builds=[done]), "app #7")
+    closed = shows(world, builds=[build("ready", became="closed")])
+    assert "PR closed" in seen(closed) and "Needs you" not in seen(closed)
 
 
 def test_a_build_that_failed_goes_on_or_is_set_aside(world, ran, monkeypatch):  # noqa: F811

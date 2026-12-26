@@ -22,8 +22,10 @@ STEP = 26  # and of each step's name, which stands beside how far it is
 # The title of the pull request that a build of the plan ends in, as this owner's commits have it.
 TITLE = re.compile(
     r"(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)"
-    r"(?:\([a-z0-9][a-z0-9-]*\))?!?: [a-z0-9](?:[^\n]*[^\n.\s])?"
+    r"(?:\([a-z0-9][a-z0-9_,/-]*\))?!?: (?![A-Z][a-z ])\S(?:[^\n]*[^\n.\s])?"
 )
+# What would link, close or name something from the commit that the title becomes.
+POINTS = re.compile(r"[#@]|\bGH-\d|://", re.IGNORECASE)
 TITLED = 80
 TRIES = 2  # how often a question nobody could follow is sent back before it is asked as it is
 TRIAGED = {"problem": 120, "case": 80, "today": 80, "after": 80, "affects": 80, "proof": 80}
@@ -64,7 +66,7 @@ def card(text: str, yours: set[str], ids: Iterable[str] = (), tickets: Iterable[
     if set(said) != {*SAYS, "pull_request", "steps", "asks"}:
         raise Refused(f"the card holds exactly {', '.join(SAYS)}, pull_request, steps and asks")
     lines = {name: _line(name, said[name], most, ids) for name, most in SAYS.items()}
-    lines["pull_request"] = titled(said["pull_request"])
+    lines["pull_request"] = titled(said["pull_request"], ids)
     if not isinstance(said["steps"], dict) or set(said["steps"]) != set(tickets):
         raise Refused(f"the card's steps name exactly {', '.join(sorted(tickets)) or 'nothing'}")
     steps = {name: _line("step", each, STEP, ids) for name, each in said["steps"].items()}
@@ -88,15 +90,18 @@ def card(text: str, yours: set[str], ids: Iterable[str] = (), tickets: Iterable[
     return {**lines, "steps": steps, "asks": asks}
 
 
-def titled(said) -> str:
+def titled(said, ids: Iterable[str] = ()) -> str:
     """The title of a pull request, where it holds as one."""
     if not isinstance(said, str) or len(said) > TITLED or not TITLE.fullmatch(said):
         raise Refused(
-            f"pull_request is a title such as `fix(api): keep the last row`, at most {TITLED}"
-            " characters, small after the colon and without a full stop"
+            f"pull_request is a title such as `fix(api): keep the last row`: at most {TITLED}"
+            " characters, a type that commits have, a scope in small letters without spaces or none,"
+            " a small letter after the colon and no full stop"
         )
-    if NUMBERED.search(said) or "#" in said or "@" in said:
-        raise Refused("pull_request names no number of the plan, no issue and nobody")
+    if POINTS.search(said) or [each for each in NUMBERED.findall(said) if each in ids]:
+        raise Refused("pull_request names no number of the plan, no issue, no address and nobody")
+    if triage_consent.inert(said) != said or triage_evidence.SENSITIVE_TEXT.search(said):
+        raise Refused("pull_request holds a sign the screen cannot draw, or what may be a secret")
     return said
 
 

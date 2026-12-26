@@ -496,7 +496,7 @@ def run_needs(status: dict, live: dict | None) -> list[dict]:
         _run_need(kind, run, run["ended_at"])
         for kind, step in ((PLANNED, "planning"), (BUILT, "building"))
         for run in status.get(step, ())
-        if run["phase"] == "ready" and not run.get("build") and not run.get("merged")
+        if run["phase"] == "ready" and not run.get("build") and not run.get("became")
     ]
     return held + triage_needs(status) + waits
 
@@ -554,7 +554,7 @@ def overview() -> dict:
     errors: list = []
     terminals, live = listed_terminals(errors)
     folders = [row["cwd"] for row in terminals or () if row.get("cwd")]
-    building.notice_merged()
+    building.notice_ended()
     status = with_times(with_children(dispatcher_status(), terminals))
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:

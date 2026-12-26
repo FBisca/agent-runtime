@@ -880,7 +880,8 @@ def plan_look(run: dict) -> tuple[str, str, str]:
     if run["phase"] != "ready":
         return PLAN_LOOKS[run["phase"]]
     if run["assignment_id"].startswith("building-"):
-        return ("✓", "merged", "ok") if run.get("merged") else ("✓", "PR to merge", "need")
+        ended = {"merged": ("✓", "merged", "ok"), "closed": ("○", "PR closed", "dim")}
+        return ended.get(run.get("became") or "", ("✓", "PR to merge", "need"))
     if run.get("build"):  # nothing of it waits any more
         return "✓", "built" if run.get("built") else "approved", "ok"
     return PLAN_LOOKS["ready"]
