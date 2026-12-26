@@ -222,6 +222,49 @@ def test_a_worktree_made_later_is_pinned_from_the_start(made, tmp_path):
     assert {f"{entry}/{name}" for name in ("commondir", "gitdir", "config.worktree")} <= set(denied)
 
 
+@pytest.mark.integration
+@pytest.mark.skipif(shutil.which("claude") is None, reason="needs Claude")
+def test_an_agent_with_a_role_can_hand_in_its_work(made, tmp_path):
+    """The real Claude, which says what an agent can use before it asks its model; no login is used and
+    nothing leaves this Mac. A role names the tool as the runtime's plugin does."""
+    report = "mcp__plugin_agent-runtime_agent-runtime__report"
+    roles = tmp_path / "claude" / "agents"
+    roles.mkdir(parents=True)
+    (roles / "builder.md").write_text(
+        f"---\nname: builder\ndescription: Builds.\ntools: [Read, {report}]\n---\nBuild.\n"
+    )
+    said = loaded(made())
+    server = shutil.which("agent-runtime-mcp") or str(
+        Path(sys.executable).parent / "agent-runtime-mcp"
+    )
+    said["servers"]["agent-runtime"]["command"] = server
+    given = [
+        "claude",
+        "-p",
+        "--verbose",
+        "--output-format",
+        "stream-json",
+        "--agent",
+        "builder",
+        "go",
+    ]
+    program = place.arguments(said, "claude", given)
+    at = program.index("--settings")  # the sandbox of this place is made up
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "HC_"))}
+    env |= {"HOME": REAL_HOME, "CLAUDE_CONFIG_DIR": str(roles.parent), "ANTHROPIC_API_KEY": "none"}
+    env |= {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "DISABLE_TELEMETRY": "1"}
+    with subprocess.Popen(
+        [*program[:at], *program[at + 2 :]], cwd=tmp_path / "work", env=env, text=True,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+    ) as claude:  # fmt: skip
+        assert claude.stdout is not None
+        try:
+            begins = next(line for line in claude.stdout if '"subtype":"init"' in line)
+        finally:
+            claude.kill()
+    assert report in json.loads(begins)["tools"]
+
+
 def test_options_given_earlier_cannot_open_the_place(made):
     said = loaded(made())
     given = [
@@ -235,10 +278,11 @@ def test_options_given_earlier_cannot_open_the_place(made):
     ]
     program = place.arguments(said, "claude", given, ["ANTHROPIC_API_KEY"])
     assert program[:3] == ["claude", "--strict-mcp-config", "--mcp-config"]
-    assert list(json.loads(program[3])["mcpServers"]) == ["agent-runtime"]
+    assert list(json.loads(program[3])["mcpServers"]) == ["plugin_agent-runtime_agent-runtime"]
     assert program[4:7] == ["--permission-mode", "dontAsk", "--settings"]
     assert program[8:] == ["--model", "m", "go"]
     settings = json.loads(program[7])
+    assert "mcp__plugin_agent-runtime_agent-runtime" in settings["permissions"]["allow"]
     hidden = settings["sandbox"]["credentials"]["envVars"]
     assert hidden == [{"name": "ANTHROPIC_API_KEY", "mode": "deny"}]
     given = ["pi", "--approve", "-e", "/mine.ts", "--model", "m", "go"]
