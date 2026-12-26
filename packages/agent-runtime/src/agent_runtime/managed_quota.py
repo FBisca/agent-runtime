@@ -20,8 +20,6 @@ from .managed_samples import ROUTES, decode_state, number, operator, organizatio
 
 # A provider rounds what it reports, so two readings of the same use can be this far apart.
 SLIP_PERCENT = 1
-# For how long a provider may still report the old weekly window after it started a new one early.
-TRAILING_SECONDS = 3600
 
 
 def configure_quota(routes: dict, *, version: int = 1) -> dict:
@@ -121,6 +119,9 @@ def record_observation(db, route: str, sample: dict, sampling: dict, prior: dict
             previous = None
     if previous and slipped(previous, sample):
         # The higher reading stands, so that slips one after another add up to no allowance.
+        # The opening may have been rounded up the same way, so it takes the lower one.
+        if history["baseline"] is not None:
+            history["baseline"] = min(history["baseline"], sample["weekly"]["used_percent"])
         highest = {**sample["weekly"], "used_percent": previous["weekly"]["used_percent"]}
         sample = {**sample, "weekly": highest}
     elif previous and (
@@ -163,8 +164,13 @@ def _opening(db, route, local, history, sample, prior, sampling) -> dict:  # noq
             )
             and organizations_since(db, route, previous["observed_at"]) is not None
         ):
+            # `prior` is the last reading as it came, where the ledger kept a higher one.
+            read = [
+                each["weekly"] for each in (previous, sample, prior) if each and "weekly" in each
+            ]
+            same = [w for w in read if w["resets_at"] == sample["weekly"]["resets_at"]]
             history.update(
-                baseline=min(previous["weekly"]["used_percent"], sample["weekly"]["used_percent"]),
+                baseline=min(weekly["used_percent"] for weekly in same),
                 baseline_at=previous["observed_at"],
                 carried=True,
             )
@@ -213,13 +219,13 @@ def started_early(previous: dict, sample: dict, sampling: dict, since: float = 0
     """Whether a new weekly window began before the last one was over, as a provider may decide, and
     readings leave less of the old one unseen, from `since` on, than a reading stays fresh for.
 
-    One that began long before the old one was last read contradicts it, and proves nothing."""
+    One that began longer than that before the old one was last read contradicts it."""
     old, new = previous["weekly"], sample["weekly"]
     began = new["resets_at"] - new["window_minutes"] * 60
     return (
         began < old["resets_at"] < new["resets_at"]
         and began - max(previous["observed_at"], since) < sampling["max_age_seconds"]
-        and previous["observed_at"] - began < TRAILING_SECONDS
+        and previous["observed_at"] - began < sampling["max_age_seconds"]
     )
 
 
@@ -228,7 +234,9 @@ def slipped(previous: dict, sample: dict) -> bool:
     old, new = previous["weekly"], sample["weekly"]
     return (
         old["resets_at"] == new["resets_at"]
-        and 0 < old["used_percent"] - new["used_percent"] <= SLIP_PERCENT
+        and 0
+        < Decimal(str(old["used_percent"])) - Decimal(str(new["used_percent"]))
+        <= SLIP_PERCENT
     )
 
 
@@ -254,12 +262,13 @@ def invalidate_conflicting_opening(db, route: str, sample: dict) -> bool:
     return True
 
 
-def _used_since_opening(history: dict, weekly: dict) -> float:
-    """The points used today; after a slip the higher reading that the ledger kept still counts."""
-    kept, used = history["latest"]["weekly"], weekly["used_percent"]
-    if kept["resets_at"] == weekly["resets_at"]:
-        used = max(used, kept["used_percent"])
-    return float(Decimal(str(used)) - Decimal(str(history["baseline"])))
+def _standing(history: dict, observation: dict) -> dict:
+    """The observation with the higher weekly reading that the ledger kept after a slip."""
+    kept, weekly = (history.get("latest") or {}).get("weekly"), observation.get("weekly")
+    if not kept or not weekly or kept["resets_at"] != weekly["resets_at"]:
+        return observation
+    used = max(kept["used_percent"], weekly["used_percent"])
+    return {**observation, "weekly": {**weekly, "used_percent": used}}
 
 
 def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> dict:
@@ -281,7 +290,8 @@ def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> d
     if not provider["available"]:
         result.update(reason=provider["reason"], remedy=provider["remedy"])
         return result
-    if "daily_limit_percent" in policy and "weekly" not in provider["observation"]:
+    observation = _standing(history, provider["observation"])
+    if "daily_limit_percent" in policy and "weekly" not in observation:
         result.update(
             reason="weekly-window-required",
             remedy="Select the weekly window and refresh before applying a daily allowance.",
@@ -294,8 +304,8 @@ def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> d
         else None
     )
     if history.get("baseline") is not None and history.get("date") == today:
-        result["daily_used_percent"] = _used_since_opening(
-            history, provider["observation"]["weekly"]
+        result["daily_used_percent"] = float(
+            Decimal(str(observation["weekly"]["used_percent"])) - Decimal(str(history["baseline"]))
         )
         if result["daily_used_percent"] >= policy["daily_limit_percent"]:
             result.update(
@@ -309,9 +319,9 @@ def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> d
         result.update(state="eligible", available=True, reason="ok")
     if "reserve_percent" in policy:
         for window in ("weekly", "short"):
-            if window not in provider["observation"]:
+            if window not in observation:
                 continue
-            remaining = Decimal(100) - Decimal(str(provider["observation"][window]["used_percent"]))
+            remaining = Decimal(100) - Decimal(str(observation[window]["used_percent"]))
             if remaining <= Decimal(str(policy["reserve_percent"])):
                 result.update(
                     state="held",
@@ -321,7 +331,7 @@ def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> d
                 )
                 break
     if result["available"]:
-        result["headroom"] = remaining_headroom(policy, provider["observation"], result)
+        result["headroom"] = remaining_headroom(policy, observation, result)
         result["remedy"] = (
             "Quota permits evaluation; operator intent and capacity must still allow admission."
         )

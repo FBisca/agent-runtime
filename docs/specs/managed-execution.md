@@ -95,13 +95,17 @@ The controller SHALL limit all observed consumption from the local day's opening
 - WHEN a day with a proven opening has a weekly reset between fresh readings of the same account on adjoining windows
 - THEN daily use counts the old window's whole capacity less the opening, never the last reading before the reset, plus the new window's use
 
-#### Scenario: the provider starts a new weekly window before the last one was over, and less of the old one than the freshness limit went unseen
-- WHEN the provider starts a new weekly window before the last one was over, and less of the old one than the freshness limit went unseen
-- THEN daily use counts what the old window showed since the opening plus all of the new window's use, also where the change lies around midnight
+#### Scenario: the provider starts a new weekly window before the last one was over, and the old one was last read within the freshness limit of that start
+- WHEN the provider starts a new weekly window before the last one was over, and the old one was last read within the freshness limit of that start
+- THEN daily use counts what the old window showed since the opening plus all of the new window's use
+
+#### Scenario: such a new window began before local midnight, or within the freshness limit after it, and the day has no reading yet
+- WHEN such a new window began before local midnight, or within the freshness limit after it, and the day has no reading yet
+- THEN all of the new window's use counts toward the day
 
 #### Scenario: a reading of the same window is at most one point lower than the highest one
 - WHEN a reading of the same window is at most one point lower than the highest one
-- THEN the higher count stands, and slips that add up to more than one point still make the day unknown
+- THEN the higher count stands for the daily limit and the reserve, the opening takes the lower one, and slips that add up to more than one point still make the day unknown
 
 #### Scenario: the first reading of a local day follows a reading of an earlier day past its freshness limit, in the same weekly window with no lower use and no conflicting organization readings since
 - WHEN the first reading of a local day follows a reading of an earlier day past its freshness limit, in the same weekly window with no lower use and no conflicting organization readings since

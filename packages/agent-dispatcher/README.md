@@ -1479,7 +1479,7 @@ and daily history. Use matching dispatcher and runtime builds for these options.
 
 A local day without a midnight reading opens from the newest reading of an
 earlier day, however old, if the first reading of the day is in the same weekly
-window, shows no less use, and the readings since name no two billing
+window, shows no less use beyond a one-point slip, and the readings since name no two billing
 organizations. All use in the gap counts toward the new day, so
 `daily_used_percent` is an upper bound: a day read at 20% on Friday evening and
 30% on Monday morning starts with 10 points spent. The current reading must
@@ -1494,11 +1494,16 @@ the next compatible refresh counts from that retained reading. For example,
 
 Missing evidence is different from contradictory evidence. Changing the account
 or invalidating an opening cannot restart the allowance. An unproven reset,
-decrease or conflicting identity still leaves the day unknown.
+a decrease of over one point or a conflicting identity still leaves the day unknown.
+
+A provider rounds what it reports, so its count can slip back by a point. The
+higher reading then stands, for the daily limit and for the weekly reserve, and
+the day's opening takes the lower one. Slips are measured from the highest
+reading, so they never add up to more allowance.
 
 ### Daily allowance across a weekly reset
 
-A weekly reset during the local day keeps daily accounting only when all of this
+An on-time weekly reset during the local day keeps daily accounting only when all of this
 holds: the day already has a trustworthy opening; the readings before and after
 the reset are less than `max_age_seconds` apart; the new window resets exactly
 seven days after the old one; and the readings since the opening name no two
@@ -1509,9 +1514,15 @@ whole of it since the opening counts as used: `100 - opening + current`. A day
 opened at 90% with 2% used since the reset counts 12 points; one opened at 20%
 counts 82. `daily_used_percent` is then an upper bound and can exceed 100.
 
+A provider can also start a new week before the old one is over. The day then
+counts what the old week showed since the opening plus everything in the new
+one, if the new week began less than `max_age_seconds` before or after the last
+reading of the old one. Use in that short gap can go unseen. If the new week
+began before midnight, all of it counts toward today and nothing else does.
+
 Otherwise the day stays unknown until a later local day has a proven opening.
 That includes a day already lost before this accounting was installed, a window
-that the provider starts or reports late, a later organization conflict, and any
+that the provider starts late or reports long after it began, a later organization conflict, and any
 ended-window reading observed at or after the opening but received after the
 reset was accepted. Use matching publishers throughout the day: older collectors
 can omit organization evidence. The monitor reads every 180 seconds,

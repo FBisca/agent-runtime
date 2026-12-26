@@ -631,7 +631,7 @@ DAILY = {"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}}
 
 @pytest.mark.spec("All-use daily allowance")
 @pytest.mark.parametrize(
-    "starts", [-1800, 60], ids=["while-the-old-one-still-showed", "just-after-it"]
+    "starts", [-60, 60], ids=["while-the-old-one-still-showed", "just-after-it"]
 )
 def test_a_week_that_starts_early_counts_the_use_before_and_after_it(quota_pool, starts):
     controls.configure_quota(DAILY)
@@ -708,6 +708,68 @@ def test_slips_do_not_add_up_to_an_allowance(quota_pool):
     for at, used in (("00:00:00", 20), ("00:03:00", 34), ("00:06:00", 33), ("00:09:00", 32)):
         publish(quota_pool, today(at), used)
     assert decision()["state"] == "unknown", "it is compared with the highest, not with the last"
+
+
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.parametrize(
+    "readings",
+    [
+        [("2026-03-07T23:59:00", 21), ("2026-03-08T00:00:30", 20)],
+        [("2026-03-08T00:00:00", 21), ("2026-03-08T00:03:00", 20)],
+        [
+            ("2026-03-07T23:59:00", 21),
+            ("2026-03-08T00:00:30", 21),
+            ("2026-03-08T00:03:00", 20),
+        ],
+        [
+            ("2026-03-07T23:50:00", 21),
+            ("2026-03-07T23:55:00", 20),
+            ("2026-03-08T00:01:00", 21),
+        ],
+    ],
+    ids=["first", "at-the-opening", "after-the-opening", "before-midnight"],
+)
+def test_a_slip_near_the_opening_hides_no_point_of_the_day(quota_pool, readings):
+    controls.configure_quota(DAILY)
+    for at, used in readings:
+        publish(quota_pool, instant(at), used)
+    publish(quota_pool, today("09:00:00"), 35)
+    assert decision()["daily_used_percent"] == 15 and decision()["state"] == "held"
+
+
+@pytest.mark.spec("Uncertain consumption")
+def test_a_slip_lifts_no_reserve(quota_pool):
+    controls.configure_quota({"pi-openai": {**DAILY["pi-openai"], "reserve_percent": 30}})
+    for at, used in (("00:00:00", 60), ("00:03:00", 70), ("00:06:00", 69)):
+        publish(quota_pool, today(at), used)
+    assert decision()["reason"] == "weekly-reserve-reached"
+
+
+@pytest.mark.spec("Uncertain consumption")
+def test_an_old_week_shown_long_after_the_new_one_began_proves_nothing(quota_pool):
+    controls.configure_quota(DAILY)
+    publish(quota_pool, today("00:00:00"), 61)
+    publish(quota_pool, today("12:03:00"), 61)
+    publish(quota_pool, today("12:04:00"), 0, reset=today("12:00:00") + WEEK)
+    assert decision()["state"] == "unknown", "what it showed may be as old as the new week"
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("last", ["2026-03-07T23:59:00", "2026-03-08T12:00:00"])
+@pytest.mark.parametrize("when", ["with-it", "later"])
+def test_an_organization_conflict_withdraws_an_early_week(quota_pool, last, when):
+    controls.configure_quota(DAILY)
+    other = {"organization": "Beta", "organization_id": "beta"}
+    midday = last.endswith("12:00:00")
+    if midday:
+        publish(quota_pool, today("00:00:00"), 61, identity=ORGANIZATION)
+    seen = instant(last)
+    publish(quota_pool, seen, 61, identity=ORGANIZATION)
+    new = {"reset": seen + 30 + WEEK}
+    publish(quota_pool, seen + 90, 2, identity=other if when == "with-it" else None, **new)
+    assert decision()["available"] is (when == "later")
+    publish(quota_pool, seen + 150, 3, identity=other, **new)
+    assert decision()["state"] == "unknown"
 
 
 @pytest.mark.spec("All-use daily allowance")
