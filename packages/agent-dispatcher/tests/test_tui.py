@@ -17,6 +17,7 @@ from agent_dispatcher import (
     overview,
     quota,
     reading,
+    triage_approval,
     triage_terminal,
     tui,
     writing,
@@ -1354,7 +1355,7 @@ def refreshed(screen, world, overview_answer):
 
 
 @pytest.mark.spec("Herdr triage visibility")
-@pytest.mark.parametrize("route, provider", [("claude-code", "Claude"), ("pi-openai", "OpenAI")])
+@pytest.mark.parametrize("route, provider", [("claude-code", "Claude"), ("pi-openai", "Pi")])
 def test_a_healthy_triage_job_reads_as_working_and_only_its_approval_needs_you(
     world, route, provider
 ):
@@ -1364,8 +1365,8 @@ def test_a_healthy_triage_job_reads_as_working_and_only_its_approval_needs_you(
 
     for phase, word in (
         ("preparing", "preparing"),
-        ("collecting", "collecting evidence"),
-        ("investigating", "investigating"),
+        ("collecting", "collecting"),
+        ("investigating", "at work"),
     ):
         running = job(held["assignment_id"], phase, route=route)
         refreshed(screen, world, triage(running, holds=[held]))
@@ -1379,16 +1380,17 @@ def test_a_healthy_triage_job_reads_as_working_and_only_its_approval_needs_you(
     refreshed(screen, world, triage(waiting, needs=[("approval", waiting)]))
 
     assert "? Needs you  1" in text(screen)
-    assert shown(screen, "acme/app").endswith("  #8 needs approval")
-    assert shown(screen, f"app #8 · {provider}").endswith("  needs approval")
+    assert shown(screen, "acme/app").endswith("  #8 approve start")
+    assert shown(screen, f"app #8 · {provider}").endswith("  start?")
     assert world.written[-1] == BLOCKED
 
 
 def run_rows(screen, **size):
-    """The runs that stand under Triage runs, without the action that clears them."""
+    """The runs that stand under Triage runs, without the names of their groups."""
     lines = text(screen, **size)
     start = next(at for at, line in enumerate(lines) if "Triage runs" in line)
-    return [row for row in lines[start + 1 : lines.index("", start)] if "↳ Clear" not in row]
+    names = ("Needs you", "Running", "Done")
+    return [row for row in lines[start + 1 : lines.index("", start)] if row not in names]
 
 
 @pytest.mark.spec("Herdr triage visibility")
@@ -1401,8 +1403,8 @@ def test_runs_that_ended_without_a_proposal_take_one_line_until_it_is_opened(wor
     screen = world.screen()
 
     first = [
-        "● app #7 · Claude  investigating",
         "! app #7 · Claude  blocked",
+        "● app #7 · Claude  at work",
         "✓ app #7 · Claude  proposal",
     ]
     assert run_rows(screen) == [*first, "▸ 3 without a proposal"]
@@ -1431,20 +1433,20 @@ def test_finished_runs_are_cleared_into_one_line_and_stay_readable(world, tmp_pa
     going_on = job("now", "investigating", number=9)
     world.overview = triage(going_on, *runs, needs=[("held", waits)])
     screen, other = (world.screen(folds=tmp_path / "folds.json") for _ in range(2))
-    going = ["● app #9 · Claude  investigating"]
+    going = ["● app #9 · Claude  at work"]
     asks = [row for row in run_rows(screen) if "#8" in row]
     assert asks and "↳ Clear  2 finished" in text(screen)
 
     select(screen, "Clear")
     screen.press("enter")
 
-    assert run_rows(screen) == [*going, *asks, "▸ 3 earlier"], "what goes on or waits stays"
+    assert run_rows(screen) == [*asks, *going, "▸ 3 earlier"], "what goes on or waits stays"
     assert screen.views[-1].selected == ("earlier",), "the next key acts on what is there"
     assert not [row for row in text(screen) if "↳ Clear" in row], "nothing is left to clear"
     assert world.ran == [], "nothing of a run is changed"
     other._fold("/repos/alpha")  # a second screen, open since before, takes nothing back
     again = world.screen(folds=tmp_path / "folds.json")
-    assert run_rows(again) == [*going, *asks, "▸ 3 earlier"]
+    assert run_rows(again) == [*asks, *going, "▸ 3 earlier"]
     refreshed(again, world, triage(going_on, *runs, needs=[("held", waits), ("held", done)]))
     assert "▸ 2 earlier" in run_rows(again), "one that waits after all comes back in sight"
 
@@ -1545,7 +1547,7 @@ def test_a_run_with_a_proposal_opens_to_read_it_and_its_conversation(world, monk
 
     assert shown(screen, "✓ completed").endswith("  30m ago")
     assert shown(screen, "ran for 4m") and "Why it ended" not in text(screen)
-    assert selected(screen) == ["↳ Read proposal app #7"]
+    assert selected(screen) == ["↳ Read whole report app #7"]
     screen.press("right")
     screen.press("down")
     screen.press("enter")
@@ -1572,7 +1574,7 @@ def test_a_run_without_a_proposal_says_why_it_ended(world, monkeypatch):
 
     lines = text(screen)
     assert lines[lines.index("Why it ended") + 1] == "Launch denied: no quota."
-    assert not [line for line in lines if "Read proposal" in line]
+    assert not [line for line in lines if "Read whole report" in line]
 
     # What is over does not change, so it is read once.
     before = list(ran)
@@ -1610,7 +1612,7 @@ HELD = {"state": "held", "reason": "it needs your decision", "added": [], "next_
 
 @pytest.mark.spec("Issue update after triage")
 @pytest.mark.parametrize(
-    ("verb", "leave"), [("Apply proposal", False), ("Leave issue as it is", True)]
+    ("verb", "leave"), [("Approve", False), ("Leave the issue as it is", True)]
 )
 def test_a_held_proposal_is_settled_from_what_needs_you(world, monkeypatch, verb, leave):
     kept, terminal = over("kept", "completed", result=1)
@@ -1628,13 +1630,18 @@ def test_a_held_proposal_is_settled_from_what_needs_you(world, monkeypatch, verb
     )
     offering(world, monkeypatch)
     screen = world.screen()
-    assert run_rows(screen) == ["✓ app #7 · Claude  not applied 30m"]
+    assert run_rows(screen) == ["! app #7 · Claude  result?"]
 
     select(screen, "acme/app")
     screen.press("enter")
     world.settle()
     said = " ".join(text(screen))
     assert "it needs your decision" in said and "Answer and continue" not in said
+    assert "Approve this result?" in said and "not on GitHub yet" in said
+    select(screen, f"↳ {verb}")
+    screen.press("enter")
+    assert not world.jobs, "the Enter that opened it, pressed twice, settles nothing"
+    world.now += tui.TWICE_SECONDS
     select(screen, f"↳ {verb}")
     screen.press("enter")
     world.settle()
@@ -1660,7 +1667,7 @@ def asking(world, monkeypatch, said, *, running=(), update=HELD, **quotas):
     world.settle()
     if update["state"] == "updated":
         shown = " ".join(text(screen))
-        assert "Apply proposal" not in shown and "Leave issue as it is" not in shown
+        assert "↳ Approve" not in shown and "Leave the issue as it is" not in shown
         assert "Updated on GitHub" in shown and "Dismiss question" in shown
     select(screen, "↳ Answer and continue")
     screen.press("enter")
@@ -1732,7 +1739,7 @@ def test_an_empty_answer_changes_nothing(world, monkeypatch):
 def test_an_answer_past_a_limit_is_kept_and_its_run_asks_first(world, monkeypatch):
     _, noted = asking(world, monkeypatch, "Keep it.", pi_openai=STALE)
     assert noted and world.ran == [("pi-openai", "/plans", "acme/app#7")]
-    assert world.chosen == [], "only its Review passes a limit"
+    assert world.chosen == [], "only its own approval passes a limit"
 
 
 @pytest.mark.spec("Answer to a held decision")
@@ -1764,8 +1771,8 @@ def test_what_cannot_be_applied_now_is_not_offered(world, monkeypatch, asked):
     screen.press("enter")
     world.settle()
     said = " ".join(text(screen))
-    assert "Apply proposal" not in said and "it needs your decision" in said
-    assert ("Leave issue as it is" in said) == asked
+    assert "↳ Approve" not in said and "it needs your decision" in said
+    assert ("Leave the issue as it is" in said) == asked
     assert ("once the triage queue is read" in said) == asked
 
 
@@ -1782,7 +1789,7 @@ def test_an_applied_proposal_says_so_and_offers_nothing_to_settle(world, monkeyp
     screen.press("enter")
     world.settle()
     said = " ".join(text(screen))
-    assert "added bug" in said and "Apply proposal" not in said and "Leave issue" not in said
+    assert "added bug" in said and "↳ Approve" not in said and "Leave the issue" not in said
 
 
 @pytest.mark.spec("Triage runs")
@@ -1851,60 +1858,37 @@ def open_job(assignment="a", phase="investigating", address="t9"):
 
 
 @pytest.mark.spec("Herdr triage visibility")
-def test_a_running_triage_job_opens_only_its_verified_address(world, monkeypatch):
-    read = []
-    monkeypatch.setattr(tui, "read_child", lambda *at: read.append(at) or "guest said this")
+def test_a_running_triage_opens_and_offers_only_its_verified_session(world, monkeypatch):
+    monkeypatch.setattr(tui, "foreground", lambda *args: world.ran.append(args))
     legacy = {**hold("old", number=8), "address": None}
-    world.overview = triage(open_job(), holds=[legacy])
+    world.overview = triage({**open_job(), "title": "Taps are missed"}, holds=[legacy])
     screen = world.screen()
+    assert "  Taps are missed" in run_rows(screen)
 
     select(screen, "app #7 · Claude")
     screen.press("enter")
     world.settle()
+    said = " ".join(text(screen))
+    assert "Taps are missed" in said and "Needs you  nothing" in said
+    select(screen, "↳ Open its conversation")
+    screen.press("enter")
+    assert world.ran == [("attach", "t9", "claude-app-7-abc123")]
 
-    assert read == [("t9", "claude-app-7-abc123")]
-    assert shown(screen, "guest said this")
-
-    # Ended, or its address no longer verified: the outcome stands, and nothing is read.
-    for ended, word in ((open_job(phase="completed", address=None), "completed"), (None, "")):
-        refreshed(screen, world, triage(*([ended] if ended else []), holds=[legacy]))
-        assert shown(screen, "not open").endswith(word) if word else shown(screen, "not open")
-        assert not [line for line in text(screen) if "guest said this" in line]
-    assert len(read) == 1
+    # Without its verified address there is nothing to open, and over it says how it went.
+    refreshed(screen, world, triage(open_job(address=None), holds=[legacy]))
+    assert "Open its conversation" not in " ".join(text(screen)) and shown(screen, "↳ Stop")
+    refreshed(screen, world, triage(open_job(phase="completed", address=None), holds=[legacy]))
+    assert shown(screen, "✓ completed") and "↳ Stop" not in " ".join(text(screen))
+    refreshed(screen, world, triage(holds=[legacy]))
+    assert shown(screen, "no longer listed")
     screen.press("escape")
 
     # A legacy hold without an address keeps its release, as before.
+    world.ran.clear()
     select(screen, "app #8")
     screen.press("enter")
     world.settle()
     assert world.ran == [("reconcile", "old")]
-
-
-@pytest.mark.spec("Herdr triage visibility")
-@pytest.mark.parametrize(
-    ("listed", "read"),
-    [
-        pytest.param({"name": "claude-app-7-abc123", "state": "live"}, True, id="its-child"),
-        pytest.param({"name": "a-replacement", "state": "live"}, False, id="another"),
-        pytest.param({"name": "claude-app-7-abc123", "state": "exited"}, False, id="finished"),
-    ],
-)
-def test_the_job_view_reads_its_address_only_while_its_child_is_there(monkeypatch, listed, read):
-    ran = []
-
-    def run_command(argv, timeout):
-        ran.append(argv[1])
-        return json.dumps(listed) if argv[1] == "get" else "output"
-
-    monkeypatch.setattr(tui, "run_command", run_command)
-
-    try:
-        said = tui.read_child("t9", "claude-app-7-abc123")
-    except ValueError as error:
-        said = str(error)
-
-    assert ran == (["get", "read"] if read else ["get"])
-    assert said == "output" if read else "no longer" in said
 
 
 @pytest.mark.spec("Quiet triage notifications")
@@ -1971,7 +1955,7 @@ def offering(world, monkeypatch, *, triage=PICKED):
     """The triage queue shows an issue, and what Enter would start is written down instead."""
     world.queue = {"queue": {"workspace": "/plans", "next": None, "triage": triage, "by_step": {}}}
 
-    def started(*args, opened=lambda assignment: None, any_open=False):
+    def started(*args, opened=lambda assignment: None, any_open=False, asks=False):
         world.ran.append(args)
         world.any_open.append(any_open)
         opened(CHOSEN)
@@ -2407,20 +2391,23 @@ def test_start_review_and_attach_are_bound_to_the_displayed_choice(world, monkey
     assert world.ran == []
     job_now = open_job()
     pending = dict(job_now, phase="approval", request="aaa123")
+    # A check has no short form, so its whole text is answered on the terminal itself.
+    monkeypatch.setattr(triage_approval, "read", lambda _request: {"text": "Check", "start": None})
     refreshed(screen, world, triage(pending))
     screen = world.screen()
-    select(screen, "Review")
+    select(screen, "app #7")
+    screen.press("enter")
+    world.settle()
+    select(screen, "↳ Review")
     refreshed(screen, world, triage(dict(pending, request="bbb234")))
     screen.press("enter")
     assert world.ran == []
-    screen = world.screen()
     select(screen, "↳ Review")
     screen.press("enter")
     assert world.ran[-1] == ("approve", "bbb234")
     refreshed(screen, world, triage(job_now))
-    screen = world.screen()
-    assert "Ctrl+] back" in shown(screen, "Open conversation")
-    select(screen, "↳ Open conversation")
+    assert "Ctrl+] back" in shown(screen, "Open its conversation")
+    select(screen, "↳ Open its conversation")
     screen.press("enter")
     assert world.ran[-1] == ("attach", "t9", job_now["child"])
 
@@ -2430,6 +2417,8 @@ def test_stop_names_the_assignment_it_stops(world, monkeypatch):
     monkeypatch.setattr(tui, "stop_job", lambda assignment: world.ran.append(assignment))
     world.overview = triage(open_job("selected"))
     screen = world.screen()
+    select(screen, "app #7")
+    screen.press("enter")
     select(screen, "↳ Stop")
     assert next(line for line in screen.frame(46, 60) if line.selected).style == "bad"
     screen.press("enter")
@@ -2552,12 +2541,11 @@ def waiting_for_approval():
 
 
 def asks(screen):
-    # Only the pending assignment has a Review action, not Review <agent> limit.
-    return [line for line in text(screen) if "Needs you" in line or "↳ Review  " in line]
+    return [line for line in text(screen) if "Needs you" in line or "approve start" in line]
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
-@pytest.mark.parametrize("left", ["its limits need your Review", ValueError("not taken")])
+@pytest.mark.parametrize("left", ["its limits need your approval", ValueError("not taken")])
 def test_a_choice_that_could_not_answer_leaves_the_review_and_says_why(world, monkeypatch, left):
     screen, (_, done) = choosing(world, monkeypatch)
     refreshed(screen, world, waiting_for_approval())
@@ -2569,7 +2557,9 @@ def test_a_choice_that_could_not_answer_leaves_the_review_and_says_why(world, mo
     screen.press("down")
     said = " ".join(" ".join(text(screen)).split())
     assert str(left) in said and "starts by itself" not in said, "the next key does not hide it"
-    assert shown(screen, "↳ Review")
+    assert "approve start" in said or "Start this triage?" in said, "its own screen came up"
+    screen.press("left")
+    assert asks(screen)
 
 
 @pytest.mark.spec("Start and review in Dispatcher")
@@ -2682,7 +2672,7 @@ def test_the_choice_answers_once_its_own_run_asks(monkeypatch, taken):
     monkeypatch.setattr(ssh_approval, "answer", lambda *question: asked.append(question) or taken)
     said = tui.answer_choice(start_of(), threading.Event())
     assert asked == [("aaa123", start_of())]
-    assert ("Review" in (said or "")) is not taken
+    assert ("your approval" in (said or "")) is not taken
 
 
 @pytest.mark.spec("Start and review in Dispatcher")

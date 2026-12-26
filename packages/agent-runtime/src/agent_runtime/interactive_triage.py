@@ -13,8 +13,8 @@ other assignment is private and needs its own approval, and no check: everything
 read again before each hand-over. The one-shot pilot's proof and claim are its own.
 
 Quotas, pauses and capacity are limits on automatic work, and the operator has the last word on
-them. A review in their terminal names each one that holds the assignment, and approving it
-sets those aside for that assignment to its end, on record. A limit that was not named still holds,
+them. A review in their terminal or in Dispatcher names each one that holds the assignment, and
+approving it sets those aside for that assignment to its end, on record. A limit that was not named still holds,
 a later pause or stop still ends it, and nothing sets aside who is billed or what isolates a guest.
 
 supervise() takes the approved assignment through the shared managed pool and holds the only
@@ -506,10 +506,11 @@ def _require_same_name(db, route, grant, passed):
         )
 
 
-def _start(scope: Scope) -> dict:
-    """The run, as whoever chose it names it."""
+def _start(scope: Scope, passed: dict[str, str]) -> dict:
+    """The run, as whoever chose it names it, with the limits that approving it sets aside."""
     issue = f"{scope.repository}#{scope.number}"
-    return {"assignment": scope.assignment_id, "issue": issue, "provider": scope.provider}
+    start = {"assignment": scope.assignment_id, "issue": issue, "provider": scope.provider}
+    return {**start, "limits": passed} if passed else start
 
 
 def _approves(scope: Scope, passed, *, synthetic, ssh: Announce | None) -> bool:
@@ -518,8 +519,9 @@ def _approves(scope: Scope, passed, *, synthetic, ssh: Announce | None) -> bool:
         text = (_check_disclosure if synthetic else disclosure)(
             scope, SSH_ANYWAY if passed else SSH_ANSWER, passed
         )
-        # Choosing the agent for the issue says yes to all of this but to passing a limit.
-        start = None if synthetic or passed else _start(scope)
+        # Choosing the agent for the issue says yes to all of this but to passing a limit, which
+        # takes an answer that names it.
+        start = None if synthetic else _start(scope, passed)
         approved = ssh_approval.ask(
             "the approval of this assignment",
             text,
@@ -527,10 +529,14 @@ def _approves(scope: Scope, passed, *, synthetic, ssh: Announce | None) -> bool:
             seconds=APPROVAL_SECONDS,
             assignment=scope.assignment_id,
             start=start,
+            about={
+                "types": "taxonomy" in scope.issue,
+                "gaps": [_inert(reason) for reason in scope.issue.get("gaps", ())],
+            },
         )
         if approved and start:
             # It may not have been shown before, so the run's own terminal keeps it.
-            ssh(disclosure(scope, "Approved in Dispatcher or in its review."))
+            ssh(disclosure(scope, "Approved in Dispatcher or in its review.", passed))
         return approved
     if synthetic:
         return _answer(_check_disclosure(scope), CLICK_DIALOG) == CLICKED

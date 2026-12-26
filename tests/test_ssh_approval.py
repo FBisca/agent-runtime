@@ -471,19 +471,19 @@ def test_an_agent_cannot_ask(session, operator, monkeypatch):  # noqa: F811
 START = {"assignment": ID, "issue": "acme/app#7", "provider": "claude-code"}
 
 
-def offered(start=START):
+def offered(start=START, about=None):
     return Asking(
-        lambda say: ssh_approval.ask("this run", TEXT, say, seconds=60, start=start)
+        lambda say: ssh_approval.ask("this run", TEXT, say, seconds=60, start=start, about=about)
     ).waiting()
 
 
-def chosen(start=START):
+def chosen(start=START, act=None):
     """What answering for `start` says, from a program in the foreground of its own terminal."""
 
     def program():
         code = next(iter(ssh_approval._sockets()))
         try:
-            return ssh_approval.answer(code, start)
+            return act(code) if act else ssh_approval.answer(code, start)
         except controls.ControlError as error:
             return "refused: %s" % error
 
@@ -516,6 +516,56 @@ def test_a_choice_answers_no_other_question_and_leaves_it_to_its_review(session,
     assert question.thread.is_alive(), "the question still waits for its Review"
     answered(b"n\n")
     assert question.result() is False
+
+
+PAST = {**START, "limits": {"spending": "sample-stale", "capacity": "issue-slot-held"}}
+
+
+@pytest.mark.spec("Operator override")
+def test_a_question_can_be_read_first_and_then_answered_for_the_limits_it_named(session):
+    question = offered(PAST, {"gaps": ["too-long"]})
+    read = {"text": TEXT, "start": PAST, "about": {"gaps": ["too-long"]}}
+    assert chosen(act=ssh_approval.question)[0] == read
+    assert question.thread.is_alive(), "reading it answers nothing"
+
+    assert chosen(START)[0] is False, "the choice of an agent passes no limit"
+    fewer = {**START, "limits": {"spending": "sample-stale"}}
+    assert chosen(fewer)[0] is False, "nor does the approval of other limits"
+    assert question.thread.is_alive()
+
+    assert chosen(PAST) == (True, b"")
+    assert question.result() is True
+
+
+@pytest.mark.spec("Operator override")
+def test_a_question_that_was_read_can_be_refused(session):
+    question = offered(PAST)
+    assert chosen(act=lambda code: ssh_approval.answer(code, START, yes=False))[0] is False
+    assert question.thread.is_alive(), "a refusal is for the very question too"
+    assert chosen(act=lambda code: ssh_approval.answer(code, PAST, yes=False))[0] is True
+    assert question.result() is False
+
+
+@pytest.mark.spec("Operator override")
+@pytest.mark.parametrize("act", [ssh_approval.question, None], ids=["read", "answer"])
+@pytest.mark.parametrize(
+    "arrange", [above(args="claude"), answering(foreground=0)], ids=["agent", "background"]
+)
+def test_only_the_operator_reads_or_passes_a_limit(session, arrange, act):
+    question = offered(PAST)
+    table = dict(session.table)
+    arrange(session)
+    assert "refused: " in str(chosen(PAST, act)[0])
+    session.table, session.peer = table, {}
+    assert question.thread.is_alive()
+    answered(b"n\n")
+    assert question.result() is False
+
+
+def test_a_question_that_could_redraw_the_screen_is_not_read(session):
+    question = asking(text="Issue: acme/app#7\x1b[2J")
+    assert "could redraw" in str(chosen(act=ssh_approval.question)[0])
+    assert question.thread.is_alive()
 
 
 @pytest.mark.parametrize(

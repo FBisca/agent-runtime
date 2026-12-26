@@ -46,6 +46,7 @@ from . import (
     quota,
     reading,
     team_board,
+    triage_approval,
     triage_consent,
     triage_routes,
     triage_terminal,
@@ -87,9 +88,9 @@ NEEDS = {
     "driver_gone": ("driver stopped", "driver stopped"),
     "lead_pending": ("decision", "decision open"),
     "needs_you": ("asks you", "asks you"),
-    "triage_approval": ("needs approval", "needs approval"),
+    "triage_approval": ("approve start", "approve start"),
     "triage_blocked": ("blocked", "blocked"),
-    "triage_held": ("proposal waits", "proposal waits"),
+    "triage_held": ("approve result", "approve result"),
     "run_question": ("asks you", "asks you"),
     "plan_ready": ("plan waits", "plan waits"),
     "build_ready": ("PR to merge", "PR to merge"),
@@ -123,11 +124,18 @@ JOB_LOOKS = {
     "preparing": ("●", "preparing", "work"),
     "collecting": ("●", "collecting evidence", "work"),
     "investigating": ("●", "investigating", "work"),
-    "approval": ("!", "needs approval", "need"),
+    "approval": ("!", "approve start", "need"),
     "completed": ("✓", "completed", "ok"),
     "blocked": ("!", "blocked", "need"),
     "failed": ("✕", "failed", "bad"),
     "cancelled": ("○", "cancelled", "dim"),
+}
+# What such a run says where its whole words would cut its name.
+SHORT = {
+    "approve start": "start?",
+    "approve result": "result?",
+    "collecting evidence": "collecting",
+    "investigating": "at work",
 }
 # The same for a run that plans an issue.
 PLAN_LOOKS = {
@@ -213,6 +221,8 @@ class View:
     typed: str = ""
     only: str = ""
     attention: str = ""
+    # What a run asks before it starts, once it was read, by its `request`; or its `failure`.
+    asked: dict | None = None
 
 
 def width_of(char: str) -> int:
@@ -384,7 +394,12 @@ def job_line(room: int, job: dict, over: str = "") -> Line:
         state = (job.get("update") or {}).get("state")
         word = UPDATED.get(state, "proposal")
         if overview.is_held(job):
-            word, style = ("asks you" if state == "updated" else "not applied"), "need"
+            word, style = ("asks you" if state == "updated" else "approve result"), "need"
+            mark, over = "!", over if room >= 50 else ""
+    elif overview.open_questions(job):
+        word, style = "asks you", "need"
+    if room < 50:  # which issue and agent it is matters most
+        word = SHORT.get(word, word)
     # The times stand in a column of their own where there is room for one.
     right = f"{word} {over:>{8 if room >= 50 else 0}}" if over else word
     name = (
@@ -401,7 +416,7 @@ def past_limits(room: int, job: dict) -> list[Row]:
 
 
 def job_name(job: dict) -> str:
-    return f"{issue_name(job)} · {ROUTES.get(job['route'], job['route'])}"
+    return f"{issue_name(job)} · {AGENTS.get(job['route'], job['route'])}"
 
 
 def number_of(pr) -> str:
@@ -548,14 +563,19 @@ def run_command(argv: list[str], timeout: float, *, cwd=None) -> str:
     return result.stdout
 
 
-def start_agent(
-    provider: str, workspace: str, issue: str | None, opened=None, any_open: bool = False
+def start_agent(  # noqa: PLR0913
+    provider: str,
+    workspace: str,
+    issue: str | None,
+    opened=None,
+    any_open: bool = False,
+    asks: bool = False,
 ) -> str:
     """Open the child that checks this provider's route or investigates `issue` on it.
 
-    It names the route, so a limit does not refuse it here: its Review names the limit and asks.
-    `opened` is told the assignment of an investigation whose choice is its approval; `any_open`
-    says that the operator chose the issue among every open one.
+    It names the route, so a limit does not refuse it here: the run names the limit and asks.
+    `opened` is told the assignment of an investigation, and `asks` that choosing it was not its
+    approval; `any_open` says that the operator chose the issue among every open one.
     """
     step = ["--investigate", "--issue", issue] if issue else ["--check"]
     step += ["--any"] if any_open else []
@@ -564,8 +584,9 @@ def start_agent(
     said = run_command([*command, *step, "--route", route], 120, cwd=workspace)
     if opened and (found := re.search(r"\btriage-[0-9a-f]{32}\b", said)):
         opened(found[0])
-        return "opened; it starts by itself"
-    return "opened; choose Review when ready"
+        if not asks:
+            return "opened; it starts by itself"
+    return "opened; it starts once you approve it"
 
 
 def start_plan(provider: str, workspace: str, issue: str, triaged: str) -> str:
@@ -614,7 +635,7 @@ def answer_choice(start: dict, over: threading.Event) -> str | None:
         if job and job["phase"] == "approval" and job["request"] and not over.is_set():
             if controls.ssh_boundary().answer(job["request"], start):
                 return ""
-            return "A limit holds this run now, so it needs your Review."
+            return "A limit holds this run now, so it waits for your approval."
         if job and job["phase"] not in BEFORE_APPROVAL:
             return "" if job["phase"] in APPROVED else None
         over.wait(ANSWER_SECONDS)
@@ -670,6 +691,16 @@ def limit_word(reason: str) -> str:
         "daily-limit-reached": "Daily limit reached",
         "weekly-reserve": "Weekly reserve",
     }.get(reason, reason.replace("-", " "))
+
+
+def facts(room: int, *said: tuple[str, str, str]) -> list[Row]:
+    """Each (label, words, style) with the words in a column of their own beside the label."""
+    rows = []
+    for label, words, style in said:
+        for at, row in enumerate(wrapped(room - 9, words)):
+            line = phrase(room, (f"{'' if at else label:<9}", "dim"), (row.line.left, style))
+            rows.append(Row(line))
+    return rows
 
 
 def scope_fact(room: int, label: str, value: str) -> list[Row]:
@@ -1081,14 +1112,6 @@ def read_output(address: str) -> str:
     return run_command(["hc", "read", address, "--lines", "60"], 15)
 
 
-def read_child(address: str, name: str) -> str:
-    """The recent output of a job's child, read only while `address` still holds that child."""
-    listed = json.loads(run_command(["hc", "get", address, "--json"], 15))
-    if (listed.get("name"), listed.get("state")) != (name, "live"):
-        raise ValueError("that terminal is no longer this job's, so nothing was read")
-    return read_output(address)
-
-
 def control(action: str) -> str:
     controls.request(action)
     return "done"
@@ -1178,8 +1201,10 @@ class Screen:
         # The actions whose agents are listed.
         self.menus: set[str] = set()
         self.pick, self.over = pick, False
-        # What was started from a popup and still needs it open.
+        # What was started from a popup and still needs it open, and the runs among it that ask.
         self.waits: set[str] = set()
+        self.asking: dict[str, str] = {}
+        self.settling: set[str] = set()  # results whose approval is on its way to GitHub
         self.views = [View("issues" if pick else "main")]
         # The repositories whose plans the operator folded.
         self.folds = folds
@@ -1223,8 +1248,11 @@ class Screen:
             self.start(controls.agents, self._agents_read)
         view = self.views[-1]
         # Triage reads GitHub and the code for a minute or more, so the timer never starts it.
-        # A job's own view reads once the overview has verified its address anew.
-        if queue or view.kind not in ("triage", "job", "issues"):
+        if queue and (view.asked or {}).get("failure"):
+            view.asked = None  # g asks again
+        if queue and view.kind == "run":
+            view.failure = None
+        if queue or view.kind not in ("triage", "issues"):
             self._load(view)
 
     def _read_queue(self) -> None:
@@ -1316,8 +1344,8 @@ class Screen:
         self._free_dead()
         self._follow_merged()
         self._report()
-        if self.views[-1].kind == "job":
-            self._load(self.views[-1])
+        if self.views[-1].kind == "run":
+            self._load(self.views[-1])  # what it asks, or its conversation once it is over
 
     def _free_dead(self) -> None:
         """Free the slots of the triages that died, beside everything else: the proof can take a while.
@@ -1421,11 +1449,12 @@ class Screen:
             return
         if view.kind == "worker":
             work = partial(read_output, view.target[1])
-        elif view.kind == "job" and (job := self._job(view.target[1])) and job.get("address"):
-            work = partial(read_child, job["address"], job["child"])
+        elif view.kind == "run" and (job := self._job(view.target[1])) and job.get("request"):
+            self._read_asked(view, job["request"])
+            return
         elif view.kind == "run" and (job := self._job(view.target[1])) and job.get("ran_at"):
-            if view.data is not None:
-                return
+            if view.data is not None or view.failure:
+                return  # what is over does not change; g reads it again
             work = partial(read_conversation, job)
         elif view.kind == "plan" and (found := self._plan(*view.target)):
             work = partial(read_tickets, found[1]["path"], view.target[0])
@@ -1460,6 +1489,19 @@ class Screen:
                 view.data, view.failure = data, None
 
         self.start(work, done)
+
+    def _read_asked(self, view: View, request: str) -> None:
+        """What this run asks before it starts, read once."""
+        if view.asked and view.asked["request"] == request:
+            return
+        view.loading = True
+
+        def done(asked, error):
+            view.loading = False
+            said = {"failure": str(error) or type(error).__name__} if error else asked
+            view.asked, self.asked_at = {**said, "request": request}, self.clock()
+
+        self.start(partial(triage_approval.read, request), done)
 
     def _report(self) -> None:
         """OSC 7501: what lists this terminal among Herdr's agents, and in its Inbox when blocked."""
@@ -1534,29 +1576,72 @@ class Screen:
 
     def _open(self, view: View) -> None:
         self.views.append(view)
-        if view.kind == "ask":
+        if view.kind in ("ask", "run"):
             self.asked_at = self.clock()
         self._load(view)
 
     def _choose(self, label: str, provider: str, workspace: str, issue: str, **how) -> None:
         """Start an investigation whose choice is also the operator's approval of it."""
         found: list[str] = []
+        here = self.views[-1]
         work = partial(start_agent, provider, workspace, issue, opened=found.append, **how)
 
         def opened():
             if found:
                 start = {"assignment": found[0], "issue": issue, "provider": provider}
-                self._answer(label, start)
+                self._answer(label, start, here)
 
         self._start(label, work, opened)
 
     def _begin(self, label: str, provider: str, workspace: str, issue: str | None, **how) -> None:
-        """Start an agent; past a limit, or without an issue, only its Review approves it."""
+        """Start an agent; past a limit, or without an issue, it asks before it goes on."""
         if issue and not limits_on(self._status() or {}, provider):
             self._choose(label, provider, workspace, issue, **how)
-        else:
-            self.waits.add(label)  # its Review is given elsewhere, so a popup stays to say so
-            self._start(label, partial(start_agent, provider, workspace, issue, **how))
+            return
+        self.waits.add(label)
+        found: list[str] = []
+        here = self.views[-1]
+        if issue:
+            how |= {"opened": found.append, "asks": True}
+
+        def opened():
+            if found and issue:
+                self._asks(here, found[0], label, issue, provider)
+
+        self._start(label, partial(start_agent, provider, workspace, issue, **how), opened)
+
+    def _asks(self, here: View, assignment: str, label: str, issue: str, provider: str) -> None:
+        """Show the run that was just started, for the operator to approve it once it asks, unless
+        they left the screen `here` that they started it from."""
+        self.asking[assignment] = label
+        if self.views[-1] is not here:
+            return
+        repository, _, number = issue.rpartition("#")
+        job = {"repository": repository, "number": number, "route": provider}
+        self._open(View("run", (job_name(job), assignment)))
+
+    def _decide(self, view: View, job: dict, yes: bool) -> None:
+        """Answer what this run asks, as it was read here."""
+        asked = view.asked
+        if not asked or "given" in asked or self.clock() - self.asked_at < TWICE_SECONDS:
+            return  # an Enter that came before anyone could read it
+        asked["given"] = yes
+
+        def ended(error):
+            if error:
+                view.asked = None  # what it asks now is read again
+                return
+            asked["taken"] = True
+            started = self.asking.pop(job["assignment_id"], "")
+            self.waits.discard(started)
+            # That it waited is settled, and no failure that keeps a popup open.
+            self.outcomes = [old for old in self.outcomes if old["label"] != started]
+            self._finished()
+
+        label = f"{'Approve' if yes else 'Refuse'} {issue_name(job)}"
+        self._act(
+            label, partial(triage_approval.answer, asked["request"], asked["start"], yes), ended
+        )
 
     def _reply(self, job: dict, workspace: str) -> None:
         """Take the operator's answer to what a proposal asks, and go on with it."""
@@ -1583,7 +1668,7 @@ class Screen:
         running = overview.triage_jobs(self._status() or {}, overview.RUNNING_PHASES)
         return any(job["route"] == provider for job in running)
 
-    def _answer(self, label: str, start: dict) -> None:
+    def _answer(self, label: str, start: dict, here: View) -> None:
         over = self.chosen[start["assignment"]] = threading.Event()
 
         self.waits.add(label)
@@ -1592,8 +1677,10 @@ class Screen:
             if left is None and not error and self.pick:
                 left = NEVER_ASKED  # the main screen lists the run itself
             if error or left:
-                # Its Review is what is left, so it is shown again.
+                # Its approval is what is left, so it is shown again.
                 del self.chosen[start["assignment"]]
+                if left != NEVER_ASKED:
+                    self._asks(here, start["assignment"], label, start["issue"], start["provider"])
                 said = f"{label}: {left or str(error) or type(error).__name__}"
                 self.outcomes = [old for old in self.outcomes if old["label"] != label]
                 self.outcomes.append(
@@ -1666,8 +1753,6 @@ class Screen:
             return self._output_rows(view, room)
         if view.kind == "run":
             return self._run_card(view, room)
-        if view.kind == "job":
-            return self._job_rows(view, room)
         if view.kind == "team":
             return self._team_card(view, room)
         if view.kind == "planned":
@@ -1741,17 +1826,11 @@ class Screen:
 
     def _actions(self, room, job):
         assignment = job["assignment_id"]
-        if request := job.get("request"):
-            yield Row(
-                action_line(room, "Review", issue_name(job), "need"),
-                ("approve", assignment, request),
-                partial(self._foreground, "approve", request),
-            )
         if job["phase"] == "investigating" and not job.get("cancelled"):
             if job.get("address"):
                 target = ("attach", job["address"], job["child"])
                 yield Row(
-                    action_line(room, "Open conversation", BACK),
+                    action_line(room, "Open its conversation", BACK),
                     (*target, assignment),
                     partial(self._foreground, *target),
                     enters=True,
@@ -1762,34 +1841,62 @@ class Screen:
                 partial(self._act, "stop", partial(stop_job, assignment)),
             )
 
-    def _run_rows(self, room: int) -> list[Row]:
-        """Every run in sight but those that ended with nothing to read or were cleared, which fold
-        into one line."""
+    def _run_groups(self) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+        """The runs that need the operator, that go on, that are done, and those of one line: they
+        ended with nothing to read or were cleared."""
         jobs = (self._status() or {}).get("interactive_jobs", ())
-        over = [job for job in jobs if job["phase"] in overview.ENDED]
-        # One whose proposal still waits for the operator stays in sight.
-        waits = {n["assignment_id"] for n in self._needs() if n["kind"] == overview.HELD}
-        settled = [job for job in over if job["assignment_id"] not in waits]
-        cleared = [job for job in settled if CLEARED + job["assignment_id"] in self.folded]
-        earlier = [job for job in over if job in cleared or not job.get("result")]
-        rows = []
+        waits = self._waiting()
+        need, live, done, earlier = [], [], [], []
         for job in jobs:
-            if job not in earlier:
+            name = job["assignment_id"]
+            if job["phase"] in overview.TRIAGE_NEEDS or name in waits:
+                need.append(job)
+            elif overview.open_questions(job):
+                need.append(job)
+            elif job["phase"] not in overview.ENDED:
+                live.append(job)
+            elif CLEARED + name in self.folded or not job.get("result"):
+                earlier.append(job)
+            else:
+                done.append(job)
+        return need, live, done, earlier
+
+    def _waiting(self) -> set[str]:
+        """The runs whose result still waits for the operator's word."""
+        return {n["assignment_id"] for n in self._needs() if n["kind"] == overview.HELD}
+
+    def _run_rows(self, room: int) -> list[Row]:
+        """Every run, what needs the operator first; those of no more use fold into one line."""
+        need, live, done, earlier = self._run_groups()
+        rows = []
+        groups = ("Needs you", "need", need), ("Running", "next", live), ("Done", "ok", done)
+        for name, style, jobs in groups:
+            rows += [Row(Line(name, style=f"{style} head"))] if jobs else []
+            for job in jobs:
                 rows.append(self._job_row(room, job))
+                if jobs is done:
+                    continue
+                if title := triage_consent.inert(job.get("title") or ""):
+                    rows.append(Row(Line("  " + shorten(title, room - 2), style="dim")))
                 if job["phase"] not in overview.ENDED:
                     rows += past_limits(room, job) + self._team_rows(room, job)
         if earlier:
+            cleared = any(CLEARED + job["assignment_id"] in self.folded for job in earlier)
             opened = EARLIER in self.folded
             what = "earlier" if cleared else "without a proposal"
             said = f"{'▾' if opened else '▸'} {len(earlier)} {what}"
             fold = partial(self._fold, EARLIER)
             rows.append(Row(Line(said, style="dim"), ("earlier",), fold, enters=not opened))
             rows += [self._job_row(room, job) for job in earlier] if opened else []
-        if done := [job for job in settled if job not in earlier]:
-            line = action_line(room, "Clear", f"{len(done)} finished")
-            names = {CLEARED + job["assignment_id"] for job in settled}
-            rows.append(Row(line, ("clear",), partial(self._clear, names)))
         return rows
+
+    def _clear_rows(self, room: int) -> list[Row]:
+        _, _, done, earlier = self._run_groups()
+        if not done:
+            return []
+        names = {CLEARED + job["assignment_id"] for job in (*done, *earlier)}
+        line = action_line(room, "Clear", f"{len(done)} finished")
+        return [Row(line, ("clear",), partial(self._clear, names))]
 
     def _planned_rows(self, room: int, step: str) -> list[Row]:
         """Every plan a team writes or builds, with the team under one that goes on."""
@@ -2315,37 +2422,140 @@ class Screen:
         return True
 
     def _job_row(self, room: int, job: dict) -> Row:
-        """A job opens only the address the overview verified as its own child."""
-        over = job.get("ended_at")
+        """A run opens to its own screen, whatever it does now."""
+        over = job.get("ended_at") or job.get("opened_at")
         line = job_line(room, job, spelled(self.clock() - over) if over else "")
-        if job["phase"] not in overview.RUNNING_PHASES:
-            view = View("run", (job_name(job), job["assignment_id"]))
-            key = ("run", job["assignment_id"])
-            return Row(line, key, partial(self._open, view), enters=True)
-        if job.get("request") or not job.get("address"):
-            return Row(line)
-        view = View("job", (job_name(job), job["assignment_id"]), top=None)
-        key = ("job", job["assignment_id"])
-        return Row(line, key, partial(self._open, view), enters=True)
-
-    def _job_rows(self, view: View, room: int) -> list[Row]:
-        job = self._job(view.target[1])
-        if job and job.get("address"):
-            return self._output_rows(view, room)
-        word = f": {JOB_LOOKS.get(job['phase'], ('', job['phase']))[1]}" if job else ""
-        return wrapped(room, f"This conversation is not open{word}", "dim")
+        view = View("run", (job_name(job), job["assignment_id"]))
+        return Row(line, ("run", job["assignment_id"]), partial(self._open, view), enters=True)
 
     def _run_card(self, view: View, room: int) -> list[Row]:
-        """A run that is over: how it went, and what can still be read of it."""
-        inner, job = room - 4, self._job(view.target[1])
+        """One run: what it asks before it starts, how it goes on, or how it went."""
+        job = self._job(view.target[1])
         if job is None:
-            return wrapped(room, "This run is no longer listed.", "dim")
+            said = "It is starting…" if self.starting else "This run is no longer listed."
+            return wrapped(room, said, "dim")
+        if job["phase"] == "approval":
+            return self._asking_card(view, job, room)
+        if job["phase"] in overview.RUNNING_PHASES:
+            return self._going_card(job, room)
+        return self._over_card(view, job, room)
+
+    def _about(self, room: int, job: dict) -> list[Row]:
+        return wrapped(room, triage_consent.inert(job.get("title") or issue_name(job)), "head")
+
+    def _asking_card(self, view: View, job: dict, room: int) -> list[Row]:
+        """What the operator says yes to before this run starts, and every limit it goes past."""
+        inner, request = room - 4, job.get("request")
+        asked = view.asked if view.asked and view.asked["request"] == request else {}
+        start, provider = asked.get("start") or {}, job["route"]
+        its = (job["assignment_id"], f"{job['repository']}#{job['number']}", provider)
+        # Nothing is offered for a question that is about another run than this card.
+        mine = (start.get("assignment"), start.get("issue"), start.get("provider")) == its
+        title = phrase(
+            inner, ("Start this triage?", "need head"), right="waits for you", tail="dim"
+        )
+        rows, past, actions, limits = [], [], [], []
+        if mine:
+            about = asked.get("about") or {}
+            changes = "labels, type, effort" if about.get("types") else "labels"
+            unread = [f"part of the discussion ({gap})" for gap in about.get("gaps", ())]
+            rows = [
+                ("Reads", "this issue, related ones and the code", ""),
+                *(("Not read", gap, "need") for gap in unread),
+                ("Sends", f"what it reads, to {COMPANIES[provider]}", ""),
+                ("Changes", f"{changes} and next step; may post a question and pause it", ""),
+                ("", "waits for you if paused or past triage", "dim"),
+            ]
+            if provider == "pi-openai":
+                rows.append(("Plan", "your own ChatGPT, not a company's", "need"))
+            rows = facts(inner, *rows)
+            limits = triage_approval.limits(
+                start, AGENTS[provider], self._left(provider), self._others(job)
+            )
+            for name, means in limits:
+                past += [
+                    Row(phrase(inner, ("! ", "need"), (row.line.left, "")))
+                    for row in wrapped(inner - 2, name)
+                ]
+                past += wrapped(inner, means, "dim", "  ")
+        if "failure" in asked:
+            rows += wrapped(inner, f"not read: {asked['failure']}", "need")
+        elif not asked:
+            rows += [Row(Line("reading what it asks…", style="dim"))]
+        if "given" in asked and "taken" not in asked:
+            rows += wrapped(inner, "Sending your answer…", "dim")
+        elif "given" in asked:
+            rows += wrapped(
+                inner, "Approved. It starts now." if asked["given"] else "Refused.", "ok"
+            )
+        elif mine:
+            for yes, verb, right in (
+                (True, "Approve and start", ""),
+                (False, "Don't start", "nothing is sent"),
+            ):
+                act = partial(self._decide, view, job, yes)
+                actions.append(Row(action_line(inner, verb, right), ("decide", request, yes), act))
+        elif asked:  # a check, or what this screen could not read
+            act = partial(self._foreground, "approve", request)
+            line = action_line(inner, "Review", issue_name(job), "need")
+            actions.append(Row(line, ("approve", job["assignment_id"], request), act))
+        if asked.get("text"):
+            what = "model, account"
+            actions.append(self._read_row(inner, "all details", what, lambda: asked["text"], "txt"))
+        return card(
+            room,
+            title,
+            self._about(inner, job),
+            rows,
+            section(
+                inner, f"{counted(len(limits), 'limit')} it goes past", "bad", past, "this run only"
+            ),
+            section(inner, "Actions", "work", actions, "Enter to run"),
+            waiting="given" not in asked,
+        )
+
+    def _left(self, provider: str) -> float | None:
+        """The share of the week's quota that is left, where a trusted reading says."""
+        read = ((self._status() or {}).get("providers") or {}).get(provider) or {}
+        used = ((read.get("observation") or {}).get("weekly") or {}).get("used_percent")
+        return None if used is None or not read.get("available") else 100 - used
+
+    def _others(self, job: dict) -> list[str]:
+        """The other runs that go on, by name."""
+        running = overview.triage_jobs(self._status() or {}, overview.WORKING_PHASES)
+        return [job_name(each) for each in running if each["assignment_id"] != job["assignment_id"]]
+
+    def _going_card(self, job: dict, room: int) -> list[Row]:
+        """A run that goes on: what it is about, whether it needs the operator, and its session."""
+        inner = room - 4
+        mark, word, style = JOB_LOOKS[job["phase"]]
+        word = "stopping" if job.get("cancelled") else word
+        since = job.get("opened_at")
+        ago = spelled(self.clock() - since) if since else ""
+        title = phrase(inner, (f"{mark} {word}", f"{style} head"), right=ago, tail="dim")
+        asks = len(overview.open_questions(job))
+        needs = (f"{counted(asks, 'answer')}", "need") if asks else ("nothing", "ok")
+        rows = [Row(phrase(inner, ("Needs you  ", "dim"), needs))]
+        rows += past_limits(inner, job) + self._team_rows(inner, job)
+        actions = section(inner, "Actions", "work", [*self._actions(inner, job)], "Enter to run")
+        return card(room, title, self._about(inner, job), rows, actions, waiting=bool(asks))
+
+    def _over_card(self, view: View, job: dict, room: int) -> list[Row]:
+        """A run that is over: how it went, and what can still be read of it. One whose result
+        waits asks for the operator's word first."""
+        inner, waits = room - 4, job["assignment_id"] in self._waiting()
         mark, word, style = JOB_LOOKS.get(job["phase"], ("·", job["phase"], ""))
         over = job.get("ended_at")
         ago = f"{spelled(self.clock() - over)} ago" if over else ""
         title = phrase(inner, (f"{mark} {word}", f"{style} head"), right=ago, tail="dim")
+        if waits:
+            posted = (job.get("update") or {}).get("pending_decision")
+            asks = "It needs your decision" if posted or job.get("asks") else "Approve this result?"
+            where = "" if posted else "not on GitHub yet"
+            title = phrase(inner, (asks, "need head"), right=where, tail="dim")
         found = job.get("card")
         rows = self._in_seconds(inner, found, "problem", FOUND) if found else []
+        rows += self._about(inner, job) if not found and job.get("title") else []
         rows += wrapped(inner, prompts.SAID, "need") if found and found.get("unvalidated") else []
         rows += wrapped(inner, f"ran for {spelled(over - job['began_at'])}" if over else "", "dim")
         rows += past_limits(inner, job)
@@ -2361,17 +2571,6 @@ class Screen:
                 rows += wrapped(inner, said, "dim")
             if actions and not self._workspace():
                 rows += wrapped(inner, "You can apply it once the triage queue is read.", "dim")
-        if job.get("result"):
-            read = partial(read_result, job["assignment_id"])
-            actions.append(self._read_row(inner, "proposal", issue_name(job), read, "markdown"))
-        if job.get("board"):
-            row = self._team_row(inner, job, "")
-            line = action_line(inner, "Read decisions", team_counts(job["board"]))
-            actions.append(row._replace(line=line))
-        if view.data:
-            actions.append(
-                self._read_row(inner, "conversation", job["ran_at"], lambda: view.data, "txt")
-            )
         if job.get("result") and (workspace := self._workspace()):
             actions += self._plan_menu(inner, job)
             # The queue passes over it until something on it changes; the operator need not wait.
@@ -2380,6 +2579,19 @@ class Screen:
             actions += self._menu_rows(
                 inner, "Investigate again", target, workspace, installed, issue, "again"
             )
+        if job.get("result"):
+            left = (found or {}).get("unchecked")
+            what = f"{left} not checked" if left else issue_name(job)
+            read = partial(read_result, job["assignment_id"])
+            actions.append(self._read_row(inner, "whole report", what, read, "markdown"))
+        if job.get("board"):
+            row = self._team_row(inner, job, "")
+            line = action_line(inner, "Read decisions", team_counts(job["board"]))
+            actions.append(row._replace(line=line))
+        if view.data:
+            actions.append(
+                self._read_row(inner, "conversation", job["ran_at"], lambda: view.data, "txt")
+            )
         return card(
             room,
             title,
@@ -2387,15 +2599,14 @@ class Screen:
             *([self._ask_rows(inner, job, "triage")] if found else []),
             section(inner, "Why it ended", "need", why),
             section(inner, "Actions", "work", actions, "Enter to run"),
-            waiting=False,
+            waiting=waits,
         )
 
     def _settle_rows(self, room: int, job: dict) -> list[Row]:
         """The operator’s word on an unapplied proposal or a published question."""
         workspace, assignment = self._workspace(), job["assignment_id"]
         # A later run of the same issue replaces what this one proposed.
-        waits = [need["assignment_id"] for need in self._needs() if need["kind"] == overview.HELD]
-        if assignment not in waits:
+        if assignment not in self._waiting():
             return []
         answers = []
         if job.get("asks") and workspace:
@@ -2404,24 +2615,36 @@ class Screen:
             answers.append(Row(line, ("answer", assignment), reply, enters=True))
         posted = (job.get("update") or {}).get("pending_decision")
         offers = (
-            [("Dismiss question", "dismiss", True)]
+            [("Dismiss question", "dismiss", True, issue_name(job))]
             if posted
-            else [("Leave issue as it is", "leave", True)]
+            else [("Leave the issue as it is", "leave", True, "")]
         )
         if workspace and not posted:
-            offers.insert(0, ("Apply proposal", "apply", False))
+            offers.insert(0, ("Approve", "approve", False, "updates the issue"))
         return answers + [
             Row(
-                action_line(room, verb, issue_name(job)),
+                action_line(room, verb, right),
                 ("settle", assignment, leave),
                 partial(
-                    self._act,
+                    self._settle,
+                    assignment,
                     label,
                     partial(settle_result, workspace or "", assignment, leave=leave),
                 ),
             )
-            for verb, label, leave in offers
+            for verb, label, leave, right in offers
         ]
+
+    def _settle(self, assignment: str, label: str, work) -> None:
+        if self.clock() - self.asked_at < TWICE_SECONDS or assignment in self.settling:
+            return  # the Enter that opened the card, or a second one for the same result
+        self.settling.add(assignment)
+
+        def ended(_error):
+            self.settling.discard(assignment)
+            self.asked_at = self.clock()
+
+        self._act(label, work, ended)
 
     def _read_row(self, room: int, what: str, named: str, read, language: str) -> Row:
         line = action_line(room, f"Read {what}", named)
@@ -2429,8 +2652,7 @@ class Screen:
 
     def _action_rows(self, room: int) -> list[Row]:
         status = self._status() or {}
-        jobs = overview.triage_jobs(status)
-        rows = [row for job in jobs for row in self._actions(room, job)]
+        rows = self._clear_rows(room)
         running = {
             j["assignment_id"] for j in overview.triage_jobs(status, overview.RUNNING_PHASES)
         }
@@ -2569,7 +2791,7 @@ class Screen:
             rows = []
             if issue.get("decision") and (job.get("update") or {}).get("pending_decision"):
                 rows = self._settle_rows(room, job)
-            line = action_line(room, "Read proposal", issue_name(issue))
+            line = action_line(room, "Read whole report", issue_name(issue))
             read = partial(self._page, partial(read_result, assignment), "markdown")
             return [*rows, Row(line, ("proposal", assignment), read, enters=True)]
         return []
@@ -2611,9 +2833,9 @@ class Screen:
             return None
 
         def begin():
-            start()
             if not self.pick:
                 del self.views[1:]
+            start()
 
         return begin
 
@@ -2775,11 +2997,9 @@ class Screen:
             view = View("planned", (job_name(job), job["assignment_id"]))
             key = ("plan ready", job["assignment_id"])
             return [Row(line, key, partial(self._open, view), enters=True)]
-        if kind == overview.HELD and (job := self._job(item["assignment_id"])):
+        if "assignment_id" in item and (job := self._job(item["assignment_id"])):
             view = View("run", (job_name(job), job["assignment_id"]))
-            return [
-                Row(line, ("held", job["assignment_id"]), partial(self._open, view), enters=True)
-            ]
+            return [Row(line, (kind, job["assignment_id"]), partial(self._open, view), enters=True)]
         if repo is None:
             return [Row(line)]
         act = partial(self._open, View("plan", (repo, item["plan"])))
@@ -3122,7 +3342,6 @@ class Screen:
             "plan": ("↑↓ move", "→ open", "← back", "q quit"),
             "worker": ("↑↓ scroll", "← back", "q quit"),
             "run": ("↑↓ move", "→ open", "← back", "q quit"),
-            "job": ("↑↓ scroll", "← back", "q quit"),
             "team": ("↑↓ move", "← back", "q quit"),
             "planned": ("↑↓ move", "← back", "q quit"),
             "ask": ("↑↓ move", "↵ choose", "← later", "q quit"),

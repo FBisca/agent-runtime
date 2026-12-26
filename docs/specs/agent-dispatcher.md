@@ -572,7 +572,7 @@ Dispatcher SHALL let the operator answer a proposal that asks for a decision and
 
 #### Scenario: a published decision still needs the operator
 - WHEN a completed update published the decision pause
-- THEN Dispatcher offers Answer and continue or a local dismissal, not Apply proposal, and the pause stays on GitHub
+- THEN Dispatcher offers Answer and continue or a local dismissal, not Approve, and the pause stays on GitHub
 - AND a previously settled proposal without an assessment stays settled
 
 #### Scenario: the operator answers a proposal that needs a decision
@@ -775,6 +775,29 @@ Only an already running interactive assignment SHALL tolerate a temporary collec
 - WHEN a later successful matching observation arrives before expiry
 - THEN supervision evaluates the new reading without restarting the conversation
 
+### Requirement: Approval on the run's own screen
+Dispatcher SHALL show what a waiting run asks in a few words on that run's own screen and take the operator's answer there with one keypress.
+
+#### Scenario: the operator opens a run that waits for its start
+- WHEN the operator opens a run that waits for its start
+- THEN its screen says which issue, what is read, to whom it is sent, what may change on GitHub and every limit the start goes past, and any part of the discussion that was not read, with the whole request one press away, and nothing is answered by reading it
+
+#### Scenario: the operator approves or refuses there
+- WHEN the operator presses Approve and start, or Don't start
+- THEN the answer counts only for the assignment, issue, agent and limits that were shown, and only from the operator's own foreground terminal
+
+#### Scenario: the request changed, or it is not the displayed run's
+- WHEN the request changed since it was read, or names another run, issue or agent
+- THEN nothing is approved, and the new request is read first or answered in full on the terminal
+
+#### Scenario: Enter is pressed twice while the screen opens
+- WHEN the Enter that opened the screen is repeated at once
+- THEN it neither approves a start nor settles a result
+
+#### Scenario: a limit has no words of its own
+- WHEN a start goes past a limit that Dispatcher has no plain words for
+- THEN the limit is shown as the runtime named it, and none is left out
+
 ### Requirement: Live Dispatcher assignment feed
 The installed Dispatcher SHALL supply its existing Herdr panel and terminal UI with the actual assignment's phase and verified child identity.
 
@@ -812,11 +835,11 @@ Dispatcher SHALL let the operator start and review a check or the eligible queue
 
 #### Scenario: a limit holds the chosen run, or its choice cannot be answered
 - WHEN a limit holds the chosen run by the time it asks, or Dispatcher closed or could not answer for it
-- THEN the run waits for the operator's review as before
+- THEN the run waits for the operator's approval, and its screen comes up by itself while the operator is still where they started it
 
 #### Scenario: a run was started by a command or by anyone but the operator in Dispatcher
 - WHEN a run was started by a command or by anyone but the operator in Dispatcher
-- THEN no choice approves it and it needs a review
+- THEN no earlier choice approves it, and it waits for the operator's approval
 
 #### Scenario: the candidate or request is no longer the one displayed
 - WHEN the candidate or request is no longer the one displayed
@@ -909,7 +932,7 @@ Dispatcher SHALL let the operator run one displayed assignment past any limit th
 
 #### Scenario: a quota, reserve, stale or missing reading, pause or capacity limit holds a start the operator asked for
 - WHEN a quota, reserve, stale or missing reading, pause or capacity limit holds a start the operator asked for
-- THEN Dispatcher names each limit that holds it and offers to review an exception for that run only
+- THEN Dispatcher names each limit that holds it and offers an exception for that run only, which the operator approves before anything is sent
 
 #### Scenario: the operator accepts running anyway in their own terminal
 - WHEN the operator accepts running anyway in their own terminal

@@ -334,6 +334,7 @@ def dispatcher_status() -> dict:
         status = controls.request("status")
         for job in status.get("interactive_jobs", ()):
             job["board"] = team_board.read(job["assignment_id"])
+            job["title"] = interactive_result.title_of(job["assignment_id"])
             if job.get("result"):
                 job["update"] = interactive_result.update_of(job["assignment_id"])
                 job["asks"] = interactive_result.asks(job["assignment_id"])
@@ -391,6 +392,15 @@ def run_times(job: dict) -> dict:
     return {"began_at": began, "ended_at": ended}
 
 
+def opened_at(job: dict) -> float | None:
+    """When the terminal of a run that goes on was opened, in seconds, where hc says so."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        listed = terminal_at(job["address"])
+        if listed["name"] == job["child"]:
+            return listed["created_ms"] / 1000
+    return None
+
+
 def with_times(status: dict, last: dict | None = None) -> dict:
     """The status with each run's times. A run that `last`, an earlier status, already had as over
     keeps what was found then, so following a run asks hc for nothing else."""
@@ -405,7 +415,18 @@ def with_times(status: dict, last: dict | None = None) -> dict:
     new = [job for job in jobs if job["assignment_id"] not in found]
     with ThreadPoolExecutor(8) as pool:
         read = dict(zip((job["assignment_id"] for job in new), pool.map(run_times, new)))
+        # Asked once for each run, also where hc could not say.
+        opened = {
+            job["assignment_id"]: job["opened_at"]
+            for job in (last or {}).get("interactive_jobs", ())
+            if "opened_at" in job
+        }
+        new = [job for job in jobs if job.get("address") and job["assignment_id"] not in opened]
+        opened |= dict(zip((job["assignment_id"] for job in new), pool.map(opened_at, new)))
     timed = [{**job, **(found | read)[job["assignment_id"]]} for job in jobs]
+    for job in timed:
+        if job.get("address"):
+            job["opened_at"] = opened[job["assignment_id"]]
     return {**status, "interactive_jobs": timed}
 
 

@@ -21,6 +21,7 @@ from .discovery import PreviewError
 QUESTION_LIMIT = 10
 HANDOFF_CHARS = 500
 ANSWER_CHARS = 4_000
+TITLE_CHARS = 300
 # How many of an issue's answers a new run is given, the latest ones.
 ANSWERS = 5
 # Beyond the one-shot reply's fields: what the conversation leaves for a person to take up.
@@ -179,6 +180,19 @@ def note_update(assignment: str, outcome: dict) -> None:
     _note(_path(assignment).with_suffix(".update.json"), outcome, remedy)
 
 
+def note_title(assignment: str, title: str) -> None:
+    """Keep what the issue is called, so that the operator sees what each run is about."""
+    _note(_path(assignment).with_suffix(".title.json"), {"title": title[:TITLE_CHARS]}, "({})")
+
+
+def title_of(assignment: str) -> str:
+    try:
+        noted = triage.parsed(_path(assignment).with_suffix(".title.json").read_bytes())
+    except OSError:
+        return ""
+    return noted["title"] if _shaped(noted, {"title": str}) else ""
+
+
 def unreadable(offered) -> str:
     """What keeps the operator from reading this proposal's card, for its agent to correct; or ""."""
     from . import plan_card
@@ -195,14 +209,20 @@ def card_of(assignment: str) -> dict | None:
     from . import plan_card
 
     try:
-        kept = reopen(assignment).get(CARD)
+        result = reopen(assignment)
     except Unavailable:
         return None
+    kept, unchecked = result.get(CARD), len(result.get("missing_checks") or ())
     said = plan_card.triage_kept(kept)
     if not kept or not said:
         return None
     answers = plan_card.answered(_picks(assignment), said["asks"])
-    return {**said, "unvalidated": bool(kept.get("unvalidated", True)), "answers": answers}
+    return {
+        **said,
+        "unvalidated": bool(kept.get("unvalidated", True)),
+        "answers": answers,
+        "unchecked": unchecked,
+    }
 
 
 def answer_card(assignment: str, question: str, said: int | str) -> None:

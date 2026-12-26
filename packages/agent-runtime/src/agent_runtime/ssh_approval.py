@@ -2,7 +2,8 @@
 
 The asker checks the local peer before displaying the scope and again on acceptance.
 A shared operator terminal trusts the clients allowed to type in it, not guest output.
-A run the operator chose in Dispatcher is approved by that choice, from the same proven process.
+A run the operator chose in Dispatcher is approved by that choice, from the same proven process. One
+that passes a limit is read there first, and approved only with the very limits it named.
 """
 
 import hashlib
@@ -189,14 +190,19 @@ def _listening():
 
 
 def _answered(
-    connection: socket.socket, text: str, deadline: float, start: dict | None = None
+    connection: socket.socket,
+    text: str,
+    deadline: float,
+    start: dict | None = None,
+    about: dict | None = None,
 ) -> bool | None:
     """What the operator at the other end answered, or None when it was not them or they left."""
     try:
         operator = _operator_at(connection)
         connection.settimeout(max(0.001, deadline - time.monotonic()))
         # The nonce makes an answer to any other question, the same text included, no answer here.
-        asked = _send(connection, {"text": text, "start": start, "nonce": secrets.token_hex(16)})
+        question = {"text": text, "start": start, "about": about}
+        asked = _send(connection, {**question, "nonce": secrets.token_hex(16)})
         said = _message(_receive(connection, deadline))
         if said.get("asked") != hashlib.sha256(asked).hexdigest():
             return None
@@ -225,11 +231,13 @@ def ask(
     seconds: float,
     assignment: str | None = None,
     start: dict | None = None,
+    about: dict | None = None,
 ) -> bool:
     """Whether the operator, shown `text` in their terminal, answers y.
 
-    `start` names a run that needs no more than the operator's own choice of it: answer() takes
-    that choice as the y. Without it only a review answers.
+    `start` names a run that the operator can approve where they chose or read it: answer() takes
+    the same `start` as the y, so one that passes `limits` needs an answer that names them too.
+    Without it only a review answers. `about` is what a short screen of it must not leave out.
     `announce` is told what to run before anything is waited for. Raises ControlError when nobody
     proven to be the operator answers within `seconds`, or this is interrupted.
     """
@@ -258,7 +266,7 @@ def ask(
                 with suppress(TimeoutError):
                     connection, _ = listener.accept()
                     with connection:
-                        answer = _answered(connection, text, deadline, start)
+                        answer = _answered(connection, text, deadline, start, about)
                     if answer is not None:
                         return answer
     except KeyboardInterrupt as error:
@@ -341,7 +349,7 @@ def _typed_yes(terminal: int, connection: socket.socket) -> bool:
         return False
 
 
-def _question(connection: socket.socket, way_out: str) -> tuple[bytes, dict]:
+def _asked(connection: socket.socket, way_out: str) -> tuple[bytes, dict]:
     """What the asker sent once it had proven who is connected, as it came and as it reads."""
     connection.settimeout(PROOF_SECONDS)
     asked = _receive(connection)
@@ -353,6 +361,12 @@ def _question(connection: socket.socket, way_out: str) -> tuple[bytes, dict]:
         raise controls.ControlError(
             "The question did not come: another session is being asked it, or it ended. Nothing "
             "was approved."
+        )
+    # The asker writes every name as printable ASCII, so anything else is not its text.
+    if not re.fullmatch(r"[ -~\n]*", text):
+        raise controls.ControlError(
+            "The question holds characters that could redraw this terminal, so it is not shown "
+            "and nothing was approved."
         )
     return asked, said
 
@@ -369,21 +383,36 @@ def _require_taken(connection: socket.socket) -> None:
         raise controls.ControlError(f"The answer was not taken: {why}. Nothing was approved.")
 
 
-def answer(code: str, start: dict) -> bool:
-    """Approve question `code` for the operator who just chose `start` at this process's terminal.
+def question(code: str) -> dict:
+    """What question `code` asks, for the operator to read on a screen of their own: its whole `text`
+    and its `start`, None where only a review answers it, with what `about` it a short screen must
+    not leave out. Reading it answers nothing.
 
-    The asker proves this process as it does a review's: one that an agent runs, or that is not in
-    the foreground of a terminal, approves nothing. False when the question is not that very run,
-    or needs more than the choice of it, as a limit does; it goes on waiting for its review.
+    The asker proves this process as it does a review's.
     """
     if sys.platform != "darwin":
         raise controls.ControlError("A terminal approval can only be given on macOS.")
     with _pending(code) as connection:
-        asked, said = _question(connection, " Review it instead.")
+        _, said = _asked(connection, "")
+    return {"text": said["text"], "start": said.get("start"), "about": said.get("about")}
+
+
+def answer(code: str, start: dict, yes: bool = True) -> bool:
+    """Answer question `code` for the operator who just chose `start` at this process's terminal.
+
+    The asker proves this process as it does a review's: one that an agent runs, or that is not in
+    the foreground of a terminal, approves nothing. False when the question is not that very run
+    with those very limits, so a choice made without a limit passes none; it goes on waiting.
+    """
+    if sys.platform != "darwin":
+        raise controls.ControlError("A terminal approval can only be given on macOS.")
+    with _pending(code) as connection:
+        asked, said = _asked(connection, " Review it instead.")
         if not start or said.get("start") != start:
             return False
-        _give(connection, asked, True)
-        _require_taken(connection)
+        _give(connection, asked, yes)
+        if yes:
+            _require_taken(connection)
     return True
 
 
@@ -396,14 +425,8 @@ def approve(code: str | None = None) -> str:
         raise controls.ControlError("A terminal approval can only be given on macOS.")
     way_out = f" Run {COMMAND} in a regular Herdr, local or SSH terminal outside an agent."
     with _pending(code) as connection:
-        asked, said = _question(connection, way_out)
+        asked, said = _asked(connection, way_out)
         text = said["text"]
-        # The asker writes every name as printable ASCII, so anything else is not its text.
-        if not re.fullmatch(r"[ -~\n]*", text):
-            raise controls.ControlError(
-                "The question holds characters that could redraw this terminal, so it is not shown "
-                "and nothing was approved."
-            )
         try:
             terminal = os.open("/dev/tty", os.O_RDWR | os.O_CLOEXEC)
         except OSError as error:

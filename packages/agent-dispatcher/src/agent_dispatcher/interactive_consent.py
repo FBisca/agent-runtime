@@ -4,6 +4,7 @@ The runtime reads it again, through here, before the assignment starts and befor
 transmission. The route is the one resolved before the review and is never resolved again.
 """
 
+import contextlib
 import hashlib
 import json
 from pathlib import Path
@@ -29,13 +30,15 @@ class Refused(PreviewError):
     """There is no scope to approve; nothing was sent."""
 
 
-def _issue(checkout: Path, repository: str, number: int) -> dict:
+def _issue(checkout: Path, repository: str, number: int, assignment: str) -> dict:
     """What the selected issue reads as now, refused once it is closed. Which issue may be
     investigated was settled when it was picked, by the queue or by the operator."""
     read = triage_evidence.read_thread(checkout, repository, number)
     stamp = read[1]
     if stamp.state != "open":
         raise Refused(f"{repository}#{number} is closed — choose another issue in Dispatcher")
+    with contextlib.suppress(interactive_result.Unavailable):  # the scope does not need it
+        interactive_result.note_title(assignment, read[0].title)
     return reads_as(read)
 
 
@@ -178,7 +181,7 @@ def review(root: Path, assignment_id: str, repository: str, number: int, route: 
             project, base = next(iter(repositories.values()))
             if taxonomy.enabled(base, reviewed[project]):
                 native = taxonomy.current(checkout, name, number)
-        issue = _issue(checkout, name, number)
+        issue = _issue(checkout, name, number, assignment_id)
         if native is not None:
             issue["taxonomy"] = native
         return runtime.Scope(

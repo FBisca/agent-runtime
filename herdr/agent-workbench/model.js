@@ -272,9 +272,9 @@ const NEEDS = {
   lead_pending: "decision",
   driver_gone: "driver stopped",
   held_slot: "slot held, no live terminal",
-  triage_approval: "needs approval",
+  triage_approval: "approve start",
   triage_blocked: "blocked",
-  triage_held: "proposal waits",
+  triage_held: "approve result",
 };
 // What a lead that will not act left behind; the operator's own step has no such line.
 const UNDONE = { lead_pending: "without answering", driver_gone: "without restarting it" };

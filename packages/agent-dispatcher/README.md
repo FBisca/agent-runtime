@@ -120,7 +120,8 @@ The same preview follows the selection on an issue card or a repeat investigatio
 If it doesn't fit, enlarge the terminal before starting.
 
 **Review Pi limit** or **Review Claude limit** opens an assignment that
-[asks before passing any limit](#running-past-a-limit). A change in eligibility
+[asks before passing any limit](#running-past-a-limit): its screen comes up by itself, and
+**Approve and start** is one press. A change in eligibility
 never switches the action under the cursor. **Refresh quota** comes first for
 a stale reading. Until a start's job is listed, Enter cannot start another one.
 Pausing still works.
@@ -341,7 +342,7 @@ Everything an agent hands you opens the same way: one short screen first, the de
   affects and how sure it is. It asks at most three questions, and only what you alone can
   decide. Your answer is kept on this Mac and goes to the next triage and the next plan of that
   issue. A proposal is never lost for its card: one you could not follow goes back to the agent
-  twice, and is then kept without it. **Read proposal** holds everything else.
+  twice, and is then kept without it. **Read whole report** holds everything else.
 - **A build that goes on** shows its steps by the names its plan gave them, and whether it needs
   you. Once it is done it shows which steps are in, what another agent found, whether GitHub's
   tests passed on each step, and what your merge does. The pull request begins with the same.
@@ -1013,7 +1014,7 @@ The agent’s Next step is written as plain text: it mentions nobody and loads n
 other label the repository has is added without asking, including one that starts an
 automation of yours.
 
-**Apply proposal** settles what waits for your word, but can’t create a label, publish what
+**Approve** settles what waits for your word, but can’t create a label, publish what
 may be a secret, reopen a closed issue or give an issue two statuses. If a change to GitHub is
 cut off or can’t be checked, Dispatcher says that it doesn’t know, so check the issue first.
 
@@ -1025,10 +1026,10 @@ source are read again before each assignment is handed over. It holds one short
 conversation on synthetic data. Run `agent-dispatcher tui --debug` in an HC
 terminal. Use ↑/↓ and Enter. Claude runs Sonnet high and Pi runs Sol high.
 
-1. Open **Check** and choose **Claude** or **Pi**, then **Review**. Check the account;
+1. Open **Check** and choose **Claude** or **Pi**, open its run, then **Review**. Check the account;
    for Pi, also confirm that the guest uses your personal ChatGPT subscription.
    Type **y** and Enter only if you agree. Enter alone declines.
-2. Choose **Open conversation**. When the first answer arrives, press Enter to
+2. Choose **Open its conversation**. When the first answer arrives, press Enter to
    send the fixed follow-up. Check the answer, then press Ctrl+C twice. No
    other input reaches the synthetic check. `Ctrl+]` returns to Dispatcher
    without closing the child. `Ctrl+\` does too, unless you reached Dispatcher
@@ -1043,6 +1044,11 @@ terminal. It also accepts `--difficulty simple` and an explicit
 eligible route with most headroom. It never switches providers after selection.
 
 ### Terminal approval
+
+Open a run that says **approve start**, under **Needs you** or **Triage runs**. Its screen says
+what is read, who receives it, what may change and each limit it goes past. **Approve and start**
+or **Don't start** answers for that run and those limits only. **Read all details** shows the
+model, account and versions. A readiness check offers **Review** instead.
 
 **Review** takes the same decision as `agent-dispatcher approve`. If several
 requests wait, the CLI needs the request code from the child. Each question
@@ -1079,7 +1085,8 @@ asks whether to run it anyway:
 - You stay in control of the run: a pause you ask for after it, or **Stop**,
   still ends it with a verified shutdown.
 - `agent-dispatcher status` and the terminal screen name what it ran past.
-- In Dispatcher choose **Review Claude limit** or **Review Pi limit**. On the command line,
+- In Dispatcher choose **Review Claude limit** or **Review Pi limit**, then
+  **Approve and start**. On the command line,
   name the route with `--route`.
 - The Mac dialogs of `--desktop` offer no such choice. Agent sessions, guests,
   scripts and redirected input cannot make it.
@@ -1104,10 +1111,10 @@ and returns, printing the assignment id. In that child:
    first what is sent, to whom and [what it then changes on GitHub](#what-it-changes-on-github),
    and the run starts by itself once its evidence
    is collected. What was approved is printed in the run's own terminal, with the
-   account and any part of the discussion that could not be read. It asks for a
-   **Review** instead when a limit holds it, when it was started by this command, or
+   account and any part of the discussion that could not be read. It asks for
+   [your approval](#terminal-approval) first when a limit holds it, when it was started by this command, or
    when Dispatcher was closed before the run asked.
-   A **Review**, or `agent-dispatcher approve`, names the model, account,
+   Its details, or `agent-dispatcher approve`, name the model, account,
    organization, issue and repository revisions, and any part of the issue's
    discussion that could not be read. A published revision that your checkout
    lacks is fetched first, without changing its branches or files. A partial clone
@@ -1123,11 +1130,11 @@ and returns, printing the assignment id. In that child:
    by itself; Ctrl+C twice ends it without one.
 4. Choose **Stop** to cancel rather than detach. A stop request never frees a
    slot. An uncertain shutdown keeps the reservation. After shutdown open
-   the run under **Triage runs** and choose **Read proposal**, or reopen it with the printed id:
+   the run under **Triage runs** and choose **Read whole report**, or reopen it with the printed id:
    `agent-dispatcher triage-result <assignment>`.
-5. A proposal that was not applied stands under **Needs you** as **proposal waits**. Open it
-   for the reason, then choose **Apply proposal**, which applies it to the issue as it is now,
-   or **Leave issue as it is**.
+5. A proposal that was not applied stands under **Needs you** as **approve result**. Open it
+   for the reason, then choose **Approve**, which updates the issue as it is now,
+   or **Leave the issue as it is**.
 6. One that needs your decision says **your decision** there. Choose **Answer and continue**,
    read what it asks and [write your answer](#writing-to-an-agent). The same agent then
    investigates the issue again with it. The answer stays on this Mac and goes to that agent

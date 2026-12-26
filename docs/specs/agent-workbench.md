@@ -187,8 +187,16 @@ The TUI and the panel SHALL list the triage runs under a header of their own and
 - WHEN some runs ended without a proposal
 - THEN one line counts them until the operator opens it, and every other run has a row with its outcome and, once it is over, how long ago that was; the line stays as the operator left it after a restart
 
+#### Scenario: what needs the operator comes first
+- WHEN runs wait for the operator, go on and are done
+- THEN they stand in that order under Needs you, Running and Done, with the issue's title under each that waits or goes on
+
+#### Scenario: a run that waits or goes on
+- WHEN the operator presses Enter or Right on it, in the list or under Needs you
+- THEN its own screen opens with what it asks or does and with its actions, and the same screen follows it to its end
+
 #### Scenario: a fresh start
-- WHEN the operator presses Clear under the list
+- WHEN the operator presses Clear below the list
 - THEN every finished run goes into that one line, also after a restart, and still opens from there; a run that goes on or whose proposal waits for the operator stays, and nothing of any run is removed
 
 #### Scenario: a run that is over
