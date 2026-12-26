@@ -11,7 +11,10 @@ import pytest
 from agent_dispatcher import controls, drive, planning, seat
 from agent_dispatcher.planning import Failed
 
-pytestmark = pytest.mark.spec("Every step in the agent's own session")
+pytestmark = [
+    pytest.mark.integration,  # each test starts real programs
+    pytest.mark.spec("Every step in the agent's own session"),
+]
 CLIENT = (
     "import json,os,sys,time; json.dump(dict(os.environ), open(sys.argv[1],'w')); time.sleep(60)"
 )
