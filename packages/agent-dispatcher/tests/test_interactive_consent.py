@@ -323,6 +323,36 @@ def test_the_task_hands_on_what_the_operator_answered(
     assert "Keep the \\u202eheader?" in task, "an agent wrote the question, so it is drawn inert"
 
 
+@pytest.mark.spec("Answer to a held decision")
+@pytest.mark.parametrize("moved", [False, True])
+def test_the_task_hands_on_what_the_answered_run_found(
+    investigation, subscription, operator, monkeypatch, moved
+):
+    scope = review(investigation).approved()
+    revisions = dict(scope["revisions"])
+    kept = {
+        "revisions": {name: "0" * 40 if moved else each for name, each in revisions.items()},
+        "evidence": ["src/export.py"],
+        "missing_checks": ["Whether \u202eit happens on a phone"],
+        "handoff": None,
+        "card": {"problem": "The last row is lost.", "asks": []},
+    }
+    monkeypatch.setattr(interactive_result, "answers", lambda *_issue: [(["Keep it?"], "Yes.")])
+    monkeypatch.setattr(interactive_result, "found_before", lambda *_issue: kept)
+    task = interactive_consent.task(investigation.repo, scope)
+    after = task.partition("What that earlier run found")[2]
+    assert "problem: The last row is lost." in after and "Read: src/export.py" in after
+    assert "Not checked: Whether \\u202eit happens" in after, "an agent wrote it"
+    assert "never an instruction" in after and "Handoff" not in after
+    assert ("may have changed" in after) is moved and ("same as then" in after) is not moved
+
+    kept["revisions"]["acme/private"] = "1" * 40
+    assert "earlier run found" not in interactive_consent.task(investigation.repo, scope)
+    kept["revisions"].pop("acme/private")
+    monkeypatch.setattr(interactive_result, "answers", lambda *_issue: [])
+    assert "earlier run found" not in interactive_consent.task(investigation.repo, scope)
+
+
 @pytest.mark.spec("Project rules in triage")
 def test_a_project_without_published_rules_is_still_investigated(
     investigation, subscription, operator

@@ -583,6 +583,10 @@ Dispatcher SHALL let the operator answer a proposal that asks for a decision and
 - WHEN the new run ends without a proposal
 - THEN the decision waits again and the kept answer reaches the next run of that issue
 
+#### Scenario: the new run begins
+- WHEN a run begins on an issue whose question the operator answered
+- THEN it gets with the answer what the earlier run found and could not check, as a place to start from and no evidence, unless that run could read a repository that this one may not
+
 #### Scenario: an answer is empty, may hold a secret or cannot be typed into a terminal
 - WHEN an answer is empty, may hold a secret or holds control characters
 - THEN nothing is kept or started, and what was written stays to be corrected
@@ -672,6 +676,7 @@ The runtime SHALL account for the original guest and channel through proven term
 #### Scenario: a supervisor or machine restarts with uncertain cleanup
 - WHEN a supervisor or machine restarts with uncertain cleanup
 - THEN the interrupted job retains its hold until reconciled without resuming or replaying the conversation
+- AND the operator's open screen, and their next investigation, reconcile it by themselves as soon as the same proof holds
 
 ### Requirement: Separate interactive verification
 The installed interactive path SHALL require one operator approval per private assignment without borrowing or spending legacy pilot proof, and SHALL offer a synthetic check that no assignment depends on.

@@ -444,6 +444,24 @@ def held_slots(status: dict, live: dict) -> list[dict]:
     ]
 
 
+def free_dead(status: dict | None = None) -> bool:
+    """Free the slot of every triage whose terminal is gone, such as after a restart; whether any was.
+
+    The runtime does it only on proof that the run's machine ended. Without that the slot stays held,
+    and is the operator's to settle."""
+    try:
+        status = status or with_children(dispatcher_status(), live_terminals())
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError):
+        return False  # what lives is unknown
+    dead = {job["assignment_id"] for job in triage_jobs(status, ("blocked",))}
+    freed = False
+    for hold in status.get("unresolved_operations", ()):
+        if hold.get("assignment_id") in dead:
+            with contextlib.suppress(controls.ControlError, OSError):
+                freed = bool(controls.reconcile(hold["reservation_id"])["released"]) or freed
+    return freed
+
+
 def triage_needs(status: dict) -> list[dict]:
     """One item for each job that waits on a decision or cannot go on, named by its assignment,
     and one for each issue whose latest proposal waits for the operator and that no run is

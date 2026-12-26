@@ -1078,6 +1078,13 @@ def refresh_quota() -> str:
     return "done"
 
 
+def read_overview() -> dict:
+    """The overview, once the slots of runs that died are free again."""
+    answer = overview.overview()
+    freed = overview.free_dead(answer["dispatcher"])
+    return overview.overview() if freed else answer
+
+
 def release(reservation: str) -> str:
     result = controls.reconcile(reservation)
     text = "released" if result["released"] else "already released, nothing changed"
@@ -1186,7 +1193,7 @@ class Screen:
         else:
             self.loading = True
             self.picked.clear()
-            self.start(overview.overview, partial(self._loaded, self.answer))
+            self.start(read_overview, partial(self._loaded, self.answer))
             if queue and self.answer is None:
                 self._runs()  # the controls need not wait for the first project scan
         if queue and not self.queue_loading:

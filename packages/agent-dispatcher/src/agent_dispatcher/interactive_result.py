@@ -290,6 +290,16 @@ def answered(assignment: str) -> bool:
 
 def answers(repository: str, number: int) -> list[tuple[list[str], str]]:
     """What the operator was asked about this issue and answered, the latest last."""
+    return [(asked(kept), said) for kept, said in _answered(repository, number)][-ANSWERS:]
+
+
+def found_before(repository: str, number: int) -> dict | None:
+    """The proposal that the operator answered last for this issue; None where they answered none."""
+    before = _answered(repository, number)
+    return before[-1][0] if before else None
+
+
+def _answered(repository: str, number: int) -> list[tuple[dict, str]]:
     found = []
     for note in _path("any").parent.glob("*.answer.json"):
         try:
@@ -299,8 +309,8 @@ def answers(repository: str, number: int) -> list[tuple[list[str], str]]:
             continue
         issue = (kept["issue"]["repository"].casefold(), kept["issue"]["number"])
         if _shaped(said, {"answer": str}) and issue == (repository.casefold(), number):
-            found.append((at, asked(kept), said["answer"]))
-    return [(lines, said) for _, lines, said in sorted(found)][-ANSWERS:]
+            found.append((at, note.name, kept, said["answer"]))
+    return [(kept, said) for _, _, kept, said in sorted(found, key=lambda row: row[:2])]
 
 
 def _note(path: Path, value: dict, what: str) -> None:

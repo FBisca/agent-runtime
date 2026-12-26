@@ -174,9 +174,10 @@ def _open_check(args, launcher) -> None:
 
 def _open_investigation(args, launcher) -> None:
     """Open the child that investigates the issue the queue picks now."""
-    from . import cli  # which imports this module
+    from . import cli, overview  # which import this module
 
     route = _route(args, launcher)
+    overview.free_dead()
     selected = cli.selection(Path.cwd(), args.issue, args.any)
     if args.any and not selected:
         raise controls.ControlError(
