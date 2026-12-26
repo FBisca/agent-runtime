@@ -140,10 +140,11 @@ def create(
     work: list[Path],
     read: Sequence[Path] = (),
     team: bool = True,
+    hands_in: Path | None = None,
 ) -> Path:
     """Open this run's place and return its file. `work` is every folder it may change and start an
     agent in, and `read` what it may read beside the settings' folders. An agent without a `team`
-    gets no tools to reach others. A refusal leaves nothing."""
+    gets no tools to reach others; what it hands in goes to `hands_in`. A refusal leaves nothing."""
     where = places.place(step, repository)
     if where.kind != "sandbox":
         raise Refused(f"{step} runs in a {where.kind}, which opens no folder of this Mac")
@@ -161,7 +162,7 @@ def create(
     except FileExistsError:
         raise Refused(f"{name} has a place already: {own}") from None
     try:
-        return _created(own, where, command, work, read, team)
+        return _created(own, where, command, work, read, team, hands_in)
     except BaseException:
         _removed(own)
         raise
@@ -174,6 +175,7 @@ def _created(  # noqa: PLR0913 - what `create` was asked for
     work: list[Path],
     read: Sequence[Path],
     team: bool,
+    hands_in: Path | None,
 ) -> Path:
     from agent_runtime import place
 
@@ -217,6 +219,7 @@ def _created(  # noqa: PLR0913 - what `create` was asked for
                 **caches,
             },
             team=team,
+            hands_in=hands_in,
         )
     except place.PlaceError as error:
         raise Refused(str(error)) from error

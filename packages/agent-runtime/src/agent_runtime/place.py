@@ -121,12 +121,14 @@ def create(  # noqa: PLR0913 - each is one line of the place
     local_ports=False,
     variables=None,
     team=True,
+    hands_in=None,
 ):
     """Write the place down in `folder` and return its file. `sandbox` is the command that runs the
     sandbox, and `variables` is what commands get beside the usual ones. This Mac opens the `work`
     folders again later, so what it would run or obey there is kept, and an agent starts in one of
     them; `scratch` is for the run alone. A `read` folder is never written, also inside the others.
     Without a `team`, an agent gets none of the runtime's tools: it starts and stops no other.
+    `hands_in` is the folder of the program that takes what an agent hands in (hand_in.py).
     """
     from . import pi_mcp  # the launcher runs this file alone, without its package
 
@@ -157,7 +159,9 @@ def create(  # noqa: PLR0913 - each is one line of the place
         "local_ports": bool(local_ports),
         "sandbox": [*map(str, sandbox), "--settings", str(commands)],
         "environment": environment,
-        "servers": {pi_mcp.SERVER: _server(pi_mcp)} if team else {},
+        "servers": {pi_mcp.SERVER: _server(pi_mcp)} if team or hands_in else {},
+        "team": bool(team),
+        "hands_in": str(Path(hands_in).resolve()) if hands_in else "",
         "shell": str(shell),
     }
     _write(commands, json.dumps(_commands(place), indent=1))

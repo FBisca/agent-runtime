@@ -48,10 +48,16 @@ STAND_IN = """\
 import json, os, pathlib, sys, time
 here = pathlib.Path(__file__).parent
 who = pathlib.Path(__file__).name
+place = pathlib.Path(os.environ.get("AGENT_RUNTIME_PLACE", "/nothing"))
+into = json.loads(place.read_text()).get("hands_in") if place.exists() else ""  # a leader has it
 turns = json.loads((here / "turns.json").read_text())
-at = len(list(here.glob("turn-*")))
-(here / f"turn-{{at}}").write_text(json.dumps([sys.argv[1:], dict(os.environ), os.getcwd()]))
-turn = turns[at]
+
+def taken(argv):
+    at = len(list(here.glob("turn-*")))
+    (here / f"turn-{{at}}").write_text(json.dumps([argv, dict(os.environ), os.getcwd()]))
+    return turns[at]
+
+turn = {{}} if into else taken(sys.argv[1:])
 home = pathlib.Path(os.getcwd())
 given = lambda *names: next(sys.argv[sys.argv.index(n) + 1] for n in names if n in sys.argv)
 if who == "claude":
@@ -87,6 +93,49 @@ def answer(said):
         keep("toolResult", text("x = 1"))
         keep("assistant", text(said), "stop")
 
+def leads():  # stays open, and does one turn for each line that is typed
+    with open(here / "opened", "a") as file:
+        file.write(json.dumps(sys.argv[1:]) + "\\n")
+    typed, read = here / "typed", 0
+    typed.touch()
+    read = len(typed.read_text().splitlines())
+    last = "" if sys.argv[-2] in ("--session-id", "--resume") else sys.argv[-1]
+    if "nothing needs a decision yet" in last:
+        keep("user", last if who == "claude" else text(last))
+        answer("It begins.")
+        last = ""
+    while True:
+        lines = typed.read_text().splitlines()
+        fresh, read = ([last] if last else []) + lines[read:], len(lines)
+        last = ""
+        for line in fresh:
+            keep("user", line if who == "claude" else text(line))
+            kept = False
+            while not kept:
+                turn = taken([line])
+                if turn.get("dies"):
+                    sys.exit(1)
+                kept = "hands" not in turn
+                if not kept:
+                    kept = hands(*turn["hands"])
+            answer(turn.get("said", "Done."))
+        time.sleep(0.02)
+
+def hands(what, content):
+    at = f"{{time.time_ns()}}"
+    asked, reply = (pathlib.Path(into, at + end) for end in (".call.json", ".reply.json"))
+    asked.with_suffix(".new").write_text(json.dumps({{"what": what, "content": content}}))
+    asked.with_suffix(".new").rename(asked)
+    while not reply.exists():
+        time.sleep(0.02)
+    said = json.loads(reply.read_text())
+    asked.unlink(), reply.unlink()
+    with open(here / "replies", "a") as file:
+        file.write(json.dumps(said) + "\\n")
+    return said["kept"]
+
+if into:
+    leads()
 if turn.get("mute"):
     sys.exit(turn["code"]) if "code" in turn else time.sleep(60)
 if turn.get("early") and who == "pi":

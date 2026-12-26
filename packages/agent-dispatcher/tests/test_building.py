@@ -10,7 +10,8 @@ import time
 
 import pytest
 import stand_ins
-from agent_dispatcher import building, places, planning, run_place, team_board
+from agent_dispatcher import building, drive, leader, places, planning, run_place, team_board
+from test_plan_card import ASK
 from test_plan_check import BRIEF, PLAN
 from test_planning import STAND_IN, home, quick  # noqa: F401 - the same repositories and settings
 
@@ -40,6 +41,18 @@ BOTH = {
 }
 
 
+# The terminals: none is listed, and what is typed into one is kept for the stand-in in it.
+HC = """\
+#!{python}
+import json, sys
+if sys.argv[1] == "send":
+    with open("{typed}", "a") as file:
+        file.write(sys.argv[3] + "\\n")
+else:
+    print(json.dumps({{"terminals": []}}))
+"""
+
+
 # For a test of how the agents of a client are started. What a build is held to is the same for both.
 either_client = pytest.mark.parametrize("build", ["claude", "pi"], indirect=True)
 
@@ -55,6 +68,8 @@ def build(home, tmp_path, monkeypatch, request):  # noqa: F811
     monkeypatch.setenv("STAND_INS", str(world))
     monkeypatch.delenv("AGENT_RUNTIME_HOME", raising=False)
     monkeypatch.setattr(building, "LOOK_SECONDS", 0.05)
+    monkeypatch.setattr(leader, "SILENT_SECONDS", 0.3)
+    monkeypatch.setattr(leader, "READY_SECONDS", 1)
     monkeypatch.setattr(planning, "WAIT_SECONDS", 0.1)
     monkeypatch.setattr(building, "WAITS", ("--idle-interval", "0", "--settle-seconds", "0"))
     (world / "origin").symlink_to(home / "work/app.git")
@@ -63,6 +78,7 @@ def build(home, tmp_path, monkeypatch, request):  # noqa: F811
         "agent-runtime": stand_ins.program("agent-runtime", "runtime"),
         "sandbox": '#!/bin/sh\nexec /bin/bash -c "$4"\n',  # --settings <file> -c <command>
         client: STAND_IN.format(python=sys.executable),
+        "hc": HC.format(python=sys.executable, typed=programs / "typed"),
     }
     for name, text in listed.items():
         (programs / name).write_text(text)
@@ -98,6 +114,7 @@ def build(home, tmp_path, monkeypatch, request):  # noqa: F811
         issue = {"title": "Last row", "url": "https://example.com/7", "body": "", "comments": []}
         (run.folder / "issue.json").write_text(json.dumps(issue))
         (run.folder / "checkout").write_text(str(home / "work/app"))
+        (run.folder / "terminal").write_text("t1")
         return again(name)
 
     return held
@@ -211,6 +228,7 @@ def test_a_larger_plan_goes_through_a_trunk_into_one_pull_request(build):
     board = team_board.read(run.id)
     assert board is not None
     assert [(row["name"], row["state"]) for row in board["agents"]] == [
+        ("lead", "done"),
         ("T1", "done"),
         ("T2", "done"),
     ]
@@ -218,7 +236,8 @@ def test_a_larger_plan_goes_through_a_trunk_into_one_pull_request(build):
 
 
 def decides(**answer):
-    return {"said": f"I read it.\n{json.dumps(answer)}"}
+    kind = "decision" if "action" in answer else "question"
+    return {"hands": [kind, {"ticket": "T1"} | answer if kind == "decision" else answer]}
 
 
 RETRY = decides(action="retry", reason="The checkout is sound.")
@@ -238,7 +257,9 @@ def test_the_lead_decides_for_a_ticket_that_is_stuck_and_says_why(build):
     assert "T1: retry. Why: The checkout is sound." in pull["body"]
     place = json.loads((run_place.folder(f"{run.id}-lead") / "place" / "place.json").read_text())
     assert place["work"] == [str(run.folder / "lead")]
-    assert place["servers"] == {}, "nor does it reach the agents of the run"
+    assert (place["team"], place["hands_in"]) == (False, str(run.folder / "handed-in")), (
+        "it hands in, and reaches no agent of the run"
+    )
     assert str(run.folder / "desk/work/app") in place["read"], "it changes nothing it reads"
 
 
@@ -300,21 +321,118 @@ def test_a_ticket_of_a_person_waits_for_them_and_the_build_goes_on(build, owner)
 @pytest.mark.spec("A plan sent back goes on where it was")
 def test_a_build_that_failed_goes_on_from_where_it_stood(build, goes_on, tmp_path):
     said = {"said": "I cannot say."}
-    run = build(TWO, {**BOTH, "T2": {**BOTH["T2"], "blocked": [1]}}, *[said] * 5, RETRY)
-    assert (run.phase, run.note) == ("failed", "nobody could decide about T2")
+    again_t2 = decides(ticket="T2", action="retry", reason="The checkout is sound.")
+    run = build(TWO, {**BOTH, "T2": {**BOTH["T2"], "blocked": [1]}}, *[said] * 4, again_t2)
+    assert (run.phase, run.note) == ("failed", "the leader handed nothing in")
     assert [each["state"] for each in pulls().values()] == ["MERGED"]
     run = goes_on()
     assert run.phase == "ready", run.note
     assert len(pulls()) == 3 and pulls()["3"]["baseRefName"] == "main"
-    turns = (tmp_path / "programs").glob("turn-*")
-    first, *_, last = [
-        json.loads(each.read_text())[0]
-        for each in sorted(turns, key=lambda each: int(each.name.partition("-")[2]))
-    ]
+    first, second = map(json.loads, (tmp_path / "programs/opened").read_text().splitlines())
     told = "# Answer what the build of a plan asks"
-    assert told in first[-1] and told not in last[-1], "its lead knows its task"
-    named = "--session-id"
-    assert first[first.index(named) + 1] in last, "in the conversation it had"
+    assert told in first[-1] and told not in second[-1], "it knows its task"
+    assert first[first.index("--session-id") + 1] in second, "in the conversation it had"
+
+
+@either_client
+@pytest.mark.spec("Every step in the agent's own session")
+def test_the_leader_stays_open_and_its_drive_stands_under_it(build, owner, monkeypatch, tmp_path):
+    """From the start, while a question waits for the owner, and after each decision."""
+    opened = []
+
+    def under(name, program, cwd):
+        opened.append(name)
+        subprocess.Popen(program, cwd=cwd, stdout=subprocess.DEVNULL, start_new_session=True)
+        return "t5"
+
+    monkeypatch.setattr(building.triage_terminal, "lead", under)
+    owner("Go on.")
+    run = build(PLAN, STUCK, decides(**ASK), RETRY)
+    assert run.phase == "ready", run.note
+    assert opened == [run.drive] == run.sessions("drive") and run.drive.startswith("drive-app-7-")
+    (session,) = (tmp_path / "programs/opened").read_text().splitlines()
+    assert "nothing needs a decision yet" in session, "it is opened once, before anything is asked"
+    asked, answered = (tmp_path / "programs/typed").read_text().splitlines()
+    assert "T1 asks for a decision: read " in asked and "The owner answered: Go on." in answered
+    kept = [json.loads(e) for e in (tmp_path / "programs/replies").read_text().splitlines()]
+    assert [each["kept"] for each in kept] == [True, True]
+    assert "their answer comes here" in kept[0]["says"]
+    log = (run.folder / "driver.log").read_text()
+    drives = json.loads((run.folder / "driver.json").read_bytes())
+    assert "T1" in log and drive.began(drives["pid"]) != drives["began"], "it ends with the build"
+
+
+def kept(tmp_path, name):
+    file = tmp_path / "programs" / name
+    return file.read_text().splitlines() if file.exists() else []
+
+
+@either_client
+@pytest.mark.spec("Every step in the agent's own session")
+def test_a_leader_that_dies_is_opened_once_more_in_its_conversation(build, tmp_path):
+    run = build(PLAN, STUCK, {"dies": True}, RETRY)
+    assert run.phase == "ready", run.note
+    first, second = map(json.loads, kept(tmp_path, "opened"))
+    assert first[first.index("--session-id") + 1] in second
+    assert "T1 asks for a decision" in second[-1], "what it was asked is asked again"
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_a_leader_that_dies_again_stops_the_build(build, goes_on, tmp_path):
+    run = build(PLAN, STUCK, {"dies": True}, {"dies": True}, RETRY)
+    assert run.phase == "failed" and "Go on opens it again" in run.note
+    assert len(kept(tmp_path, "opened")) == 2
+    assert goes_on().phase == "ready", "and it goes on from there"
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_a_build_of_an_earlier_version_goes_on_with_a_leader_that_can_hand_in(
+    build, goes_on, tmp_path
+):
+    said = {"said": "I cannot say."}
+    run = build(PLAN, STUCK, *[said] * 4, RETRY)
+    assert run.phase == "failed"
+    file = run_place.folder(f"{run.id}-lead") / "place" / "place.json"
+    place = json.loads(file.read_text())
+    file.chmod(0o600)
+    file.write_text(json.dumps({**place, "hands_in": "", "servers": {}}))
+    assert goes_on().phase == "ready"
+    assert json.loads(file.read_text())["hands_in"] == str(run.folder / "handed-in")
+    last = json.loads(kept(tmp_path, "opened")[-1])
+    assert "# Answer what the build of a plan asks" in last[-1], "it is told the new way"
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_no_request_is_written_where_its_leader_could_leave_a_link(build):
+    run = build(PLAN, STUCK, RETRY)
+    assert (run.folder / "given" / "T1-1.md").is_file()
+    assert not [each for each in (run.folder / "lead").rglob("*") if each.suffix == ".md"]
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_a_line_that_never_reached_the_leader_is_typed_again(build, tmp_path, monkeypatch):
+    monkeypatch.setattr(leader, "UNHEARD_SECONDS", 0.5)
+    typed, lost = leader.Leader._type, []
+
+    def loses(agent):
+        if lost:
+            return typed(agent)
+        lost.append(agent._said)
+        agent._due = leader.math.inf
+
+    monkeypatch.setattr(leader.Leader, "_type", loses)
+    run = build(PLAN, STUCK, RETRY)
+    assert run.phase == "ready", run.note
+    assert kept(tmp_path, "typed") == lost, "the request itself, not a reminder of it"
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_an_answer_about_another_step_is_not_taken(build, tmp_path):
+    late = decides(ticket="T2", action="skip", reason="It was about the other one.")
+    run = build(PLAN, STUCK, late, RETRY)
+    assert run.phase == "ready", run.note
+    said = [json.loads(each) for each in kept(tmp_path, "replies")]
+    assert [each["kept"] for each in said] == [False, True] and "about T1" in said[0]["says"]
 
 
 def test_a_trunk_that_holds_other_work_is_left_alone(build, home):  # noqa: F811
@@ -451,7 +569,7 @@ def test_a_driver_that_outlived_its_run_is_ended_and_no_other_program(tmp_path, 
         (run.folder / "driver.json").write_text('{"pid": 1')
         building._left(run)
         assert program.poll() is None, "the number is another program's by now"
-        kept["began"] = building._began(program.pid)
+        kept["began"] = building.drive.began(program.pid)
         (run.folder / "driver.json").write_text(json.dumps(kept))
         threading.Thread(target=program.wait, daemon=True).start()  # as its new parent does
         building._left(run)
@@ -468,26 +586,33 @@ def test_a_merge_that_stays_due_ends_the_build(build, monkeypatch):
 
 
 def test_a_ticket_that_went_on_by_itself_needs_no_decision(tmp_path, monkeypatch):
-    file, turns = tmp_path / "request.json", []
+    file, told = tmp_path / "request.json", []
     request = {"status": "open", "reason": "stuck", "menu": ["retry"], "kind": "blocked"}
     file.write_text(json.dumps(request))
 
-    def turn(_lead, message):
-        turns.append(message)
-        file.write_text(json.dumps(request | {"status": "resolved"}))  # as the driver closes it
-        return RETRY["said"]
+    class Agent:
+        ask = settled = lambda _agent, says: told.append(says)
+
+        def handed(self):
+            file.write_text(json.dumps(request | {"status": "resolved"}))  # as the driver closes it
+            return RETRY["hands"]
 
     def refused(*_decision):
         raise building.Failed("t1 has no open request")
 
-    monkeypatch.setattr(building.Lead, "_turn", turn)
+    monkeypatch.setattr(building.Lead, "open", lambda _lead: Agent())
     monkeypatch.setattr(building.Lead, "_decide", refused)
     monkeypatch.setattr(building.contracts, "menu_actions", lambda _request: ["retry"])
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     run = building.Build(BUILD, REPOSITORY, 7, "", "pi")
-    lead = building.Lead(run, team_board.Board(BUILD), None)  # ty: ignore[invalid-argument-type]
+    (run.folder / "lead").mkdir(parents=True)
+    (run.folder / "given").mkdir()
+    desk = building.Desk(tmp_path, tmp_path, tmp_path, run.folder / "given", None)  # ty: ignore[invalid-argument-type]
+    lead = building.Lead(run, team_board.Board(BUILD), desk)
     lead.settle("t1", {"request": {"path": str(file)}, "packet": {"unit": "t1"}})
-    assert len(turns) == 1 and run.phase == "building"
+    asked, settled = told
+    assert "T1 asks for a decision" in asked and "nothing is decided" in settled
+    assert run.phase == "building"
 
 
 @pytest.fixture

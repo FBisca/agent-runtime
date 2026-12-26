@@ -12,6 +12,7 @@ import sys
 import threading
 
 from . import (
+    hand_in,  # noqa: E402
     hc_tools,  # noqa: E402
     lead_watch,  # noqa: E402
     profiles,  # noqa: E402
@@ -160,6 +161,13 @@ for _, _, input_schema in TOOLS:
 TOOL_NAMES = [name for name, _, _ in TOOLS]
 
 
+def offered(env):
+    """The tools this session has: in a run's place also the one to hand in, or that one alone."""
+    if hand_in.folder(env) is None:
+        return TOOLS
+    return [*([] if hand_in.alone(env) else TOOLS), hand_in.LISTED]
+
+
 def log(message):
     print("agent-runtime: %s" % message, file=sys.stderr, flush=True)
 
@@ -171,6 +179,8 @@ def tool_result(payload, is_error=False):
 
 def call_tool(name, arguments, env, ctx):
     try:
+        if name == hand_in.NAME:
+            return tool_result(*hand_in.call(arguments, env, ctx.cancelled.is_set))
         return hc_tools.call(name, arguments, env, ctx)
     except Exception as error:  # a tool failure must not kill the server
         log("%s failed: %s" % (name, error))
@@ -225,8 +235,10 @@ def dispatch(method, request_id, params, env):
     elif method == "ping":
         result = {}
     elif method == "tools/list":
-        listed = copy.deepcopy(TOOLS)
-        listed[0][2]["properties"]["cli"]["enum"] = profiles.cli_names(env)
+        listed = copy.deepcopy(offered(env))
+        for name, _, given in listed:
+            if name == "spawn":
+                given["properties"]["cli"]["enum"] = profiles.cli_names(env)
         result = {
             "tools": [
                 {
@@ -240,7 +252,7 @@ def dispatch(method, request_id, params, env):
         }
     elif method == "tools/call":
         name = params.get("name")
-        if name not in TOOL_NAMES:
+        if name not in [each for each, _, _ in offered(env)]:
             return rpc_error(request_id, -32602, "unknown tool: %s" % name)
         arguments = params.get("arguments")
         result = call_tool(
@@ -308,7 +320,7 @@ def hc_tools_dispatch(message, params, env, ctx):
     if not isinstance(params, dict):
         return rpc_error(request_id, -32602, "params must be an object")
     name = params.get("name")
-    if name not in TOOL_NAMES:
+    if name not in [each for each, _, _ in offered(env)]:
         return rpc_error(request_id, -32602, "unknown tool: %s" % name)
     arguments = params.get("arguments")
     try:

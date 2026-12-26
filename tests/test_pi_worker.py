@@ -118,7 +118,7 @@ class PiSpawnTests(ToolCase):
         # Deferred, so Pi's tool_search finds them (it skips tools already declared); report stays
         # declared, because a worker that never loads it never reports.
         self.assertEqual(server["exposure"], "deferred")
-        self.assertEqual(server["toolExposure"], {"report": "direct"})
+        self.assertEqual(server["toolExposure"], {"report": "direct", "hand_in": "direct"})
         # The one line Pi lists for a deferred server: it says what the tools are for.
         for tool in ("spawn", "receive_events", "stop"):
             self.assertIn(tool, server["description"])
