@@ -35,6 +35,7 @@ from agent_orchestrator.driver.state import split_status, state_layout
 from . import (
     controls,
     drive,
+    leader,
     plan_card,
     planning,
     prompts,
@@ -57,7 +58,7 @@ DRIVE = "drive"
 # What the leader starts with. Its session then stays open for its owner.
 BEGINS = (
     "The build starts now and nothing needs a decision yet. Read the brief, then say in at most three"
-    " short sentences what is being built and in which steps. No JSON object this time."
+    " short sentences what is being built and in which steps. Hand nothing in this time."
 )
 SCREEN_LINES = 30  # what the lead gets of a terminal that waits at a prompt
 TICKET = re.compile(r"T\d+[A-Za-z]?")
@@ -631,15 +632,14 @@ class Lead:
 
     def __init__(self, run: Build, board: team_board.Board, desk: Desk):
         self._run, self._board, self._desk = run, board, desk
-        self._agent: planning.Agent | None = None
-        self._whole = ""
+        self._agent: leader.Leader | None = None
 
-    def open(self) -> None:
-        """Open its session, which stays open as long as the build goes on."""
+    def open(self) -> leader.Leader:
+        """Its session, which stays open as long as the build goes on."""
         if self._agent is None:
-            whole = self._instructions()
-            assert self._agent is not None
-            self._agent.rest("" if self._agent.resumed else f"{whole}\n\n{BEGINS}")
+            self._agent, begins = self._instructed()
+            self._agent.open(begins)
+        return self._agent
 
     def look(self) -> None:
         if self._agent:
@@ -647,15 +647,10 @@ class Lead:
 
     def close(self) -> None:
         if self._agent:
-            self._agent.leave()
+            self._agent.close()
 
     def settle(self, name: str, task: dict) -> None:
-        """Answer one open request of the driver's, and stay open for the next."""
-        self._settle(name, task)
-        if self._agent:
-            self._agent.rest()
-
-    def _settle(self, name: str, task: dict) -> None:
+        """Answer one open request of the driver's."""
         run, request = self._run, _request(task)
         if not request:
             return
@@ -663,52 +658,63 @@ class Lead:
         run.asked[ticket] = run.asked.get(ticket, 0) + 1
         run.enter("building", f"decides about {ticket}")
         told, stuck, unread = "", run.asked[ticket] > DECIDES, []
-        said = self._turn(
-            f"{ticket} asks for a decision.\n\n```json\n{json.dumps(request, indent=1)}\n```\n"
-            + (self._screen(ticket) if request.get("event") == "blocked" else "")
-            + ("\nIt was decided too often already: ask the owner now.\n" if stuck else "")
-        )
-        left = planning.ROUNDS
+        agent, left = self.open(), planning.ROUNDS
+        agent.ask(self._request(ticket, request, stuck))
         while left:
             left -= 1
-            answer = _last_object(said)
-            action = answer.get("action")
-            if "question" in answer and not action:
+            what, given = agent.handed()
+            action = given.get("action")
+            if what == "question":
                 try:
-                    told = self.ask(answer, unread)
+                    told = self.ask(given, unread)
                 except plan_card.Refused as error:
                     left += 1  # no more often than a question may be sent back
-                    said = self._turn(f"Your question was not passed on: {error}. Ask it again.")
+                    agent.back(f"Your question was not passed on: {error}. Hand it in again.")
                     continue
-                said = self._turn(f"The owner answered: {told}\nNow decide.")
+                agent.ask(f"The owner answered: {told} Now hand in your decision about {ticket}.")
             elif stuck and not told:
                 told = self.ask(self._further(ticket, request))
-                said = self._turn(f"The owner said: {told}\nNow decide.")
-            elif action not in menu or not str(answer.get("reason") or "").strip():
-                said = self._turn(
-                    f"That is no decision: choose one of {', '.join(menu)}, with a reason."
-                )
+                agent.ask(f"The owner said: {told} Now hand in your decision about {ticket}.")
+            elif str(given.get("ticket")).upper() != ticket:
+                agent.back(f"{ticket} is what waits for a decision: hand in one about {ticket}.")
+            elif action not in menu or not str(given.get("reason") or "").strip():
+                agent.back(f"That is no decision: choose one of {', '.join(menu)}, with a reason.")
             else:
                 if (
                     action in OWNERS
                 ):  # whatever they said before: this they are asked in these words
-                    told = self.ask(self._without(ticket, str(answer["reason"])))
+                    told = self.ask(self._without(ticket, str(given["reason"])))
                     if not YES.fullmatch(told):
-                        said = self._turn(f"It stays. The owner said: {told}\nChoose again.")
+                        agent.ask(f"It stays. The owner said: {told} Hand in another decision.")
                         continue
                 try:
-                    self._decide(ticket, answer)
+                    self._decide(ticket, given)
                 except Failed as error:
                     if not _request(task):  # its agent went on by itself meanwhile
+                        agent.settled("It went on by itself meanwhile, so nothing is decided.")
                         run.enter("building")
                         return
-                    said = self._turn(f"{error}\nCorrect it.")
+                    agent.back(_line(f"{error} Correct it."))
                     continue
                 source = "the lead of the build" + (", with your answer" if told else "")
-                self._noted(ticket, menu, answer, "you" if action in OWNERS else source)
+                self._noted(ticket, menu, given, "you" if action in OWNERS else source)
+                agent.settled()
                 run.enter("building")
                 return
         raise Failed(f"nobody could decide about {ticket}")
+
+    def _request(self, ticket: str, request: dict, stuck: bool) -> str:
+        """The line that asks for a decision. What it is about stands in a file, which the leader reads
+        and whoever looks at its session can read too."""
+        file = self._run.folder / "lead" / f"{ticket}-{self._run.asked[ticket]}.md"
+        file.write_text(
+            f"# {ticket} asks for a decision\n\n```json\n{json.dumps(request, indent=1)}\n```\n"
+            + (self._screen(ticket) if request.get("event") == "blocked" else ""),
+            encoding="utf-8",
+        )
+        asks = "It was decided too often already: hand in a question for the owner first."
+        does = asks if stuck else "Hand in your decision, or a question for the owner."
+        return f"{ticket} asks for a decision: read {file}. {does}"
 
     def _screen(self, ticket: str) -> str:
         """What the terminal of a ticket's agent shows: the lead cannot look for itself."""
@@ -807,32 +813,33 @@ class Lead:
                 kept = self._board.tell({**asked, **told})
                 if not kept["kept"]:
                     raise Failed(f"a question could not be shown: {kept['refused']}")
-        if self._agent:  # its owner can ask it about the question before they answer
-            self._agent.rest()
-        answer = planning._answered(run, self._board, name, told)
+        if self._agent:  # the owner can talk to it about the question before they answer
+            self._agent.keep("The owner is asked. End your turn: their answer comes here.")
+        answer = planning._answered(run, self._board, name, told, self.look)
         self._run.enter("building", "goes on with your answer")
         return answer
 
-    def _turn(self, message: str) -> str:
-        self.open()
-        assert self._agent is not None
-        self._agent.wake()
-        whole = f"{self._whole}\n\n{message}"
-        if not self._agent.begun:  # it was closed before it had said anything
-            message = whole
-        return self._agent.turn(message, lambda said: bool(_last_object(said)), whole)
-
-    def _instructions(self) -> str:
-        """Open the lead's own place, where it can read all of the run and write none of it."""
+    def _instructed(self) -> tuple[leader.Leader, str]:
+        """The leader in its own place, where it can read all of the run and write none of it, and what
+        its session begins with: nothing, where it goes on with a conversation that knows its task."""
         run, desk = self._run, self._desk
         own, name = run.folder / "lead", f"{run.id}-lead"
         own.mkdir(exist_ok=True, mode=0o700)
+        into = leader.folder(run.folder / "handed-in")
         file = run_place.folder(name) / "place" / "place.json"
-        if not file.is_file():
+        with contextlib.suppress(FileNotFoundError):  # one of an earlier version hands in otherwise
+            if not json.loads(file.read_bytes()).get("hands_in"):
+                run_place.close(name)
+        new = not file.is_file()
+        if new:
             desk.trees.mkdir(exist_ok=True)
             read = [desk.code, desk.trees, desk.given, desk.plan.parent, desk.state]
-            file = run_place.create(name, "building", run.repository, [own], read, team=False)
-        self._agent = planning.Agent(run, self._board, "lead", file, own, alone=True)
+            file = run_place.create(
+                name, "building", run.repository, [own], read, team=False, hands_in=into
+            )
+        agent = leader.Leader(run, self._board, "lead", file, own, into)
+        if agent.resumed and not new:
+            return agent, ""
         words = {
             "plan": str(desk.plan.parent),
             "code": str(desk.code),
@@ -841,8 +848,7 @@ class Lead:
             "issue": str(desk.given / "issue.md"),
             "skills": str(desk.given / "skills"),
         }
-        self._whole = planning._prompt("build-lead.md", words)
-        return self._whole
+        return agent, f"{planning._prompt('build-lead.md', words)}\n\n{BEGINS}"
 
 
 def _request(task: dict) -> dict:
@@ -852,16 +858,6 @@ def _request(task: dict) -> dict:
     except (OSError, ValueError, KeyError, TypeError):
         return {}  # the driver has booked it and not written it yet
     return request if request.get("status") == "open" else {}
-
-
-def _last_object(said: str) -> dict:
-    """The object that ends an answer, whatever is said before it."""
-    for at in (at for at, sign in enumerate(said) if sign == "{"):
-        with contextlib.suppress(ValueError):
-            found, end = json.JSONDecoder().raw_decode(said, at)
-            if isinstance(found, dict) and not said[end:].strip("` \n"):
-                return found
-    return {}
 
 
 # GitHub -----------------------------------------------------------------------------------------

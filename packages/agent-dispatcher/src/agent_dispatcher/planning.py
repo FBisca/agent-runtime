@@ -71,8 +71,6 @@ SETTLE_SECONDS, ERROR_SECONDS, LOOK_SECONDS, HELPER_SECONDS = 4.0, 300.0, 0.5, 3
 PERSON_SECONDS = 600
 # How long after an agent it started was last seen at work the runtime may take to wake it.
 WAKE_SECONDS = 30
-# How long an agent's next turn waits for what its open session still says, and for a person there.
-REST_SECONDS, TALK_SECONDS = 300, 60
 # How long a session may show nothing before its row says that it may wait for somebody.
 SILENT_SECONDS = 180
 OWN = ("lead", "reviewer")  # the agents a run starts itself
@@ -1106,13 +1104,20 @@ def _asked(run: Run, board: team_board.Board, file: Path, unread: list[str]) -> 
     return f"The owner answered your question: {answer}\nGo on from there."
 
 
-def _answered(run: Run, board: team_board.Board, name: str, asked: dict) -> str:
+def _answered(
+    run: Run,
+    board: team_board.Board,
+    name: str,
+    asked: dict,
+    meanwhile: Callable[[], object] = lambda: None,
+) -> str:
     """Show the question in the run's terminal too, and wait for the answer given in Dispatcher."""
     run.waits = name
     run.enter("asking", "waits for your answer in Dispatcher")
     for each in ("question", "recommendation", "why"):
         _says(f"       {_line(str(asked.get(each, '')))}")
     while (answer := board.answer_to(name)) is None:
+        meanwhile()
         time.sleep(WAIT_SECONDS)
     return answer
 
@@ -1217,18 +1222,6 @@ SESSION = re.compile(r"[0-9a-f-]{36}")
 SILENT = "has not begun: its terminal may ask you something"
 
 
-@dataclass
-class Rest:
-    """A session that is left open between two turns."""
-
-    held: contextlib.ExitStack
-    closed: Callable[[], int | None]
-    answers: bool  # whether it is at work on something said to it
-    heard: bool = False
-    talks: bool = False  # whether a person said something
-    since: float = field(default_factory=time.monotonic)
-
-
 class Agent:
     """One agent this program starts itself, in its own interactive session on this terminal. A turn is
     one run of its client, which this program ends once the agent has answered; the next turn opens the
@@ -1247,7 +1240,6 @@ class Agent:
         self._file, self._cwd, self._model = file, cwd, MODELS[run.cli][LARGE]
         self._alone, self._doing = alone, "starts"
         self._busy = -math.inf  # when an agent it started was last seen at work
-        self._rest: Rest | None = None
         self._opened(self._earlier())
         self.resumed = self._begun  # whether it goes on with a conversation of an earlier run
 
@@ -1288,69 +1280,6 @@ class Agent:
         self._opened()
         return self._turn(anew, over)
 
-    def rest(self, message: str = "") -> None:
-        """Leave its session open on this terminal until its next turn, so that its owner can read it
-        and talk to it. `message` is what it begins with, where it has no conversation yet."""
-        self.wake()
-        program, env = self._client(message)
-        held = contextlib.ExitStack()
-        lend = held.enter_context(triage_terminal.lent())
-        child = subprocess.Popen(program, cwd=self._cwd, env=env, process_group=0)
-        held.callback(_end, child)
-        lend(child.pid)
-        self._rest = Rest(held, partial(_code, child, lend), bool(message))
-        self._doing = "watches over the run"
-        self._tell("waiting")
-
-    def look(self) -> bool:
-        """Read along while it rests; whether its session is still open."""
-        if (rest := self._rest) is None:
-            return False
-        closed = rest.closed() is not None  # before the look, so that nothing is missed
-        for heard in map(_heard, self._lines()):
-            rest.since = time.monotonic()
-            if heard.prompt:
-                rest.talks = rest.talks or rest.heard and not heard.prompt.startswith(PROGRAMS)
-                rest.answers = not heard.broken
-            elif heard.ended or heard.broken or heard.failed:
-                rest.answers = False
-            rest.heard = True
-        if closed:
-            self._rested()
-        return not closed
-
-    def wake(self) -> None:
-        """End the rest. What it says at the moment it may finish, and so may whoever talks to it."""
-        until = time.monotonic() + REST_SECONDS
-        while self.look() and (rest := self._rest) and time.monotonic() < until:
-            talked = rest.talks and time.monotonic() - rest.since < TALK_SECONDS
-            if not rest.answers and not talked:
-                break
-            time.sleep(LOOK_SECONDS)
-        self._rested()
-
-    def leave(self) -> None:
-        """End its session for good: the run is over, whatever is said there."""
-        if self._rest:
-            self._rested()
-            self._doing = "closed with the run"
-            self._tell("done")
-
-    @property
-    def begun(self) -> bool:
-        """Whether there is a conversation to go on with."""
-        return self._begun
-
-    def _rested(self) -> None:
-        if self._rest is None:
-            return
-        rest, self._rest = self._rest, None
-        rest.held.close()
-        self._lines()  # what was said meanwhile is no answer to what comes next
-        self._begun = self._kept is not None
-        if self._begun:
-            self._remembered()
-
     def _client(self, message: str) -> tuple[list[str], dict[str, str]]:
         """The program that opens its conversation, and what that finds around it."""
         from agent_runtime import pi_mcp, place
@@ -1358,9 +1287,8 @@ class Agent:
         env = {**os.environ, place.VARIABLE: str(self._file)}
         # However long the owner took to answer, the client goes on without a question of its own.
         env["CLAUDE_CODE_RESUME_THRESHOLD_MINUTES"] = "1000000"
-        if (
-            self._run.cli == "pi" and not self._alone
-        ):  # which finds the runtime's tools in its own settings only
+        # Pi finds the runtime's tools in its own settings only.
+        if self._run.cli == "pi" and (place.load(env) or {}).get("servers"):
             try:
                 pi_mcp.ensure(env)
             except pi_mcp.PiMcpError as error:
@@ -1368,7 +1296,6 @@ class Agent:
         return place.within(self._program(message), self._run.cli, env), env
 
     def _turn(self, message: str, over: Callable[[str], bool]) -> str:
-        self.wake()
         program, env = self._client(message)
         self._tell("working")
         stop = threading.Event()

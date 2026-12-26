@@ -22,9 +22,10 @@ DISPATCH = {"AGENT_RUNTIME_DISPATCH": "1"}
 # Pi tells its model to find MCP tools with tool_search, and tool_search skips a tool already declared:
 # with every tool declared, a lead that searched for `spawn` was told no such tool exists. Deferred
 # tools are found and loaded by that search and cost no context until then. `report` stays declared:
-# the worker's brief names it, and a worker that never loads it finishes and never reports.
+# the worker's brief names it, and a worker that never loads it finishes and never reports. So does
+# `hand_in`, which only an agent of a supervised run has.
 EXPOSURE = "deferred"
-TOOL_EXPOSURE = {"report": "direct"}
+TOOL_EXPOSURE = {"report": "direct", "hand_in": "direct"}
 # Pi lists a deferred server in its system prompt with one line, this one; without it the line is the
 # bare name, and nothing tells the model that a request to start a worker is answered here.
 DESCRIPTION = (

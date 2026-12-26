@@ -48,14 +48,16 @@ STAND_IN = """\
 import json, os, pathlib, sys, time
 here = pathlib.Path(__file__).parent
 who = pathlib.Path(__file__).name
-silent = sys.argv[-2] in ("--session-id", "--resume")
-rests = silent or "nothing needs a decision yet" in sys.argv[-1]  # a leader that is left open
-if not rests:
-    turns = json.loads((here / "turns.json").read_text())
+place = pathlib.Path(os.environ.get("AGENT_RUNTIME_PLACE", "/nothing"))
+into = json.loads(place.read_text()).get("hands_in") if place.exists() else ""  # a leader has it
+turns = json.loads((here / "turns.json").read_text())
+
+def taken(argv):
     at = len(list(here.glob("turn-*")))
-    kept = json.dumps([sys.argv[1:], dict(os.environ), os.getcwd()])
-    (here / f"turn-{{at}}").write_text(kept)
-turn = {{}} if rests else turns[at]
+    (here / f"turn-{{at}}").write_text(json.dumps([argv, dict(os.environ), os.getcwd()]))
+    return turns[at]
+
+turn = {{}} if into else taken(sys.argv[1:])
 home = pathlib.Path(os.getcwd())
 given = lambda *names: next(sys.argv[sys.argv.index(n) + 1] for n in names if n in sys.argv)
 if who == "claude":
@@ -91,13 +93,49 @@ def answer(said):
         keep("toolResult", text("x = 1"))
         keep("assistant", text(said), "stop")
 
-if rests:
-    with open(here / "rests", "a") as file:
+def leads():  # stays open, and does one turn for each line that is typed
+    with open(here / "opened", "a") as file:
         file.write(json.dumps(sys.argv[1:]) + "\\n")
-    if not silent:
-        keep("user", sys.argv[-1] if who == "claude" else text(sys.argv[-1]))
+    typed, read = here / "typed", 0
+    typed.touch()
+    read = len(typed.read_text().splitlines())
+    last = "" if sys.argv[-2] in ("--session-id", "--resume") else sys.argv[-1]
+    if "nothing needs a decision yet" in last:
+        keep("user", last if who == "claude" else text(last))
         answer("It begins.")
-    time.sleep(60)
+        last = ""
+    while True:
+        lines = typed.read_text().splitlines()
+        fresh, read = ([last] if last else []) + lines[read:], len(lines)
+        last = ""
+        for line in fresh:
+            keep("user", line if who == "claude" else text(line))
+            kept = False
+            while not kept:
+                turn = taken([line])
+                if turn.get("dies"):
+                    sys.exit(1)
+                kept = "hands" not in turn
+                if not kept:
+                    kept = hands(*turn["hands"])
+            answer(turn.get("said", "Done."))
+        time.sleep(0.02)
+
+def hands(what, content):
+    at = f"{{time.time_ns()}}"
+    asked, reply = (pathlib.Path(into, at + end) for end in (".call.json", ".reply.json"))
+    asked.with_suffix(".new").write_text(json.dumps({{"what": what, "content": content}}))
+    asked.with_suffix(".new").rename(asked)
+    while not reply.exists():
+        time.sleep(0.02)
+    said = json.loads(reply.read_text())
+    asked.unlink(), reply.unlink()
+    with open(here / "replies", "a") as file:
+        file.write(json.dumps(said) + "\\n")
+    return said["kept"]
+
+if into:
+    leads()
 if turn.get("mute"):
     sys.exit(turn["code"]) if "code" in turn else time.sleep(60)
 if turn.get("early") and who == "pi":
@@ -499,44 +537,6 @@ def test_an_answer_with_an_odd_line_end_is_one_line_of_the_session(home):
     with open(file, "a") as more:
         more.write(' off"}\n')
     assert agent._lines() == ['{"b": "cut off"}'] and agent._lines() == []
-
-
-@pytest.mark.spec("Every step in the agent's own session")
-def test_an_open_session_finishes_what_it_says_and_lets_a_person_talk(home, monkeypatch):
-    """The next turn waits for both, and a silent session is ended at once."""
-    run = waiting()
-    monkeypatch.setattr(planning, "TALK_SECONDS", 0.6)
-    agent = planning.Agent(run, team_board.Board(run.id), "lead", home, home, alone=True)
-    monkeypatch.setattr(agent, "_client", lambda _message: (["sleep", "60"], dict(os.environ)))
-    agent._sessions().mkdir(parents=True)
-    file = agent._sessions() / f"2026_{agent._session}.jsonl"
-
-    def says(role, words, **more):
-        with open(file, "a") as stream:
-            message = {"role": role, "content": [{"type": "text", "text": words}], **more}
-            stream.write(json.dumps({"type": "message", "message": message}) + "\n")
-
-    def waits():
-        began = time.monotonic()
-        agent.wake()
-        assert not agent.look(), "it is closed"
-        return time.monotonic() - began
-
-    agent.rest("Begin.")
-    threading.Timer(0.3, says, ["assistant", "It begins."], {"stopReason": "stop"}).start()
-    assert 0.2 < waits() < 0.6 and agent.begun
-    agent.rest()
-    assert waits() < 0.3
-    agent.rest()
-    says("user", "Again?")
-    says("assistant", "Yes.", stopReason="stop")
-    agent.look()
-    says("user", "How far is it?")
-    says("assistant", "Half.", stopReason="stop")
-    assert waits() > 0.5
-    agent.rest()
-    agent._rest.held.close()  # whoever sits there closed it
-    assert not agent.look()
 
 
 def test_a_session_that_is_closed_before_its_answer_says_so(plan):

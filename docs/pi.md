@@ -49,7 +49,7 @@ for it - and reaches only the workers of its own team. Register the server in Pi
       "args": ["/absolute/path/to/agent-runtime/server/mcp_server.py"],
       "env": { "AGENT_RUNTIME_DISPATCH": "1" },
       "exposure": "deferred",
-      "toolExposure": { "report": "direct" },
+      "toolExposure": { "report": "direct", "hand_in": "direct" },
       "description": "Start, wait for and stop worker agents (Claude, Codex, Pi): spawn, receive_events, status, stop, report"
     }
   }
