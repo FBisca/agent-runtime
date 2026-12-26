@@ -17,7 +17,7 @@ from agent_dispatcher import (
 )
 from test_queue_report import github, issue, machine, workspace  # noqa: F401
 from test_tui import answer as answered
-from test_tui import report, select, status, text, world  # noqa: F401
+from test_tui import report, select, status, styles, text, world  # noqa: F401
 
 pytestmark = [pytest.mark.spec("Choose any open issue")]
 APP, WEB = "acme/app", "acme/web"
@@ -89,6 +89,106 @@ def test_i_lists_every_open_issue_by_repository(world, ran):  # noqa: F811
     said = "\n".join(text(screen, 72, 50))
     assert "all 4" in said and "app 2" in said and "web 2" in said
     assert "Lists load from the phone" in said and "blocked" in said
+
+
+def assessed(monkeypatch):
+    found = [
+        listed(APP, 7, "Old bug", "blocked", labels=["independent"]),
+        listed(
+            APP, 8, "Clean up", "ready to plan", labels=["independent"], kind="Task", effort="High"
+        ),
+        listed(
+            WEB,
+            7,
+            "Swipe to log",
+            "your decision",
+            decision=True,
+            kind="Feature",
+            effort="Medium",
+            labels=["needs:product", "needs:prototype", "impact:high"],
+            next_step="Log on swipe? Try Undo first.",
+        ),
+        listed(
+            WEB,
+            52,
+            "Missed taps",
+            "ready to plan",
+            kind="Bug",
+            effort="Low",
+            labels=["needs:visual", "impact:medium"],
+            next_step="Show both targets.",
+        ),
+    ]
+    monkeypatch.setattr(issue_list, "read", lambda _: found)
+    return found
+
+
+def test_attention_groups_cross_repositories_without_confusing_equal_numbers(
+    world,  # noqa: F811
+    ran,
+    monkeypatch,
+):
+    assessed(monkeypatch)
+    screen = shows(world, pick=True)
+    words = whole(screen)
+    assert "Decide now" in words and "Review before build" in words
+    assert "Independent" in words and "Unassessed" in words
+    assert names(screen) == ["#7", "#52", "#8", "#7"]
+    assert "#7 web Swipe to log" in words and "#7 app Old bug" in words
+    typed(world, screen, ["\x06"])
+    assert names(screen) == ["#7"] and "Swipe to log" in whole(screen)
+    typed(world, screen, ["\x06"])
+    assert names(screen) == ["#52"]
+    typed(world, screen, ["\x06", "f"])
+    assert not names(screen) and "> f" in whole(screen)
+    typed(world, screen, ["escape", "h", "i", "g", "h"])
+    assert names(screen) == ["#8"] and not ran
+
+
+def test_the_preview_moves_with_the_cursor_on_phone_and_beside_a_wide_list(world, ran, monkeypatch):  # noqa: F811
+    assessed(monkeypatch)
+    screen = shows(world, pick=True)
+
+    def phone():
+        return "\n".join(text(screen, 42, 26))
+
+    assert "[All] Decide Review" in phone() and "Missed taps" in phone()
+    assert "\n\nReview before build" in phone() and "\n\nIndependent" in phone()
+    assert "Feature · Medium effort · High impact" in phone()
+    assert "Product + prototype" in phone() and "Log on swipe? Try Undo first." in phone()
+    screen.press("down")
+    assert "Show both targets." in phone() and "Log on swipe" not in phone()
+    assert "Visual" in next(line for line in phone().splitlines() if line.startswith("#52"))
+    assert not world.jobs and not ran
+    screen.notice = "Long notice. " * 60
+    assert "esc back" in phone()
+    screen.notice = ""
+    writes = []
+    window = SimpleNamespace(
+        getmaxyx=lambda: (26, 120),
+        erase=lambda: None,
+        refresh=lambda: None,
+        addstr=lambda y, x, s, style: writes.append((x, s)),
+    )
+    tui.draw(window, screen, dict.fromkeys(styles(), 0))
+    assert any(x >= 72 and "Show both targets." in s for x, s in writes)
+    assert all(x + tui.cells(s) <= 120 for x, s in writes)
+    screen.press("enter")
+    assert "Low effort" in whole(screen) and "Show both targets." in whole(screen)
+
+
+def test_a_refresh_moves_the_preview_by_identity_or_clears_it(world, ran, monkeypatch):  # noqa: F811
+    found = assessed(monkeypatch)
+    screen = shows(world)
+    typed(world, screen, ["i", "escape"])
+    monkeypatch.setattr(issue_list, "read", lambda _: [found[0], found[1]])
+    screen.press("i")
+    assert "refreshing" in whole(screen) and "Log on swipe?" in whole(screen)
+    screen.press("enter")
+    world.settle()
+    assert "Old bug" in whole(screen) and "The heaviest set wins" not in whole(screen)
+    screen.press("enter")
+    assert "Investigate with" not in whole(screen) and not ran
 
 
 def test_reopening_shows_the_last_list_but_cannot_open_an_old_or_replaced_issue(
@@ -181,6 +281,49 @@ def test_only_an_issue_that_is_ready_is_planned(world, ran):  # noqa: F811
     select(screen, "Plan with Pi")
     typed(world, screen, ["enter"])
     assert ran == [["plan", f"{WEB}#30", "--agent", "pi", "--triage", ""]]
+
+
+def test_only_the_matching_published_decision_can_be_answered_from_the_picker(
+    world,  # noqa: F811
+    ran,
+    monkeypatch,
+):
+    from test_tui import need, over
+
+    assessed(monkeypatch)
+    screen = shows(world, pick=True)
+    job, _ = over(
+        RUN,
+        "completed",
+        repository=WEB,
+        number=7,
+        result=1,
+        asks=True,
+        update={"state": "updated", "pending_decision": True},
+    )
+    other = {**job, "repository": APP, "assignment_id": "other"}
+    screen.answer = answered(
+        dispatcher={**status(), "interactive_jobs": [other, job]},
+        needs=[
+            {
+                **need("triage_held", j["repository"], ticket="#7"),
+                "assignment_id": j["assignment_id"],
+            }
+            for j in (other, job)
+        ],
+    )
+    assert "Log on swipe?" in whole(screen)
+    typed(world, screen, ["enter"])
+    said = whole(screen)
+    assert "Answer and continue" in said and "Dismiss question" in said and "Read proposal" in said
+    assert "Apply proposal" not in said and "Plan with" not in said
+    calls = []
+    monkeypatch.setattr(tui, "ask", lambda assignment, *_: calls.append(assignment) or "")
+    select(screen, "Answer and continue")
+    screen.press("enter")
+    assert calls == [RUN] and not ran
+    typed(world, screen, ["left", "down", "down", "down", "enter"])
+    assert "Answer and continue" not in whole(screen) and not ran
 
 
 def test_a_limit_is_named_and_its_run_waits_for_a_review(world, ran, monkeypatch):  # noqa: F811
@@ -443,6 +586,16 @@ def test_an_answer_goes_on_with_an_issue_whatever_its_state(world, ran, monkeypa
     assert ran[0][2:5] == ["--issue", f"{WEB}#31", "--any"]
 
 
+def test_the_owner_distinguishes_identical_repository_names(world, ran, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(
+        issue_list, "read", lambda _: [listed(name, 7, "Same") for name in (APP, "other/app")]
+    )
+    screen = shows(world, pick=True)
+    assert "#7 acme/app" in whole(screen) and "#7 other/app" in whole(screen)
+    typed(world, screen, ["down", "enter"])
+    assert "other/app #7" in whole(screen)
+
+
 def test_the_very_number_comes_first(world, ran, monkeypatch):  # noqa: F811
     monkeypatch.setattr(issue_list, "read", lambda _w: [listed(APP, 17, "a"), listed(WEB, 7, "b")])
     screen = shows(world)
@@ -458,6 +611,40 @@ def test_a_list_that_was_read_outlives_a_queue_that_was_not(world, ran):  # noqa
 
 
 # What is read, and what a start takes
+
+
+def test_the_picker_reads_the_assessment_and_next_step_from_the_same_snapshot(monkeypatch):
+    snapshot = [
+        {
+            **issue(8, "feature", "impact:medium"),
+            "repository": APP,
+            "type": {"name": "Bug"},
+            "issue_field_values": [
+                {"issue_field_name": "Priority", "single_select_option": {"name": "High"}},
+                {"issue_field_name": "Effort", "single_select_option": {"name": "Low"}},
+            ],
+            "body": "<!-- ## Next step -->\n## Why\nThe problem.\n## Next step\nShow the change.\n## Notes\nOther text.",
+        },
+        {
+            **issue(7, "debt"),
+            "repository": WEB,
+            "body": "**Next step:** Compare both parsers.\n\n**Why:** More text.",
+        },
+        {
+            **issue(6, "bug", "feature"),
+            "repository": WEB,
+            "body": "```\n## Next step\nNot a step.\n```",
+            "issue_field_values": None,
+        },
+    ]
+    monkeypatch.setattr(issue_list, "read_snapshot", lambda _: snapshot)
+    monkeypatch.setattr(interactive_result, "investigated", dict)
+    monkeypatch.setattr(planning, "offered", lambda _: [])
+    by_id = {row["number"]: row for row in issue_list.read("/plans")}
+    assert by_id[8].get("kind") == "Bug" and by_id[8]["effort"] == "Low"
+    assert by_id[8]["next_step"] == "Show the change."
+    assert by_id[7]["kind"] == "Task" and by_id[7]["next_step"] == "Compare both parsers."
+    assert not by_id[6]["kind"] and not by_id[6]["next_step"] and not by_id[6]["effort"]
 
 
 def test_every_state_is_in_the_operators_words(machine, github, monkeypatch, tmp_path):  # noqa: F811

@@ -86,8 +86,17 @@ can't be started again until it ends: both would use the same sign-in. With
 
 To choose the issue yourself, press `i`, or take **Choose another issue** in the
 Investigate menu or on the triage screen. The list has every open issue of the
-configured repositories. Type a number or words to narrow it, `tab` for one
-repository, Enter to choose. Reopen the list to search the previous rows while
+configured repositories. **Decide now** means a decision is blocking progress. **Review
+before build** means there’s something to see, such as a prototype. **Independent** must
+be explicit; **Unassessed** doesn’t imply permission. This display does not reorder the queue.
+
+Use **Ctrl+F** (`^F`) to cycle attention groups and **Tab** to cycle repositories. Type a
+number or words to search. **↑↓** previews type, effort, impact, attention and the next step
+below the list (beside it at 112 columns or more). **Enter** opens the issue. If there’s a
+matching proposal you can read it here. A published question offers **Answer and continue**
+or **Dismiss question**, which only dismisses the local reminder.
+
+Reopen the list to search the previous rows while
 GitHub refreshes. Enter waits for fresh results. You can investigate any open issue.
 On an issue past triage or paused, the agent's proposal waits for your word.
 

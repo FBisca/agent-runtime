@@ -3,7 +3,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from . import interactive_result, planning
+from . import interactive_result, issue_update, planning, taxonomy
 from .discovery import read_snapshot
 from .queue import preview
 
@@ -21,6 +21,59 @@ STATES = {
     "verify": ("verify", "next"),
 }
 PAUSES = {"blocked", "needs-decision"}  # labels that the state says already
+
+
+GROUPS = {
+    "Decide now": "need",
+    "Review before build": "next",
+    "Independent": "ok",
+    "Unassessed": "dim",
+}
+
+
+def attention(issue: dict) -> str:
+    """An explicit pause wins. No label, or a pause with independence, is never consent."""
+    if issue.get("decision") or issue["word"] == "your decision":
+        return "Decide now"
+    if taxonomy.NEEDS.intersection(issue["labels"]):
+        return "Review before build"
+    if "independent" in issue["labels"] and issue["word"] != "blocked":
+        return "Independent"
+    return "Unassessed"
+
+
+def needs(issue: dict) -> str:
+    labels = [name.split(":")[1] for name in sorted(taxonomy.NEEDS.intersection(issue["labels"]))]
+    return " + ".join(labels).capitalize() or attention(issue)
+
+
+def summary(issue: dict) -> str:
+    impacts = taxonomy.IMPACT.intersection(issue["labels"])
+    impact = impacts.pop().split(":")[1].capitalize() if len(impacts) == 1 else ""
+    return " · ".join(
+        [
+            issue.get("kind") or "No type",
+            f"{issue['effort']} effort" if issue.get("effort") else "Effort —",
+            f"{impact} impact" if impact else "Impact —",
+        ]
+    )
+
+
+def _kind(issue: dict, labels: list[str]) -> str:
+    native = issue.get("type")
+    if isinstance(native, dict) and isinstance(native.get("name"), str):
+        return native["name"]
+    legacy = set(labels).intersection(taxonomy.KINDS)
+    return taxonomy.KINDS[legacy.pop()] if len(legacy) == 1 else ""
+
+
+def _effort(issue: dict) -> str:
+    for field in issue.get("issue_field_values") or ():
+        if isinstance(field, dict) and field.get("issue_field_name") == "Effort":
+            option = field.get("single_select_option")
+            value = option.get("name") if isinstance(option, dict) else field.get("value")
+            return value if value in taxonomy.EFFORT else ""
+    return ""
 
 
 def read(workspace: str) -> list[dict]:
@@ -43,6 +96,10 @@ def read(workspace: str) -> list[dict]:
                 "labels": [x for x in labels if x not in PAUSES and not x.startswith("status:")],
                 "word": word,
                 "style": style,
+                "kind": _kind(issue, labels),
+                "effort": _effort(issue),
+                "decision": "needs-decision" in labels,
+                "next_step": issue_update.next_step(issue.get("body") or "")[:2000],
                 "said": _said(issue.get("body") or ""),
                 "created_at": issue.get("created_at") or "",
                 "plan_with": planners[name] if reason == "ready-to-plan" else [],
@@ -67,7 +124,7 @@ def _said(body: str) -> str:
     return " ".join(line for line in lines if line and not line.startswith(("#", "<!--")))[:2000]
 
 
-def matching(issues: list[dict], typed: str, repository: str = "") -> list[dict]:
+def matching(issues: list[dict], typed: str, repository: str = "", group: str = "") -> list[dict]:
     """The issues that hold every word typed: the very number first, then a title, then a label."""
     words = typed.casefold().split()
 
@@ -84,11 +141,25 @@ def matching(issues: list[dict], typed: str, repository: str = "") -> list[dict]
         issue
         for issue in issues
         if (not repository or issue["repository"] == repository)
-        and holds(f"#{issue['number']}", issue["title"], *issue["labels"], issue["word"])
+        and (not group or attention(issue) == group)
+        and (
+            not words
+            or holds(
+                f"#{issue['number']}",
+                issue["title"],
+                *issue["labels"],
+                issue["word"],
+                issue.get("kind", ""),
+                issue.get("effort", ""),
+                attention(issue),
+            )
+        )
     ]
-    return sorted(
-        found, key=lambda issue: (bool(rank(issue)), issue["repository"].casefold(), rank(issue))
-    )
+    # A search ranks hits; browsing keeps the snapshot's order within each attention group.
+    if words:
+        return sorted(found, key=rank)
+    groups = list(GROUPS)
+    return sorted(found, key=lambda issue: groups.index(attention(issue)))
 
 
 def age(issue: dict, now: float) -> str:

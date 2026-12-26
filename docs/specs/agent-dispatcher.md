@@ -817,7 +817,17 @@ Dispatcher SHALL let the operator choose any open issue of the configured reposi
 
 #### Scenario: S1
 - WHEN the operator presses `i`, or opens the list from the Investigate menu or the triage screen
-- THEN every open issue is listed by repository with its state, and what they type narrows it by number, title, label or state, a title first
+- THEN each open issue is listed with its repository, grouped by Decide now, Review before build, Independent or Unassessed, and its workflow state remains visible on selection
+- AND Tab filters by repository and Ctrl+F by attention, while typing narrows by number, title, label, type, Effort, attention or state with exact numbers first and titles before metadata
+
+#### Scenario: a selection moves while the picker is open
+- WHEN the operator moves through the list or a refresh changes its order
+- THEN the selected repository and issue number determine the preview, below on a phone and alongside on wide terminals, with no reads on a keypress
+- AND it shows type, Effort, impact, attention and the Next step or an excerpt from the report from the same snapshot, without guessing independence or previewing a replacement for a vanished row
+
+#### Scenario: a published decision is opened from the picker
+- WHEN the selected issue still needs a decision and its latest local proposal has a pending published question
+- THEN its card offers the existing Answer and continue and local dismissal actions, never automatic application, and only the proposal for that repository and issue can be read
 
 #### Scenario: S2
 - WHEN the operator chooses an issue

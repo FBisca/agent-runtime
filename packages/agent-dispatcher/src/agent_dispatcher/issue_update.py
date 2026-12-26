@@ -377,16 +377,14 @@ def _require_text(seen: str, found: re.Match, stop: int) -> None:
             raise Held("it can't be told where the issue's Next step ends; change it on GitHub")
 
 
-def with_next_step(body: str, step: str) -> str:
-    """The issue's text with this Next step in place of its own, or after everything else."""
+def _step_span(body: str) -> tuple[int, int, bool] | None:
+    """The same unambiguous section for the read-only preview and the writer."""
     seen = _seen(body)
-    line = "\r\n" if "\r\n" in body else "\n"
     headings, inline = list(HEADING.finditer(seen)), list(INLINE.finditer(seen))
     if len(headings) + len(inline) > 1:
         raise Held("the issue has more than one Next step")
     if not headings and not inline:
-        before = body.rstrip() + line * 2 if body.strip() else ""
-        return f"{before}## Next step{line * 2}{step}{line}"
+        return None
     start = (headings or inline)[0].end()
     level = len(headings[0][1]) if headings else 6
     blank = "" if headings else r"|[ \t]*\r?$"
@@ -396,6 +394,27 @@ def with_next_step(body: str, step: str) -> str:
     end = ends.search(seen, start)
     stop = end.start() if end else len(body)
     _require_text(seen, (headings or inline)[0], stop)
+    return start, stop, bool(inline)
+
+
+def next_step(body: str) -> str:
+    """Plain text for a preview. An ambiguous issue can still be opened."""
+    try:
+        span = _step_span(body)
+    except Held:
+        return ""
+    return " ".join(body[span[0] : span[1]].split()) if span else ""
+
+
+def with_next_step(body: str, step: str) -> str:
+    """The issue's text with this Next step in place of its own, or after everything else."""
+    line = "\r\n" if "\r\n" in body else "\n"
+    span = _step_span(body)
+    if not span:
+        before = body.rstrip() + line * 2 if body.strip() else ""
+        return f"{before}## Next step{line * 2}{step}{line}"
+    start, stop, inline = span
+    end = stop < len(body)
     if inline:
         # A line's own ending stays with what follows it.
         kept = body[stop - 1 :] if end and body[stop - 1] == "\r" else body[stop:]
