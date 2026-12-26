@@ -806,7 +806,7 @@ def _settling(  # noqa: PLR0913 - what one round between the two needs
         shutil.copytree(run.room / "given" / "plan", earlier)
         _shown(run, board, better)
     except Exception as error:  # noqa: BLE001 - whatever it is, the plan was whole before
-        print(f"       the plan stays as it was: {_line(str(error))}", flush=True)
+        _says(f"       the plan stays as it was: {_line(str(error))}")
         _shown(run, board, written)
         return written, came
     for name in gaps:
@@ -882,7 +882,7 @@ def _corrected(  # noqa: PLR0913 - what the planner is held to
         except Failed:
             if not whole:
                 raise
-            return whole  # one that held before its card was corrected is not lost for that
+            return _kept_plan(run, lead, whole)  # not lost for its card
         if what == "question":
             if (asked := asked + 1) > QUESTIONS:
                 raise Failed(f"it asked more than {QUESTIONS} questions")
@@ -902,11 +902,22 @@ def _corrected(  # noqa: PLR0913 - what the planner is held to
             if not left and not whole:
                 raise Failed(f"the plan was still not whole: {wrong}") from error
         if whole and not (wrong and left):
-            lead.settled("The plan is kept. Nothing else is asked of you now.")
-            _dismissed((run.reviewer,))
-            return whole
+            return _kept_plan(run, lead, whole)
         run.enter("planning", f"corrects the plan: {_line(wrong)}")
         lead.back(f"The plan is not accepted yet. {wrong}\nCorrect it and hand it in again.")
+
+
+def _kept_plan(run: Run, lead: "Leader", whole: Written) -> Written:
+    """Nothing more is asked of the lead for this plan, and nobody reads its helpers' reports."""
+    lead.settled(KEPT)
+    _dismissed((run.reviewer,))
+    return whole
+
+
+KEPT = (
+    "The plan is kept, and nothing else is asked of you now. What its owner wants changed from here on"
+    " goes in when they send the plan back: tell them so."
+)
 
 
 def _whole(run: Run, desk: "Desk", checkout: Path, given: dict) -> Written:

@@ -62,11 +62,9 @@ class Beside:
         starts = [sys.executable, "-P", "-m", "agent_dispatcher.seat", str(self._folder)]
         planning.free(self._name)
         try:
-            self.address = triage_terminal.lead(self._name, starts, cwd)
+            self.address = triage_terminal.beside(self._name, starts, cwd)
         except controls.ControlError as error:
             raise Failed(planning._line(f"{self._name} did not open: {error}")) from error
-        if not self.address:
-            raise Failed(f"{self._name} has no terminal to stand under")
         self._since = time.monotonic()
 
     def ended(self) -> int | None:
@@ -75,19 +73,34 @@ class Beside:
         except (FileNotFoundError, ValueError):
             late = time.monotonic() - self._since > planning.OPEN_SECONDS
             return 1 if late else None
-        return None if drive.began(kept["pid"]) == kept["began"] else 0
+        try:
+            now = drive.began(kept["pid"])
+            if now and now != kept["began"]:  # its number is another program's
+                return 0
+            os.kill(kept["pid"], 0)
+        except ProcessLookupError:
+            return 0
+        except (OSError, subprocess.SubprocessError):  # nobody could say: it counts as open
+            return None
+        return None
 
     def close(self) -> None:
         """End the client, by the moment it began: its number may be another program's by now. One that
         has not begun finds nothing to begin with."""
         (self._folder / "start.json").unlink(missing_ok=True)
-        for sign in (signal.SIGTERM, signal.SIGKILL):
-            for _ in range(50):
-                if self.ended() is not None or not (self._folder / "began.json").exists():
-                    return
+        with contextlib.suppress(FileNotFoundError, ValueError):
+            group = json.loads((self._folder / "began.json").read_bytes())["pid"]
+            if self.ended() is not None:
+                return
+            for sign in (
+                signal.SIGTERM,
+                signal.SIGKILL,
+            ):  # the second also where only a child is left
                 with contextlib.suppress(OSError):
-                    os.kill(json.loads((self._folder / "began.json").read_bytes())["pid"], sign)
-                time.sleep(0.1)
+                    os.killpg(group, sign)
+                until = time.monotonic() + planning.END_SECONDS
+                while self.ended() is None and time.monotonic() < until:
+                    time.sleep(0.05)
 
 
 def become(folder: Path) -> None:

@@ -7,4 +7,4 @@ The plan as it is now is `{plan}/plan.yaml` and `{plan}/brief.md`. As it was, it
 
 Judge whether the plan, as it is now, does what the owner asked, whether what was open is settled, and whether what changed can be built as written. What you raised before and still holds, notes too, you raise again; what is settled, you do not.
 
-Say `block` or `pass` by the same severities, then hand in what you found with the tool `hand_in`: `what: concerns`, with `content` {"concerns": [...]}, each in the same form and within the same limits as before, an empty list when you found nothing. That tool is how you answer now, whatever your first message said about how to end.
+Say `block` or `pass` by the same severities, then hand in what you found with the tool `hand_in`: `what: concerns`, with `content` {"concerns": [...]}, each in the same form and within the same limits as before, an empty list when you found nothing. That tool is how you answer now, whatever your first message said about how to end. Search for it if it is not loaded.

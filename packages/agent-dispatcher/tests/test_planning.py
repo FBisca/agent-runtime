@@ -272,13 +272,13 @@ def plan(home, tmp_path, monkeypatch, request):
     def order(turn):
         return int(turn.name.removeprefix("turn-"))
 
-    def lead(_name, program, cwd):  # the reviewer's own terminal
+    def beneath(_name, program, cwd):  # the reviewer's own terminal
         env = {**os.environ, "HC_TERMINAL_ID": "t9"}
         beside.append(subprocess.Popen(program, cwd=cwd, env=env, start_new_session=True))
         threading.Thread(target=beside[-1].wait, daemon=True).start()  # as a terminal does
         return "t9"
 
-    monkeypatch.setattr(seat.triage_terminal, "lead", lead)
+    monkeypatch.setattr(seat.triage_terminal, "beside", beneath)
 
     def held(*turns, held=None):
         (programs / "turns.json").write_text(json.dumps(turns))
@@ -478,6 +478,47 @@ def test_a_plan_takes_answers_only_while_it_waits_for_them(plan, monkeypatch):
     monkeypatch.setattr(planning, "replaced", lambda _name: True)
     with pytest.raises(planning.Refused, match="any more"):
         planning.answer(run.id, "D1", 0)
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_the_planners_helpers_are_shown_and_ended_and_its_reviewer_is_not_one(plan, monkeypatch):
+    monkeypatch.setattr(planning, "HELPER_SECONDS", 0.05)
+    monkeypatch.setenv("HC_TERMINAL_ID", "t1")
+    seen, ended, looked = [], [], []
+
+    def started(_known, apart=()):
+        seen.append(apart)
+        return [{"name": "gather", "address": "t5", "status": "working"}]
+
+    look = leader.Leader.look
+    monkeypatch.setattr(planning, "_started", started)
+    monkeypatch.setattr(planning, "_dismissed", lambda apart=(): ended.append(apart))
+    monkeypatch.setattr(planning, "WAKE_SECONDS", 0)
+    monkeypatch.setattr(leader.Leader, "look", lambda self: looked.append(self._name) or look(self))
+    run, _ = plan(WRITTEN, REVIEWED, settles(BETTER), judges())
+    assert run.phase == "ready", run.note
+    assert set(seen) == {(run.reviewer,)}
+    assert ended == [(run.reviewer,)] * 2 + [()], "after each plan that is kept, and all at the end"
+    board = team_board.read(run.id)
+    assert board is not None
+    assert "gather" in [each["name"] for each in board["agents"]]
+    assert set(looked) == {"lead", "reviewer"}, "each while the other one works"
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_a_plan_that_is_kept_despite_its_card_asks_nothing_more_of_its_planner(plan, monkeypatch):
+    left = []
+    review = planning._reviewer
+    monkeypatch.setattr(
+        planning, "_reviewer", lambda *given: left.append(leads[0]._line) or review(*given)
+    )
+    leads, start = [], leader.Leader.start
+    monkeypatch.setattr(
+        leader.Leader, "start", lambda self, *told: leads.append(self) or start(self, *told)
+    )
+    bad = {"files": files(card={}), **PLANNED}
+    run, _ = plan(bad, {"said": "usage limit", "error": True}, REVIEWED)
+    assert (run.phase, left) == ("ready", [""]), run.note
 
 
 @pytest.mark.parametrize("mark", ["isMeta", "isCompactSummary", "isSidechain"])

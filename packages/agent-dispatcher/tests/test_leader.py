@@ -271,8 +271,12 @@ def test_an_earlier_conversation_that_cannot_be_opened_gives_way_to_a_new_one(wo
         world.leader.look()
     assert world.opened[-1] == "Your task.\n\nPlan it."
     assert world.leader._session != before
+    hands(world, world.now + 1, "plan")
+    world.leader.handed()
+    world.leader.settled()
+    world.leader.ask("Settle it.")
     for _ in range(2):
         world.closed = 1
         with contextlib.suppress(Failed):
             world.leader.look()
-    assert len(world.opened) == 4, "and that one is opened once more, like any other"
+    assert "Plan it." not in world.opened[-1], "what was asked first is not asked again"
