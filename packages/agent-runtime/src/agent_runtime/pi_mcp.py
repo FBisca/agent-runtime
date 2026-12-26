@@ -13,6 +13,7 @@ starts a Pi worker, and the path it writes is always the running runtime's own.
 
 import json
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -56,12 +57,14 @@ def server_command():
     """The command and the arguments that start this runtime's MCP server.
 
     A checkout runs its own `server/mcp_server.py`, so the worker talks to the same runtime as the
-    lead. An installed runtime has no checkout around it: the installer's shim is the server."""
+    lead. An installed runtime runs its own module, for the same reason: the `agent-runtime-mcp` on the
+    PATH may be the installer's shim, which leads to a checkout of another version."""
     for parent in Path(__file__).resolve().parents:
         script = parent / "server" / "mcp_server.py"
         if script.is_file():
             return "python3", [str(script)]
-    return "agent-runtime-mcp", []
+    # -I: the server starts in the work folder, where an agent could have left a module to import.
+    return sys.executable, ["-I", "-m", "agent_runtime.mcp_server"]
 
 
 def entry():

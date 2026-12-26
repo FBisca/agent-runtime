@@ -138,3 +138,22 @@ def test_the_real_claude_gives_a_leader_this_tool_alone(opened, tmp_path):
             claude.kill()
     ours = [each for each in json.loads(begins)["tools"] if each.startswith("mcp__")]
     assert ours == ["mcp__plugin_agent-runtime_agent-runtime__hand_in"]
+
+
+@pytest.mark.integration
+def test_an_installed_runtime_starts_its_own_server(opened, tmp_path, monkeypatch):
+    """The installer's shim on the PATH may lead to an older checkout, whose server has no such tool."""
+    installed = tmp_path / "site-packages" / "agent_runtime" / "pi_mcp.py"
+    monkeypatch.setattr(pi_mcp, "__file__", str(installed))
+    shim = tmp_path / "agent-runtime-mcp"
+    shim.write_text("#!/bin/sh\nexit 1\n")
+    shim.chmod(0o700)
+    env, _ = opened(hands_in=tmp_path / "in", team=False)
+    said = json.loads((tmp_path / "place" / "place.json").read_text())["servers"]["agent-runtime"]
+    done = subprocess.run(
+        [said["command"], *said["args"]], input='{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}\n',
+        env={**os.environ, **said["env"], **env, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"},
+        cwd=tmp_path, capture_output=True, text=True, timeout=15,
+    )  # fmt: skip
+    listed = json.loads(done.stdout)["result"]["tools"]
+    assert [tool["name"] for tool in listed] == ["hand_in"]
