@@ -217,9 +217,9 @@ def archive_waiting(path: Path) -> str | None:
     return task.get("pr") if task.get("gate") == "awaiting-merge" else None
 
 
-def project_plans(checkouts: list[Path], pool, errors: list, held: set[Path] = frozenset()):
+def project_plans(checkouts: list[Path], pool, errors: list, built: frozenset[Path] = frozenset()):
     """(shown plan, what it holds for the operator) of the repository's active plans, newest first,
-    without those `held` by a build of Dispatcher's own, which has a row of its own.
+    without those that Dispatcher `built` itself, whose build has a row of its own.
 
     Every checkout shares one ledger, so the plan file's own time tells the copies of a slug apart."""
     newest = {}
@@ -227,7 +227,7 @@ def project_plans(checkouts: list[Path], pool, errors: list, held: set[Path] = f
         if error:
             errors.append(error)
         for moved, entry in entries:
-            if Path(entry["path"]).parent.resolve() in held:
+            if Path(entry["path"]).parent.resolve() in built:
                 continue
             if entry["slug"] not in newest or moved > newest[entry["slug"]][0]:
                 newest[entry["slug"]] = (moved, checkout, entry)
@@ -520,6 +520,12 @@ def is_held(job: dict) -> bool:
     return job["phase"] in ENDED and (state in interactive_result.WAITS or bool(published))
 
 
+def to_check(run: dict) -> bool:
+    """Whether what was built is live, and its issue waits for what its owner sees."""
+    after = run.get("after") or {}
+    return after.get("live") == "yes" and not after.get("closed")
+
+
 def run_needs(status: dict, live: dict | None) -> list[dict]:
     """What the dispatcher's own runs hold for the operator."""
     # With no listing, whether a slot's worker is alive is unknown.
@@ -528,7 +534,8 @@ def run_needs(status: dict, live: dict | None) -> list[dict]:
         _run_need(kind, run, run["ended_at"])
         for kind, step in ((PLANNED, "planning"), (BUILT, "building"))
         for run in status.get(step, ())
-        if run["phase"] == "ready" and not run.get("build") and not run.get("became")
+        if run["phase"] == "ready" and not run.get("build")
+        if not run.get("became") or to_check(run)
     ]
     return held + triage_needs(status) + waits
 
@@ -588,13 +595,13 @@ def overview() -> dict:
     folders = [row["cwd"] for row in terminals or () if row.get("cwd")]
     building.notice_ended()
     status = with_times(with_children(dispatcher_status(), terminals))
-    held = building.holds()
+    built = building.holds()
     projects, needs, now = [], [], datetime.now(timezone.utc)
     with ThreadPoolExecutor(8) as pool:
         repos = repositories(folders + driven(errors), pool, errors)
         named = names(repos)
         for repo, checkouts in repos.items():
-            rows = project_plans(checkouts, pool, errors, held)
+            rows = project_plans(checkouts, pool, errors, built)
             if rows:
                 projects.append((named[repo], repo, rows))
     projects.sort(key=lambda row: (workbench_needs.order_key(row[2][0][0]), row[0]))

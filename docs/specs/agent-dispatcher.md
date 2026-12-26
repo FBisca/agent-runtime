@@ -1372,6 +1372,25 @@ A build whose pull request waits SHALL be brought up to date with the default br
 - WHEN somebody else pushed to that branch, or the pull request was closed, also while it was solved, or it comes from a protected branch or goes elsewhere
 - THEN nothing is pushed, and never by force
 
+### Requirement: An issue followed after the merge
+Once its owner merged what was built, the Dispatcher SHALL follow the issue until somebody saw that it works, as far as the rules published beside the plans allow it, and SHALL never touch production.
+
+#### Scenario: S1
+- WHEN those rules do not have this permission, or none are published
+- THEN nothing is changed on GitHub
+
+#### Scenario: S2
+- WHEN the pull request was merged
+- THEN the issue moves to `status:verify`, and the build says whether GitHub reports the merge as live and what is left to check
+
+#### Scenario: S3
+- WHEN a step of the plan was left out or left open
+- THEN it gets one issue where the fix belongs, with a link to the issue it comes from, unless one there covers it already; what is private is never filed in a public repository
+
+#### Scenario: S4
+- WHEN the merge is live
+- THEN it waits under Needs you, and only the owner's own words of what they saw close the issue, with those words on it
+
 ### Requirement: No agent waits at a question about the run's own copy
 The Dispatcher SHALL answer Claude's question whether a repository is trusted for the copies a started run makes, and for no other folder.
 

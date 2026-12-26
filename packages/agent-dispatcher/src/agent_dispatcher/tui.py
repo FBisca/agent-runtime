@@ -34,6 +34,7 @@ from agent_orchestrator import workbench, workbench_needs
 
 from . import (
     controls,
+    following,
     interactive_result,
     issue_list,
     overview,
@@ -55,6 +56,7 @@ from .reading import REASONS, clean
 BACK = "Ctrl+] back"
 # Reading every project starts several programs for each checkout; reading the runs starts one.
 REFRESH_SECONDS = 60
+FOLLOW_SECONDS = 120  # between two looks at what became of the builds that were merged
 FREE_SECONDS = 300  # between two tries to free the slot of a run whose end is not proven
 RUNS_SECONDS = 0.35
 # How often a run that was chosen is looked at until it asks for its approval.
@@ -836,6 +838,19 @@ def ask_own(plan: dict, each: dict) -> str:
     )
 
 
+def ask_saw(plan: dict) -> str:
+    """Read what the operator saw of a merged build; "" when they say nothing."""
+    told = plan.get("told") or {}
+    parts = [f"What did you see for {issue_name(plan)}?"]
+    parts += [f"Expected: {told['after']}"] if told.get("after") else []
+    parts += ["Your words go on the issue as the proof, and close it."]
+    parts = [triage_consent.inert(part) for part in parts]
+    return write(
+        lambda room: "\n\n".join(textwrap.fill(part, room) for part in parts),
+        f"{plan['assignment_id']} saw",
+    )
+
+
 def write(heading: Callable[[int], str], draft: str, begins: str = "") -> str:
     """Lend the terminal to the box in which the operator writes, under this heading. Where they
     left no draft, it `begins` with this."""
@@ -888,6 +903,10 @@ def plan_look(run: dict) -> tuple[str, str, str]:
         return PLAN_LOOKS[run["phase"]]
     if run["assignment_id"].startswith("building-"):
         ended = {"merged": ("✓", "merged", "ok"), "closed": ("○", "PR closed", "dim")}
+        if overview.to_check(run):
+            return "!", "check it", "need"
+        if (run.get("after") or {}).get("closed"):
+            return "✓", "done", "ok"
         waits = ("!", "PR conflicts", "need") if run.get("clash") else ("✓", "PR to merge", "need")
         return ended.get(run.get("became") or "", waits)
     if run.get("build"):  # nothing of it waits any more
@@ -1145,6 +1164,7 @@ class Screen:
         self.scanned = self.outdated = False
         self.reading_runs = self.runs_again = False
         self.freeing, self.free_again = False, 0.0
+        self.looks_after, self.follow_again = False, 0.0
         self.asked_free: set[str] = set()  # the dead runs whose slots were asked back last
         self.queue: dict | None = None
         self.queue_failure: str | None = None
@@ -1294,6 +1314,7 @@ class Screen:
         }:
             self._read_queue()  # which passes over the issue it investigated
         self._free_dead()
+        self._follow_merged()
         self._report()
         if self.views[-1].kind == "job":
             self._load(self.views[-1])
@@ -1317,6 +1338,25 @@ class Screen:
                 self._runs()
 
         self.start(overview.free_dead, done)
+
+    def _follow_merged(self) -> None:
+        """Do what is due for each build that was merged, beside everything else."""
+        builds = (self._status() or {}).get("building", ())
+        due = [
+            each
+            for each in builds
+            if each.get("became") == "merged" and not (each.get("after") or {}).get("closed")
+        ]
+        if self.pick or self.looks_after or not due or self.clock() < self.follow_again:
+            return
+        self.looks_after, self.follow_again = True, self.clock() + FOLLOW_SECONDS
+
+        def done(changed, _error):
+            self.looks_after = False
+            if changed:
+                self._runs()
+
+        self.start(following.follow, done)
 
     def _spared(self, answer: dict) -> dict:
         """The answer without the approvals that a choice made here gives: what was read before
@@ -1822,6 +1862,10 @@ class Screen:
                 work = partial(get_ready, name)
                 start = None if self.starting else partial(self._start, "Get it ready", work)
                 actions.append(Row(line, ("ready", name), start))
+            if (after := plan.get("after") or {}).get("moved") and not after.get("closed"):
+                line = action_line(inner, "It works", "closes the issue")
+                act = partial(self._saw, plan)
+                actions.append(Row(line, ("saw", name), act, enters=True))
             line = action_line(inner, "Set aside", issue_name(plan))
             act = partial(self._act, "set aside", partial(planning.set_aside, name))
             actions.append(Row(line, ("aside", name), act))
@@ -2100,6 +2144,19 @@ class Screen:
         else:
             work = partial(send_back, plan["assignment_id"], said)
             self._start(f"Plan again, {issue_name(plan)}", work)
+
+    def _saw(self, plan: dict) -> None:
+        """Take what the operator saw where people use it, and close the issue with it."""
+        try:
+            said = ask_saw(plan)
+        except Exception as error:
+            self.notice = str(error)
+            return
+        if not said:
+            self.notice = "The issue stays open."
+        else:
+            work = partial(following.close, plan["assignment_id"], said)
+            self._act("close the issue", work)
 
     def _build_rows(self, room: int, plan: dict, differ: int = 0) -> list[Row]:
         """The approval of a whole plan, which starts its build; or where that build is. `differ` is
@@ -2712,6 +2769,7 @@ class Screen:
                 else None
             )
             word = f"PR conflicts {waited}".strip() if job and job.get("clash") else word
+            word = f"check it {waited}".strip() if job and overview.to_check(job) else word
             word = f"your decision {waited}".strip() if job and job.get("asks") else word
             name, word = str(item["project"]), " ".join(filter(None, (item["ticket"], word)))
         line = fit(room, name, word, "head")._replace(tail="need")

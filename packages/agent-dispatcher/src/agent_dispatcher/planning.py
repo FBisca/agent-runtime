@@ -261,6 +261,7 @@ def listed(kind: str = "planning") -> list[dict]:
                 "told": told,
                 "became": getattr(run, "became", ""),
                 "clash": getattr(run, "clash", False),
+                "after": getattr(run, "after", {}),
             }
         )
     for each in found:

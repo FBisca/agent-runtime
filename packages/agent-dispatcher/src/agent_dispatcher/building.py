@@ -141,6 +141,7 @@ class Build(planning.Run):
     became: str = ""  # what the owner did with that pull request: "merged" or "closed"
     clash: bool = False  # whether that one conflicts with the default branch now
     renews: bool = False  # whether it is only brought up to date, which its owner asked for
+    after: dict = field(default_factory=dict)  # what became of its issue since the merge
     renewed: dict = field(default_factory=dict)  # when it was last, and how it was checked
 
     COMMAND: ClassVar[str] = "build"
@@ -296,7 +297,7 @@ def notice_ended() -> None:
             list(pool.map(_look, waits))
 
 
-def holds() -> set[Path]:
+def holds() -> frozenset[Path]:
     """The folders of the plans that a build of Dispatcher's own stands for. Each was built from a copy,
     so its folder still reads as one that nobody approved. A build set aside without a merge holds none:
     its plan can be built another way."""
@@ -306,7 +307,7 @@ def holds() -> set[Path]:
             with contextlib.suppress(OSError, ValueError):  # its repository may be gone
                 checkout = Path((run.folder / "checkout").read_text(encoding="utf-8"))
                 found.add((config.load(checkout).plans_dir / run.plan).resolve())
-    return found
+    return frozenset(found)
 
 
 def _look(run: Build) -> None:
@@ -1169,7 +1170,10 @@ def checks(run: Build, card: dict) -> list[list]:
         "merged": [True, "You merged it"],
         "closed": [False, "Its pull request was closed, so nothing of it is live"],
     }
-    return [*_whole(run, card), *_proven(run), *_current(run), live[run.became]]
+    from . import following  # which is written on top of this module
+
+    since = following.rows(run, card) if run.became == "merged" else []
+    return [*_whole(run, card), *_proven(run), *_current(run), live[run.became], *since]
 
 
 def _current(run: Build) -> list[list]:

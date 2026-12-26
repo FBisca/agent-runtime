@@ -157,6 +157,8 @@ def status(run) -> str:
         if isinstance(each, building.Build) and each.phase != "set aside":
             if each.renews:  # it is built, and only brought up to date
                 return FINISHED
+            if each.became == "merged":
+                return AFTER
             return {"ready": FINISHED, "failed": BUILT, "stopped": BUILT}.get(each.phase, BUILDING)
         if each.phase == "ready":
             return REVIEW
