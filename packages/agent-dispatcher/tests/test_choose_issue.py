@@ -248,6 +248,18 @@ def test_letters_that_are_keys_elsewhere_are_only_typed(world, ran):  # noqa: F8
     assert "qpdutgi" in "\n".join(text(screen, 72, 50)) and world.ran == before
 
 
+def test_search_keeps_question_mark_while_a_long_error_is_shown(world, ran):  # noqa: F811
+    screen = shows(world)
+    screen.press("p")
+    world.refusal = "bad status " * 20
+    world.settle()
+    typed(world, screen, ["i", "?"])
+    said = whole(screen)
+    assert "> ?▏" in said and "[^E] Details" in said and not world.paged
+    screen.press("\x05")
+    assert world.refusal in world.paged[-1][0] and not ran
+
+
 def test_a_repository_is_listed_alone(world, ran):  # noqa: F811
     screen = shows(world)
     typed(world, screen, ["i", "\t"])
@@ -263,8 +275,8 @@ def test_the_chosen_issue_is_investigated_whatever_its_state(world, ran, number)
     screen = shows(world)
     typed(world, screen, ["i", *number, "enter"])
     said = " ".join("\n".join(text(screen, 72, 50)).split())
-    assert "Choosing one approves it" in said
-    assert ("waits for your word" in said) is (number == "31")
+    assert "Enter approves one Claude run" in said
+    assert ("No automatic edits" in said) is (number == "31")
     select(screen, "Investigate with Pi")
     typed(world, screen, ["enter"])
     name = f"{APP if number == '7' else WEB}#{number}"
@@ -331,8 +343,8 @@ def test_a_limit_is_named_and_its_run_waits_for_a_review(world, ran, monkeypatch
     screen = shows(world)
     typed(world, screen, ["i", *"7", "enter"])
     said = "\n".join(text(screen, 72, 50))
-    assert "weekly reserve" in said and "Investigate with Claude anyway" in said
-    assert "approves it" not in said
+    assert "weekly reserve" in said and "Review Claude limit" in said
+    assert "Enter approves" not in said and "Review only" in said
 
 
 @pytest.mark.parametrize("next_", [{"repository": APP, "number": 9}, None])
@@ -515,7 +527,7 @@ def test_a_run_that_needs_a_review_keeps_the_popup_open(world, ran, monkeypatch)
     monkeypatch.setattr(tui, "limits_on", lambda _status, _provider: ["weekly reserve"])
     screen = shows(world, pick=True)
     typed(world, screen, [*"30", "enter"])
-    select(screen, "Investigate with Claude anyway")
+    select(screen, "Review Claude limit")
     typed(world, screen, ["enter"])
     typed(world, screen, ["up", "up", "enter"])
     said = whole(screen)

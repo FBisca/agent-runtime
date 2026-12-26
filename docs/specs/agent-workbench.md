@@ -264,6 +264,11 @@ The TUI SHALL run the operator's actions through the dispatcher's own controls a
 - WHEN a control refuses
 - THEN the screen shows its reason
 
+#### Scenario: a long failure in the terminal
+- WHEN a failure would fill the footer with a diagnostic
+- THEN Dispatcher shows a short summary and offers the full text through ? or Ctrl+E, keeping d for drain and printable characters for issue search
+- AND a confirmed Container refusal offers the recovery command, without assuming that an uncertain start failed
+
 #### Scenario: releasing a held triage slot
 - WHEN the operator presses Enter on a held triage slot
 - THEN that reservation is reconciled

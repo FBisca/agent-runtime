@@ -114,11 +114,19 @@ height = "80%"
 Then run `herdr server reload-config`. The popup closes once the run you chose is
 approved, and stays open to say what is left when it can't be.
 
-When a limit holds an agent, its row says why and ends in **anyway**: that starts
-the one assignment, and its review [names each limit and asks](#running-past-a-limit).
-A row never changes into its **anyway** form under the cursor. If a reading
-expired, **Refresh quota** is offered first. One start runs at a time: until its
-job is listed, Enter on a start does nothing, and pausing always works.
+Highlight **Run Claude** or **Run Pi** to see who receives the issue and code,
+what Dispatcher may edit and whether Enter approves this one investigation.
+The same preview follows the selection on an issue card or a repeat investigation.
+If it doesn't fit, enlarge the terminal before starting.
+
+**Review Pi limit** or **Review Claude limit** opens an assignment that
+[asks before passing any limit](#running-past-a-limit). A change in eligibility
+never switches the action under the cursor. **Refresh quota** comes first for
+a stale reading. Until a start's job is listed, Enter cannot start another one.
+Pausing still works.
+
+**?** opens the full diagnostic behind a short error. **Ctrl+E** works even
+during issue search, where `?` is part of the query. `d` still drains Dispatcher.
 
 Each provider has two bars: the weekly quota left, and under it in grey how much of
 that week is left, with the time it resets. A quota bar shorter than the grey one
@@ -1071,7 +1079,7 @@ asks whether to run it anyway:
 - You stay in control of the run: a pause you ask for after it, or **Stop**,
   still ends it with a verified shutdown.
 - `agent-dispatcher status` and the terminal screen name what it ran past.
-- In Dispatcher choose the action that ends in **anyway**. On the command line,
+- In Dispatcher choose **Review Claude limit** or **Review Pi limit**. On the command line,
   name the route with `--route`.
 - The Mac dialogs of `--desktop` offer no such choice. Agent sessions, guests,
   scripts and redirected input cannot make it.
