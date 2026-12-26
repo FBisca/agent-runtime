@@ -68,3 +68,9 @@ def test_a_terminal_that_closes_ends_its_driver(held):
     began = time.monotonic()
     _, code = held(program, lambda pid, _screen: os.kill(pid, signal.SIGHUP))
     assert code == -signal.SIGTERM and time.monotonic() - began < 10
+
+
+def test_a_program_began_at_the_same_moment_in_another_time_zone(monkeypatch):
+    here = drive.began(os.getpid())
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    assert here and drive.began(os.getpid()) == here

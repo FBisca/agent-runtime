@@ -55,11 +55,6 @@ CLOSED = (
     " a new try starts in a new terminal.\n"
 )
 DRIVE = "drive"
-# What the leader starts with. Its session then stays open for its owner.
-BEGINS = (
-    "The build starts now and nothing needs a decision yet. Read the brief, then say in at most three"
-    " short sentences what is being built and in which steps. Hand nothing in this time."
-)
 SCREEN_LINES = 30  # what the lead gets of a terminal that waits at a prompt
 TICKET = re.compile(r"T\d+[A-Za-z]?")
 # Whatever a repository calls its default branch, these are never merged into.
@@ -637,8 +632,8 @@ class Lead:
     def open(self) -> leader.Leader:
         """Its session, which stays open as long as the build goes on."""
         if self._agent is None:
-            self._agent, begins = self._instructed()
-            self._agent.open(begins)
+            self._agent, task, told = self._instructed()
+            self._agent.begin(task, told)
         return self._agent
 
     def look(self) -> None:
@@ -705,8 +700,9 @@ class Lead:
 
     def _request(self, ticket: str, request: dict, stuck: bool) -> str:
         """The line that asks for a decision. What it is about stands in a file, which the leader reads
-        and whoever looks at its session can read too."""
-        file = self._run.folder / "lead" / f"{ticket}-{self._run.asked[ticket]}.md"
+        and whoever looks at its session can read too. No agent can write where it stands: a link left
+        there would lead this program to another file."""
+        file = self._desk.given / f"{ticket}-{self._run.asked[ticket]}.md"
         file.write_text(
             f"# {ticket} asks for a decision\n\n```json\n{json.dumps(request, indent=1)}\n```\n"
             + (self._screen(ticket) if request.get("event") == "blocked" else ""),
@@ -819,9 +815,9 @@ class Lead:
         self._run.enter("building", "goes on with your answer")
         return answer
 
-    def _instructed(self) -> tuple[leader.Leader, str]:
-        """The leader in its own place, where it can read all of the run and write none of it, and what
-        its session begins with: nothing, where it goes on with a conversation that knows its task."""
+    def _instructed(self) -> tuple[leader.Leader, str, bool]:
+        """The leader in its own place, where it can read all of the run and write none of it, its
+        task, and whether the conversation it goes on with knows that already."""
         run, desk = self._run, self._desk
         own, name = run.folder / "lead", f"{run.id}-lead"
         own.mkdir(exist_ok=True, mode=0o700)
@@ -829,7 +825,7 @@ class Lead:
         file = run_place.folder(name) / "place" / "place.json"
         with contextlib.suppress(FileNotFoundError):  # one of an earlier version hands in otherwise
             if not json.loads(file.read_bytes()).get("hands_in"):
-                run_place.close(name)
+                run_place._removed(run_place.folder(name))
         new = not file.is_file()
         if new:
             desk.trees.mkdir(exist_ok=True)
@@ -838,8 +834,6 @@ class Lead:
                 name, "building", run.repository, [own], read, team=False, hands_in=into
             )
         agent = leader.Leader(run, self._board, "lead", file, own, into)
-        if agent.resumed and not new:
-            return agent, ""
         words = {
             "plan": str(desk.plan.parent),
             "code": str(desk.code),
@@ -848,7 +842,7 @@ class Lead:
             "issue": str(desk.given / "issue.md"),
             "skills": str(desk.given / "skills"),
         }
-        return agent, f"{planning._prompt('build-lead.md', words)}\n\n{BEGINS}"
+        return agent, planning._prompt("build-lead.md", words), agent.resumed and not new
 
 
 def _request(task: dict) -> dict:

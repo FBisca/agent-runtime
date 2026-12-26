@@ -20,8 +20,11 @@ START, KEPT, LOG = "driver-start.json", "driver.json", "driver.log"
 
 
 def began(program: int) -> str:
-    asked = ["ps", "-o", "lstart=", "-p", str(program)]
-    return subprocess.run(asked, capture_output=True, text=True, timeout=15).stdout.strip()
+    """When this program began, or nothing where there is none: the same wherever the Mac travels."""
+    asked, plain = ["ps", "-o", "lstart=", "-p", str(program)], {"TZ": "UTC", "LC_ALL": "C"}
+    env = {**os.environ, **plain}
+    done = subprocess.run(asked, env=env, capture_output=True, text=True, timeout=15)
+    return done.stdout.strip()
 
 
 def hold(folder: Path) -> int:

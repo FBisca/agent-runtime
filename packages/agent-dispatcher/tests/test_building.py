@@ -386,6 +386,30 @@ def test_a_leader_that_dies_again_stops_the_build(build, goes_on, tmp_path):
 
 
 @pytest.mark.spec("Every step in the agent's own session")
+def test_a_build_of_an_earlier_version_goes_on_with_a_leader_that_can_hand_in(
+    build, goes_on, tmp_path
+):
+    said = {"said": "I cannot say."}
+    run = build(PLAN, STUCK, *[said] * 4, RETRY)
+    assert run.phase == "failed"
+    file = run_place.folder(f"{run.id}-lead") / "place" / "place.json"
+    place = json.loads(file.read_text())
+    file.chmod(0o600)
+    file.write_text(json.dumps({**place, "hands_in": "", "servers": {}}))
+    assert goes_on().phase == "ready"
+    assert json.loads(file.read_text())["hands_in"] == str(run.folder / "handed-in")
+    last = json.loads(kept(tmp_path, "opened")[-1])
+    assert "# Answer what the build of a plan asks" in last[-1], "it is told the new way"
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+def test_no_request_is_written_where_its_leader_could_leave_a_link(build):
+    run = build(PLAN, STUCK, RETRY)
+    assert (run.folder / "given" / "T1-1.md").is_file()
+    assert not [each for each in (run.folder / "lead").rglob("*") if each.suffix == ".md"]
+
+
+@pytest.mark.spec("Every step in the agent's own session")
 def test_a_line_that_never_reached_the_leader_is_typed_again(build, tmp_path, monkeypatch):
     monkeypatch.setattr(leader, "UNHEARD_SECONDS", 0.5)
     typed, lost = leader.Leader._type, []
@@ -582,7 +606,9 @@ def test_a_ticket_that_went_on_by_itself_needs_no_decision(tmp_path, monkeypatch
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     run = building.Build(BUILD, REPOSITORY, 7, "", "pi")
     (run.folder / "lead").mkdir(parents=True)
-    lead = building.Lead(run, team_board.Board(BUILD), None)  # ty: ignore[invalid-argument-type]
+    (run.folder / "given").mkdir()
+    desk = building.Desk(tmp_path, tmp_path, tmp_path, run.folder / "given", None)  # ty: ignore[invalid-argument-type]
+    lead = building.Lead(run, team_board.Board(BUILD), desk)
     lead.settle("t1", {"request": {"path": str(file)}, "packet": {"unit": "t1"}})
     asked, settled = told
     assert "T1 asks for a decision" in asked and "nothing is decided" in settled

@@ -25,6 +25,11 @@ UNHEARD_SECONDS = 30.0  # until a line that its session never took is typed agai
 READY_SECONDS = 5.0  # what a client needs before it takes a line, where it says nothing itself
 AGAIN_SECONDS = 5.0  # between two tries to type, where its session waits at a prompt
 REMINDS = 3
+# What it starts with. Its session then stays open for its owner.
+BEGINS = (
+    "The build starts now and nothing needs a decision yet. Read the brief, then say in at most three"
+    " short sentences what is being built and in which steps. Hand nothing in this time."
+)
 REMINDER = "You have not handed in what was asked: call the tool hand_in now."
 UNASKED = "Nothing is asked of you now. Hand in only what the run asks for."
 
@@ -44,21 +49,33 @@ class Leader(planning.Agent):
         self._held: contextlib.ExitStack | None = None  # its open session, and how it is ended
         self._closed: Callable[[], int | None] = lambda: None
         self._line = ""  # what it was asked and has not answered
-        self._said = ""  # what this program told it last: that line, or a reminder of it
+        self._said = ""  # what is typed next: that line, or a reminder of it
+        self._ours: set[str] = set()  # all this program told it, which no person typed
+        self._task = ""  # what a conversation of its own begins with
+        self._failed = ""  # why its model stopped, until it says more
         self._took = False  # whether its session has the line
         self._typing: subprocess.Popen | None = None
         self._due = math.inf  # when that is typed
         self._pending = ""  # what it handed in and was not told about yet
         self._ends = 0  # how often its session ended since something came of it
         self._answers = self._talks = False
-        self._since = self._ready = time.monotonic()
+        self._since = self._ready = self._spoke = time.monotonic()
 
     # Its session ---------------------------------------------------------------------------------
 
-    def open(self, message: str = "") -> None:
-        """Open its session. `message` begins its conversation, where it has none to go on with."""
+    def begin(self, task: str, told: bool = False) -> None:
+        """Open its session with its task, unless its conversation was told that already."""
+        self._task = task
         self._read_along()
-        self._begun, self._said = self._kept is not None, message
+        self._open("" if told else BEGINS, told)
+
+    def _open(self, message: str = "", told: bool = True) -> None:
+        self._read_along()
+        self._begun = self._kept is not None
+        if not (told and self._begun):  # a conversation that knows nothing of it yet
+            message = f"{self._task}\n\n{message or BEGINS}"
+        if message:
+            self._ours.add(message)
         program, env = self._client(message)
         held = contextlib.ExitStack()
         lend = held.enter_context(triage_terminal.lent())
@@ -67,6 +84,7 @@ class Leader(planning.Agent):
         lend(child.pid)
         self._held, self._closed = held, partial(planning._code, child, lend)
         self._answers, self._since = bool(message), time.monotonic()
+        self._spoke, self._failed, self._took = self._since, "", False
         self._ready, self._due = self._since + READY_SECONDS, math.inf
         self._now("working" if self._line else "waiting")
 
@@ -101,7 +119,7 @@ class Leader(planning.Agent):
             self._shut()
             self._ends += 1
             if self._ends == 1:
-                self.open(self._line)
+                self._open(self._line)
             elif self._line:
                 raise Failed("the leader's session closed twice; Go on opens it again")
             else:  # whoever sits there closed it, and it opens again once it is needed
@@ -112,18 +130,25 @@ class Leader(planning.Agent):
                 self._due = time.monotonic() + AGAIN_SECONDS
         elif self._held and not self._typing and time.monotonic() >= self._due:
             self._type()
+        if self._line and self._doing != planning.SILENT and not self._took:
+            if time.monotonic() - self._spoke > planning.SILENT_SECONDS:
+                self._now("waiting", planning.SILENT)
 
     def _read_along(self) -> None:
         for heard in map(planning._heard, self._lines()):
-            self._since = time.monotonic()
+            self._since = self._spoke = time.monotonic()
             self._ready = 0.0
             if heard.prompt:
-                ours = heard.prompt.strip() == self._said.strip()
-                self._took = self._took or (ours and self._said == self._line)
+                # hc may set a line it types in a tag of its own.
+                ours = any(each in heard.prompt for each in self._ours)
+                self._took = self._took or bool(self._line and self._line in heard.prompt)
                 self._talks = not (ours or heard.prompt.startswith(planning.PROGRAMS))
                 self._answers = not heard.broken
             elif heard.ended or heard.broken or heard.failed:
                 self._answers = False
+            if heard.prompt or heard.answer:
+                self._failed = heard.failed
+            self._talks = self._talks or heard.broken  # only somebody there interrupts it
             if heard.doing and heard.doing != self._doing and self._line:
                 self._now("working", heard.doing)
 
@@ -136,16 +161,18 @@ class Leader(planning.Agent):
     def ask(self, line: str) -> None:
         """Type one line into its session. Where it has none, or none that can be typed into, the line
         opens it."""
-        self._line, self._ends, self._took = line, 0, False
+        self._line, self._ends, self._took, self._failed = line, 0, False, ""
+        self._spoke = time.monotonic()
         self._now("working")
         if self._held and planning._terminal(self._run):
             self._say(line)
         else:
             self._shut()
-            self.open(line)
+            self._open(line)
 
     def _say(self, words: str) -> None:
         self._said, self._due, self._since = words, self._ready, time.monotonic()
+        self._ours.add(words)
         self._tend()
 
     def _type(self) -> None:
@@ -164,25 +191,36 @@ class Leader(planning.Agent):
             for name, what, content in self._waiting():
                 self._pending, self._ends = name, 0
                 return what, content
-            quiet = time.monotonic() - self._since
+            now = time.monotonic()
+            if now - self._spoke > planning.TURN_SECONDS:
+                raise Failed("the leader has said nothing for too long; look at its session")
             waits = self._answers or self._typing or self._due < math.inf or not self._held
-            patience = SILENT_SECONDS if self._took else UNHEARD_SECONDS
-            if not waits and quiet > (TALK_SECONDS if self._talks else patience):
+            if not waits and now - self._since > self._patience():
+                if self._failed:
+                    raise Failed(f"the leader stopped: {self._failed}")
                 if reminded == REMINDS:
-                    raise Failed("the leader handed nothing in")
+                    did = "handed nothing in" if self._took else "never got what it was asked"
+                    raise Failed(f"the leader {did}")
                 reminded += 1
                 self._say(REMINDER if self._took else self._line)
             time.sleep(planning.LOOK_SECONDS)
 
+    def _patience(self) -> float:
+        """How long nothing may come from it before this program does something about it."""
+        if self._failed:  # its client may try again by itself
+            return planning.ERROR_SECONDS
+        if self._talks:
+            return TALK_SECONDS
+        return SILENT_SECONDS if self._took else UNHEARD_SECONDS
+
     def keep(self, says: str) -> None:
-        """Tell it that what it handed in was kept."""
+        """Tell it that what it handed in was kept: nothing is asked of it until the next line."""
         if self._pending:
             self._answer(self._pending, says)
-        self._pending = ""
+        self._pending = self._line = ""
 
     def settled(self, says: str = "It is kept. Nothing else is asked of you now.") -> None:
         self.keep(says)
-        self._line = ""
         self._now("waiting")
 
     def back(self, says: str) -> None:

@@ -1110,7 +1110,7 @@ A step that Dispatcher starts SHALL show its agent's own interactive session in 
 
 #### Scenario: S8
 - WHEN a build goes on
-- THEN its leader's session is open on the run's terminal from the start to the end, also while a question waits for the owner; what the build asks of it is typed there as one line, never into an unfinished line of somebody else, and it answers with `hand_in`; the drive has a terminal of its own under the leader's, and the agents of the steps stand under the drive's
+- THEN its leader's session is open on the run's terminal from the start to the end, also while a question waits for the owner; what the build asks of it is typed there as one line, never into a line that somebody is writing, and it answers with `hand_in`; the drive has a terminal of its own under the leader's, and the agents of the steps stand under the drive's
 
 #### Scenario: S9
 - WHEN the leader's session ends before the build
@@ -1118,7 +1118,11 @@ A step that Dispatcher starts SHALL show its agent's own interactive session in 
 
 #### Scenario: S10
 - WHEN a line never reaches the leader, it answers about another step, or it ends its turn without handing in
-- THEN the line is typed again, that answer goes back to it, or it is reminded; after three reminders the build stops and says so
+- THEN the line is typed again, that answer goes back to it, or it is reminded; after three times the build stops and says so
+
+#### Scenario: S11
+- WHEN the leader's model stops with an error, or its terminal stands at a prompt of its own
+- THEN its client has five minutes to go on by itself before the build stops with that error, or the screen says that the terminal may ask something, and the build goes on once that is answered
 
 ### Requirement: Plans drawn in Dispatcher
 The screen SHALL show each plan a team writes with its team, its questions and its decisions, and offer what the operator can do with it.
