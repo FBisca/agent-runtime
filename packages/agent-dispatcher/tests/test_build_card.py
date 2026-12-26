@@ -261,6 +261,14 @@ def test_a_step_under_way_opens_its_agent_and_so_does_the_lead(world, monkeypatc
     assert world.ran == [("agent", run["assignment_id"], "T2")]
 
 
+@pytest.mark.parametrize("phase", list(tui.PLAN_LOOKS))
+def test_a_build_opens_in_every_state_it_can_be_in(world, phase):  # noqa: F811
+    run = {**carded(phase), "live": phase not in planning.OVER, "note": ""}
+    assert "Fee for a late book" in opened(world, shows(world, builds=[run]), "app #7") or (
+        phase == "ready"  # shows what was checked instead of its steps
+    )
+
+
 def test_a_finished_build_shows_its_case_its_checks_and_where_to_merge(world):  # noqa: F811
     url = "https://github.com/acme/app/pull/9"
     checks = [[True, "All 3 steps are in"], [False, "It is live once you merge it"]]
