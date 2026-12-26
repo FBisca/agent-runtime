@@ -191,7 +191,7 @@ def test_the_lead_is_shown_the_prompt_an_agent_waits_at(home, monkeypatch):  # n
     shown = lead._screen("T1")
     assert "Trust this?" in shown and "\n> No" in shown and "\x1b" not in shown
     monkeypatch.setattr(planning, "where", lambda *_a: (_ for _ in ()).throw(places.Refused("x")))
-    assert lead._screen("T1") == ""
+    assert "terminal is closed" in lead._screen("T1"), "a build that goes on has a new one"
 
 
 def test_a_larger_plan_goes_through_a_trunk_into_one_pull_request(build):

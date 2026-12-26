@@ -46,6 +46,10 @@ from .places import Refused
 from .planning import Failed, _git, _line
 
 TRUNK = "trunk/"
+CLOSED = (
+    "\nIts terminal is closed by now, and the prompt it waited at with it. Nobody can answer that one;"
+    " a new try starts in a new terminal.\n"
+)
 SCREEN_LINES = 30  # what the lead gets of a terminal that waits at a prompt
 TICKET = re.compile(r"T\d+[A-Za-z]?")
 # Whatever a repository calls its default branch, these are never merged into.
@@ -640,7 +644,9 @@ class Lead:
             said = subprocess.run(
                 ["hc", "read", address], capture_output=True, text=True, timeout=15
             )
-        except (OSError, ValueError, KeyError, subprocess.SubprocessError, Refused):
+        except Refused:  # such as in a build that was stopped and goes on
+            return CLOSED
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
             return ""
         lines = [line for line in map(str.rstrip, said.stdout.splitlines()) if line.strip()]
         shown = "\n".join(map(triage_consent.inert, lines[-SCREEN_LINES:]))
