@@ -221,9 +221,10 @@ def test_an_owner_is_asked_about_a_step_that_was_decided_too_often(build, owner,
 # On the screen ------------------------------------------------------------------------------------
 
 STEPS = [
-    {"name": "Fee for a late book", "state": "done", "says": "done"},
-    {"name": "Fee on the receipt", "state": "working", "says": "in review"},
-    {"name": "Fee in the yearly report", "state": "waiting", "says": "later"},
+    {"id": "T1", "name": "Fee for a late book", "state": "done", "says": "done"},
+    {"id": "T2", "name": "Fee on the receipt", "state": "working", "says": "in review"},
+    {"id": "T3", "name": "Fee in the yearly report", "state": "waiting", "says": "later"},
+    {"id": "T4", "name": "Tell the readers", "state": "waiting", "says": "yours to do"},
 ]
 
 
@@ -236,9 +237,28 @@ def carded(phase="building", asks=(), **over):
 def test_a_build_under_way_shows_its_steps_by_name_and_that_nothing_is_needed(world):  # noqa: F811
     screen = shows(world, builds=[carded()])
     said = opened(world, screen, "app #7")
-    assert said.index(str(CARD["change"])) < said.index("1 of 3 done") < said.index("in review")
+    assert said.index(str(CARD["change"])) < said.index("1 of 4 done") < said.index("in review")
     assert "● Fee on the receipt" in said and "Needs you nothing" in said
     assert "T1" not in said, "no number of the plan"
+
+
+@pytest.mark.spec("Every step in the agent's own session")
+@pytest.mark.parametrize("phase", ["building", "asking"])
+def test_a_step_under_way_opens_its_agent_and_so_does_the_lead(world, monkeypatch, phase):  # noqa: F811
+    """Also while the build asks: an agent may wait at a prompt of its own then."""
+    monkeypatch.setattr(tui, "foreground", lambda *args: world.ran.append(args))
+    lead = {"name": "lead", "state": "working", "doing": "Reads.", "since": 1.0}
+    run = {**carded(phase), "board": {**BOARD, "agents": [lead], "questions": []}}
+    screen = shows(world, builds=[run])
+    said = opened(world, screen, "app #7")
+    assert "Enter opens the agent's session. Ctrl+] back." in said
+    assert "Follow its progress" in said, "its own terminal can be reached too"
+    keys = [row.key for row in screen._planned_card(screen.views[-1], 60) if row.key]
+    agents = [key[2] for key in keys if key[0] == "agent"]
+    assert agents == (["T2", "lead"] if phase == "building" else ["T2"])
+    select(screen, "● Fee on the receipt")
+    screen.press("enter")
+    assert world.ran == [("agent", run["assignment_id"], "T2")]
 
 
 def test_a_finished_build_shows_its_case_its_checks_and_where_to_merge(world):  # noqa: F811

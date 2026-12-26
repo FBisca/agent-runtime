@@ -47,6 +47,7 @@ from . import (
     triage,
     triage_sources,
     triage_terminal,
+    trusted,
 )
 from .discovery import PreviewError
 from .places import Refused
@@ -90,6 +91,7 @@ class Failed(PreviewError):
 class Run:
     """What this Mac keeps of one run, for the screen and for the step after it."""
 
+    CLOSED: ClassVar[str] = "{agent} has finished, and its session closed with it."
     COMMAND: ClassVar[str] = "plan"  # what holds it in its terminal
     BUSY: ClassVar[str] = "another plan is being written; one runs at a time"
 
@@ -124,6 +126,10 @@ class Run:
     @property
     def folder(self) -> Path:
         return _runs(self.id.partition("-")[0]) / self.id
+
+    def sessions(self, agent: str) -> list[str]:
+        """The names of the terminals this one of its team may work in."""
+        return [agent]
 
     @property
     def room(self) -> Path:
@@ -321,10 +327,17 @@ def where(name: str, agent: str) -> tuple[str, str]:
     own = _terminal(run)
     if agent in OWN:
         return own, _name(run)
-    for each in _live() if own else ():
-        if agent in (each.get("name"), each["address"]) and _is_under(each["address"], own):
-            return each["address"], agent
-    raise Refused(f"{agent} has finished, and its session closed with it.")
+    names = run.sessions(agent)
+    found = [
+        each
+        for each in (_live() if own else ())
+        if {each.get("name"), each["address"]} & set(names) and _is_under(each["address"], own)
+    ]
+    if not found:
+        raise Refused(run.CLOSED.format(agent=agent))
+    # Of several, such as a ticket's builder and its reviewer, the one at work or at a prompt.
+    found.sort(key=lambda each: each.get("status") not in ("working", "blocked"))
+    return found[0]["address"], found[0].get("name") or found[0]["address"]
 
 
 def _live() -> list[dict]:
@@ -905,6 +918,8 @@ def _desk(run: Run, checkout: Path) -> Desk:
     for source in sources:
         run.revisions[source.name] = _copied(source, desk / _under_home(source))
     run.revisions["code"] = run.revisions[_top(checkout).name]
+    if run.cli == "claude":  # trust in a folder does not reach the repositories in it
+        trusted.trust(run.room, *(desk / _under_home(source) for source in sources))
     skills = given / "skills"
     run.revisions["skills"] = _skills(skills)
     (given / "plan-decision.md").write_text(_prompt("plan-decision.md", {}), encoding="utf-8")
