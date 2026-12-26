@@ -2993,6 +2993,7 @@ def palette() -> dict[str, int]:
         "bad": curses.COLOR_RED,
     }
     styles = {"": 0, "dim": curses.A_DIM, "head": curses.A_BOLD}
+    styles["dim head"] = curses.A_DIM | curses.A_BOLD
     for number, (style, colour) in enumerate(colours.items(), 1):
         curses.init_pair(number, colour, -1)
         styles[style] = curses.color_pair(number)
