@@ -630,10 +630,10 @@ def message_rows(room: int, text: str, failed: bool, hint: str) -> list[Row]:
     if (
         refused
         and "service-unavailable;" in text
-        and ("`container system status`" in text or "`container system start`" in text)
+        and "`container system" in text
         and "nothing was started and no other route is tried" in text
     ):
-        title = f"{refused[1]} didn’t start · No Container reply"
+        title = f"{refused[1]} didn’t start · Check Container"
         return [
             Row(fit(room, title, style="need")),
             Row(

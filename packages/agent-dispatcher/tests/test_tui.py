@@ -2143,13 +2143,21 @@ def test_one_press_starts_one_assignment_until_its_job_is_listed(world, monkeypa
 
 @pytest.mark.spec("TUI actions")
 @pytest.mark.spec("Agent menus")
-def test_a_container_refusal_shows_the_fix_and_keeps_the_diagnostic(world, monkeypatch):
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "`container system status` gave no answer",
+        "`container system` did not answer",
+        "start it with `container system start`",
+    ],
+)
+def test_a_container_refusal_shows_the_fix_and_keeps_the_diagnostic(world, monkeypatch, reason):
     offering(world, monkeypatch)
     world.overview = answer(dispatcher=ready(pi_openai={"reason": "daily-discontinuity"}))
     refusal = (
         "agent-dispatcher: the pi-openai/long-model@high override is not eligible: "
         "pi-openai: route-closed (Pi interactive route unavailable: Triage attempt denied: "
-        "service-unavailable; `container system status` gave no answer) "
+        f"service-unavailable; {reason}) "
         "— nothing was started and no other route is tried."
     )
 
@@ -2167,7 +2175,7 @@ def test_a_container_refusal_shows_the_fix_and_keeps_the_diagnostic(world, monke
     lines = text(screen, 42, 26)
     said = " ".join(lines)
     assert "Pi didn’t start" in said and "container system start" in said
-    assert "[?] Details" in said and "long-model" not in said
+    assert "[?] Details" in said and "long-model" not in said and "Check Container" in said
     screen.press("?")
     assert refusal in world.paged[-1][0] and not world.ran and not world.jobs
 
