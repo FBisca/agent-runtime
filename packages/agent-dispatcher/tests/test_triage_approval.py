@@ -230,11 +230,18 @@ def test_a_run_shows_what_its_issue_is_called(state, monkeypatch):  # noqa: F811
     assert unnamed["title"] == ""
 
 
-def test_a_run_that_goes_on_says_for_how_long(world):  # noqa: F811
-    run = {**open_job(address="t9"), "ran_at": None}
-    listed = [{"address": "t9", "name": run["child"], "created_ms": (world.now - 400) * 1000}]
-    status = overview.with_children({"interactive_jobs": [{**run, "held": True}]}, listed)
-    world.overview = triage(*status["interactive_jobs"])
+def test_a_run_that_goes_on_says_for_how_long(world, monkeypatch):  # noqa: F811
+    run, asked = {**open_job(address="t9"), "ran_at": None}, []
+    listed = {"name": run["child"], "created_ms": (world.now - 400) * 1000}
+    monkeypatch.setattr(overview, "terminal_at", lambda at: asked.append(at) or listed)
+    timed = overview.with_times({"interactive_jobs": [run]})
+    timed = overview.with_times({"interactive_jobs": [run]}, timed)
+    assert asked == ["t9"], "asked once, not at every look"
+    world.overview = triage(*timed["interactive_jobs"])
     screen = world.screen()
     assert run_rows(screen) == ["● app #7 · Claude  at work 6m"]
     assert "investigating" in run_rows(screen, width=72)[0]
+
+    listed["name"] = "another"
+    (job_now,) = overview.with_times({"interactive_jobs": [run]})["interactive_jobs"]
+    assert job_now["opened_at"] is None, "another terminal's time is not this run's"

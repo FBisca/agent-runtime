@@ -392,6 +392,15 @@ def run_times(job: dict) -> dict:
     return {"began_at": began, "ended_at": ended}
 
 
+def opened_at(job: dict) -> float | None:
+    """When the terminal of a run that goes on was opened, in seconds, where hc says so."""
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        listed = terminal_at(job["address"])
+        if listed["name"] == job["child"]:
+            return listed["created_ms"] / 1000
+    return None
+
+
 def with_times(status: dict, last: dict | None = None) -> dict:
     """The status with each run's times. A run that `last`, an earlier status, already had as over
     keeps what was found then, so following a run asks hc for nothing else."""
@@ -407,6 +416,13 @@ def with_times(status: dict, last: dict | None = None) -> dict:
     with ThreadPoolExecutor(8) as pool:
         read = dict(zip((job["assignment_id"] for job in new), pool.map(run_times, new)))
     timed = [{**job, **(found | read)[job["assignment_id"]]} for job in jobs]
+    opened = {
+        job["assignment_id"]: job.get("opened_at")
+        for job in (last or {}).get("interactive_jobs", ())
+    }
+    for job in timed:
+        if job.get("address"):
+            job["opened_at"] = opened.get(job["assignment_id"]) or opened_at(job)
     return {**status, "interactive_jobs": timed}
 
 
@@ -419,7 +435,6 @@ def with_children(status: dict, terminals: list | None) -> dict:
     if "interactive_jobs" not in status:
         return status
     listed = {row["address"]: row.get("name") for row in terminals or ()}
-    since = {row["address"]: row.get("created_ms") for row in terminals or ()}
     jobs = []
     for job in status["interactive_jobs"]:
         child = ran_as = triage_terminal.child_name(job)
@@ -437,7 +452,6 @@ def with_children(status: dict, terminals: list | None) -> dict:
             child = address = None
         ran_at = None if job["phase"] in RUNNING_PHASES else job.get("address")
         ran = {"ran_at": ran_at, "ran_as": ran_as}
-        ran["opened_at"] = since[address] / 1000 if since.get(address) else None
         jobs.append({**job, "address": address, "child": child, **ran})
     return {**status, "interactive_jobs": jobs}
 
