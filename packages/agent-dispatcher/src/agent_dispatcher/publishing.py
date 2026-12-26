@@ -284,6 +284,7 @@ def _body(run) -> str:
             came = each["came"] or {}
             how = f" Settled: {_inert(came['how'])}" if plan_concerns.settled(each) else ""
             still = " **Still open.**" if came and not how else ""
+            still = " **A note.**" if plan_concerns.noted(each) else still
             lines.append(f"- **{about}** {concern} Suggested: {better}{how}{still}")
     body = "\n".join([*lines, ""])
     if triage_evidence.SENSITIVE_TEXT.search(body):

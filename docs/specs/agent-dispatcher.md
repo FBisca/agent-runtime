@@ -1117,10 +1117,10 @@ A plan that waits SHALL open with what changes for people, one case before and a
 - THEN it can ask the operator beside the plan's own questions, under its own name
 
 ### Requirement: Concerns settled before the owner reads the plan
-What the reviewer raises and needs no choice of the owner SHALL be settled once by the planner before the plan waits, and what is still open SHALL be in the brief, for the agents that build the plan and those that review the work.
+The reviewer SHALL say of each thing it raises whether it stops the plan, needs a choice of the owner or is a note. What stops the plan SHALL be settled once by the planner before the plan waits, and what is still open SHALL be in the brief with the notes, for the agents that build the plan and those that review the work.
 
 #### Scenario: S1
-- WHEN the reviewer raised concerns that ask the owner nothing
+- WHEN the reviewer raised what stops the plan, or did not say how much it weighs
 - THEN the planner settles them or says why not, in the same conversation, and the reviewer, which cannot change the plan, says of each whether it is settled
 
 #### Scenario: S2
@@ -1134,6 +1134,10 @@ What the reviewer raises and needs no choice of the owner SHALL be settled once 
 #### Scenario: S4
 - WHEN a concern needs a choice of the owner
 - THEN they are asked, and the planner does not settle it for them
+
+#### Scenario: S5
+- WHEN the reviewer raised nothing but notes
+- THEN the plan waits for the owner without another round, the notes are in the brief, and none of them counts as open
 
 ### Requirement: A plan sent back goes on where it was
 A plan that is sent back SHALL go on in the conversations of the agents that wrote and read it, where they left their work.

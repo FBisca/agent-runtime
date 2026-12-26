@@ -3,7 +3,7 @@
 import copy
 
 import pytest
-from agent_dispatcher import overview, planning, team_board, tui, writing
+from agent_dispatcher import overview, plan_concerns, planning, team_board, tui, writing
 from test_team_screen import BOARD, opened
 from test_tui import answer as answered
 from test_tui import job, select, status, text, world  # noqa: F401
@@ -262,6 +262,34 @@ def test_what_became_of_the_concerns_is_one_line_and_a_build_stands_first(
     said = opened(world, screen, "Read decisions")
     assert counts in said
     assert ("Settled" in said, "Still open" in said) == (True in settled, False in settled)
+
+
+@pytest.mark.spec("Concerns settled before the owner reads the plan")
+@pytest.mark.parametrize(
+    ("settled", "says", "counts"),
+    [
+        ((), "Another agent found nothing that stops this plan", "2 decisions · 1 yours · 1 PR"),
+        ((True,), "Another agent raised 1 concern: settled.", "2 decisions · 1 yours · 1 PR"),
+        ((False,), "1 concern: still open. The agents that build it are told.", "1 concern"),
+    ],
+    ids=["alone", "beside a settled one", "beside an open one"],
+)
+def test_a_note_is_not_counted_as_open(world, monkeypatch, settled, says, counts):  # noqa: F811
+    run = carded(asks=(HELP,), concerns=[f"C{at}" for at in range(1, len(settled) + 2)])
+    first, *others = run["board"]["concerns"]
+    first["came"] = {"settled": False, "how": "", "why": plan_concerns.NOTE}
+    for row, well in zip(others, settled, strict=True):
+        row["came"] = {"settled": well, "how": "x", "why": "y"}
+    screen = shows(world, run)
+    said = opened(world, screen, "acme/app")
+    assert says in said and "1 note for the agents that build it." in said
+    said = opened(world, screen, "Read decisions")
+    assert counts in said and "2 concerns" not in said
+    assert "Note" in said and ("Still open" in said) == (False in settled)
+    given = []
+    monkeypatch.setattr(tui, "write", lambda *words: given.append(words) or "x")
+    tui.ask_back(run)
+    assert ("Settle the reviewer's" in given[0][2]) == (False in settled)
 
 
 @pytest.mark.spec("Concerns settled before the owner reads the plan")

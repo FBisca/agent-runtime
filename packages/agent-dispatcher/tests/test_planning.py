@@ -1082,6 +1082,42 @@ def test_what_the_owner_has_to_choose_is_asked_and_not_settled_for_them(plan):
     assert "Only the owner may choose" not in planning._remarks(run.id, "As I answered.")
 
 
+def weighed(*severities, **more):
+    """What the reviewer says when it raises one of each of these."""
+    said = [{**CONCERN, "concern": f"{each} here.", "severity": each} for each in severities]
+    return {"said": json.dumps([{**each, **more} for each in said])}
+
+
+@SETTLES
+def test_a_plan_with_notes_alone_waits_without_another_round(plan):
+    run, given = plan(WRITTEN, weighed("note", "note"))
+    assert run.phase == "ready" and len(given) == 2, run.note
+    brief = (run.folder / "brief.md").read_text()
+    section = brief[brief.index(plan_concerns.NOTED) : brief.index("## Decision log")]
+    assert section.count("note here.") == 2 and plan_concerns.OPEN not in brief
+    (shown,) = planning.listed()
+    assert [each["id"] for each in shown["card"]["asks"]] == ["D1"]
+    assert plan_card.gaps(shown["card"], shown["board"]["concerns"]) == 0
+    assert "note here." not in planning._remarks(run.id, "Rename the title.")
+
+
+@SETTLES
+def test_only_what_blocks_the_plan_goes_back_to_its_planner(plan):
+    raised = weighed("note", "choice", "blocker")
+    how = {"C3": "A scenario covers it now."}
+    judged = {"said": json.dumps([{"id": "C3", "settled": True, "why": "S2 covers it."}])}
+    run, given = plan(WRITTEN, raised, settles(BETTER, how=how), judged)
+    assert run.phase == "ready", run.note
+    asked = given[2][0][-1]
+    assert "blocker here." in asked
+    assert "note here." not in asked and "choice here." not in asked
+    assert [(name, said["settled"], said["why"]) for name, said in came(run)] == [
+        ("C1", False, plan_concerns.NOTE),
+        ("C2", False, plan_concerns.CHOICE),
+        ("C3", True, "S2 covers it."),
+    ]
+
+
 @SETTLES
 def test_a_concern_that_ends_the_round_in_an_unknown_way_costs_no_plan(plan, monkeypatch):
     def broken(*_said):

@@ -289,10 +289,16 @@ An answer changes nothing by itself. When one differs from the plan, **Send back
 first and its text is written already, to send as it is or to add to. **Build it anyway**
 builds the plan without your answers.
 
-What the reviewer raises and needs no choice of yours is settled before you see the plan:
-the planner changes the plan or says why not, once, and the reviewer, which can't change the
-plan, says whether that settles it. The card says in one line how many are open. Those stand
-in the brief, for the agents that build the plan and those that review their work.
+The reviewer, which can't change the plan, says whether it can be built as written, and how
+much each thing it raises weighs:
+
+- **A blocker** goes back to the planner before you see the plan. It changes the plan or says
+  why not, once, and the reviewer says whether that settles it.
+- **A choice** that people would notice is asked on the card.
+- **A note** is true but no reason to change the plan. It never counts as open.
+
+The card says in one line how many are open. Those stand in the brief with the notes, for the
+agents that build the plan and those that review their work.
 Once a plan has a build, or is being planned again, its questions take no more answers.
 
 The planner writes this card and Dispatcher returns one that a person could not follow: a

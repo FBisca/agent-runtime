@@ -300,16 +300,18 @@ def test_an_agents_words_name_nobody_and_close_nothing(github, home):  # noqa: F
 def test_the_pull_request_says_what_became_of_each_concern(github, home):  # noqa: F811
     run = ready(home)
     told = {"tell": "concern", "agent": "reviewer", "about": "S1", "suggestion": "Add it."}
-    for name in ("C1", "C2"):
+    for name in ("C1", "C2", "C3"):
         team_board.Board(run.id).tell({**told, "id": name, "concern": f"{name} is missing."})
     how = "S3 covers it, as @ana asked."
     came = {"C1": {"settled": True, "how": how, "why": ""}}
     came["C2"] = {"settled": False, "how": "", "why": "It does not."}
+    came["C3"] = {"settled": False, "how": "", "why": plan_concerns.NOTE}
     plan_concerns.keep(run.folder, came)
     publishing.publish(run)
-    first, second = [x for x in github.pulls[0]["body"].splitlines() if "is missing" in x]
+    first, second, note = [x for x in github.pulls[0]["body"].splitlines() if "is missing" in x]
     assert "Settled: S3 covers it" in first and "@ana" not in first
     assert second.endswith("**Still open.**") and "Settled" not in second
+    assert note.endswith("**A note.**")
 
 
 def test_a_pull_request_that_somebody_else_committed_to_is_left_to_them(github, home):  # noqa: F811
