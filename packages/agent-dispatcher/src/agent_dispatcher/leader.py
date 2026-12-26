@@ -209,9 +209,8 @@ class Leader(planning.Agent):
             self.meanwhile()
             for name, what, content in self._waiting():
                 self._pending, self._ends = name, 0
-                self._anew = (
-                    ""  # it has begun: from here on, a new one would not know what is asked
-                )
+                # From here on, a new conversation would not know what is asked.
+                self._anew = ""
                 return what, content
             now = time.monotonic()
             if now - self._spoke > planning.TURN_SECONDS:

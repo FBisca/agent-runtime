@@ -92,10 +92,7 @@ class Beside:
             group = json.loads((self._folder / "began.json").read_bytes())["pid"]
             if self.ended() is not None:
                 return
-            for sign in (
-                signal.SIGTERM,
-                signal.SIGKILL,
-            ):  # the second also where only a child is left
+            for sign in (signal.SIGTERM, signal.SIGKILL):  # the second for what it left behind
                 with contextlib.suppress(OSError):
                     os.killpg(group, sign)
                 until = time.monotonic() + planning.END_SECONDS

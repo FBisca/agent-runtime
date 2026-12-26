@@ -271,12 +271,19 @@ def test_an_earlier_conversation_that_cannot_be_opened_gives_way_to_a_new_one(wo
         world.leader.look()
     assert world.opened[-1] == "Your task.\n\nPlan it."
     assert world.leader._session != before
+
+
+def test_a_later_request_is_never_replaced_by_the_first_one(world):
+    world.leader.resumed, world.leader._kept = True, world.leader._into
+    world.leader.start("Your task.", "Plan it.", "Go on from there.")
     hands(world, world.now + 1, "plan")
-    world.leader.handed()
+    assert world.leader.handed() == ("plan", {})
     world.leader.settled()
+    world.deaf = True
     world.leader.ask("Settle it.")
-    for _ in range(2):
-        world.closed = 1
-        with contextlib.suppress(Failed):
-            world.leader.look()
-    assert "Plan it." not in world.opened[-1], "what was asked first is not asked again"
+    world.closed = 1
+    world.leader.look()
+    world.closed = 1
+    with pytest.raises(Failed, match="closed twice"):
+        world.leader.look()
+    assert world.opened == ["Go on from there.", "Settle it."]
