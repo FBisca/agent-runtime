@@ -453,14 +453,19 @@ def _checked(response: bytes, served: dict, remedy: str, taxonomy: bool) -> dict
     try:
         return _accepted(response, served, remedy, taxonomy)
     except triage.Refused as error:
-        if does := _correction(error.reason, triage.parsed(response)):
+        if does := _correction(error.reason, triage.parsed(response), taxonomy):
             again = f"{does}, then call triage_propose again; or {remedy}"
             raise triage.Refused(error.reason, again) from error
         raise
 
 
-def _correction(reason: str, reply) -> str:
+PLAIN = "of plain text, with ordinary spaces only: no tab, no-break space or joined emoji"
+
+
+def _correction(reason: str, reply, taxonomy: bool) -> str:
     """What to change about a refused reply, in words that repeat nothing of it."""
+    if reason == "oversized":
+        return f"shorten the result to at most {triage.OUTPUT_BYTES} bytes in all"
     if reason == "uncited":
         return "name in citations the ids of the evidence you relied on"
     if reason == "unknown-evidence":
@@ -471,15 +476,16 @@ def _correction(reason: str, reply) -> str:
         return ""
     fields = triage.FIELDS | ADDED
     if not isinstance(reply, dict) or set(reply) - {CARD, "assessment"} != fields:
-        return f"send one object with exactly the fields {', '.join(sorted(fields))} and {CARD}"
+        names = [*sorted(fields), CARD, *(["assessment"] if taxonomy else [])]
+        return f"send one object of valid Unicode text with exactly the fields {', '.join(names)}"
     lines, line = triage.are_lines, triage.is_line
     labels, checks = (triage.LABEL_LIMIT, triage.LABEL_CHARS), triage.CHECK_CHARS
-    listed = "a list of at most {} different lines of at most {} characters each".format
+    listed = f"a list of at most {{}} different lines of 1 to {{}} characters each {PLAIN}".format
     rules = {
         "labels": (lines(reply["labels"], *labels), listed(*labels)),
         "next_step": (
             line(reply["next_step"], triage.STEP_CHARS),
-            f"one line of at most {triage.STEP_CHARS} characters",
+            f"one line of 1 to {triage.STEP_CHARS} characters {PLAIN}",
         ),
         "citations": (
             lines(reply["citations"], triage.OUTPUT_BYTES, triage.OUTPUT_BYTES),
@@ -495,7 +501,7 @@ def _correction(reason: str, reply) -> str:
         ),
         "handoff": (
             reply["handoff"] is None or line(reply["handoff"], HANDOFF_CHARS),
-            f"null or one line of at most {HANDOFF_CHARS} characters",
+            f"null or one line of 1 to {HANDOFF_CHARS} characters {PLAIN}",
         ),
     }
     wrong = [f"{name} ({rule})" for name, (sound, rule) in rules.items() if not sound]

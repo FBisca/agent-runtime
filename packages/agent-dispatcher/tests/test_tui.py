@@ -205,8 +205,10 @@ class World:
             {"route": "claude-code", "attempt_reason": self.collected, "remedy": "Sign in again."}
         ]
 
-    def screen(self, debug=False, menu=None):
-        built = tui.Screen(self.start, self.written.append, lambda: self.now, debug=debug)
+    def screen(self, debug=False, menu=None, folds=None):
+        built = tui.Screen(
+            self.start, self.written.append, lambda: self.now, debug=debug, folds=folds
+        )
         built.refresh(queue=True)
         self.settle()
         if menu:
@@ -1383,10 +1385,10 @@ def test_a_healthy_triage_job_reads_as_working_and_only_its_approval_needs_you(
 
 
 def run_rows(screen, **size):
-    """What stands under Triage runs."""
+    """The runs that stand under Triage runs, without the action that clears them."""
     lines = text(screen, **size)
     start = next(at for at, line in enumerate(lines) if "Triage runs" in line)
-    return lines[start + 1 : lines.index("", start)]
+    return [row for row in lines[start + 1 : lines.index("", start)] if "↳ Clear" not in row]
 
 
 @pytest.mark.spec("Herdr triage visibility")
@@ -1417,6 +1419,41 @@ def test_runs_that_ended_without_a_proposal_take_one_line_until_it_is_opened(wor
     screen.press("left")
     assert run_rows(screen) == [*first, "▸ 3 without a proposal"]
     assert world.ran == world.read == [], "no terminal is opened or controlled"
+
+
+@pytest.mark.spec("Triage runs")
+def test_finished_runs_are_cleared_into_one_line_and_stay_readable(world, tmp_path):
+    done, failed = {**job("done", "completed"), "result": 1}, job("was-failed", "failed")
+    waits = {**job("waits", "completed", number=8), "result": 1, "update": HELD}
+    # A later run of its issue replaced what this one proposed, so it waits for nobody.
+    replaced = {**job("replaced", "completed"), "result": 1, "update": HELD}
+    runs = (waits, done, replaced, failed)
+    going_on = job("now", "investigating", number=9)
+    world.overview = triage(going_on, *runs, needs=[("held", waits)])
+    screen, other = (world.screen(folds=tmp_path / "folds.json") for _ in range(2))
+    going = ["● app #9 · Claude  investigating"]
+    asks = [row for row in run_rows(screen) if "#8" in row]
+    assert asks and "↳ Clear  2 finished" in text(screen)
+
+    select(screen, "Clear")
+    screen.press("enter")
+
+    assert run_rows(screen) == [*going, *asks, "▸ 3 earlier"], "what goes on or waits stays"
+    assert screen.views[-1].selected == ("earlier",), "the next key acts on what is there"
+    assert not [row for row in text(screen) if "↳ Clear" in row], "nothing is left to clear"
+    assert world.ran == [], "nothing of a run is changed"
+    other._fold("/repos/alpha")  # a second screen, open since before, takes nothing back
+    again = world.screen(folds=tmp_path / "folds.json")
+    assert run_rows(again) == [*going, *asks, "▸ 3 earlier"]
+    refreshed(again, world, triage(going_on, *runs, needs=[("held", waits), ("held", done)]))
+    assert "▸ 2 earlier" in run_rows(again), "one that waits after all comes back in sight"
+
+    new = {**job("new", "completed", number=10), "result": 1}
+    refreshed(again, world, triage(new, done, failed))
+    assert "✓ app #10 · Claude  proposal" in run_rows(again)
+    select(again, "2 earlier")
+    again.press("right")
+    assert "✓ app #7 · Claude  proposal" in run_rows(again), "its result still opens"
 
 
 @pytest.mark.spec("Herdr triage visibility")
