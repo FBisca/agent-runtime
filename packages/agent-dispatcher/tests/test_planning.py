@@ -1430,9 +1430,8 @@ def ended(plan, goes_on):
     return run
 
 
-@GOES_ON
-def test_a_draft_outlives_an_attempt_that_never_reached_its_planner(plan, goes_on, ended, home):
-    wrote, skills = drafted(ended), home / "work/skills"
+def another(home):
+    """A plan of somebody else that was published meanwhile."""
     published = home / "work/plans/app/2026-12-24-another"
     published.mkdir()
     for name in ("plan.yaml", "brief.md"):
@@ -1440,6 +1439,22 @@ def test_a_draft_outlives_an_attempt_that_never_reached_its_planner(plan, goes_o
     git(home / "work/plans", "add", "-A")
     git(home / "work/plans", "commit", "-q", "-m", "another")
     git(home / "work/plans", "push", "-q", "origin", "main")
+
+
+@GOES_ON
+def test_what_its_planner_did_not_write_is_no_draft(plan, goes_on, home):
+    another(home)
+    run, _ = plan(DIES, DIES)
+    assert run.phase == "failed" and not (run.folder / "draft").exists()
+    run, given = plan(WRITTEN, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    assert "No file you had written was kept" in given[0][0][-1]
+
+
+@GOES_ON
+def test_a_draft_outlives_an_attempt_that_never_reached_its_planner(plan, goes_on, ended, home):
+    wrote, skills = drafted(ended), home / "work/skills"
+    another(home)
     skills.rename(home / "work/gone")
     run, _ = plan(held=goes_on(ended.id))
     assert run.phase == "failed" and drafted(run) == wrote, "what is published is no draft"
