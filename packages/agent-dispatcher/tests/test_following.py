@@ -132,6 +132,7 @@ def github(home, monkeypatch):  # noqa: F811
 def merged(home, github):  # noqa: F811
     run = building.Build(BUILD, APP, 7, "Last row", "claude", phase="ready", pull=PULL)
     run.plan, run.goal, run.became = "2026-12-26-keep-last-row", "Keep it.", "merged"
+    run.ended = 1.0  # its pull request may have waited for long
     run.own = {"T2": "open"}
     run.proof = {"left": [], "done": 2, "reviewed": True, "tested": True, "problems": 0}
     run.save()
@@ -217,7 +218,7 @@ THREE = {
 @pytest.mark.parametrize(
     ("there", "covers"),
     [
-        ({"body": f"See {APP}#7.", "created_at": LATER}, True),
+        ({"title": "The phone shows it", "body": f"See {APP}#7."}, True),
         ({"title": "the phone shows IT"}, True),
         ({"title": "The phone shows it", "body": f"See {APP}#7.", "state": "closed"}, True),
         ({"title": "The phone shows it", "state": "closed"}, False),
@@ -285,6 +286,20 @@ def test_an_issue_that_was_closed_early_loses_no_step(github, merged):
     assert len(github.sent) == 1 and not following.due()
 
 
+def later(merged):
+    """A newer plan of the same issue, which failed."""
+    run = planning.Run("planning-aaaaaaaaaaaa", APP, 7, "Again", "claude", phase="failed")
+    run.began = merged.began + 60
+    run.save()
+    return run
+
+
+def test_a_build_taken_off_the_screen_says_what_has_no_issue_yet(github, merged):
+    github.public = {PHONE}
+    following.follow()
+    assert "No issue yet for: The phone shows it." in planning.set_aside(BUILD)
+
+
 @pytest.mark.parametrize("how", ["set aside", "it works"])
 def test_what_is_left_over_is_seen_to_after_its_build_left_the_screen(github, merged, how):
     if how == "it works":
@@ -294,6 +309,9 @@ def test_what_is_left_over_is_seen_to_after_its_build_left_the_screen(github, me
     else:
         planning.set_aside(BUILD)
     assert now().phase == "set aside" and following.due() and not github.sent
+    assert publishing.status(later(merged)) == publishing.PLANNED, (
+        "it decides nothing of later work"
+    )
     following.follow()
     assert len(github.sent) == 1 and not following.due()
     moved = "status:verify" in github.issue["labels"]

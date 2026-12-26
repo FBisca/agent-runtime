@@ -669,6 +669,11 @@ def test_only_the_changes_of_path_that_a_check_begins_with_go(check):
     assert building._pathless(check) == "./all PATH=x"
 
 
+def test_a_check_that_asks_a_program_for_its_path_stays_as_it_is():
+    for check in ("export PATH=$(npm bin):$PATH && ./all", "PATH=`npm bin`:$PATH ./all"):
+        assert building._pathless(check) == check
+
+
 @pytest.mark.spec("A plan built by a team of agents")
 def test_a_builder_is_told_no_check_that_its_session_refuses(build, home):  # noqa: F811
     settings = home / "work/app/.orchestrate/config.yaml"

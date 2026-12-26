@@ -120,7 +120,7 @@ UNSHOWN = {
     "why": "Its own words could not be shown here: they were empty, or may hold a secret.",
 }
 FINDS = re.compile(
-    r"""^\s*(?:(?:export\s+)?PATH=(?:"[^"]*"|'[^']*'|[^\s;&|"'])+(?:\s*(?:&&|;)\s*|\s+))+"""
+    r"""^\s*(?:(?:export\s+)?PATH=(?:"[^"]*"|'[^']*'|[^\s;&|"'(`])+(?:\s*(?:&&|;)\s*|\s+))+"""
 )
 CUT = "Get it ready did not finish"  # what a try says that brought nothing whole
 PULL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)")

@@ -58,7 +58,7 @@ def _follows(run) -> bool:
     if not isinstance(run, building.Build) or run.became != "merged":
         return False
     if run.phase == "set aside":  # its row is gone, and what it left over is not lost with it
-        if not run.after.get("owes") or time.time() - run.ended > LOOKS_SECONDS:
+        if time.time() - run.after.get("owes", 0) > LOOKS_SECONDS:
             return False
     elif run.phase != "ready":
         return False
@@ -68,9 +68,15 @@ def _follows(run) -> bool:
         return False
 
 
-def leave(run: building.Build) -> None:
-    """Note, as its owner takes a merged build off the screen, that its issue is still seen to."""
-    run.after["owes"] = True
+def leave(run: building.Build) -> str:
+    """Note, as its owner takes a merged build off the screen, that its issue is still seen to; and say
+    which steps have none yet."""
+    run.after["owes"] = time.time()
+    with contextlib.suppress(OSError, ValueError, yaml.YAMLError):  # its plan may be gone
+        steps = [_title(run, each) for each in _unfiled(run)]
+        if steps and run.after.get("allowed"):
+            return f" No issue yet for: {', '.join(steps)}. Dispatcher tries it for a week."
+    return ""
 
 
 @contextlib.contextmanager
@@ -263,15 +269,15 @@ def _belongs(run: building.Build, ticket: dict) -> str:
 
 def _found(run: building.Build, where: str, ours: str, title: str) -> tuple[str, str]:
     """The issue in that repository that covers the step already, and one that only may. It covers it
-    with the same title, open or for this issue; elsewhere than in the issue's own repository, also
-    where somebody filed it for this issue since the build began."""
+    with the same title, open or for this issue. Any other that names this issue may be about
+    something else, and a step that is lost costs more than an issue too many."""
     apart = where != run.repository
     query = f"repo:{where} is:issue in:title,body"
     named = f'"{ours}"' if apart else f'"{title}"'
     said = publishing._gh("api", "-X", "GET", "search/issues", "-f", f"q={query} {named}")
     # What no search finds yet.
     late = publishing._gh("api", f"repos/{where}/issues?state=all&per_page=50")
-    began, near = (run.folder / "checkout").stat().st_mtime, ""
+    near = ""
     for each in [*json.loads(said)["items"], *json.loads(late)]:
         url, text = each["html_url"], f"{each['title']}\n{each.get('body') or ''}"
         if "pull_request" in each or (where, each["number"]) == (run.repository, run.number):
@@ -280,8 +286,7 @@ def _found(run: building.Build, where: str, ours: str, title: str) -> tuple[str,
             continue
         same = each["title"].casefold() == title.casefold()
         names = bool(re.search(rf"{re.escape(ours)}(?!\d)", text))
-        since = datetime.fromisoformat(each["created_at"]).timestamp() >= began
-        if (same and (names or each["state"] == "open")) or (apart and names and since):
+        if same and (names or each["state"] == "open"):
             return url, ""
         near = near or (url if same or (apart and names) else "")
     return "", near

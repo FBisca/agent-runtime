@@ -156,7 +156,7 @@ def status(run) -> str:
         if (each.repository, each.number) != (run.repository, run.number):
             continue
         if isinstance(each, building.Build) and (
-            each.phase != "set aside" or each.after.get("owes")
+            each.phase != "set aside" or (each.id == run.id and each.after.get("owes"))
         ):
             if each.renews:  # it is built, and only brought up to date
                 return FINISHED

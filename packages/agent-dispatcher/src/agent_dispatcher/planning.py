@@ -326,10 +326,10 @@ def set_aside(name: str) -> str:
     run = load(name)
     if run.phase not in OVER and lives(run):
         raise Refused("this run still goes on; stop it first")
-    built, before = run.COMMAND != Run.COMMAND, publishing.status(run)
+    built, before, still = run.COMMAND != Run.COMMAND, publishing.status(run), ""
     finished = built and run.phase == "ready"
     if isinstance(run, building.Build) and run.became == "merged":
-        following.leave(run)
+        still = following.leave(run)
     _aside(run)
     if isinstance(run, building.Build) and run.became == "merged":
         with contextlib.suppress(Refused):  # it may not be kept any more
@@ -338,7 +338,7 @@ def set_aside(name: str) -> str:
         publishing.withdraw(run)
     if not finished:  # what its pull request came to says how far that issue is
         publishing.move(run, before, run.label)
-    return f"Set aside. Its files stay in {run.folder}."
+    return f"Set aside. Its files stay in {run.folder}.{still}"
 
 
 def _aside(run: Run) -> None:
