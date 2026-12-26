@@ -2309,6 +2309,7 @@ class Screen:
         rows, previous = [], ""
         found = issue_list.matching(view.data, view.typed, view.only, view.attention)
         counts = Counter(map(issue_list.attention, found))
+        names = self._repo_names(view)
         for issue in found:
             group = issue_list.attention(issue)
             if group != previous and not view.typed.strip():
@@ -2318,7 +2319,7 @@ class Screen:
                 rows.append(
                     Row(phrase(room, (group, f"{style} head"), right=str(count), tail=style))
                 )
-            name = issue["repository"].rpartition("/")[2]
+            name = names[issue["repository"]]
             parts = (f"#{issue['number']} {name}  ", "dim"), (issue["title"], "")
             word, style = issue["word"], issue["style"]
             if group == "Review before build" and word == "ready to plan":
@@ -2332,7 +2333,7 @@ class Screen:
                     "your review": "review",
                 }.get(word, word)
             line = phrase(room, *parts, right=word, tail=style)
-            act = partial(self._open, View("issue", (issue_name(issue),), data=issue))
+            act = partial(self._open, View("issue", (f"{name} #{issue['number']}",), data=issue))
             rows.append(Row(line, ("issue", issue["repository"], issue["number"]), act))
         return rows or wrapped(room, "No open issue matches.", "dim")
 
@@ -2349,7 +2350,10 @@ class Screen:
         rows = [
             Row(
                 phrase(
-                    room, (issue_name(issue), "work head"), right=issue["word"], tail=issue["style"]
+                    room,
+                    (f"{issue['repository']} #{issue['number']}", "work head"),
+                    right=issue["word"],
+                    tail=issue["style"],
                 )
             )
         ]
@@ -2433,6 +2437,12 @@ class Screen:
 
     def _repositories(self, view: View) -> list[str]:
         return sorted({issue["repository"] for issue in view.data or ()}, key=str.casefold)
+
+    def _repo_names(self, view: View) -> dict[str, str]:
+        """Include the owner when two configured repositories share a name."""
+        short = {name: name.rpartition("/")[2] for name in self._repositories(view)}
+        counts = Counter(short.values())
+        return {name: leaf if counts[leaf] == 1 else name for name, leaf in short.items()}
 
     def _find(self, view: View, key: str) -> bool:
         """A key on the list, where letters are only typed; False when it asks to leave."""
@@ -2826,10 +2836,10 @@ class Screen:
             for i in issues
             if not view.attention or issue_list.attention(i) == view.attention
         )
-        for name in ("", *self._repositories(view)):
+        for name, label in {"": "all", **self._repo_names(view)}.items():
             count = counts[name] if name else sum(counts.values())
             style = "work head" if name == view.only else "dim"
-            parts += [(f"{name.rpartition('/')[2] or 'all'} {count}", style), ("   ", "")]
+            parts += [(f"{label} {count}", style), ("   ", "")]
         if view.only and sum(cells(name) for name, _ in parts) > room:
             parts = [(f"{view.only} · {counts[view.only]}", "work head")]
         filters = [("[^F] ", "work head")]
@@ -2898,9 +2908,10 @@ class Screen:
         }[kind]
         if kind == "issues":
             view = self.views[-1]
+            messages = said[: max(height // 2, 1)]
             return [
-                *(row.line for row in said[: max(height // 2, 1)]),
-                *self._find_foot(view, room, height),
+                *(row.line for row in messages),
+                *self._find_foot(view, room, height - len(messages)),
                 keys_line(room, *keys),
             ]
         # A narrow screen gives the commands that need a workspace a line of their own.

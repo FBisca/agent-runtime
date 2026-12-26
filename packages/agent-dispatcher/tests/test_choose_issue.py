@@ -2,7 +2,6 @@
 
 import curses
 import queue
-from collections import defaultdict
 from types import SimpleNamespace
 
 import pytest
@@ -18,7 +17,7 @@ from agent_dispatcher import (
 )
 from test_queue_report import github, issue, machine, workspace  # noqa: F401
 from test_tui import answer as answered
-from test_tui import report, select, status, text, world  # noqa: F401
+from test_tui import report, select, status, styles, text, world  # noqa: F401
 
 pytestmark = [pytest.mark.spec("Choose any open issue")]
 APP, WEB = "acme/app", "acme/web"
@@ -160,6 +159,9 @@ def test_the_preview_moves_with_the_cursor_on_phone_and_beside_a_wide_list(world
     assert "Show both targets." in phone() and "Log on swipe" not in phone()
     assert "Visual" in next(line for line in phone().splitlines() if line.startswith("#52"))
     assert not world.jobs and not ran
+    screen.notice = "Long notice. " * 60
+    assert "esc back" in phone()
+    screen.notice = ""
     writes = []
     window = SimpleNamespace(
         getmaxyx=lambda: (26, 120),
@@ -167,7 +169,7 @@ def test_the_preview_moves_with_the_cursor_on_phone_and_beside_a_wide_list(world
         refresh=lambda: None,
         addstr=lambda y, x, s, style: writes.append((x, s)),
     )
-    tui.draw(window, screen, defaultdict(int))
+    tui.draw(window, screen, dict.fromkeys(styles(), 0))
     assert any(x >= 72 and "Show both targets." in s for x, s in writes)
     assert all(x + tui.cells(s) <= 120 for x, s in writes)
     screen.press("enter")
@@ -581,6 +583,16 @@ def test_an_answer_goes_on_with_an_issue_whatever_its_state(world, ran, monkeypa
     screen._reply(job, "/work/plans")
     world.settle()
     assert ran[0][2:5] == ["--issue", f"{WEB}#31", "--any"]
+
+
+def test_the_owner_distinguishes_identical_repository_names(world, ran, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(
+        issue_list, "read", lambda _: [listed(name, 7, "Same") for name in (APP, "other/app")]
+    )
+    screen = shows(world, pick=True)
+    assert "#7 acme/app" in whole(screen) and "#7 other/app" in whole(screen)
+    typed(world, screen, ["down", "enter"])
+    assert "other/app #7" in whole(screen)
 
 
 def test_the_very_number_comes_first(world, ran, monkeypatch):  # noqa: F811
