@@ -180,7 +180,7 @@ def test_an_unacceptable_final_result_completes_nothing(state, answer, reason):
     [
         ({"missing_checks": [RAW * 20]}, "missing_checks .*200 characters"),
         ({"open_questions": ["a", RAW * 20]}, "open_questions .*at most 10 .*200 characters"),
-        ({"next_step": RAW + "\nThen this."}, "next_step .*one line.*2000 characters"),
+        ({"next_step": RAW + "\nThen this."}, "next_step .*three short sentences.*320 characters"),
         ({"labels": [RAW, RAW]}, "labels .*different"),
         ({"handoff": RAW * 50}, "handoff .*null.*500 characters"),
         ({"citations": []}, "citations"),
@@ -189,7 +189,7 @@ def test_an_unacceptable_final_result_completes_nothing(state, answer, reason):
         ({RAW: 1}, "exactly the fields .*card"),
         ({"labels": 1, "handoff": 1}, "labels .*handoff"),
         ({"next_step": "Ask\u00a0Ana."}, "next_step .*no-break space"),
-        ({"next_step": " "}, "next_step .*1 to 2000"),
+        ({"next_step": " "}, "next_step .*1 to 320"),
         ({"next_step": RAW * 5_000}, "at most 40000 bytes"),
     ],
 )
@@ -211,7 +211,13 @@ def test_a_project_that_asks_for_an_assessment_is_told_to_keep_it(state):
 
 
 def test_the_limits_are_told_before_the_first_try():
-    for said in ("2000 characters", "handoff 500", "question 200", "label 50"):
+    for said in (
+        "three short sentences",
+        "320 characters",
+        "handoff 500",
+        "question 200",
+        "label 50",
+    ):
         assert said in interactive_result.TASK
 
 

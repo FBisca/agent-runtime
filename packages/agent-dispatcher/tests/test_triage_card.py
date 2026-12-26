@@ -8,6 +8,7 @@ import pytest
 from agent_dispatcher import (
     controls,
     interactive_result,
+    interactive_session,
     plan_card,
     planning,
     prompts,
@@ -241,3 +242,52 @@ def test_an_issue_that_is_planned_takes_no_answer_here(world, monkeypatch):  # n
     screen.press("enter")
     world.settle()
     assert "send the plan back" in " ".join(" ".join(text(screen)).replace("│", " ").split())
+
+
+@pytest.mark.parametrize("card", [None, {**CARD, "asks": []}], ids=["no-card", "card"])
+def test_a_finished_triage_shows_its_next_step(world, monkeypatch, card):  # noqa: F811
+    step = "Plan the fee. Ana checks the desk. Done when she pays 2 euros."
+    said = card and {**card, "answers": {}, "unvalidated": False, "unchecked": 0}
+    run, terminal = over("triage-1", "completed", result=1, card=said, next_step=step)
+    hc(monkeypatch, terminal, "done")
+    world.overview = answered(dispatcher={**status(), "planning": [], "interactive_jobs": [run]})
+    screen = world.screen()
+    select(screen, "app #7")
+    screen.press("right")
+    world.settle()
+    lines = [line.strip("│ ") for line in text(screen)]
+    at = lines.index("Next step")
+    assert lines[at + 1 : at + 4] == [
+        "Plan the fee.",
+        "Ana checks the desk.",
+        "Done when she pays 2 euros.",
+    ]
+
+
+def test_the_next_step_of_a_result_is_read_with_or_without_its_card(state):  # noqa: F811
+    assert interactive_result.step_of(ASSIGNMENT) == ""
+    retained(None)
+    assert interactive_result.step_of(ASSIGNMENT) == GOOD["next_step"]
+
+
+def proposals():
+    kept = []
+    return interactive_session._Proposals(lambda offered, _: kept.append(json.loads(offered))), kept
+
+
+def test_a_long_next_step_goes_back_twice_and_never_costs_the_triage():
+    session, kept = proposals()
+    long = {**GOOD, "card": CARD, "next_step": "Read it. " * 40}
+    for _ in range(interactive_session.TRIES):
+        said = session.offer(long, None)
+        assert not said["accepted"] and "three short sentences, 320 at most" in said["refused"]
+    assert session.offer(long, None) == {"accepted": True}
+    assert kept == [long], "with its card, which was sound"
+
+
+def test_a_session_that_ends_over_a_long_next_step_keeps_what_it_found():
+    session, kept = proposals()
+    both = {**GOOD, "card": None, "next_step": "Read it. " * 40}
+    refused = session.offer(both, None)["refused"]
+    assert "next_step has" in refused and interactive_result.unreadable(both) in refused
+    assert session.end() and kept == [both]

@@ -21,5 +21,5 @@ yet", "proof": "read in the code, not tried out".
   marks, no label. Use letters, digits and plain signs only: "4 euros", not the sign. Say what a person sees. Say nothing that you did not read or that "proof" hides.
 - Limits in characters: problem 120; case, today, after, affects, proof and each example line 80; title
   34; question 100; short 10; says 60; why 140.
-- "card" takes no place of another field: the open questions, what is missing and the next step stay
-  complete in theirs.
+- "card" takes no place of another field: the open questions and what is missing stay complete in
+  theirs, and next_step stays short.

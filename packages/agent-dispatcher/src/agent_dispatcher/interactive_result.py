@@ -14,11 +14,20 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import controls, prompts, triage, triage_consent, triage_evidence, triage_routes
+from . import (
+    controls,
+    prompts,
+    reading,
+    triage,
+    triage_consent,
+    triage_evidence,
+    triage_routes,
+)
 from . import taxonomy as classifications
 from .discovery import PreviewError
 
 QUESTION_LIMIT = 10
+STEP_CHARS = reading.STEP_CHARS
 HANDOFF_CHARS = 500
 ANSWER_CHARS = 4_000
 TITLE_CHARS = 300
@@ -64,17 +73,20 @@ source, the rules and the related issues: read the whole of what the issue is ab
 that it names, and stop once more reading would not change your proposal. Finish without waiting for an answer: what only a person, a reproduction or evidence
 you cannot read could settle goes into the proposal, not into a question you stop on, and you start
 no specialist. End by calling triage_propose with exactly these fields: "outcome" (always "proposal"), "labels" (a
-list of strings: every label the issue should have), "next_step" (one line), "citations" (the ids of the evidence you relied on),
+list of strings: every label the issue should have), "next_step" (at most three short sentences on one line), "citations" (the ids of the evidence you relied on),
 "missing_checks" (what you could not check; never empty when a read reported gaps),
 "open_questions" (a list of one-line questions, empty when there are none), "handoff" (one line
-saying who should reproduce, investigate or decide what, or null) and "card" (described below). A reply in the conversation is
-not a proposal. Each of these is refused when it is longer: next_step 2000 characters on one line,
+saying who should reproduce, investigate or decide what, and what a planner must not miss, or null) and "card" (described below). A reply in the conversation is
+not a proposal. Each of these is refused when it is longer: next_step 320 characters on one line,
 handoff 500, each missing check and each open question 200, each label 50. A refusal names the
 field: correct that one and call triage_propose again.
 
 Once you are done, the host adds your labels to the issue and writes your next_step into it, where
 everyone who can see the issue reads it: write it for them, and quote nothing private from another
-repository. Leave the issue so that somebody can act on it: give it the status that the project's
+repository. Keep the 20% of next_step that carries 80% of its use: what to do, who does it, and the one check that proves it is
+done, for example "Plan one fee for late books. Ana confirms the price first. Done when two late
+books cost 2 euros." Use plain words, with no file, no name from the code and no reasons. What a
+planner must also know goes in handoff. Leave the issue so that somebody can act on it: give it the status that the project's
 rules let triage give for what you found. If they have none for it, next_step says what should
 happen next and who does it, because no run picks the issue up again until it changes; if that is a
 choice of the owner's, propose "needs-decision" instead. Propose "needs-decision" only for a choice that no rule, decision or source settles and
@@ -204,6 +216,14 @@ def unreadable(offered) -> str:
     return ""
 
 
+def overlong(offered) -> str:
+    """What to say of a Next step that is sound but longer than somebody reads; or ""."""
+    step = offered.get("next_step") if isinstance(offered, dict) else None
+    if not isinstance(step, str) or len(step) <= STEP_CHARS:
+        return ""
+    return f"next_step has {len(step)} characters: say it in three short sentences, {STEP_CHARS} at most"
+
+
 def card_of(assignment: str) -> dict | None:
     """This proposal's card with what the operator picked; None where it has none."""
     from . import plan_card
@@ -287,6 +307,14 @@ def require_answer(said: str) -> None:
         raise Unavailable("the answer holds control characters, so it was not used")
     if triage_evidence.SENSITIVE_TEXT.search(said):
         raise Unavailable("the answer may hold a secret, so it was not used")
+
+
+def step_of(assignment: str) -> str:
+    """The Next step this assignment proposed, or "" where it kept no result."""
+    try:
+        return reopen(assignment)["next_step"]
+    except Unavailable:
+        return ""
 
 
 def asks(assignment: str) -> bool:
@@ -515,7 +543,7 @@ def _correction(reason: str, reply, taxonomy: bool) -> str:
         "labels": (lines(reply["labels"], *labels), listed(*labels)),
         "next_step": (
             line(reply["next_step"], triage.STEP_CHARS),
-            f"one line of 1 to {triage.STEP_CHARS} characters {PLAIN}",
+            f"three short sentences on one line of 1 to {STEP_CHARS} characters {PLAIN}",
         ),
         "citations": (
             lines(reply["citations"], triage.OUTPUT_BYTES, triage.OUTPUT_BYTES),

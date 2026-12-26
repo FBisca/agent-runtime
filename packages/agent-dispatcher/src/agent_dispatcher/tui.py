@@ -2596,6 +2596,7 @@ class Screen:
             room,
             title,
             rows,
+            self._step_rows(inner, job.get("next_step") or "", "more in the report"),
             *([self._ask_rows(inner, job, "triage")] if found else []),
             section(inner, "Why it ended", "need", why),
             section(inner, "Actions", "work", actions, "Enter to run"),
@@ -2755,9 +2756,13 @@ class Screen:
         style = issue_list.GROUPS[issue_list.attention(issue)]
         rows = wrapped(room, issue_list.summary(issue))
         rows += wrapped(room, f"Attention: {issue_list.needs(issue)}", style)
-        if step := issue.get("next_step"):
-            rows += wrapped(room, f"Next: {step}")
         return rows
+
+    def _step_rows(self, room: int, step: str, whole: str) -> list[Row]:
+        """The Next step, a sentence to a line; `whole` says where a longer one is complete."""
+        shown, more = reading.brief(step)
+        rows = [row for each in shown for row in wrapped(room, each)]
+        return section(room, "Next step", "work", rows, whole if more else "")
 
     def _told(self, room: int, issue: dict, most: int) -> list[Row]:
         """The selection, its assessment and as much as fits of the Next step or report."""
@@ -2773,20 +2778,29 @@ class Screen:
         ]
         rows.append(Row(fit(room, issue["title"], style="head")))
         rows += self._assessment(room, issue)
-        if not issue.get("next_step"):
+        step, more = reading.brief(issue.get("next_step") or "")
+        if step:
+            rows += wrapped(room, f"Next: {' '.join(step)}{' …' if more else ''}")
+        else:
             rows += wrapped(room, issue["said"], "dim")
         if len(rows) > most:
             last = rows[most - 1].line
             rows[most - 1] = Row(last._replace(left=shorten(last.left + "…", room)))
         return rows[:most]
 
+    def _results(self, issue: dict, status: dict) -> list[dict]:
+        """The triage runs of this issue that kept a result, the newest first."""
+        named = issue["repository"].casefold(), issue["number"]
+        jobs = status.get("interactive_jobs", ())
+        return [
+            j
+            for j in jobs
+            if j.get("result") and (j["repository"].casefold(), j["number"]) == named
+        ]
+
     def _proposal_rows(self, room: int, issue: dict, status: dict) -> list[Row]:
         """Only the newest result for this repository and number. Never apply from the picker."""
-        for job in status.get("interactive_jobs", ()):
-            if not job.get("result") or job["number"] != issue["number"]:
-                continue
-            if job["repository"].casefold() != issue["repository"].casefold():
-                continue
+        for job in self._results(issue, status):
             assignment = job["assignment_id"]
             rows = []
             if issue.get("decision") and (job.get("update") or {}).get("pending_decision"):
@@ -2803,6 +2817,8 @@ class Screen:
         rows += self._assessment(room, issue)
         facts = (*issue["labels"], issue["word"], issue_list.age(issue, self.clock()))
         rows += wrapped(room, " · ".join(filter(None, facts)), "dim")
+        if step := self._step_rows(room, issue.get("next_step") or "", "more on GitHub"):
+            rows += [Row(Line()), *step]
         rows += [Row(Line()), *wrapped(room, issue["said"])[:8], Row(Line())]
         status, installed = self._status(), self._installed()
         if status is None or self.agents is None or not workspace:
@@ -2810,11 +2826,14 @@ class Screen:
         rows.append(Row(Line("Actions", style="work head")))
         rows += self._proposal_rows(room, issue, status)
         target, named = issue_name(issue), f"{issue['repository']}#{issue['number']}"
+        # A result that cannot be read has no Next step here, and would stop the plan.
+        results = [job for job in self._results(issue, status) if job.get("next_step")]
+        triaged = results[0]["assignment_id"] if results else ""
         if issue["plan_with"] and any(plan["live"] for plan in status.get("planning", ())):
             rows += wrapped(room, "Another plan is being written.", "dim")
         else:
             for provider in issue["plan_with"]:
-                work = partial(start_plan, provider, workspace, named, "")
+                work = partial(start_plan, provider, workspace, named, triaged)
                 label = f"Plan with {AGENTS[provider]}, {target}"
                 start = partial(self._start, label, work, self._finished)
                 line = phrase(room, ("↳ ", "work"), (f"Plan with {AGENTS[provider]}", "head"))

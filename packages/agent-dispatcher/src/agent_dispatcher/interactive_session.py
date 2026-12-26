@@ -34,7 +34,7 @@ SESSION = (
 )
 IN_TERMINAL = "run agent-dispatcher approve in an operator terminal"
 # All the guest is told of a failure that is not about its proposal.
-CARD_TRIES = 2  # how often a card nobody could read is sent back
+TRIES = 2  # how often a proposal is sent back for a card or a Next step nobody would read
 NOT_KEPT = (
     "not-retained: the host could not keep the proposal; nothing in it needs changing. The person "
     "at the terminal is told why when the session ends."
@@ -233,20 +233,24 @@ class _Proposals:
         self._keep, self._unread, self._spare = keep, 0, None
 
     def offer(self, arguments, served) -> dict:
-        """Take one proposal, or say what to correct. Its card is sent back twice at most."""
+        """Take one proposal, or say what to correct. What only makes it hard to read, its card or
+        a long Next step, is sent back twice at most: the investigation is worth more."""
         from . import interactive_result
 
-        if isinstance(arguments, dict) and (wrong := interactive_result.unreadable(arguments)):
-            arguments = {**arguments, interactive_result.CARD: None}
-            if self._unread < CARD_TRIES:
+        unread = interactive_result.unreadable(arguments)
+        wrong = "; ".join(filter(None, (unread, interactive_result.overlong(arguments))))
+        if isinstance(arguments, dict) and wrong:
+            if unread:
+                arguments = {**arguments, interactive_result.CARD: None}
+            if self._unread < TRIES:
                 self._unread, self._spare = self._unread + 1, (arguments, served)
                 self.refused.append(wrong)
                 return {"accepted": False, "refused": f"{wrong}. Nothing else was checked yet."}
         return self._take(arguments, served)
 
     def end(self) -> bool:
-        """Keep, without its card, what only the card held back when the session ended; whether it
-        did. Its agent never heard that it was accepted, so it is the operator's to apply."""
+        """Keep what only its card or its long Next step held back when the session ended, without
+        a card nobody could read; whether it did. Its agent never heard that it was accepted, so it is the operator's to apply."""
         if self.kept or not self._spare:
             return False
         self._take(*self._spare)

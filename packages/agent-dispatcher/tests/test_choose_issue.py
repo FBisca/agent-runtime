@@ -643,7 +643,7 @@ def test_the_picker_reads_the_assessment_and_next_step_from_the_same_snapshot(mo
         {
             **issue(7, "debt"),
             "repository": WEB,
-            "body": "**Next step:** Compare both parsers.\n\n**Why:** More text.",
+            "body": "**Next step:** Compare A &amp; B with @&#8203;ana.\n\n**Why:** More text.",
         },
         {
             **issue(6, "bug", "feature"),
@@ -658,7 +658,7 @@ def test_the_picker_reads_the_assessment_and_next_step_from_the_same_snapshot(mo
     by_id = {row["number"]: row for row in issue_list.read("/plans")}
     assert by_id[8].get("kind") == "Bug" and by_id[8]["effort"] == "Low"
     assert by_id[8]["next_step"] == "Show the change."
-    assert by_id[7]["kind"] == "Task" and by_id[7]["next_step"] == "Compare both parsers."
+    assert by_id[7]["kind"] == "Task" and by_id[7]["next_step"] == "Compare A & B with @ana."
     assert not by_id[6]["kind"] and not by_id[6]["next_step"] and not by_id[6]["effort"]
 
 
@@ -707,3 +707,51 @@ def test_every_state_is_in_the_operators_words(machine, github, monkeypatch, tmp
 
 def test_backspace_reaches_the_screen_from_every_terminal():
     assert {tui.KEYS.get(key) for key in (curses.KEY_BACKSPACE, 127, 8)} == {"backspace"}
+
+
+def test_an_issue_page_shows_its_next_step_as_short_lines(world, ran, monkeypatch):  # noqa: F811
+    step = "Plan the switch. Ana checks both values. Done when a typo stops it. " + "Then " * 70
+    monkeypatch.setattr(
+        issue_list,
+        "read",
+        lambda _: [listed(APP, 7, "Settings", next_step=step), listed(APP, 6, "B")],
+    )
+    screen = shows(world, pick=True)
+    assert "Next: Plan the switch. Ana checks both values. Done when a typo stops it. …" in whole(
+        screen
+    )
+    typed(world, screen, ["enter"])
+    lines = [line.strip() for line in text(screen, 46, 60)]
+    at = next(n for n, line in enumerate(lines) if line.startswith("Next step"))
+    assert lines[at].endswith("more on GitHub")
+    assert lines[at + 1 : at + 4] == [
+        "Plan the switch.",
+        "Ana checks both values.",
+        "Done when a typo stops it.",
+    ]
+    assert not any("Then" in line for line in lines)
+
+
+def test_a_plan_from_the_issue_page_gets_what_triage_found(world, ran, monkeypatch):  # noqa: F811
+    from test_tui import over
+
+    ready = listed(APP, 7, "Settings", "ready to plan", plan_with=["claude-code"])
+    monkeypatch.setattr(issue_list, "read", lambda _: [ready])
+    given = []
+    monkeypatch.setattr(tui, "start_plan", lambda *said: given.append(said) or "")
+    screen = shows(world, pick=True)
+    runs = [
+        over(name, "completed", repository=APP, number=7, result=result, next_step=step)[0]
+        for name, result, step in (
+            ("triage-none", 0, ""),
+            ("triage-damaged", 1, ""),
+            ("triage-new", 1, "Plan it."),
+            ("triage-old", 1, "Ask Ana."),
+        )
+    ]
+    screen.answer = answered(dispatcher={**status(), "planning": [], "interactive_jobs": runs})
+    assert "Settings" in whole(screen)
+    typed(world, screen, ["enter"])
+    select(screen, "Plan with Claude")
+    typed(world, screen, ["enter"])
+    assert [said[-1] for said in given] == ["triage-new"]

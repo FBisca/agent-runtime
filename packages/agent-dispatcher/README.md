@@ -92,7 +92,8 @@ be explicit; **Unassessed** doesn’t imply permission. This display does not re
 
 Use **Ctrl+F** (`^F`) to cycle attention groups and **Tab** to cycle repositories. Type a
 number or words to search. **↑↓** previews type, effort, impact, attention and the next step
-below the list (beside it at 112 columns or more). **Enter** opens the issue. If there’s a
+below the list (beside it at 112 columns or more). **Enter** opens the issue, with its
+**Next step** a sentence to a line; a long one is cut, and is whole on GitHub. If there's a
 matching proposal you can read it here. A published question offers **Answer and continue**
 or **Dismiss question**, which only dismisses the local reminder.
 
@@ -339,7 +340,8 @@ shown without its card. **Read plan** and **Read decisions** hold everything els
 Everything an agent hands you opens the same way: one short screen first, the details behind it.
 
 - **A triage that is done** shows the problem in one sentence, one case today and after, who it
-  affects and how sure it is. It asks at most three questions, and only what you alone can
+  affects, how sure it is, and the **Next step** it gives the issue: what to do, who does it and
+  how to know it is done. One over 320 characters goes back to the agent twice. It asks at most three questions, and only what you alone can
   decide. Your answer is kept on this Mac and goes to the next triage and the next plan of that
   issue. A proposal is never lost for its card: one you could not follow goes back to the agent
   twice, and is then kept without it. **Read whole report** holds everything else.
@@ -983,7 +985,7 @@ The one-shot pilot and the previews are unchanged.
 
 Once the guest is gone, Dispatcher applies the kept proposal to the issue you started:
 it **adds the labels** and **writes “Next step”**, then reads the issue again to check
-both. The agent itself cannot write to GitHub. Dispatcher never closes the issue.
+both. What a planner must also know stays in the triage report, which the plan gets. The agent itself cannot write to GitHub. Dispatcher never closes the issue.
 
 A workspace opts into classification with `<!-- dispatcher:issue-taxonomy-v1 -->` on its own
 line in its published `company/issues.md`. This requires GitHub's Bug, Feature and Task types

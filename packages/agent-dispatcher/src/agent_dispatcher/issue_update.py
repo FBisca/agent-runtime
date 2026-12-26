@@ -5,6 +5,7 @@ only while the issue still reads as it did when the operator started the run. Wh
 settle is held for the operator and nothing is written.
 """
 
+import html
 import json
 import re
 import subprocess
@@ -403,7 +404,10 @@ def next_step(body: str) -> str:
         span = _step_span(body)
     except Held:
         return ""
-    return " ".join(body[span[0] : span[1]].split()) if span else ""
+    if not span:
+        return ""
+    # As it reads on GitHub, not as `_escaped` writes it.
+    return " ".join(html.unescape(body[span[0] : span[1]]).replace("\u200b", "").split())
 
 
 def with_next_step(body: str, step: str) -> str:
