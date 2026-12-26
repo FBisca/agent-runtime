@@ -67,7 +67,9 @@ list of strings: every label the issue should have), "next_step" (one line), "ci
 "missing_checks" (what you could not check; never empty when a read reported gaps),
 "open_questions" (a list of one-line questions, empty when there are none), "handoff" (one line
 saying who should reproduce, investigate or decide what, or null) and "card" (described below). A reply in the conversation is
-not a proposal.
+not a proposal. Each of these is refused when it is longer: next_step 2000 characters on one line,
+handoff 500, each missing check and each open question 200, each label 50. A refusal names the
+field: correct that one and call triage_propose again.
 
 Once you are done, the host adds your labels to the issue and writes your next_step into it, where
 everyone who can see the issue reads it: write it for them, and quote nothing private from another
@@ -446,7 +448,61 @@ def _publish(path: Path, record: bytes, taken: str = "") -> None:
 
 
 def _checked(response: bytes, served: dict, remedy: str, taxonomy: bool) -> dict:
-    """The offered final result as a proposal, or a refusal that repeats none of it."""
+    """The offered final result as a proposal, or a refusal that repeats none of it and says what the
+    agent has to correct."""
+    try:
+        return _accepted(response, served, remedy, taxonomy)
+    except triage.Refused as error:
+        if does := _correction(error.reason, triage.parsed(response)):
+            again = f"{does}, then call triage_propose again; or {remedy}"
+            raise triage.Refused(error.reason, again) from error
+        raise
+
+
+def _correction(reason: str, reply) -> str:
+    """What to change about a refused reply, in words that repeat nothing of it."""
+    if reason == "uncited":
+        return "name in citations the ids of the evidence you relied on"
+    if reason == "unknown-evidence":
+        return "name in citations only ids of evidence that you read"
+    if reason == "unsupported-completion":
+        return 'send outcome "proposal", and in missing_checks what the gaps left unchecked'
+    if reason != "malformed":
+        return ""
+    fields = triage.FIELDS | ADDED
+    if not isinstance(reply, dict) or set(reply) - {CARD, "assessment"} != fields:
+        return f"send one object with exactly the fields {', '.join(sorted(fields))} and {CARD}"
+    lines, line = triage.are_lines, triage.is_line
+    labels, checks = (triage.LABEL_LIMIT, triage.LABEL_CHARS), triage.CHECK_CHARS
+    listed = "a list of at most {} different lines of at most {} characters each".format
+    rules = {
+        "labels": (lines(reply["labels"], *labels), listed(*labels)),
+        "next_step": (
+            line(reply["next_step"], triage.STEP_CHARS),
+            f"one line of at most {triage.STEP_CHARS} characters",
+        ),
+        "citations": (
+            lines(reply["citations"], triage.OUTPUT_BYTES, triage.OUTPUT_BYTES),
+            "a list of different ids",
+        ),
+        "missing_checks": (
+            lines(reply["missing_checks"], triage.CHECK_LIMIT, checks),
+            listed(triage.CHECK_LIMIT, checks),
+        ),
+        "open_questions": (
+            lines(reply["open_questions"], QUESTION_LIMIT, checks),
+            listed(QUESTION_LIMIT, checks),
+        ),
+        "handoff": (
+            reply["handoff"] is None or line(reply["handoff"], HANDOFF_CHARS),
+            f"null or one line of at most {HANDOFF_CHARS} characters",
+        ),
+    }
+    wrong = [f"{name} ({rule})" for name, (sound, rule) in rules.items() if not sound]
+    return f"correct {' and '.join(wrong)}"
+
+
+def _accepted(response: bytes, served: dict, remedy: str, taxonomy: bool) -> dict:
     if len(response) > triage.OUTPUT_BYTES:
         raise triage.Refused("oversized", remedy)
     reply = triage.parsed(response)
