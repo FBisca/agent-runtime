@@ -119,6 +119,7 @@ UNSHOWN = {
     "recommendation": "Open the leader to read what it asks.",
     "why": "Its own words could not be shown here: they were empty, or may hold a secret.",
 }
+FINDS = re.compile(r"""^\s*(?:export\s+PATH=(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*)+""")
 PULL = re.compile(r"https://[^/\s]+/[^/\s]+/[^/\s]+/pull/(\d+)")
 
 
@@ -390,18 +391,29 @@ def _joined(run: Build, source: Path, code: Path) -> None:
 
 
 def _settings(run: Build, code: Path, plans: Path) -> None:
-    """The repository's own settings, with its plans in this run and its setup in the sandbox."""
+    """The repository's own settings, with its plans in this run and its setup in the sandbox. Its
+    checks change no PATH: Claude refuses such a command whatever is allowed, and the place has the
+    programs on its own."""
     file = code / config.CONFIG_PATH
     said = yaml.safe_load(file.read_text(encoding="utf-8")) if file.is_file() else None
     said = said if isinstance(said, dict) else {}
     said["plans"] = {**(said.get("plans") or {}), "dir": str(plans)}
     said["archive"] = {"mode": "discard"}
+    if isinstance(checks := said.get("checks"), dict):
+        said["checks"] = {name: _pathless(check) for name, check in checks.items()}
     if setup := (said.get("worktree") or {}).get("setup"):
         (run.folder / "setup.sh").write_text(setup + "\n", encoding="utf-8")
         ours = [sys.executable, "-P", "-m", "agent_dispatcher.cli", "build", "--setup", run.id]
         said["worktree"]["setup"] = shlex.join(ours)
     file.parent.mkdir(exist_ok=True)
     file.write_text(yaml.safe_dump(said, sort_keys=False), encoding="utf-8")
+
+
+def _pathless(check):
+    """This check without the changes of PATH that it begins with."""
+    if isinstance(check, dict):
+        return {name: _pathless(each) for name, each in check.items()}
+    return FINDS.sub("", check) if isinstance(check, str) else check
 
 
 def _trunk(run: Build, code: Path) -> None:
