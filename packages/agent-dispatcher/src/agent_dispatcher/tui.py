@@ -20,6 +20,7 @@ import textwrap
 import threading
 import time
 import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -65,6 +66,7 @@ APPROVED = ("investigating", "completed")
 NEVER_ASKED = "it ended before it was approved. Dispatcher shows why under Triage runs."
 # A wider terminal would only push a row's state away from its name.
 WIDTH = 72
+SIDE_PREVIEW = WIDTH + 40
 ROUTES = {"claude-code": "Claude", "pi-openai": "OpenAI"}
 # The agent each route's guest runs, as the actions name it.
 AGENTS = {"claude-code": "Claude", "pi-openai": "Pi"}
@@ -206,6 +208,7 @@ class View:
     # What the operator typed to find an issue, and the one repository they look at.
     typed: str = ""
     only: str = ""
+    attention: str = ""
 
 
 def width_of(char: str) -> int:
@@ -2303,35 +2306,97 @@ class Screen:
             if self.queue and not self._workspace():
                 return wrapped(room, self.queue["way_out"], "dim")
             return [Row(Line("reading the open issues…", style="dim"))]
-        rows, repository = [], ""
-        for issue in issue_list.matching(view.data, view.typed, view.only):
-            if issue["repository"] != repository:
-                repository = issue["repository"]
-                space = [Row(Line())] if rows else []
-                rows += [*space, Row(Line(repository.rpartition("/")[2], style="work head"))]
-            parts = (f"{'#' + str(issue['number']):<6}", "dim"), (issue["title"], "")
-            line = phrase(room, *parts, right=issue["word"], tail=issue["style"])
-            act = partial(self._open, View("issue", (issue_name(issue),), data=issue))
-            rows.append(Row(line, ("issue", repository, issue["number"]), act))
+        rows, previous = [], ""
+        found = issue_list.matching(view.data, view.typed, view.only, view.attention)
+        counts = Counter(map(issue_list.attention, found))
+        names = self._repo_names(view)
+        for issue in found:
+            group = issue_list.attention(issue)
+            if group != previous and not view.typed.strip():
+                if previous:
+                    rows.append(Row(Line()))
+                previous = group
+                count = counts[group]
+                style = issue_list.GROUPS[group]
+                rows.append(
+                    Row(phrase(room, (group, f"{style} head"), right=str(count), tail=style))
+                )
+            name = names[issue["repository"]]
+            parts = (f"#{issue['number']} {name}  ", "dim"), (issue["title"], "")
+            word, style = issue["word"], issue["style"]
+            if group == "Review before build" and word == "ready to plan":
+                word = shorten(issue_list.needs(issue), 12)
+            if room < 54:
+                word = {
+                    "not investigated": "triage",
+                    "ready to plan": "plan",
+                    "ready to build": "build",
+                    "your decision": "paused",
+                    "your review": "review",
+                }.get(word, word)
+            line = phrase(room, *parts, right=word, tail=style)
+            act = partial(self._open, View("issue", (f"{name} #{issue['number']}",), data=issue))
+            rows.append(Row(line, ("issue", issue["repository"], issue["number"]), act))
         return rows or wrapped(room, "No open issue matches.", "dim")
 
+    def _assessment(self, room: int, issue: dict) -> list[Row]:
+        style = issue_list.GROUPS[issue_list.attention(issue)]
+        rows = wrapped(room, issue_list.summary(issue))
+        rows += wrapped(room, f"Attention: {issue_list.needs(issue)}", style)
+        if step := issue.get("next_step"):
+            rows += wrapped(room, f"Next: {step}")
+        return rows
+
     def _told(self, room: int, issue: dict, most: int) -> list[Row]:
-        """What an issue says of itself, in at most so many lines of its text."""
-        facts = (*issue["labels"], issue["word"], issue_list.age(issue, self.clock()))
-        rows = wrapped(room, issue["title"], "head")
-        rows += wrapped(room, " · ".join(filter(None, facts)), "dim")
-        said = wrapped(room, issue["said"])
-        if len(said) > most:
-            cut = said[most - 1].line
-            said = [*said[: most - 1], Row(cut._replace(left=f"{cut.left[: room - 1]}…"))]
-        return [*rows, *([Row(Line())] if said else []), *said]
+        """The selection, its assessment and as much as fits of the Next step or report."""
+        rows = [
+            Row(
+                phrase(
+                    room,
+                    (f"{issue['repository']} #{issue['number']}", "work head"),
+                    right=issue["word"],
+                    tail=issue["style"],
+                )
+            )
+        ]
+        rows.append(Row(fit(room, issue["title"], style="head")))
+        rows += self._assessment(room, issue)
+        if not issue.get("next_step"):
+            rows += wrapped(room, issue["said"], "dim")
+        if len(rows) > most:
+            last = rows[most - 1].line
+            rows[most - 1] = Row(last._replace(left=shorten(last.left + "…", room)))
+        return rows[:most]
+
+    def _proposal_rows(self, room: int, issue: dict, status: dict) -> list[Row]:
+        """Only the newest result for this repository and number. Never apply from the picker."""
+        for job in status.get("interactive_jobs", ()):
+            if not job.get("result") or job["number"] != issue["number"]:
+                continue
+            if job["repository"].casefold() != issue["repository"].casefold():
+                continue
+            assignment = job["assignment_id"]
+            rows = []
+            if issue.get("decision") and (job.get("update") or {}).get("pending_decision"):
+                rows = self._settle_rows(room, job)
+            line = action_line(room, "Read proposal", issue_name(issue))
+            read = partial(self._page, partial(read_result, assignment), "markdown")
+            return [*rows, Row(line, ("proposal", assignment), read, enters=True)]
+        return []
 
     def _issue_card(self, issue: dict, room: int) -> list[Row]:
         """One issue of the list, and the agents that can plan or investigate it."""
-        rows, workspace = [*self._told(room, issue, 8), Row(Line())], self._workspace()
+        workspace = self._workspace()
+        rows = wrapped(room, issue["title"], "head")
+        rows += self._assessment(room, issue)
+        facts = (*issue["labels"], issue["word"], issue_list.age(issue, self.clock()))
+        rows += wrapped(room, " · ".join(filter(None, facts)), "dim")
+        rows += [Row(Line()), *wrapped(room, issue["said"])[:8], Row(Line())]
         status, installed = self._status(), self._installed()
         if status is None or self.agents is None or not workspace:
             return [*rows, Row(Line("reading which agents can start…", style="dim"))]
+        rows.append(Row(Line("Actions", style="work head")))
+        rows += self._proposal_rows(room, issue, status)
         target, named = issue_name(issue), f"{issue['repository']}#{issue['number']}"
         if issue["plan_with"] and any(plan["live"] for plan in status.get("planning", ())):
             rows += wrapped(room, "Another plan is being written.", "dim")
@@ -2367,13 +2432,19 @@ class Screen:
 
     def _under(self, view: View) -> dict | None:
         """The issue on the selected row of the list, or its first."""
-        found = issue_list.matching(view.data or [], view.typed, view.only)
+        found = issue_list.matching(view.data or [], view.typed, view.only, view.attention)
         key = view.selected
         same = (i for i in found if ("issue", i["repository"], i["number"]) == key)
-        return next(same, found[0] if found else None)
+        return next(same, None) if key or view.lost else next(iter(found), None)
 
     def _repositories(self, view: View) -> list[str]:
         return sorted({issue["repository"] for issue in view.data or ()}, key=str.casefold)
+
+    def _repo_names(self, view: View) -> dict[str, str]:
+        """Include the owner when two configured repositories share a name."""
+        short = {name: name.rpartition("/")[2] for name in self._repositories(view)}
+        counts = Counter(short.values())
+        return {name: leaf if counts[leaf] == 1 else name for name, leaf in short.items()}
 
     def _find(self, view: View, key: str) -> bool:
         """A key on the list, where letters are only typed; False when it asks to leave."""
@@ -2388,7 +2459,10 @@ class Screen:
                 return False
             self.views.pop()
             return True
-        if key in ("\t", "right", "left"):
+        if key == "\x06":  # Ctrl+F; printable letters belong to search
+            groups = ["", *issue_list.GROUPS]
+            view.attention = groups[(groups.index(view.attention) + 1) % len(groups)]
+        elif key in ("\t", "right", "left"):
             every = ["", *self._repositories(view)]
             view.only = every[(every.index(view.only) + (-1 if key == "left" else 1)) % len(every)]
         elif key == "escape":
@@ -2759,26 +2833,54 @@ class Screen:
             ("" if view.typed else "number or words", "dim"),
         )
         parts, issues = [], view.data or []
-        for name in ("", *self._repositories(view)):
-            count = len(issue_list.matching(issues, "", name))
+        counts = Counter(
+            i["repository"]
+            for i in issues
+            if not view.attention or issue_list.attention(i) == view.attention
+        )
+        for name, label in {"": "all", **self._repo_names(view)}.items():
+            count = counts[name] if name else sum(counts.values())
             style = "work head" if name == view.only else "dim"
-            parts += [(f"{name.rpartition('/')[2] or 'all'} {count}", style), ("   ", "")]
+            parts += [(f"{label} {count}", style), ("   ", "")]
+        if view.only and sum(cells(name) for name, _ in parts) > room:
+            parts = [(f"{view.only} · {counts[view.only]}", "work head")]
+        filters = [("[^F] ", "work head")]
+        for group, label in zip(
+            ("", *issue_list.GROUPS), ("All", "Decide", "Review", "Indep.", "Unset"), strict=True
+        ):
+            filters.append(
+                (f"[{label}] ", "work head") if group == view.attention else (label + " ", "dim")
+            )
+        if room < 38:
+            filters = [("[^F] ", "work head"), (view.attention or "All attention", "head")]
         return [
             fit(room, "Choose an issue", "refreshing…" if view.loading else "", "head"),
             phrase(room, ("> ", "work head"), *typed),
             phrase(room, *(parts if issues else [])),
-            Line(),
+            phrase(room, *filters),
         ]
 
     def _find_foot(self, view: View, room: int, height: int) -> list[Line]:
-        """The selected issue under the list, where the terminal has room for both."""
-        issue = self._under(view)
-        if not issue or height < 30:
+        """Reserve a stable preview below the list unless it fits beside it."""
+        if self.size[0] >= SIDE_PREVIEW or height < 17:
             return []
-        # Always as many lines, so that moving through the list never moves the list.
-        told = [row.line for row in self._told(room, issue, 3)][:7]
+        issue = self._under(view)
+        if not issue:
+            return []
+        most = min(9, height // 3)
+        told = [row.line for row in self._told(room, issue, most)]
         edge = Line("─" * room, style="dim")
-        return [edge, *told, *[Line()] * (7 - len(told)), edge]
+        return [edge, *told, *[Line()] * (most - len(told)), edge]
+
+    def side_preview(self) -> list[Line]:
+        width, height = self.size
+        view = self.views[-1]
+        if view.kind != "issues" or width < SIDE_PREVIEW or height < 1:
+            return []
+        issue = self._under(view)
+        if not issue:
+            return []
+        return [row.line for row in self._told(min(WIDTH, width - WIDTH - 4), issue, height)]
 
     def _foot(self, room: int, height: int) -> list[Line]:
         said = []
@@ -2803,14 +2905,15 @@ class Screen:
             "planned": ("↑↓ move", "← back", "q quit"),
             "ask": ("↑↓ move", "↵ choose", "← later", "q quit"),
             "triage": ("↑↓ move", "g again", "← back", "q quit"),
-            "issues": ("↑↓ move", "tab repository", "↵ choose", "esc back"),
-            "issue": ("↑↓ move", "↵ start", "← back", "q quit"),
+            "issues": ("↑↓ move", "tab repo", "↵ choose", "esc back"),
+            "issue": ("↑↓ move", "↵ choose", "← back", "q quit"),
         }[kind]
         if kind == "issues":
             view = self.views[-1]
+            messages = said[: max(height // 2, 1)]
             return [
-                *(row.line for row in said[: max(height // 2, 1)]),
-                *self._find_foot(view, room, height),
+                *(row.line for row in messages),
+                *self._find_foot(view, room, height - len(messages)),
                 keys_line(room, *keys),
             ]
         # A narrow screen gives the commands that need a workspace a line of their own.
@@ -3023,6 +3126,17 @@ def draw(window, screen: Screen, styles: dict[str, int]) -> None:
             if line.right:
                 tail = attr if line.selected or not line.tail else styles[line.tail]
                 window.addstr(y, end - inset - cells(line.right), line.right, tail)
+    for y, line in enumerate(screen.side_preview()):
+        with contextlib.suppress(curses.error):
+            window.addstr(y, WIDTH, "│", styles["dim"])
+            window.addstr(y, WIDTH + 2, line.left, styles[line.style])
+            if line.right:
+                window.addstr(
+                    y,
+                    min(width - 2, WIDTH * 2 + 2) - cells(line.right),
+                    line.right,
+                    styles[line.tail],
+                )
     window.refresh()
 
 
