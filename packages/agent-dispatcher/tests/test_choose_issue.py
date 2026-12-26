@@ -327,8 +327,8 @@ def test_only_the_matching_published_decision_can_be_answered_from_the_picker(
     assert "Log on swipe?" in whole(screen)
     typed(world, screen, ["enter"])
     said = whole(screen)
-    assert "Answer and continue" in said and "Dismiss question" in said and "Read proposal" in said
-    assert "Apply proposal" not in said and "Plan with" not in said
+    assert "Answer and continue" in said and "Dismiss question" in said
+    assert "Read whole report" in said and "↳ Approve" not in said and "Plan with" not in said
     calls = []
     monkeypatch.setattr(tui, "ask", lambda assignment, *_: calls.append(assignment) or "")
     select(screen, "Answer and continue")
@@ -505,6 +505,9 @@ def test_a_later_start_hides_nothing_that_still_waits(world, ran, monkeypatch): 
     for agent in ("Claude", "Pi"):
         select(screen, f"Investigate with {agent}")
         typed(world, screen, ["enter"])
+        if agent == "Claude":
+            assert screen.views[-1].kind == "run", "what still waits comes up by itself"
+            typed(world, screen, ["left"])
     assert not screen.over and "A limit holds this run now." in whole(screen)
 
 
@@ -532,7 +535,7 @@ def test_a_run_that_needs_a_review_keeps_the_popup_open(world, ran, monkeypatch)
     typed(world, screen, ["up", "up", "enter"])
     said = whole(screen)
     assert "Plan with Pi, web #30: opened" in said
-    assert not screen.over and "choose Review when ready" in said
+    assert not screen.over and "it starts once you approve it" in said
 
 
 @pytest.mark.parametrize("over", [True, False])

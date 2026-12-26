@@ -334,6 +334,7 @@ def dispatcher_status() -> dict:
         status = controls.request("status")
         for job in status.get("interactive_jobs", ()):
             job["board"] = team_board.read(job["assignment_id"])
+            job["title"] = interactive_result.title_of(job["assignment_id"])
             if job.get("result"):
                 job["update"] = interactive_result.update_of(job["assignment_id"])
                 job["asks"] = interactive_result.asks(job["assignment_id"])
@@ -418,6 +419,7 @@ def with_children(status: dict, terminals: list | None) -> dict:
     if "interactive_jobs" not in status:
         return status
     listed = {row["address"]: row.get("name") for row in terminals or ()}
+    since = {row["address"]: row.get("created_ms") for row in terminals or ()}
     jobs = []
     for job in status["interactive_jobs"]:
         child = ran_as = triage_terminal.child_name(job)
@@ -435,6 +437,7 @@ def with_children(status: dict, terminals: list | None) -> dict:
             child = address = None
         ran_at = None if job["phase"] in RUNNING_PHASES else job.get("address")
         ran = {"ran_at": ran_at, "ran_as": ran_as}
+        ran["opened_at"] = since[address] / 1000 if since.get(address) else None
         jobs.append({**job, "address": address, "child": child, **ran})
     return {**status, "interactive_jobs": jobs}
 

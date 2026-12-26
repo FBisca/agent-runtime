@@ -618,6 +618,61 @@ def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
     assert world.operator.shown() == dialogs, "no dialog was opened"
 
 
+@MAC
+@pytest.mark.spec("Approval on the run's own screen")
+@pytest.mark.spec("Operator override")
+@pytest.mark.parametrize("yes", [True, False], ids=["approve", "refuse"])
+def test_one_press_in_dispatcher_starts_a_real_run_past_its_limits(  # noqa: PLR0913
+    world,
+    guest,
+    session,  # noqa: F811
+    monkeypatch,
+    capsys,
+    yes,
+):
+    from agent_dispatcher import tui
+
+    guest([read("issue", repository=APP, number=7), propose()])
+    controls.operator_request("pause")
+    run = world.investigate("--ssh", "--route", guest.agent.route)
+    run.child.until(b"cancels it)")
+    (job,) = overview.dispatcher_status()["interactive_jobs"]
+    assert job["title"] == world.investigation.selected["title"]
+    listed = [{"address": "t9", "name": job["child"]}]
+    monkeypatch.setattr(overview, "live_terminals", lambda: listed)
+    monkeypatch.setattr(tui, "read_queue", lambda: {"queue": None, "way_out": "offline"})
+    monkeypatch.setattr(tui, "TWICE_SECONDS", 0)
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.setenv("LINES", "60")
+    monkeypatch.setenv("COLUMNS", "60")
+
+    def screen():
+        sys.stdin = open(0, closefd=False)
+        return attached(["tui"])()
+
+    phone = Terminal(screen)
+    try:
+        phone.until(b"approve start")
+        phone.until(b"no active plans")
+        phone.type(b"\r")
+        phone.until(b"Dispatcher is paused")
+        phone.until(b"Approve and start")
+        phone.type(b"\r" if yes else b"\x1bOB\r")
+        phone.until(b"approved; it starts" if yes else b"nothing was sent")
+        phone.type(b"q")
+        assert phone.report() == 0, phone.shown
+    finally:
+        phone.discard()
+
+    assert run.child.report(seconds=20) == (0 if yes else 2), run.child.shown
+    (final,) = overview.dispatcher_status()["interactive_jobs"]
+    if yes:
+        assert final["phase"] == "completed" and final["passed_limits"] == "operator-paused"
+        assert b"operator-paused" in run.child.shown, "its own terminal keeps what was approved"
+    else:
+        assert final["phase"] != "completed" and rows("reservations") == []
+
+
 IMITATIONS = (
     json.dumps(read("issue", repository=APP, number=7)),
     json.dumps({**PROPOSAL, "citations": ["thread"]}),

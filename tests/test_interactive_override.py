@@ -155,7 +155,8 @@ def test_the_operator_runs_one_assignment_past_the_limit_it_names(  # noqa: PLR0
     (shown,) = answer
     assert re.search(reason, shown), shown
     assert "for this assignment only" in shown and "run it anyway" in shown
-    assert answer.start is None, "choosing the agent does not pass a limit; its review asks"
+    assert set(answer.start) == {"assignment", "issue", "provider", "limits"}
+    assert re.search(reason, " ".join(answer.start["limits"].values())), "each limit is named"
     assert states(ID) == ["stopped"]
 
 
@@ -178,7 +179,7 @@ def test_only_a_private_run_that_nothing_holds_can_be_approved_by_choosing_it(
     route,
 ):
     approve(route)
-    assert answer.start == {"assignment": ID, "issue": "acme/app#7", "provider": route}
+    assert answer.start == {"assignment": ID, "issue": "acme/app#7", "provider": route}, "no limit"
     said = capsys.readouterr().out
     assert "owner@example.invalid" in said or "Account: local" in said
     assert "Approved in Dispatcher" in said and "Answer y" not in said, "what was approved is kept"

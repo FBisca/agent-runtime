@@ -224,7 +224,7 @@ def agent_investigates(monkeypatch):
 @MAC
 @pytest.mark.spec("Start and review in Dispatcher")
 @pytest.mark.parametrize("accept", [False, True])
-def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
+def test_dispatcher_takes_the_check_decision_at_its_own_terminal(  # noqa: PLR0915
     accept,
     guest,
     hc,
@@ -267,8 +267,10 @@ def test_dispatcher_takes_the_check_decision_at_its_own_terminal(
 
         phone = Terminal(screen)
         try:
-            phone.until(b"Review")
+            phone.until(b"approve start")
             phone.until(b"no active plans")  # not the plans of whoever runs this
+            phone.type(b"\r")
+            phone.until(b"Review")
             phone.type(b"\r")
             phone.until(b"[y/N]")
             assert b"press Enter" in phone.shown and b"Ctrl+C" in phone.shown
