@@ -90,7 +90,7 @@ def github(_name, argv) -> int:  # noqa: PLR0912 - one branch per command
     elif what == ("pr", "ready"):
         pull["isDraft"] = "--undo" in argv
     elif what == ("pr", "edit"):
-        pull["body"] = option(argv, "--body")
+        pull |= {each: option(argv, f"--{each}", pull[each]) for each in ("title", "body")}
     elif what == ("pr", "merge"):
         assert option(argv, "--match-head-commit") == head and not pull["isDraft"]
         base = pull["baseRefName"]

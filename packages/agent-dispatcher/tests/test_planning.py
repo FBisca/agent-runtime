@@ -325,6 +325,7 @@ CARD = {
     "after": "12 rows give 12",
     "affects": "everyone who exports",
     "live": "with the next export",
+    "pull_request": "fix(export): keep the last row",
     "steps": {"T1": "Keep the last row"},
     "asks": [{"about": "D1", **ASK}],
 }

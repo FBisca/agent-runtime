@@ -89,7 +89,7 @@ NEEDS = {
     "triage_held": ("proposal waits", "proposal waits"),
     "run_question": ("asks you", "asks you"),
     "plan_ready": ("plan waits", "plan waits"),
-    "build_ready": ("PR waits", "PR waits"),
+    "build_ready": ("PR to merge", "PR to merge"),
 }
 # What a lead that will not act left behind; the operator's own step has no such line.
 UNDONE = {
@@ -877,8 +877,14 @@ def goes_on(assignment: str) -> bool:
 
 def plan_look(run: dict) -> tuple[str, str, str]:
     """How a team's run is marked; a build that is over leaves a pull request, not a plan."""
-    built = run["assignment_id"].startswith("building-") and run["phase"] == "ready"
-    return ("✓", "PR waits", "need") if built else PLAN_LOOKS[run["phase"]]
+    if run["phase"] != "ready":
+        return PLAN_LOOKS[run["phase"]]
+    if run["assignment_id"].startswith("building-"):
+        ended = {"merged": ("✓", "merged", "ok"), "closed": ("○", "PR closed", "dim")}
+        return ended.get(run.get("became") or "", ("✓", "PR to merge", "need"))
+    if run.get("build"):  # nothing of it waits any more
+        return "✓", "built" if run.get("built") else "approved", "ok"
+    return PLAN_LOOKS["ready"]
 
 
 def asked_of(run: dict) -> tuple[list[dict], dict]:
@@ -1794,7 +1800,7 @@ class Screen:
             *(self._ask_rows(inner, plan, by) for by in ("plan", "reviewer") if said),
             section(inner, "Team", "work", team, f"Enter to open, {BACK}" if chosen else ""),
             section(inner, "Actions", "work", actions, "Enter to run"),
-            waiting=plan["phase"] in ("ready", "asking"),
+            waiting=style == "need",
         )
 
     def _ready_rows(self, room: int, plan: dict) -> list[Row]:
@@ -1870,7 +1876,7 @@ class Screen:
             weight = "head" if each["state"] == "working" else "dim" if mark == "◇" else ""
             parts = (under, "dim"), (f"{mark} ", style), (inert(each["name"]), weight)
             line = phrase(room, *parts, right=inert(each["says"]), tail="dim")
-            nobody = each["says"] in ("later", "yours to do")
+            nobody = each["says"] in ("later", "yours to do", "left open")
             begun = each["state"] in ("working", "waiting") and not nobody
             rows.append(self._agent_row(plan, each["id"], line, begun))
         if any(row.open for row in rows):

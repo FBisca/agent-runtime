@@ -251,6 +251,7 @@ def listed(kind: str = "planning") -> list[dict]:
                 "card": plan_card.kept(run.folder) if run.phase == "ready" else None,
                 "open_asks": _open(run, board) if live else [],
                 "told": told,
+                "became": getattr(run, "became", ""),
             }
         )
     for each in found:
@@ -307,13 +308,20 @@ def stop(name: str) -> str:
 
 
 def set_aside(name: str) -> str:
-    """Take a run that is over off the screen; its files stay on this Mac."""
+    """Take a run that is over off the screen; its files stay on this Mac. The plan of a build that was
+    merged goes with it: nothing of it is left to do."""
+    from . import building
+
+    building.notice_ended()
     run = load(name)
     if run.phase not in OVER and lives(run):
         raise Refused("this run still goes on; stop it first")
     built, before = run.COMMAND != Run.COMMAND, publishing.status(run)
     finished = built and run.phase == "ready"
     _aside(run)
+    if isinstance(run, building.Build) and run.became == "merged":
+        with contextlib.suppress(Refused):  # it may not be kept any more
+            _aside(load(run.of))
     if not built:
         publishing.withdraw(run)
     if not finished:  # what its pull request came to says how far that issue is

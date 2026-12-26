@@ -23,9 +23,61 @@ CARD = {
     "after": "2 late books cost 4 euros",
     "affects": "31 readers with a late book",
     "live": "at the desk, the day it is merged",
+    "pull_request": "feat(desk): charge a fee for a late book",
     "steps": {},
     "asks": [{"about": "D14", **ASK}],
 }
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "A late book costs its reader a fee",
+        "feat: Charge a fee",
+        "feat(desk): charge a fee.",
+        "feature(desk): charge a fee",
+        "feat(desk):charge a fee",
+        "feat(desk): charge a fee\nand more",
+        "feat(desk): build T2",
+        "feat(desk): charge a fee for #12",
+        "fix(desk): resolve GH-12",
+        "fix: closes https://github.com/o/r/issues/12",
+        "fix: thank @ana",
+        "fix: charge\ta fee",
+        "fix: charge \u202e a fee",
+        "fix: use ghp_" + "a1" * 18,
+        "feat(late fees): charge a fee",
+        "feat(desk): charge a fee " + "again " * 12,
+        None,
+    ],
+)
+def test_the_title_of_the_pull_request_is_a_conventional_commit(tmp_path, title):
+    with pytest.raises(plan_card.Refused, match="pull_request"):
+        plan_card.card(json.dumps({**CARD, "pull_request": title}), {"D14"}, {"D14", "T2"})
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        str(CARD["pull_request"]),
+        "fix!: x",
+        "chore(app-core): keep `fee()` as it is",
+        "feat(workout_plan): show a week",
+        "feat(shared,web): show a week",
+        "fix(api/v2): show a week",
+        "feat: store pictures in S3",
+        "feat: CSV exports hold every row",
+    ],
+)
+def test_a_title_as_repositories_have_them_is_kept(tmp_path, title):
+    said = plan_card.card(json.dumps({**CARD, "pull_request": title}), {"D14"}, {"D14", "T2"})
+    plan_card.keep(tmp_path, said)
+    assert said["pull_request"] == shown(tmp_path)["pull_request"] == title
+
+
+def test_a_card_with_another_title_still_shows(tmp_path):
+    plan_card.keep(tmp_path, {**CARD, "pull_request": "A fee", "asks": []})
+    assert shown(tmp_path)["pull_request"] == "" and shown(tmp_path)["change"] == CARD["change"]
 
 
 def shown(folder):

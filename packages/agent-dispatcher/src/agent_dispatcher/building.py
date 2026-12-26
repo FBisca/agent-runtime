@@ -11,6 +11,7 @@ Nothing here merges into the default branch. That is the owner's, and `merge` re
 """
 
 import contextlib
+import functools
 import json
 import os
 import re
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
@@ -73,6 +75,8 @@ DECIDES = 4  # how often the lead decides for one ticket before its owner is ask
 MERGE_SECONDS = 1_800
 OWNERS = ("skip", "mark blocked")  # what leaves a part of the plan out is the owner's to say
 YES = re.compile(r"\s*(yes|ok|okay|yes,? leave it out|leave it out)[.!]?\s*", re.IGNORECASE)
+DID = re.compile(r"\s*(done|it is done|i did it( myself)?)[.!]?\s*", re.IGNORECASE)
+OPEN = re.compile(r"\s*(open|leave it open)[.!]?\s*", re.IGNORECASE)
 # A checkout is made with its file choice switched on, so that the setup only writes the choice: the
 # switch is one of Git's settings, and those stay closed.
 CHOOSE = """git() {
@@ -94,6 +98,7 @@ WORDS = {
     "skipped": "left out",
     "blocked": "stuck",
     "is yours": "yours to do",
+    "is left open": "left open",
     "passed; waits": "goes in",
     "its checks run": "is tested",
 }
@@ -128,6 +133,8 @@ class Build(planning.Run):
     pull: str = ""  # the pull request that waits for the owner
     asked: dict = field(default_factory=dict)  # how often each ticket needed a decision
     proof: dict = field(default_factory=dict)  # how what it built was checked
+    own: dict = field(default_factory=dict)  # each step of its owner's: whether "done" or "open"
+    became: str = ""  # what the owner did with that pull request: "merged" or "closed"
 
     COMMAND: ClassVar[str] = "build"
     BUSY: ClassVar[str] = "another plan is being built; one runs at a time"
@@ -232,6 +239,31 @@ def again(name: str) -> Build:
     return run
 
 
+def notice_ended() -> None:
+    """Note which of the pull requests that wait for the owner they merged or closed. One that GitHub
+    does not tell about is looked at again the next time."""
+    waits = [
+        run
+        for run in planning.runs("building")
+        if isinstance(run, Build) and run.phase == "ready" and run.pull and not run.became
+    ]
+    if waits:
+        with ThreadPoolExecutor(8) as pool:
+            list(pool.map(_look, waits))
+
+
+def _look(run: Build) -> None:
+    with contextlib.suppress(
+        Failed, Refused, OSError, ValueError, KeyError
+    ):  # such as without `gh`
+        seen = json.loads(_said("pr", "view", run.pull, "--json", "state", seconds=15))["state"]
+        now = planning.load(run.id)  # it may have been set aside meanwhile
+        if seen in ("MERGED", "CLOSED") and isinstance(now, Build) and now.phase == "ready":
+            now.became = seen.lower()
+            now.save()
+            _told(team_board.Board(now.id), now, now.pull, _title(now), now.main, now.became)
+
+
 def of(name: str) -> Build | None:
     """The build of this planning run that the operator has not set aside."""
     for run in planning.runs("building"):
@@ -263,6 +295,9 @@ def _build(run: Build) -> None:
                 break
             for ticket, needs in left:
                 _handed(run, desk, lead, ticket, needs)
+            _show(run, board, desk, _ledger(desk), shown)  # no driver may follow that would
+        for ticket, gives in _unsaid(run, desk):
+            _asked(run, desk, lead, ticket, gives)
     done = any(state == "COMPLETE" for state, _ in _states(desk, _ledger(desk)).values())
     if not run.pull and not (done and _pulls(_ledger(desk))):
         raise Failed("nothing was built, so there is no pull request")
@@ -607,15 +642,81 @@ def _persons(desk: Desk) -> list[tuple[str, str]]:
 
 
 def _handed(run: Build, desk: Desk, lead: "Lead", ticket: str, needs: str) -> None:
-    """A ticket of the plan that only a person can do: ask for it, and note that it is done."""
-    said = lead.ask(
-        {
-            "question": f"{lead.step(ticket)} is yours to do: {needs}",
-            "recommendation": "Do it, then say here what you did.",
-            "why": "The tickets after it wait for it.",
-        }
-    )
-    _orchestrated(desk, "complete", str(desk.plan), ticket, "--note", _line(said))
+    """A ticket of the plan that no agent builds: it is over once its owner said how it stands."""
+    words = _asked(run, desk, lead, ticket, needs)
+    _orchestrated(desk, "complete", str(desk.plan), ticket, "--note", _line(words))
+
+
+def _asked(run: Build, desk: Desk, lead: "Lead", ticket: str, needs: str) -> str:
+    """Ask its owner whether it is done. Only a clear answer counts as one, for what is said of it goes
+    into the pull request. Returns what they said."""
+    after = any(ticket in each.blocked_by for each in desk.model.tickets)
+    said, heard = "", []
+    while not (DID.fullmatch(said) or OPEN.fullmatch(said)):
+        heard += [said] if said else []
+        said = lead.ask(_whether(lead.step(ticket), needs, after, said))
+    run.own[ticket] = "done" if DID.fullmatch(said) else "open"
+    run.save()
+    note = {"done": "done by its owner", "open": "left open by its owner, not built"}
+    return "; ".join([note[run.own[ticket]], *heard])
+
+
+def _unsaid(run: Build, desk: Desk) -> list[tuple[str, str]]:
+    """The owner's tickets that an earlier version took for done, whatever they had answered."""
+    ledger = _ledger(desk)
+    states, pulls, owned = _states(desk, ledger), _pulls(ledger), _owned(run.folder / "plan.yaml")
+    return [
+        (each.id, each.delivers)
+        for each in desk.model.tickets
+        if each.id in owned and each.id not in {*run.own, *pulls}
+        if states[each.id][0] == "COMPLETE"
+    ]
+
+
+@functools.lru_cache
+def _owned(plan: Path) -> frozenset[str]:
+    """The tickets of this plan that no agent builds."""
+    try:
+        tickets = yaml.safe_load(plan.read_bytes())["tickets"]
+        people = [each for each in tickets if str(each.get("owner", "agent")).strip() != "agent"]
+        return frozenset(str(each["id"]).upper() for each in people)
+    except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError):
+        return frozenset()
+
+
+def _whether(step: str, needs: str, after: bool, heard: str) -> dict:
+    """The question whether a step of the owner's is done, with what they said to it before. That it is
+    done nobody can suggest to them."""
+    left = "It is not built here, and the pull request says so."
+    left += " The steps after it are built without it." if after else ""
+    done = "The pull request then says that this step is in."
+    said = {
+        "title": "A step no agent builds",
+        "example": [f"Step: {step}"],
+        "question": f'Is "{step}" done?',
+        "options": [
+            {"short": "open", "says": "Leave it open", "why": left},
+            {"short": "done", "says": "I did it myself", "why": done},
+        ],
+    }
+    lines = [(needs, "The plan leaves it to you")]
+    lines += [(f"You said: {heard}", "What you wrote is neither of the two")] if heard else []
+    for line, plain in lines:
+        example = [*said["example"], _short(line, plan_card.EXAMPLE)]
+        try:
+            plan_card.ask({**said, "example": example}, "Q", "agent")
+        except plan_card.Refused:  # words that only who wrote them can follow
+            example[-1] = plain
+        said["example"] = example
+    return said
+
+
+def _short(said: str, most: int) -> str:
+    """As many whole words of it as there is room for."""
+    said = " ".join(said.split())
+    if len(said) <= most:
+        return said
+    return said[: most - 3].rsplit(" ", 1)[0].rstrip(" ,;:.") + "..."
 
 
 class Lead:
@@ -854,9 +955,11 @@ def _request(task: dict) -> dict:
 # GitHub -----------------------------------------------------------------------------------------
 
 
-def _said(*args: str, cwd: Path | None = None) -> str:
+def _said(*args: str, cwd: Path | None = None, seconds: float = 120) -> str:
     try:
-        said = subprocess.run(["gh", *args], cwd=cwd, capture_output=True, text=True, timeout=120)
+        said = subprocess.run(
+            ["gh", *args], cwd=cwd, capture_output=True, text=True, timeout=seconds
+        )
     except subprocess.TimeoutExpired as error:
         raise Failed(f"GitHub did not answer {' '.join(args[:2])}") from error
     if said.returncode:
@@ -889,7 +992,16 @@ def merge(run: Build, url: str, head: str) -> bool:
 
 
 def _title(run: Build) -> str:
-    return _line(run.goal or run.title)[:200]
+    """As its planner wrote it; for a plan of an earlier version, its goal in the same form."""
+    if title := (plan_card.kept(run.folder) or {}).get("pull_request"):
+        return title
+    said = _line(run.goal or run.title).rstrip(".")
+    said = said if said[1:2].isupper() else said[:1].lower() + said[1:]  # such as CSV
+    said = _short(f"feat: {said}", plan_card.TITLED + 3).removesuffix("...")
+    try:
+        return plan_card.titled(said)
+    except plan_card.Refused:
+        return f"feat: build what issue {run.number} asks for"
 
 
 def _opened(run: Build, desk: Desk) -> str:
@@ -907,10 +1019,18 @@ def _opened(run: Build, desk: Desk) -> str:
 
 def _introduced(run: Build, desk: Desk) -> None:
     """Say in a single ticket's pull request what the owner needs to judge it."""
-    held = json.loads(_said("pr", "view", run.pull, "--json", "body"))["body"] or ""
-    ours = _body(run, desk)
-    if ours.splitlines()[0] not in held:
-        _said("pr", "edit", run.pull, "--body", f"{ours}\n\n{held}")
+    held = json.loads(_said("pr", "view", run.pull, "--json", "title,body"))
+    title = (plan_card.kept(run.folder) or {}).get("pull_request") or held["title"]
+    change = ["--title", title] if title != held["title"] else []
+    body = held["body"] or ""
+    if _for(run) not in body.splitlines():
+        change += ["--body", f"{_body(run, desk)}\n\n{body}"]
+    if change:
+        _said("pr", "edit", run.pull, *change)
+
+
+def _for(run: Build) -> str:
+    return f"For {run.repository}#{run.number}."
 
 
 def _steps(names: dict[str, str], board: dict | None) -> list[dict]:
@@ -954,55 +1074,93 @@ def _proof(desk: Desk, ledger: dict, own: str = "") -> dict:
 
 def checks(run: Build, card: dict) -> list[list]:
     """What was checked before it waits for its owner: whether each is well, and what it says."""
-    proof, names = run.proof, card.get("steps", {})
-    found = []
-    if proof:
-        left = [names.get(each) or f"Step {each[1:]}" for each in proof["left"]]
-        whole = "The one step is in" if proof["done"] == 1 else f"All {proof['done']} steps are in"
-        found.append([not left, f"Left out: {', '.join(left)}" if left else whole])
-        fixed = {0: "no problem found", 1: "1 problem, fixed"}
-        many = fixed.get(proof["problems"], f"{proof['problems']} problems, all fixed")
-        if small := proof.get("notes"):
-            left_so = f"{small} small remarks left as they are"
-            left_so = "1 small remark left as it is" if small == 1 else left_so
-            many = f"{many}, {left_so}" if proof["problems"] else left_so
-        passed = f"Another agent checked it: {many}"
-        missing = "Not every step was passed by another agent"
-        found.append([proof["reviewed"], passed if proof["reviewed"] else missing])
-        tests = "GitHub's tests passed on each step"
-        found.append(
-            [
-                proof["tested"],
-                tests if proof["tested"] else "Not every step has a passed test on GitHub",
-            ]
-        )
-    return [*found, [False, card.get("live") or "Nothing is live until you merge it"]]
+    live = {
+        "": [False, card.get("live") or "Nothing is live until you merge it"],
+        "merged": [True, "You merged it"],
+        "closed": [False, "Its pull request was closed, so nothing of it is live"],
+    }
+    return [*_whole(run, card), *_proven(run), live[run.became]]
 
 
-def _summary(run: Build) -> list[str]:
-    """The first thing its owner reads in the pull request."""
-    card, inert = plan_card.kept(run.folder) or {}, publishing._inert
-    lines = [f"**{inert(card.get('change') or run.goal)}**", ""]
-    for name in ("today", "after"):
-        lines += [f"**{name.capitalize()}:** {inert(card[name])}", ""] if card.get(name) else []
+def _whole(run: Build, card: dict) -> list[list]:
+    """Which steps are in, and which are not."""
+    if not run.proof:
+        return []
+    names, left = card.get("steps", {}), run.proof["left"]
+    unsaid = _owned(run.folder / "plan.yaml") - {*run.own, *left}  # by an earlier version
+    kinds = {"Left out": left, "Not built here": _open(run), "Not confirmed": sorted(unsaid)}
+    done = run.proof["done"] - len(_open(run)) - len(unsaid)
+    if out := sum(map(len, kinds.values())):
+        count = f"{done} of {done + out} steps are in"
+    else:
+        count = "The one step is in" if done == 1 else f"All {done} steps are in"
+    said = {
+        kind: ", ".join(names.get(each) or f"Step {each[1:]}" for each in some)
+        for kind, some in kinds.items()
+    }
+    return [[True, count], *([False, f"{kind}: {some}"] for kind, some in said.items() if some)]
+
+
+def _open(run: Build) -> list[str]:
+    """The steps their owner left open: over for this build, and not built."""
+    return [name for name, how in run.own.items() if how == "open"]
+
+
+def _proven(run: Build) -> list[list]:
+    proof = run.proof
+    if not proof:
+        return []
+    fixed = {0: "no problem found", 1: "1 problem, fixed"}
+    many = fixed.get(proof["problems"], f"{proof['problems']} problems, all fixed")
+    if small := proof.get("notes"):
+        left_so = f"{small} small remarks left as they are"
+        left_so = "1 small remark left as it is" if small == 1 else left_so
+        many = f"{many}, {left_so}" if proof["problems"] else left_so
+    passed = f"Another agent checked it: {many}"
+    missing = "Not every step was passed by another agent"
+    tests = "GitHub's tests passed on each step"
+    tests += " an agent built" if run.own else ""
+    untested = "Not every step has a passed test on GitHub"
     return [
-        *lines,
-        *(f"- {'✓' if well else '!'} {inert(said)}" for well, said in checks(run, card)),
+        [proof["reviewed"], passed if proof["reviewed"] else missing],
+        [proof["tested"], tests if proof["tested"] else untested],
     ]
 
 
 def _body(run: Build, desk: Desk) -> str:
-    inert = publishing._inert
-    lines = [*_summary(run), "", f"For {run.repository}#{run.number}."]
+    """What the owner reads in the pull request: what changed, why, and how it was checked."""
+    card, inert = plan_card.kept(run.folder) or {}, publishing._inert
+    # A sign that begins a heading or a list would break the text apart.
+    change, live = (
+        said.lstrip("#>*+- ") for said in (card.get("change") or run.goal, card.get("live") or "")
+    )
+    lines = [inert(change), ""]
+    if card.get("today") and card.get("after"):
+        lines += ["## Why", "", f"**Today:** {inert(card['today'])}", ""]
+        lines += [f"**After:** {inert(card['after'])}", ""]
+    ledger = _ledger(desk)
+    states, pulls, names = _states(desk, ledger), _pulls(ledger), card.get("steps", {})
+    is_in, is_not = [], []
+    for each in desk.model.tickets:
+        name = inert(names.get(each.id) or f"Step {each.id[1:]}")
+        line = f"- **{name}:** {inert(_line(each.delivers))}"
+        if states[each.id][0] == "SKIPPED":
+            is_not.append(f"{line} (left out)")
+        elif each.id in _open(run):
+            is_not.append(f"{line} (not built here)")
+        else:
+            by = "done by its owner" if each.id in run.own else pulls.get(each.id)
+            is_in.append(f"{line} ({by})" if by and run.trunk else line)
+    lines += ["## What changed", "", *is_in, ""]
+    lines += ["## Not in this pull request", "", *is_not, ""] if is_not else []
+    lines += ["## When it is merged", "", inert(live), ""] if live else []
+    if proven := _proven(run):
+        lines += ["## How it was checked", ""]
+        lines += [f"- {'✓' if well else '!'} {inert(said)}" for well, said in proven]
+        lines += [""]
+    lines += [_for(run)]
     if run.unvalidated:
         lines += ["", prompts.SAID]
-    ledger = _ledger(desk)
-    states, pulls = _states(desk, ledger), _pulls(ledger)
-    if run.trunk:
-        lines += ["", "## Tickets", ""]
-        for each in desk.model.tickets:
-            state = "left out" if states[each.id][0] == "SKIPPED" else pulls.get(each.id, "done")
-            lines.append(f"- {each.id} {inert(_line(each.delivers))}: {state}")
     planned = (team_board.read(run.of) or {}).get("decisions", ())
     if yours := [each for each in planned if each["yours"]]:
         lines += ["", "## Your calls", ""]
@@ -1010,8 +1168,9 @@ def _body(run: Build, desk: Desk) -> str:
             f"- {each['id']} {inert(each['choice'])} Why: {inert(each['why'])}" for each in yours
         ]
     if built := (team_board.read(run.id) or {}).get("decisions", ()):
-        lines += ["", "## Decided while it was built", ""]
+        lines += ["", "<details><summary>Decided while it was built</summary>", ""]
         lines += [f"- {inert(each['choice'])}. Why: {inert(each['why'])}" for each in built]
+        lines += ["", "</details>"]
     return "\n".join(lines)
 
 
@@ -1033,7 +1192,9 @@ def _show(run: Build, board: team_board.Board, desk: Desk, ledger: dict, shown: 
     gates = {t["packet"]["unit"].upper(): t.get("gate") for t in ledger.get("tasks", {}).values()}
     for each in desk.model.tickets:
         state, why = states[each.id]
-        if state == "COMPLETE":
+        if each.id in _open(run):
+            now, doing = "waiting", "is left open"
+        elif state == "COMPLETE":
             now, doing = "done", "is built"
         elif state in ("SKIPPED", "BLOCKED"):
             now, doing = "failed", f"{state.lower()}: {why}"

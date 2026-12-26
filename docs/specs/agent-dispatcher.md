@@ -1233,7 +1233,7 @@ A triage that is done SHALL open with the problem in one sentence, one case toda
 - THEN its questions take no answer there, and the screen says where to give one
 
 ### Requirement: A build is read in seconds
-A build SHALL open with what it changes for people and how far each step is, by a plain name, and once it is done with what was checked and what a merge does. Its pull request SHALL begin with the same.
+A build SHALL open with what it changes for people and how far each step is, by a plain name, and once it is done with what was checked and what a merge does. Its pull request SHALL have the title its planner wrote for it, as a Conventional Commit, and say what changed, why, what is not in it and how it was checked.
 
 #### Scenario: S1
 - WHEN a build goes on
@@ -1242,6 +1242,14 @@ A build SHALL open with what it changes for people and how far each step is, by 
 #### Scenario: S2
 - WHEN a build is done
 - THEN it says which steps are in or left out, what another agent found and whether GitHub's tests passed, each as the orchestrator kept it
+
+#### Scenario: S3
+- WHEN a step is its owner's to do
+- THEN they are asked whether it is done, only a clear answer counts, and a step they leave open is said to be not built on the screen and in the pull request
+
+#### Scenario: S4
+- WHEN the owner has merged the pull request, or a plan was built
+- THEN it says so and waits for them no more
 
 ### Requirement: A question is read in seconds
 What an agent asks while it plans or builds SHALL be shown with an example first and two or three answers, the suggested one first, in words that need neither the plan nor the code.

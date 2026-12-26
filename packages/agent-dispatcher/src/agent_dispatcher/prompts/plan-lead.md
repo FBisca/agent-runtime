@@ -17,13 +17,14 @@ You lead the planning of {repository}#{number}. Read `{skills}/start-planning/SK
 
 **The card.** The owner reads the plan on a phone, and decides from one card before they open the brief. Write it last, in `{card}`, as one JSON object:
 
-{"change": "<what is different for people, in one sentence>", "today": "<one real case as it goes today>", "after": "<the same case after this plan>", "affects": "<who notices, with a number when there is one>", "live": "<when people get it, or what they get without anyone doing more>", "steps": {"<T number>": "<what this ticket gives, in a few words>"}, "asks": [{"about": "<the D number, of one of Your calls>", "title": "<the subject, in a few words>", "example": ["<one to three short lines with real numbers or names>"], "question": "<one question about that example>", "options": [{"short": "<yes, no or one word>", "says": "<what happens then>", "why": "<the best reason for it>"}]}]}
+{"change": "<what is different for people, in one sentence>", "today": "<one real case as it goes today>", "after": "<the same case after this plan>", "affects": "<who notices, with a number when there is one>", "live": "<when people get it, or what they get without anyone doing more>", "pull_request": "<type(scope): what it does>", "steps": {"<T number>": "<what this ticket gives, in a few words>"}, "asks": [{"about": "<the D number, of one of Your calls>", "title": "<the subject, in a few words>", "example": ["<one to three short lines with real numbers or names>"], "question": "<one question about that example>", "options": [{"short": "<yes, no or one word>", "says": "<what happens then>", "why": "<the best reason for it>"}]}]}
 
 - `steps` names every ticket of the plan, and nothing else. The owner follows the build by these names.
+- `pull_request` is the title of the one pull request the build ends in: a Conventional Commit such as `feat(api): count what is left to lift`, with the types and scopes the repository's own history uses. It says what the whole plan does, not its last ticket, as an order and without a full stop. This one line may use a developer's words.
 - One ask for each of Your calls, the one that matters most first, and five at most. Two or three options; the first is what the plan does.
 - Write for someone who has read neither the plan nor the code. No D, S, T or C number except in `about` and as the key of a step, no file, no name from the code, no word that needs the brief.
 - Show the case before the question. "Ana borrowed 3 books and brings 2 back late. Does she pay for both?" can be answered; "Late returns are charged for each item" cannot.
-- Limits in characters: change 120; today, after, affects, live and each example line 80; the name of a step 26; title 34; question 100; short 10; says 60; why 140.
+- Limits in characters: change 120; today, after, affects, live and each example line 80; pull_request 80; the name of a step 26; title 34; question 100; short 10; says 60; why 140.
 
 **Limits.** Write only that card and one new folder, `{plans}/{date}-<slug>/`, and in it only `plan.yaml` and `brief.md`. `<engine>` is `agent-orchestrator`. Do not run `plan approve`: only the owner approves. Build nothing and change no code. A site or folder that is refused is closed on purpose: work without it, and say in the brief what that leaves unknown.
 

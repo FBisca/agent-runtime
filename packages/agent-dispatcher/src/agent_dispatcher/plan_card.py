@@ -19,6 +19,14 @@ ASKS = 5  # a person decides no more than this at once
 # The most characters of each, so that a phone shows it whole.
 SAYS = {"change": 120, "today": 80, "after": 80, "affects": 80, "live": 80}
 STEP = 26  # and of each step's name, which stands beside how far it is
+# The title of the pull request that a build of the plan ends in, as this owner's commits have it.
+TITLE = re.compile(
+    r"(?:build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)"
+    r"(?:\([a-z0-9][a-z0-9_,/-]*\))?!?: (?![A-Z][a-z ])\S(?:[^\n]*[^\n.\s])?"
+)
+# What would link, close or name something from the commit that the title becomes.
+POINTS = re.compile(r"[#@]|\bGH-\d|://", re.IGNORECASE)
+TITLED = 80
 TRIES = 2  # how often a question nobody could follow is sent back before it is asked as it is
 TRIAGED = {"problem": 120, "case": 80, "today": 80, "after": 80, "affects": 80, "proof": 80}
 TRIAGE_ASKS = 3
@@ -55,9 +63,10 @@ def card(text: str, yours: set[str], ids: Iterable[str] = (), tickets: Iterable[
         said = None
     if not isinstance(said, dict):
         raise Refused("the card is no JSON object")
-    if set(said) != {*SAYS, "steps", "asks"}:
-        raise Refused(f"the card holds exactly {', '.join(SAYS)}, steps and asks")
+    if set(said) != {*SAYS, "pull_request", "steps", "asks"}:
+        raise Refused(f"the card holds exactly {', '.join(SAYS)}, pull_request, steps and asks")
     lines = {name: _line(name, said[name], most, ids) for name, most in SAYS.items()}
+    lines["pull_request"] = titled(said["pull_request"], ids)
     if not isinstance(said["steps"], dict) or set(said["steps"]) != set(tickets):
         raise Refused(f"the card's steps name exactly {', '.join(sorted(tickets)) or 'nothing'}")
     steps = {name: _line("step", each, STEP, ids) for name, each in said["steps"].items()}
@@ -79,6 +88,21 @@ def card(text: str, yours: set[str], ids: Iterable[str] = (), tickets: Iterable[
     if missing and len(asks) < ASKS:
         raise Refused(f"the card asks nothing about {', '.join(missing)} of Your calls")
     return {**lines, "steps": steps, "asks": asks}
+
+
+def titled(said, ids: Iterable[str] = ()) -> str:
+    """The title of a pull request, where it holds as one."""
+    if not isinstance(said, str) or len(said) > TITLED or not TITLE.fullmatch(said):
+        raise Refused(
+            f"pull_request is a title such as `fix(api): keep the last row`: at most {TITLED}"
+            " characters, a type that commits have, a scope in small letters without spaces or none,"
+            " a small letter after the colon and no full stop"
+        )
+    if POINTS.search(said) or [each for each in NUMBERED.findall(said) if each in ids]:
+        raise Refused("pull_request names no number of the plan, no issue, no address and nobody")
+    if triage_consent.inert(said) != said or triage_evidence.SENSITIVE_TEXT.search(said):
+        raise Refused("pull_request holds a sign the screen cannot draw, or what may be a secret")
+    return said
 
 
 def triaged(said) -> dict:
@@ -169,6 +193,9 @@ def kept(folder: Path) -> dict | None:
             name: _line(name, said[name], most, ()) if said[name] or name != "live" else ""
             for name, most in SAYS.items()
         }
+        lines["pull_request"] = ""  # nor does one from before it had this
+        with contextlib.suppress(Refused):
+            lines["pull_request"] = titled(said.get("pull_request"))
         steps = {str(k): _line("step", v, STEP, ()) for k, v in said["steps"].items()}
         asks = [
             ask({k: v for k, v in each.items() if k not in ("id", "by")}, each["id"], each["by"])

@@ -5,7 +5,7 @@ This is the same conversation and the same task. Do not start over: what you rea
 
 `{before}/remarks.md` holds what the owner said and what a reviewer raised that is still open. The owner's words decide: follow them, and treat them as settled decisions with the owner as their source. Settle every open concern too, by a change or by why not, except where it says that only the owner may choose.
 
-Your plan is where you wrote it, in `{plans}/{slug}/`, and your card in `{card}`. Write the card again if it is not there. `{issue}` is the issue as it is now, and may hold new comments. {code_now}
+Your plan is where you wrote it, in `{plans}/{slug}/`, and your card in `{card}`. Write the card again if it is not there. Where it has no `pull_request`, add it: the title of the one pull request the build ends in, a Conventional Commit such as `feat(api): count what is left to lift`, at most 80 characters. `{issue}` is the issue as it is now, and may hold new comments. {code_now}
 
 Change only what these words, the open concerns and that need. Do the work that is left, not the whole process again: a small change needs no other agent. Start `gather` only for what you have not read, and `decision` only for a choice that neither the owner nor the log has settled; you still decide nothing yourself. Keep the number of every decision that stands; a new one gets the next number. Leave out the section Open concerns: Dispatcher writes it.
 
