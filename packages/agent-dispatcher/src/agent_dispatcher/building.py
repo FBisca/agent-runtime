@@ -1203,7 +1203,7 @@ def _whole(run: Build, card: dict) -> list[list]:
     if not run.proof:
         return []
     names, left = card.get("steps", {}), run.proof["left"]
-    unsaid = _owned(run.folder / "plan.yaml") - {*run.own, *left}  # by an earlier version
+    unsaid = _unconfirmed(run)
     kinds = {"Left out": left, "Not built here": _open(run), "Not confirmed": sorted(unsaid)}
     done = run.proof["done"] - len(_open(run)) - len(unsaid)
     if out := sum(map(len, kinds.values())):
@@ -1215,6 +1215,11 @@ def _whole(run: Build, card: dict) -> list[list]:
         for kind, some in kinds.items()
     }
     return [[True, count], *([False, f"{kind}: {some}"] for kind, some in said.items() if some)]
+
+
+def _unconfirmed(run: Build) -> frozenset[str]:
+    """The owner's steps that they said nothing clear about, as in a build of an earlier version."""
+    return _owned(run.folder / "plan.yaml") - {*run.own, *run.proof.get("left", ())}
 
 
 def _open(run: Build) -> list[str]:

@@ -174,7 +174,10 @@ def test_one_that_did_not_go_live_says_so_and_is_looked_at_again(github, merged)
     assert "It is live" in told()
 
 
-def test_a_step_that_was_left_open_gets_an_issue_where_the_fix_belongs(github, merged):
+@pytest.mark.parametrize("own", [{"T2": "open"}, {}])
+def test_a_step_that_was_left_open_gets_an_issue_where_the_fix_belongs(github, merged, own):
+    merged.own = own  # nothing: nobody ever said whether it was done
+    merged.save()
     following.follow()
     following.follow()
     ((repository, issue),) = github.sent
@@ -184,7 +187,7 @@ def test_a_step_that_was_left_open_gets_an_issue_where_the_fix_belongs(github, m
     assert parts == ["## What", "## Why", "## Done when", "## Next step"]
     body = issue["body"]
     assert f"part of {APP}#7 that its build left over" in body and PULL in body
-    assert "- When a phone opens the export, then it shows 12 rows" in body
+    assert "- a phone opens the export → it shows 12 rows" in body
     assert "`#3`" in body and "@ana" not in body, "it names and links nobody by itself"
     assert "Left over: The phone shows it. It is in phone#50" in told()
 
@@ -199,6 +202,13 @@ def test_one_that_has_an_issue_already_gets_no_second_one(github, merged, there)
     ]
     following.follow()
     assert not github.sent and now().after["filed"] == {"T2": url}
+
+
+def test_a_step_that_its_owner_did_is_not_left_over(github, merged):
+    merged.own = {"T2": "done"}
+    merged.save()
+    following.follow()
+    assert not github.sent and now().after["moved"]
 
 
 def test_a_step_of_no_other_repository_stays_with_its_own(github, merged):

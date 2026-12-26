@@ -143,8 +143,9 @@ def _live(run: building.Build) -> dict:
 
 
 def left(run: building.Build) -> list[str]:
-    """The steps of the plan that were left out, or that their owner left open."""
-    return [*(run.proof or {}).get("left", ()), *building._open(run)]
+    """The steps of the plan that were left out, that their owner left open, or that nobody confirmed."""
+    out = [*(run.proof or {}).get("left", ()), *building._open(run)]
+    return [*out, *sorted(building._unconfirmed(run))]
 
 
 def _filed(run: building.Build, step: str, issue: dict) -> str:
@@ -236,7 +237,7 @@ def _body(run: building.Build, plan: dict, ticket: dict, ours: str) -> str:
         for each in group or ():
             for case in each.get("scenarios") or ():
                 if str(case.get("id")) in wanted:
-                    done.append(f"- When {_inert(case['when'])}, then {_inert(case['then'])}")
+                    done.append(f"- {_inert(case['when'])} → {_inert(case['then'])}")
     goal = _inert(card.get("change") or run.goal)
     lines = ["## What", "", _inert(str(ticket["delivers"])), "", "## Why", "", goal]
     lines += [
