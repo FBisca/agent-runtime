@@ -48,7 +48,9 @@ def read_hand_in(task, task_id, text):
         )
         if report["status"] == "COMPLETE":
             require_completable(task, report)
-            check_commit(report["head"], head_of(task["packet"]["checkout"]), "report")
+            head = head_of(task["packet"]["checkout"])
+            check_commit(report["head"], head, "report")
+            report["head"] = head  # a short one is right, and equals nothing that GitHub says later
     except ValueError as error:
         return None, str(error)
     return report, None

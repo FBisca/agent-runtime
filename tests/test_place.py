@@ -252,7 +252,8 @@ def test_an_agent_with_a_role_can_hand_in_its_work(made, tmp_path):
     at = program.index("--settings")  # the sandbox of this place is made up
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "ANTHROPIC", "HC_"))}
     env |= {"HOME": REAL_HOME, "CLAUDE_CONFIG_DIR": str(roles.parent), "ANTHROPIC_API_KEY": "none"}
-    env |= {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "DISABLE_TELEMETRY": "1"}
+    env |= {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9"}
+    env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
     with subprocess.Popen(
         [*program[:at], *program[at + 2 :]], cwd=tmp_path / "work", env=env, text=True,
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
