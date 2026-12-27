@@ -818,6 +818,25 @@ Dispatcher SHALL show what a waiting run asks in a few words on that run's own s
 - WHEN a start goes past a limit that Dispatcher has no plain words for
 - THEN the limit is shown as the runtime named it, and none is left out
 
+### Requirement: Only a plan with a decision alerts
+A whole plan SHALL alert the operator in Herdr only while it holds a decision for them. It stays listed under Needs you either way.
+
+#### Scenario: S1
+- WHEN a plan is whole and asks nothing, with no concern open
+- THEN it waits under Needs you, and the screen does not report itself as blocked for it
+
+#### Scenario: S2
+- WHEN a whole plan has a question without an answer, a call of the owner that it could not ask, an open concern, or a card or board that cannot be read
+- THEN the screen reports itself as blocked
+
+#### Scenario: S3
+- WHEN the operator answers the last question of a plan, and nothing else of S2 is left
+- THEN the screen at once no longer reports itself as blocked for it
+
+#### Scenario: S4
+- WHEN a plan with a decision is being planned again
+- THEN the screen does not report itself as blocked for it, unless that ends without a new plan
+
 ### Requirement: Live Dispatcher assignment feed
 The installed Dispatcher SHALL supply its existing Herdr panel and terminal UI with the actual assignment's phase and verified child identity.
 

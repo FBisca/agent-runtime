@@ -172,7 +172,8 @@ the code only when you open it or press `g`, shows no issue text, and can't
 approve or send anything: the pilot still needs your approval in a plain terminal.
 
 It reports `blocked` while anything needs you, `working` while a worker slot is
-held and `idle` otherwise, so Herdr lists it as an agent.
+held and `idle` otherwise, so Herdr lists it as an agent. A finished plan with
+nothing left to decide stays under **Needs you** but doesn't count as `blocked`.
 
 Its keys run the same controls as the commands, under the same
 [operator check](#local-subscription-observations): a screen started from inside

@@ -1220,8 +1220,10 @@ class Screen:
         # A start in flight: its command, then the first overview asked for after it, which lists
         # its job. Until then no other starts.
         self.starting: str | None = None
-        # Triage events that need the operator now, and those that once did and went away.
+        # Events of runs that wait for the operator now, those of them that raise no alert, and those
+        # that once waited and went away.
         self.standing: set[tuple] = set()
+        self.quiet: set[tuple] = set()
         self.lapsed: set[tuple] = set()
         self.size = (46, 40)
         self.previewed: tuple | None = None
@@ -1511,14 +1513,16 @@ class Screen:
         # A status that cannot be read says nothing about its jobs: what stood still stands.
         if "error" not in status:
             events = {
-                (n["assignment_id"], n["kind"], n.get("question"))
+                (n["assignment_id"], n["kind"], n.get("question")): self._alerts(n)
                 for n in needs
                 if n["kind"] in kinds
             }
-            self.lapsed |= self.standing - events
-            self.standing = events
+            self.lapsed |= self.standing - set(events)
+            self.standing = set(events)
+            self.quiet = {event for event, alerts in events.items() if not alerts}
         # A triage event alerts once: one that comes back is shown, never raised again.
-        blocked = self.standing - self.lapsed or any(n["kind"] not in kinds for n in needs)
+        loud = self.standing - self.lapsed - self.quiet
+        blocked = loud or any(n["kind"] not in kinds for n in needs)
         working = status.get("slots_held") or overview.triage_jobs(status, overview.RUNNING_PHASES)
         state = "blocked" if blocked else "working" if working else "idle"
         if state == "idle" and not self.scanned:
@@ -1526,6 +1530,12 @@ class Screen:
         if state != self.reported:
             self.reported = state
             self.terminal(triage_terminal.status_report(state))
+
+    def _alerts(self, need: dict) -> bool:
+        """Whether this need raises an alert. A plan that leaves nothing to decide, or that is being
+        planned again, is only listed."""
+        plan = self._job(need["assignment_id"]) if need["kind"] == overview.PLANNED else None
+        return plan is None or (not plan.get("replaced") and plan_concerns.undecided(plan))
 
     # What the answers hold
 
@@ -2226,6 +2236,7 @@ class Screen:
             return
         said["answers"][each["id"]] = answer
         self.picked.setdefault(name, {})[each["id"]] = answer
+        self._report()
         self.views.pop()
         left = [ask for ask in said["asks"] if ask["id"] not in said["answers"]]
         if left:

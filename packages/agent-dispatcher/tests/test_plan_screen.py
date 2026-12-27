@@ -15,8 +15,8 @@ from agent_dispatcher import (
     writing,
 )
 from test_team_screen import BOARD, opened
+from test_tui import BLOCKED, IDLE, job, refreshed, select, status, text, world  # noqa: F401
 from test_tui import answer as answered
-from test_tui import job, select, status, text, world  # noqa: F401
 
 pytestmark = [pytest.mark.spec("Plans drawn in Dispatcher")]
 RUN = "planning-0123456789ab"
@@ -261,6 +261,9 @@ def carded(answers=None, asks=(HELP, WARNS), concerns=("C1",)):
     return plan("ready", card=said, can_build=True, board={**BOARD, "concerns": rows})
 
 
+NOTED = {"settled": False, "how": "", "why": plan_concerns.NOTE}
+
+
 def picked(world, screen, part):  # noqa: F811
     """Choose an answer once its question was there long enough to be read."""
     screen.asked_at -= tui.TWICE_SECONDS
@@ -460,6 +463,63 @@ def test_what_is_not_asked_is_said(world):  # noqa: F811
     said = carded(asks=(HELP,))
     said["board"] = {**said["board"], "decisions": [left]}
     assert "1 more in Read decisions" in opened(world, shows(world, said), "acme/app")
+
+
+@pytest.mark.spec("Only a plan with a decision alerts")
+def test_a_whole_plan_that_asks_nothing_waits_without_an_alert(world):  # noqa: F811
+    run = carded(asks=())
+    run["board"]["decisions"] = [BOARD["decisions"][1]]
+    for came in ({"settled": True, "how": "x", "why": "y"}, NOTED):
+        run["board"]["concerns"][0]["came"] = came
+        world.written.clear()
+        assert "plan waits" in seen(shows(world, run)), "it is still listed as waiting"
+        assert world.written == [IDLE]
+
+
+def undecided(what):
+    run = carded(asks=(HELP,) if what == "a question" else ())
+    run["board"]["decisions"] = [{**BOARD["decisions"][0], "yours": what == "a call not asked"}]
+    settled = {"settled": what != "an open concern", "how": "x", "why": "y"}
+    run["board"]["concerns"][0]["came"] = settled
+    return {**run, **{"no card": {"card": None}, "no board": {"board": None}}.get(what, {})}
+
+
+@pytest.mark.spec("Only a plan with a decision alerts")
+@pytest.mark.parametrize(
+    "what", ["a question", "a call not asked", "an open concern", "no card", "no board"]
+)
+def test_a_whole_plan_alerts_while_something_is_left_to_decide(world, what):  # noqa: F811
+    shows(world, undecided(what))
+    assert world.written == [BLOCKED]
+
+
+@pytest.mark.spec("Only a plan with a decision alerts")
+def test_the_alert_ends_with_the_last_answer(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(planning, "answer", lambda *_said: None)
+    run = undecided("a question")
+    run["card"]["asks"].append({**WARNS, "id": "C1"})  # a warning is answered like a question
+    run["board"]["concerns"][0]["came"] = {"settled": False, "how": "", "why": plan_concerns.CHOICE}
+    screen = shows(world, run)
+    opened(world, screen, "acme/app")
+    opened(world, screen, "Two books")
+    picked(world, screen, "Yes, charge both books")
+    assert world.written == [BLOCKED], "the warning still waits"
+    picked(world, screen, "No, leave it out")
+    assert world.written == [BLOCKED, IDLE]
+
+
+@pytest.mark.spec("Only a plan with a decision alerts")
+def test_a_plan_written_again_alerts_only_once_that_ended_without_a_new_one(world):  # noqa: F811
+    old = undecided("a question")
+    again = {"assignment_id": "planning-ba9876543210", "board": {**BOARD, "questions": []}}
+    screen = shows(world, old)
+    for plans in (
+        ({**old, "replaced": True}, plan("planning", **again)),
+        (old, plan("failed", **again)),
+    ):
+        said = {**status(), "planning": list(plans), "interactive_jobs": []}
+        refreshed(screen, world, answered(needs=overview.run_needs(said, {}), dispatcher=said))
+    assert world.written == [BLOCKED, IDLE, BLOCKED]
 
 
 @pytest.mark.spec("Plans and status on GitHub")
