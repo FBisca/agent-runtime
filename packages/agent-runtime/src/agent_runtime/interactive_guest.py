@@ -7,7 +7,7 @@ the one thing a guest leaves for the next.
 
 The pinned client is trusted with that login. What it is told to do is not: it has no tool, added
 plugin or skill, and the guest holds it to one process, no host file and the relay. An
-investigation gives it the two tools of interactive_channel and no other. The client takes tools
+investigation gives it the tools of interactive_channel and no other. The client takes tools
 from an MCP server alone and may start no process, so the guest's first program is that server, on
 the guest's own loopback; it passes each request to this host over the relay and decides nothing.
 """
@@ -44,7 +44,7 @@ FIRST_RUN = {
 ROWS, COLUMNS = 40, 80
 # How long the client may show the accepted proposal, and then take to close.
 CLOSING_SECONDS = 3
-# How long it may take to ask for its two tools; without them it is given no task.
+# How long it may take to ask for its tools; without them it is given no task.
 LISTING_SECONDS = 60
 
 # The guest's first process: the pilot's keeper, with the client at a pseudo-terminal whose other
@@ -322,7 +322,7 @@ def command(model, effort, *, reads=False):
         # Offered whole from the first prompt on, and given the time a slow search takes.
         server = {"type": "http", "url": address, "alwaysLoad": True, "timeout": 600_000}
         # The safe mode takes no MCP server. Without it the client reads its configuration, which
-        # each guest starts with none of, and the session it reports is still held to the two tools.
+        # each guest starts with none of, and the session it reports is still held to those tools.
         tools = ("--mcp-config", json.dumps({"mcpServers": {SERVER: server}}))
         # Named, or a first start asks which mode to use: what is not allowed here is refused.
         tools += ("--permission-mode", "dontAsk", "--allowedTools", ",".join(GUEST_TOOLS))

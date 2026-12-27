@@ -7,7 +7,7 @@ provider. The host therefore counts no requests, and the client may send several
 again. What the host holds instead is the connection and the VM, and `Control.stop` takes both
 away whatever the terminal is doing.
 
-A readiness check reaches the model and nothing else. An investigation also has the two tools of
+A readiness check reaches the model and nothing else. An investigation also has the tools of
 EXTENSION, whose requests leave over the same relay for READS, a name this host answers itself and
 never dials. Every sign-in a conversation sees is mounted read-only. Others can
 type into its terminal, so it must not be able to sign in again: that would send what follows to
@@ -336,7 +336,7 @@ def signed_in(folder):
 
 def command(model, effort=None, *, reads=False):
     """The client's command: its own terminal interface and nothing inherited. It has no tool,
-    or with `reads` the two of EXTENSION alone."""
+    or with `reads` those of EXTENSION alone."""
     tools = ("--no-tools",)
     if reads:
         tools = ("--tools", ",".join(TOOL_NAMES), "--extension", EXTENSION_FILE)

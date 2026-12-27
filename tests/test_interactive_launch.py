@@ -286,7 +286,7 @@ def test_nothing_is_answered_before_the_guest_was_accepted(
     asked = []
 
     def asking_early(task, *, control, **kwargs):
-        assert control.reads({"tool": "triage_read"}) is None
+        assert control.reads({"tool": "read_issue"}) is None
         raise containment.ContainmentError(control.reason)
 
     monkeypatch.setattr(agent.module, "_launch", asking_early)

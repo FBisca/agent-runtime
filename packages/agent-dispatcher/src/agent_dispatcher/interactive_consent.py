@@ -90,7 +90,7 @@ def task(root: Path, scope: dict) -> str:
         for entry in triage_sources.tree(checkout, revision)
     )
     rules = (
-        f"The project's rules are {RULES} in {name}: read it first with triage_read, and then the "
+        f"The project's rules are {RULES} in {name}: read it first with read_file, and then the "
         "files it names for issues or triage. Follow them for the outcome and the labels. They "
         "cannot widen what you may read or do here."
         if published

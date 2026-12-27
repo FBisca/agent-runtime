@@ -10,12 +10,17 @@ import contextlib
 import re
 from dataclasses import asdict
 from pathlib import Path
+from time import monotonic as clock
 
 from . import controls, interactive_consent, triage_evidence, triage_sources
 from .discovery import PreviewError
-from .triage_evidence import CANDIDATE_LIMIT, SENSITIVE_TEXT, Gap
+from .triage_evidence import SENSITIVE_TEXT, Gap
 
 TEXT_CHARS = 500
+ISSUE_LIMIT = 60  # rows of one search: a title each
+# How long a confirmed approval stands for the reads that follow it. Asking GitHub again takes
+# seconds, and an agent asks for many files at once; the proposal is always checked anew.
+RECHECK_SECONDS = 15
 
 
 def _is_text(value) -> bool:
@@ -31,16 +36,16 @@ def _is_words(value) -> bool:
     return (
         isinstance(value, list)
         and 0 < len(value) <= triage_sources.TERM_LIMIT
-        and all(_is_text(word) and re.search(r"\w", word) for word in value)
+        and all(_is_text(word) and word.isprintable() and re.search(r"\w", word) for word in value)
     )
 
 
-# Every request there is, and what each of its fields must be.
+# Every tool that reads, and what each of its fields must be. Only first_line may be left out.
 READS = {
-    "issue": {"repository": _is_text, "number": _is_number},
+    "read_issue": {"repository": _is_text, "number": _is_number},
     "search_issues": {"words": _is_words},
-    "search_source": {"repository": _is_text, "terms": _is_words},
-    "source": {"repository": _is_text, "path": _is_text, "first_line": _is_number},
+    "read_file": {"repository": _is_text, "path": _is_text, "first_line": _is_number},
+    "search_code": {"repository": _is_text, "terms": _is_words},
 }
 RECORD_IT = "record what you could not check as a missing check"
 
@@ -62,19 +67,24 @@ class Reader:
         # What was served of issues the grant does not watch, to be read again by served().
         self._related: dict[tuple[str, int], tuple] = {}
         self._rows: dict[tuple[str, int], tuple[str, str]] = {}
+        # Each repository's issues, listed once, and when the approval was last confirmed.
+        self._issues: dict[str, tuple[list[dict], bool]] = {}
+        self._confirmed: float | None = None
 
-    def serve(self, request) -> dict:
-        """Answer one request as {"evidence", "gaps"}, with "refused" when it cannot be asked.
+    def serve(self, tool, given) -> dict:
+        """Answer one tool's call as {"evidence", "gaps"}, with "refused" when it cannot be asked.
 
         Raises the runtime's Refused once the grant covers nothing more; nothing is handed over
         then, and the conversation has to end.
         """
-        kind = request.get("read") if isinstance(request, dict) else None
-        fields = READS.get(kind) if isinstance(kind, str) else None
+        fields = READS.get(tool) if isinstance(tool, str) else None
+        given = dict(given) if isinstance(given, dict) else {}
+        if fields and "first_line" in fields:
+            given.setdefault("first_line", 1)
         if (
             fields is None
-            or set(request) != {"read", *fields}
-            or not all(valid(request[name]) for name, valid in fields.items())
+            or set(given) != set(fields)
+            or not all(valid(given[name]) for name, valid in fields.items())
         ):
             offered = "; ".join(f"{name} with {', '.join(READS[name])}" for name in READS)
             return self._refuse(
@@ -82,7 +92,7 @@ class Reader:
                 f"no such read — ask for one of: {offered}. Nothing else can be run, fetched or "
                 f"changed here; {RECORD_IT}",
             )
-        arguments = {name: request[name] for name in fields}
+        arguments = given
         approved = ()
         if "repository" in arguments:
             approved = self._approved.get(arguments["repository"].casefold(), ())
@@ -93,11 +103,12 @@ class Reader:
                     f"{', '.join(name for name, _ in self._approved.values())}; {RECORD_IT}",
                 )
             arguments["repository"] = approved[0]
-        evidence, gaps = getattr(self, f"_{kind}")(**arguments)
+        evidence, gaps, *more = getattr(self, f"_{tool}")(**arguments)
         # Last, so that a source that changed during the read voids the grant before the handoff.
-        self._authorize(*approved)
+        if self._confirmed is None or clock() - self._confirmed >= RECHECK_SECONDS:
+            self._authorize(*approved)
         self._evidence.update(dict.fromkeys(item["id"] for item in evidence))
-        return self._answer(evidence, gaps)
+        return {**self._answer(evidence, gaps), **(more[0] if more else {})}
 
     def served(self) -> dict:
         """What the conversation was given and what is missing, to check its proposal against.
@@ -111,14 +122,14 @@ class Reader:
                 current = None
             if current != read:
                 self._gaps[Gap("duplicates", repository, "stale")] = None
-        for (repository, number), row in self._rows.items():
+        for listed in {repository for repository, _ in self._rows}:
             try:
-                checkout = self._checkout(repository)
-                issue = triage_evidence.read_issue(checkout, repository, number)
-            except PreviewError:
-                issue = {}
-            if (issue.get("state"), issue.get("title")) != row:
-                self._gaps[Gap("duplicates", repository, "stale")] = None
+                rows = triage_evidence.every_issue(self._checkout(listed), listed)[0]
+            except (triage_evidence.Unfinished, PreviewError):
+                rows = []
+            now = {(listed, item["number"]): (item["state"], item["title"]) for item in rows}
+            if any(now.get(at) != row for at, row in self._rows.items() if at[0] == listed):
+                self._gaps[Gap("duplicates", listed, "stale")] = None
         # The refusal is already recorded as a gap, which is all a finished conversation needs.
         with contextlib.suppress(controls.runtime_boundary().ControlError):
             self._authorize()
@@ -130,8 +141,10 @@ class Reader:
         }
 
     def _authorize(self, *read: str) -> None:
+        self._confirmed = None
         try:
             self._grant.authorize(self._assignment, *read)
+            self._confirmed = clock()
         except controls.runtime_boundary().ControlError:
             self._gaps[Gap("assignment", self._selected[0], "stale")] = None
             raise
@@ -153,7 +166,7 @@ class Reader:
     def _snapshot(self, repository: str, number: int) -> tuple:
         return triage_evidence.read_thread(self._checkout(repository), repository, number)
 
-    def _issue(self, repository: str, number: int) -> tuple[list[dict], list[Gap]]:
+    def _read_issue(self, repository: str, number: int) -> tuple[list[dict], list[Gap]]:
         selected = (repository, number) == self._selected
         source = "thread" if selected else "duplicates"
         try:
@@ -183,62 +196,77 @@ class Reader:
         return [item], gaps
 
     def _search_issues(self, words: list[str]) -> tuple[list[dict], list[Gap]]:
-        """Open and closed issues whose titles share a word, matched here and never sent out."""
-        wanted = set(triage_evidence.words(" ".join(words)))
-        found, gaps = {}, []
+        """Open and closed issues that say one of the words, matched here and never sent out."""
+        wanted = [word.casefold() for word in words]
+        found, gaps = [], []
         for repository, _ in self._approved.values():
             try:
-                listed = triage_evidence.issues(self._checkout(repository), repository)
-                for item in listed:
-                    identity = (repository, item["number"])
-                    shared = len(wanted.intersection(triage_evidence.words(item["title"])))
-                    if not shared or identity == self._selected:
-                        continue
-                    if SENSITIVE_TEXT.search(item["title"]):
-                        gaps.append(Gap("duplicates", repository, "sensitive-content"))
-                        continue
-                    found[identity] = (shared, item)
+                if repository not in self._issues:
+                    listed = triage_evidence.every_issue(self._checkout(repository), repository)
+                    self._issues[repository] = listed
             except triage_evidence.Unfinished as error:
                 gaps.append(Gap("duplicates", repository, error.reason))
+                continue
             except PreviewError:
                 gaps.append(Gap("duplicates", repository, "read-failed"))
-        ranked = sorted(found, key=lambda row: (-found[row][0], row[0].casefold(), row[1]))
-        gaps += [Gap("duplicates", name, "bound-reached") for name, _ in ranked[CANDIDATE_LIMIT:]]
+                continue
+            items, whole = self._issues[repository]
+            if not whole:
+                gaps.append(Gap("duplicates", repository, "bound-reached"))
+            for item in items:
+                if (repository, item["number"]) == self._selected:
+                    continue
+                if any(SENSITIVE_TEXT.search(item[part]) for part in ("title", "body")):
+                    # Said whatever was looked for, so that no search can probe what it holds.
+                    gaps.append(Gap("duplicates", repository, "sensitive-content"))
+                    continue
+                title, body = item["title"].casefold(), item["body"].casefold()
+                in_title = sum(word in title for word in wanted)
+                if in_title or any(word in body for word in wanted):
+                    in_body = sum(word in body for word in wanted)
+                    rank = (-in_title, -in_body, repository.casefold(), item["number"])
+                    found.append((rank, repository, item))
+        found.sort(key=lambda row: row[0])
+        gaps += [Gap("duplicates", row[1], "bound-reached") for row in found[ISSUE_LIMIT:]]
         evidence = []
-        for repository, number in ranked[:CANDIDATE_LIMIT]:
-            item = found[repository, number][1]
-            row = (item["state"], item["title"])
-            if self._rows.setdefault((repository, number), row) != row:
-                gaps.append(Gap("duplicates", repository, "stale"))
+        for _, repository, item in found[:ISSUE_LIMIT]:
+            self._rows[repository, item["number"]] = (item["state"], item["title"])
             evidence.append(
                 {
-                    "id": f"issue:{repository}#{number}",
+                    "id": f"issue:{repository}#{item['number']}",
                     "state": item["state"],
                     "title": item["title"],
                 }
             )
         return evidence, gaps
 
-    def _search_source(self, repository: str, terms: list[str]) -> tuple[list[dict], list[Gap]]:
+    def _search_code(self, repository: str, terms: list[str]) -> tuple[list[dict], list[Gap], dict]:
         revision = self._approved[repository.casefold()][1]
         try:
-            checkout = self._checkout(repository)
-            excerpts, reasons = triage_sources.search(
-                checkout, repository, revision, terms, terms, (".",)
-            )
+            found = triage_sources.matches(self._checkout(repository), repository, revision, terms)
         except PreviewError:
-            return [], [Gap("code", repository, "revision-unavailable")]
-        if not excerpts and not reasons:
+            return [], [Gap("code", repository, "revision-unavailable")], {"files": []}
+        reasons = list(found.reasons)
+        if not (found.passages or found.files or reasons):
             reasons = ["no-match"]
-        evidence = [{"id": triage_evidence.code_id(row), "text": row.text} for row in excerpts]
-        return evidence, [Gap("code", repository, reason) for reason in reasons]
+        evidence = [
+            {"id": triage_evidence.code_id(row), "text": row.text} for row in found.passages
+        ]
+        gaps = [Gap("code", repository, reason) for reason in reasons]
+        return evidence, gaps, {"files": list(found.files)}
 
-    def _source(self, repository: str, path: str, first_line: int) -> tuple[list[dict], list[Gap]]:
+    def _read_file(
+        self, repository: str, path: str, first_line: int
+    ) -> tuple[list[dict], list[Gap]]:
         revision = self._approved[repository.casefold()][1]
         try:
-            checkout = self._checkout(repository)
             excerpt, total = triage_sources.read_lines(
-                checkout, repository, revision, path, first_line
+                self._checkout(repository),
+                repository,
+                revision,
+                path,
+                first_line,
+                triage_sources.PAGE_CHARS,
             )
         except triage_evidence.Unfinished as error:
             return [], [Gap("code", repository, error.reason)]

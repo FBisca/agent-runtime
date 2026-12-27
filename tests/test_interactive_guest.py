@@ -910,28 +910,28 @@ def test_the_fixed_check_runs_on_the_pinned_client_with_enter_and_ctrl_c_alone(r
 @UNHURRIED
 @ROUTE
 @pytest.mark.spec("Connected interactive investigation")
-def test_the_pinned_client_reads_and_proposes_through_the_two_tools_alone(real_guest):
+def test_the_pinned_client_reads_and_proposes_through_its_tools_alone(real_guest):
     model, _ = real_guest
     evidence = "EVIDENCE " * 40_000 + "ITS-END"  # far past what the client shows by default
     asked = []
 
     def serve(request):
         asked.append(request)
-        if request["tool"] == "triage_read":
+        if request["tool"] == "read_issue":
             return {"evidence": evidence}
         refused = len(asked) < 3
         return {"accepted": False, "refused": "cite it"} if refused else {"accepted": True}
 
-    read = {"read": "issue", "repository": "acme/app", "number": 7}
+    read = {"repository": "acme/app", "number": 7}
     proposal = {"outcome": "ready", "citations": ["thread"]}
     tools = interactive_guest.GUEST_TOOLS
-    model.moves = [(tools[0], read), (tools[1], proposal), (tools[1], proposal)]
+    model.moves = [(tools[0], read), (tools[-1], proposal), (tools[-1], proposal)]
 
     result, shown = held_at_a_terminal("Triage acme/app#7.", reads=serve)
 
     assert result.status == 0, shown[-1500:]
     assert asked == [
-        {"tool": "triage_read", "arguments": read},
+        {"tool": "read_issue", "arguments": read},
         {"tool": "triage_propose", "arguments": proposal},
         {"tool": "triage_propose", "arguments": proposal},
     ]
