@@ -14,9 +14,10 @@ from time import monotonic as clock
 
 from . import controls, interactive_consent, triage_evidence, triage_sources
 from .discovery import PreviewError
-from .triage_evidence import CANDIDATE_LIMIT, SENSITIVE_TEXT, Gap
+from .triage_evidence import SENSITIVE_TEXT, Gap
 
 TEXT_CHARS = 500
+ISSUE_LIMIT = 60  # rows of one search: a title each
 # How long a confirmed approval stands for the reads that follow it. Asking GitHub again takes
 # seconds, and an agent asks for many files at once; the proposal is always checked anew.
 RECHECK_SECONDS = 15
@@ -226,9 +227,9 @@ class Reader:
                     rank = (-in_title, -in_body, repository.casefold(), item["number"])
                     found.append((rank, repository, item))
         found.sort(key=lambda row: row[0])
-        gaps += [Gap("duplicates", row[1], "bound-reached") for row in found[CANDIDATE_LIMIT:]]
+        gaps += [Gap("duplicates", row[1], "bound-reached") for row in found[ISSUE_LIMIT:]]
         evidence = []
-        for _, repository, item in found[:CANDIDATE_LIMIT]:
+        for _, repository, item in found[:ISSUE_LIMIT]:
             self._rows[repository, item["number"]] = (item["state"], item["title"])
             evidence.append(
                 {

@@ -1324,7 +1324,7 @@ Each excerpt is a line with up to five lines on either side.
 | Read | Limit |
 |---|---|
 | Files in the revision | 10,000 |
-| One file | 500,000 bytes |
+| One file | 10,000,000 bytes |
 | All files searched | 50,000,000 bytes |
 | Code names looked up | 40 |
 | Paths looked up | 20 |

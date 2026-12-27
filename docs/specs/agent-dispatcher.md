@@ -500,6 +500,10 @@ The dispatcher SHALL expose only bounded attributable reads of the approved issu
 - WHEN a search asks for part of a word that only a file that may hold a credential has
 - THEN the answer is the same as for a word that is nowhere
 
+#### Scenario: a search asks for a whole word that such a file holds
+- WHEN a search asks for a whole word that such a file, or one too large to read, holds
+- THEN the answer says that something was left out and names no file
+
 #### Scenario: the agent asks for something outside the reads
 - WHEN the agent asks for other repositories, excluded content, secrets, production data, arbitrary URLs, shell execution, tests or GitHub changes
 - THEN no forbidden content or effect reaches the session

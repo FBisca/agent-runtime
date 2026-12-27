@@ -8,6 +8,8 @@ import contextlib
 import os
 import re
 import subprocess
+import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -25,7 +27,7 @@ from .triage_evidence import (
 )
 
 FILE_LIMIT = 10_000
-FILE_BYTES = 500_000
+FILE_BYTES = 10_000_000
 TOTAL_BYTES = 50_000_000
 TERM_LIMIT = 40
 NAMED_LIMIT = 20
@@ -40,6 +42,14 @@ PASSAGE_LIMIT = 60
 FILE_PASSAGES = 4
 AROUND_LINES = 2
 LINE_CHARS = 300
+FILE_LINES = 100
+MATCH_BYTES = 20_000_000
+SCREENED_AT_ONCE = 200
+# git's name for a tree that holds nothing, by the length of its revisions.
+NO_TREE = {
+    40: "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+    64: "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+}
 FETCH_SECONDS = 120
 
 URL = re.compile(r"\b\w+://\S+")
@@ -85,16 +95,18 @@ class Entry:
     size: int
 
 
-def git(
-    checkout: Path,
-    *args: str,
-    stdin: bytes | None = None,
-    seconds: int = 30,
-    done: tuple[int, ...] = (0,),
-) -> bytes:
-    """Read the object store as committed: no replacement objects and no fetch of missing ones.
+def committed() -> dict[str, str]:
+    """The environment in which git fetches nothing by itself and asks nobody."""
+    return {
+        **os.environ,
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+        "SSH_ASKPASS_REQUIRE": "never",
+    }
 
-    `done` holds the exit statuses that are an answer."""
+
+def git(checkout: Path, *args: str, stdin: bytes | None = None, seconds: int = 30) -> bytes:
+    """Read the object store as committed: no replacement objects and no fetch of missing ones."""
     try:
         result = subprocess.run(
             ["git", "--no-replace-objects", *args],
@@ -104,16 +116,11 @@ def git(
             timeout=seconds,
             # Git and its ssh fail where they would ask: the terminal is the assignment's.
             start_new_session=True,
-            env={
-                **os.environ,
-                "GIT_NO_LAZY_FETCH": "1",
-                "GIT_TERMINAL_PROMPT": "0",
-                "SSH_ASKPASS_REQUIRE": "never",
-            },
+            env=committed(),
         )
     except (OSError, subprocess.TimeoutExpired) as error:
         raise PreviewError("git read unavailable — check git and retry") from error
-    if result.returncode not in done:
+    if result.returncode:
         raise PreviewError("git read failed — fetch the repository and retry")
     return result.stdout
 
@@ -348,19 +355,57 @@ class Matches:
     reasons: tuple[str, ...]
 
 
-def matching_lines(checkout: Path, revision: str, terms: list[str]) -> dict[str, dict[int, str]]:
-    """The lines of each committed text file that hold a term, in any case. Nothing is screened."""
-    wanted = [word for term in terms for word in ("-e", term)]
+def matching_lines(
+    checkout: Path, revision: str, terms: list[str]
+) -> tuple[dict[str, dict[int, str]], bool]:
+    """The lines of each committed text file that hold a term, in any case, and whether that is all.
+
+    Nothing is screened, and of one file only its first FILE_LINES are given. The attributes of the
+    checkout, which can call a text file binary, are not asked.
+    """
+    prefix = f"{revision}:".encode()
+    attributes = (
+        f"--attr-source={NO_TREE[len(revision)]}",
+        "-c",
+        f"core.attributesFile={os.devnull}",
+    )
     plain = ("-z", "-n", "-I", "-i", "-F", "--full-name", "--no-color", "--no-column")
+    wanted = [word for term in terms for word in ("-e", term)]
+    command = ["git", "--no-replace-objects", *attributes, "grep", *plain, "-m", str(FILE_LINES)]
+    # Letters beyond ASCII have an upper case only where the language says so.
+    language = "en_US.UTF-8" if sys.platform == "darwin" else "C.UTF-8"
+    try:
+        search = subprocess.Popen(
+            [*command, *wanted, revision, "--"],
+            cwd=checkout,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            env={**committed(), "LC_ALL": language},
+        )
+    except OSError as error:
+        raise PreviewError("git read unavailable — check git and retry") from error
+    late = threading.Timer(30, search.kill)
+    late.start()
+    with search:
+        assert search.stdout
+        output = search.stdout.read(MATCH_BYTES + 1)
+        whole = len(output) <= MATCH_BYTES
+        if not whole:
+            search.kill()
+    late.cancel()
     # It exits 1 when nothing matches.
-    output = git(checkout, "grep", *plain, *wanted, revision, "--", done=(0, 1))
+    if whole and search.returncode not in (0, 1):
+        raise PreviewError("git read failed — fetch the repository and retry")
     found: dict[str, dict[int, str]] = {}
-    for record in output.split(b"\n"):
+    for record in output.split(b"\n")[:-1]:
         name, *rest = record.split(b"\0", 2)
-        if len(rest) == 2:
-            path = os.fsdecode(name.removeprefix(revision.encode() + b":"))
+        # The rest of a name that itself holds a line break is no file's.
+        if len(rest) == 2 and name.startswith(prefix):
+            path = os.fsdecode(name.removeprefix(prefix))
             found.setdefault(path, {})[int(rest[0])] = rest[1].decode(errors="replace")
-    return found
+    return found, whole
 
 
 def passages(numbers: list[int], count: int) -> list[tuple[int, int]]:
@@ -378,44 +423,59 @@ def matches(checkout: Path, repository: str, revision: str, terms: list[str]) ->
     """Where permitted committed files use `terms`, in their lines or paths.
 
     A file that matches is shown or named, so that only a search for something too common is cut
-    short. A file that may hold a credential is left out, and said to be only for a whole word or
-    its own path: a part of a word would let a secret be guessed letter by letter.
+    short. One that may hold a credential, or that cannot be read to know, is left out before
+    anything is counted, and is said to be only for a whole word or its own path: a part of a word
+    would let a secret be guessed letter by letter.
     """
     entries = tree(checkout, revision)
     allowed = {entry.path: entry for entry in entries if permitted(entry, (".",))}
     named, missing, _ = requested(terms, entries)
     reasons = {"source-omitted"} if missing or any(e.path not in allowed for e in named) else set()
     folded = [term.casefold() for term in terms]
-    lines = {
-        path: hit
-        for path, hit in matching_lines(checkout, revision, terms).items()
-        if path in allowed
-    }
-    for path in allowed:
-        if any(term in path.casefold() for term in folded):
-            lines.setdefault(path, {})
+    given, all_of_it = matching_lines(checkout, revision, terms)
+    if not all_of_it:
+        reasons.add("bound-reached")
+    lines = {path: hit for path, hit in given.items() if path in allowed}
+    by_name = {path for path in allowed if any(term in path.casefold() for term in folded)}
+    for path in by_name:
+        lines.setdefault(path, {})
+    whole = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, terms))})(?!\w)", re.IGNORECASE)
 
     def rank(path: str) -> tuple[int, str]:
         said = "\n".join((path, *lines[path].values())).casefold()
         return -sum(term in said for term in folded), path
 
-    ordered = sorted(lines, key=rank)
-    if len(ordered) > MATCHED_LIMIT:
+    ordered, clean = sorted(lines, key=rank), []
+    for start in range(0, len(ordered), SCREENED_AT_ONCE):
+        if len(clean) > MATCHED_LIMIT:
+            break
+        some = [allowed[path] for path in ordered[start : start + SCREENED_AT_ONCE]]
+        for path, text, why in screened(checkout, some):
+            if why is None:
+                clean.append((path, text))
+            elif path in by_name and why != "sensitive":
+                clean.append((path, ""))  # a picture, say: its name matched, and nothing is shown
+            elif path in by_name or any(whole.search(said) for said in lines[path].values()):
+                reasons.add("bound-reached" if why == "large" else "source-omitted")
+    if len(clean) > MATCHED_LIMIT:
         reasons.add("bound-reached")
-    ordered = ordered[:MATCHED_LIMIT]
-    whole = re.compile(rf"(?<!\w)(?:{'|'.join(map(re.escape, terms))})(?!\w)", re.IGNORECASE)
+    shown, files = fitted(
+        [
+            (Excerpt(repository, revision, path, 0, 0, text), sorted(lines[path]))
+            for path, text in clean[:MATCHED_LIMIT]
+        ],
+        folded,
+    )
+    return Matches(tuple(shown), tuple(files), tuple(sorted(reasons)))
+
+
+def fitted(
+    matched: list[tuple[Excerpt, list[int]]], terms: list[str]
+) -> tuple[list[Excerpt], list[str]]:
+    """The passages that fit one answer, and the path of every file with more than is shown."""
     shown, files, room = [], [], PAGE_CHARS
-    readable = [allowed[path] for path in ordered if allowed[path].size <= FILE_BYTES]
-    texts = {
-        e.path: decode(blob) for e, blob in zip(readable, contents(checkout, readable), strict=True)
-    }
-    for path in ordered:
-        text, hits = texts.get(path), lines[path]
-        if text is not None and SENSITIVE_TEXT.search(text):
-            if any(whole.search(said) for said in (path, *hits.values())):
-                reasons.add("source-omitted")
-            continue
-        found = _shown(Excerpt(repository, revision, path, 0, 0, text or ""), sorted(hits))
+    for file, numbers in matched:
+        found = _shown(file, numbers, terms)
         fits = []
         for each in found[:FILE_PASSAGES]:
             if len(shown) + len(fits) == PASSAGE_LIMIT or len(each.text) > room:
@@ -423,27 +483,47 @@ def matches(checkout: Path, repository: str, revision: str, terms: list[str]) ->
             room -= len(each.text)
             fits.append(each)
         shown += fits
-        if not fits or len(fits) < len(found):
-            files.append(path)
-    return Matches(tuple(shown), tuple(files), tuple(sorted(reasons)))
+        if len(fits) < len(found) or not found or len(numbers) == FILE_LINES:
+            files.append(file.path)
+    return shown, files
 
 
-def _shown(file: Excerpt, numbers: list[int]) -> list[Excerpt]:
-    """The passages of a file around these lines, each line cut where it is very long."""
+def screened(checkout: Path, entries: list[Entry]) -> list[tuple[str, str, str | None]]:
+    """Each file's path, its text and why it is not to be shown: "large", "binary" or "sensitive"."""
+    readable = [entry for entry in entries if entry.size <= FILE_BYTES]
+    texts = dict(zip(readable, map(decode, contents(checkout, readable)), strict=True))
+    said: list[tuple[str, str, str | None]] = []
+    for entry in entries:
+        text = texts.get(entry)
+        if text is None:
+            said.append((entry.path, "", "binary" if entry in texts else "large"))
+        else:
+            hidden = "sensitive" if SENSITIVE_TEXT.search(text) else None
+            said.append((entry.path, "" if hidden else text, hidden))
+    return said
+
+
+def _shown(file: Excerpt, numbers: list[int], terms: list[str]) -> list[Excerpt]:
+    """The passages of a file around these lines, each very long line cut to where a term is."""
+
+    def cut(line: str) -> str:
+        if len(line) <= LINE_CHARS:
+            return line
+        at = min((at for term in terms if (at := line.casefold().find(term)) >= 0), default=0)
+        first = max(at - LINE_CHARS // 3, 0)
+        last = first + LINE_CHARS
+        return ("…" if first else "") + line[first:last] + ("…" if last < len(line) else "")
+
     lines = file.text.removesuffix("\n").split("\n") if file.text else []
+    around = passages([number for number in numbers if number <= len(lines)], len(lines))
     return [
         replace(
             file,
             first_line=first,
             last_line=last,
-            text="\n".join(
-                line if len(line) <= LINE_CHARS else line[:LINE_CHARS] + "…"
-                for line in lines[first - 1 : last]
-            ),
+            text="\n".join(map(cut, lines[first - 1 : last])),
         )
-        for first, last in passages(
-            [number for number in numbers if number <= len(lines)], len(lines)
-        )
+        for first, last in around
     ]
 
 
