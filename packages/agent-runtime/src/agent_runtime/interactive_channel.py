@@ -1,4 +1,4 @@
-"""What both interactive guests share: the supervisor's hold and an investigation's two tools.
+"""What both interactive guests share: the supervisor's hold and an investigation's tools.
 
 The tools are described once, here, so that Claude and Pi are offered the same ones. Whatever a
 client asks through them leaves its guest for READS, a name this host answers itself and never
@@ -13,7 +13,7 @@ from contextlib import contextmanager, suppress
 from . import guest_terminal
 from . import triage_containment as containment
 
-# Where an investigation's two tools send their requests. `.invalid` resolves nowhere: the relay
+# Where an investigation's tools send their requests. `.invalid` resolves nowhere: the relay
 # hands the connection to this process, which answers it from the approved scope.
 READS = "reads.triage.invalid:443"
 # The longest request read: above a proposal at its limit, escaped.
@@ -48,31 +48,46 @@ _PROPOSAL = {
     "handoff": {"type": ["string", "null"]},
     "card": {"type": "object", "properties": _CARD, "required": list(_CARD)},
 }
+
+
+def _reading(name: str, description: str, **fields) -> dict:
+    """A tool that reads. `first_line` alone may be left out."""
+    required = [field for field in fields if field != "first_line"]
+    parameters = {"type": "object", "properties": fields, "required": required}
+    return {"name": name, "description": description, "parameters": parameters}
+
+
 # They hold no rule of their own, so what may be read or handed in is decided on this host alone.
+# Each kind of read is a tool of its own, so that the terminal says what the agent is doing.
 TOOLS = (
-    {
-        "name": "triage_read",
-        "description": "Read the approved issue, related issues and approved source. `read` is one "
-        "of: issue (repository, number), search_issues (words), search_source (repository, terms) "
-        "and source (repository, path, first_line). Give only that read's fields. Cite evidence by "
-        "its id.",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "read": {
-                    "type": "string",
-                    "enum": ["issue", "search_issues", "search_source", "source"],
-                },
-                "repository": _TEXT,
-                "number": {"type": "integer"},
-                "words": _WORDS,
-                "terms": _WORDS,
-                "path": _TEXT,
-                "first_line": {"type": "integer"},
-            },
-            "required": ["read"],
-        },
-    },
+    _reading(
+        "read_issue",
+        "Read one issue of an approved repository with its comments.",
+        repository=_TEXT,
+        number={"type": "integer"},
+    ),
+    _reading(
+        "search_issues",
+        "Find open and closed issues of every approved repository whose title or text holds any of "
+        "these words or parts of words, in any case.",
+        words=_WORDS,
+    ),
+    _reading(
+        "read_file",
+        "Read one file of an approved repository, whole unless it is very long: `lines` says how "
+        "many it has, and first_line where to go on. Cite the id, or the same id with fewer lines.",
+        repository=_TEXT,
+        path=_TEXT,
+        first_line={"type": "integer"},
+    ),
+    _reading(
+        "search_code",
+        "Find any of these terms, in any case and also inside words, in the lines and the paths of "
+        "an approved repository's files. `evidence` shows matching lines, which you can cite; "
+        "`files` names the files with more matches, to read. Terms are plain text, not patterns.",
+        repository=_TEXT,
+        terms=_WORDS,
+    ),
     {
         "name": "triage_propose",
         "description": "Hand in the one proposal that completes this triage. If it is refused, fix "
@@ -101,7 +116,7 @@ class Control:
     then returns only once the VM is proven gone. A stop is final, also before the launch.
 
     Setting `reads` before the launch makes the conversation an investigation: the client has its
-    two tools, and each request of theirs is answered by what `reads(request)` returns, or not at
+    tools, and each request of theirs is answered by what `reads(request)` returns, or not at
     all when that is None.
     """
 

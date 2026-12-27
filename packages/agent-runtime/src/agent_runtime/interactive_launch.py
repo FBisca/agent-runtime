@@ -3,7 +3,7 @@
 The launcher, not its caller, decides what the guest is given: its connections, its tools, its
 record and the identity check at the handoff are its own and the channel's. A check's prompt and
 follow-up are fixed here, so no caller's text reaches that client, and of what is typed only Enter
-and Ctrl+C do. A private assignment takes the host's instruction and answers its two tools through
+and Ctrl+C do. A private assignment takes the host's instruction and answers its tools through
 the caller, only while the channel is open; what is typed passes the terminal's own filter.
 
 Both routes are launched the same way; only the client in the guest differs.
@@ -99,7 +99,7 @@ def investigate(
 
     Only a grant of interactive_triage.review() is launched, and only where supervise() admits
     it. `task` is the client's first prompt. `serve(request)` answers each
-    request of the guest's two tools while the channel is open; what it raises, such as a voided
+    request of the guest's tools while the channel is open; what it raises, such as a voided
     approval, ends the assignment. Raises the runtime's ControlError unless the client ended by
     itself, kept its eligibility and was proven shut down. Call it from the program's main thread.
     """

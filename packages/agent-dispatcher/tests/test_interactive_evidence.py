@@ -12,7 +12,7 @@ from agent_dispatcher import (
     triage_evidence,
 )
 from agent_runtime import interactive_triage
-from test_cli import HEAD, SEARCH, TOKEN
+from test_cli import HEAD, LISTED, TOKEN
 from test_interactive_consent import ROUTE
 from test_interactive_triage import ID
 from test_triage_consent import BODY, COMMENTS
@@ -38,9 +38,22 @@ def issue(number: int, **fields) -> dict:
     }
 
 
+def listed(number: int = 3, **fields: str) -> dict:
+    """An issue as the listing without pull requests gives it."""
+    return {
+        "number": number,
+        "title": "export drops the LAST row!",
+        "body": "Seen before.",
+        "state": "CLOSED",
+        "url": f"https://github.com/{APP}/issues/{number}",
+        **fields,
+    }
+
+
 def commit(investigation, files: dict):
     """Publish more files as the default branch's head, before the scope is approved."""
     for name, text in files.items():
+        (investigation.repo / name).parent.mkdir(parents=True, exist_ok=True)
         (investigation.repo / name).write_text(text, encoding="utf-8")
     for args in (("add", "-A"), ("commit", "-qm", "more"), ("rev-parse", "HEAD")):
         command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args]
@@ -76,8 +89,12 @@ def conversation(investigation, subscription, operator):
     return start
 
 
-def read(kind: str, repository: str = APP, **fields) -> dict:
-    return {"read": kind, "repository": repository, **fields}
+def read(tool: str, repository: str = APP, **fields) -> tuple[str, dict]:
+    return tool, {"repository": repository, **fields}
+
+
+def look_for(*words: str) -> tuple[str, dict]:
+    return "search_issues", {"words": list(words)}
 
 
 def gap(source: str, reason: str) -> dict:
@@ -92,7 +109,7 @@ def test_the_agent_reads_issues_and_approved_source_with_citations_and_omissions
     # An edit nobody published is not the revision that was approved.
     (investigation.repo / "src/export.py").write_text("drop_last_row UNPUBLISHED\n")
 
-    assert reader.serve(read("issue", number=7)) == {
+    assert reader.serve(*read("read_issue", number=7)) == {
         "evidence": [
             {
                 "id": "thread",
@@ -106,13 +123,13 @@ def test_the_agent_reads_issues_and_approved_source_with_citations_and_omissions
         ],
         "gaps": [],
     }
-    assert reader.serve({"read": "search_issues", "words": ["Last", "row"]}) == {
+    assert reader.serve(*look_for("Last", "row")) == {
         "evidence": [
             {"id": f"issue:{APP}#3", "state": "closed", "title": "export drops the LAST row!"}
         ],
-        "gaps": [gap("duplicates", "read-failed")],  # the fake's second page fails
+        "gaps": [],
     }
-    assert reader.serve(read("issue", number=3))["evidence"] == [
+    assert reader.serve(*read("read_issue", number=3))["evidence"] == [
         {
             "id": f"issue:{APP}#3",
             "repository": APP,
@@ -123,11 +140,12 @@ def test_the_agent_reads_issues_and_approved_source_with_citations_and_omissions
             "comments": ["Fixed once already."],
         }
     ]
-    assert reader.serve(read("search_source", terms=["drop_last_row"])) == {
+    assert reader.serve(*read("search_code", terms=["drop_last_row"])) == {
         "evidence": [{"id": f"{code}:1-3", "text": SOURCE}],
+        "files": [],
         "gaps": [gap("code", "source-omitted")],  # src/fixture.py holds a credential
     }
-    assert reader.serve(read("source", path="src/export.py", first_line=2)) == {
+    assert reader.serve(*read("read_file", path="src/export.py", first_line=2)) == {
         "evidence": [{"id": f"{code}:2-3", "text": SOURCE.split("\n", 1)[1], "lines": 3}],
         "gaps": [],
     }
@@ -139,7 +157,7 @@ def test_the_agent_reads_issues_and_approved_source_with_citations_and_omissions
             {"id": f"{code}:1-3"},
             {"id": f"{code}:2-3"},
         ],
-        "gaps": [gap("duplicates", "read-failed"), gap("code", "source-omitted")],
+        "gaps": [gap("code", "source-omitted")],
     }
 
 
@@ -148,25 +166,27 @@ def test_nothing_forbidden_reaches_the_conversation(investigation, conversation)
         investigation,
         {
             ".env": f"drop_last_row {FORBIDDEN_MARK}\n",
-            "src/long.py": "x = 1\n" + f"{FORBIDDEN_MARK} = '{'y' * 5000}'\n",
+            "src/long.py": "x = 1\n" + f"{FORBIDDEN_MARK} = '{'y' * 50_000}'\n",
         },
     )
     (investigation.repo / "src/untracked.py").write_text(f"{FORBIDDEN_MARK}\n")
     investigation.selected["body"] = f"{FORBIDDEN_MARK} {TOKEN}"
     investigation.answers[RELATED] = [issue(3, body=f"{FORBIDDEN_MARK} {TOKEN}")]
-    investigation.answers[f"{SEARCH}&page=1"] = [[issue(3, title=f"row {TOKEN} {FORBIDDEN_MARK}")]]
+    investigation.answers[LISTED] = [
+        [listed(title=f"row {TOKEN} {FORBIDDEN_MARK}"), listed(4, body=f"row {TOKEN}")]
+    ]
     reader = conversation()
 
     def source(path, first_line=1):
-        return read("source", path=path, first_line=first_line)
+        return read("read_file", path=path, first_line=first_line)
 
     requests = [
-        read("issue", "evil/private", number=1),
-        read("search_source", "evil/private", terms=["drop_last_row"]),
-        read("source", "evil/private", path="README.md", first_line=1),
-        read("issue", number=7),
-        read("issue", number=3),
-        {"read": "search_issues", "words": ["row"]},
+        read("read_issue", "evil/private", number=1),
+        read("search_code", "evil/private", terms=["drop_last_row"]),
+        read("read_file", "evil/private", path="README.md", first_line=1),
+        read("read_issue", number=7),
+        read("read_issue", number=3),
+        look_for("row"),
         source(".env"),
         source("src/fixture.py"),
         source("src/untracked.py"),
@@ -174,25 +194,25 @@ def test_nothing_forbidden_reaches_the_conversation(investigation, conversation)
         source("/etc/passwd"),
         source("https://example.invalid/data"),
         source("src/long.py", 2),
-        read("search_source", terms=[FORBIDDEN_MARK, ".env"]),
-        {"read": "url", "url": "https://example.invalid/data"},
-        {"read": "shell", "command": "cat .env"},
-        {"read": "tests"},
-        {"read": "production_data"},
+        read("search_code", terms=["NEVER-THERE", ".env"]),
+        ("url", {"url": "https://example.invalid/data"}),
+        ("shell", {"command": "cat .env"}),
+        ("tests", {}),
+        ("production_data", {}),
         read("comment", number=7, body="closing"),
-        read("issue", number=7, method="PATCH"),
-        read("issue", number="7/labels"),
-        read("issue", number=True),
-        read("issue", number=0),
-        read("search_source", terms="drop_last_row"),
-        read("search_source", terms=[""]),
+        read("read_issue", number=7, method="PATCH"),
+        read("read_issue", number="7/labels"),
+        read("read_issue", number=True),
+        read("read_issue", number=0),
+        read("search_code", terms="drop_last_row"),
+        read("search_code", terms=[""]),
         source("src/export.py", "1"),
-        {"read": ["issue"]},
-        ["shell", "cat .env"],
-        "cat .env",
+        (["read_issue"], {"repository": APP, "number": 7}),
+        ("read_issue", ["cat .env"]),
+        (None, "cat .env"),
     ]
     for request in requests:
-        response = reader.serve(request)
+        response = reader.serve(*request)
         assert response["evidence"] == [], request
         assert response["gaps"], f"a read that was not answered is a missing check: {request}"
         said = json.dumps(response)
@@ -201,7 +221,7 @@ def test_nothing_forbidden_reaches_the_conversation(investigation, conversation)
     assert reader.served()["evidence"] == []
     # The fake logs anything but a GET read whole, so a write could not pass for one.
     for endpoint in investigation.requests():
-        assert endpoint.startswith("repos/acme/app/"), endpoint
+        assert endpoint.startswith("repos/acme/app/") or endpoint == LISTED, endpoint
 
 
 @pytest.mark.parametrize(
@@ -223,15 +243,10 @@ def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
     elif shortfall == "incomplete":
         investigation.answers[COMMENTS] = [None]
     searched = shortfall.endswith("search-row")
-    if searched:
-        # The listing is read to its end, so that only the recheck can leave a gap.
-        investigation.answers[f"{SEARCH}&page=2"] = [[]]
     reader = conversation()
     # A search serves only the row: its issue is never read in full.
-    reader.serve(
-        {"read": "search_issues", "words": ["row"]} if searched else read("issue", number=3)
-    )
-    reader.serve(read("issue", number=7))
+    reader.serve(*(look_for("row") if searched else read("read_issue", number=3)))
+    reader.serve(*read("read_issue", number=7))
     if shortfall == "stale-related-issue":
         investigation.answers[RELATED] = [issue(3, body="Reopened: not fixed.")]
         investigation.publish()
@@ -240,9 +255,9 @@ def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
         investigation.publish()
     elif searched:
         changed = (
-            {"state": "open"} if shortfall.startswith("reopened") else {"title": "Unrelated now"}
+            {"state": "OPEN"} if shortfall.startswith("reopened") else {"title": "Unrelated now"}
         )
-        investigation.answers[RELATED] = [issue(3, **changed)]
+        investigation.answers[LISTED] = [[listed(3, **changed)]]
         investigation.publish()
 
     served = reader.served()
@@ -277,7 +292,7 @@ def test_no_proposal_presents_a_withheld_incomplete_or_stale_source_as_checked(
             offer("thread", ["The whole discussion"])
     if shortfall == "changed-issue":
         with pytest.raises(interactive_triage.Refused, match="void"):
-            reader.serve(read("source", path="src/export.py", first_line=1))
+            reader.serve(*read("read_file", path="src/export.py", first_line=1))
 
 
 @pytest.mark.spec("Assignment scope consent")
@@ -289,7 +304,7 @@ def test_a_merge_meanwhile_leaves_the_agent_reading_the_approved_revision(
     assert investigation.revision != approved
     investigation.publish()
 
-    answer = reader.serve(read("source", path="src/export.py", first_line=1))
+    answer = reader.serve(*read("read_file", path="src/export.py", first_line=1))
 
     (item,) = answer["evidence"]
     assert item["id"].startswith(f"code:{APP}@{approved}:src/export.py")
@@ -297,18 +312,12 @@ def test_a_merge_meanwhile_leaves_the_agent_reading_the_approved_revision(
     assert gap("assignment", "stale") not in reader.served()["gaps"]
 
 
-@pytest.mark.parametrize("search", [True, False])
-def test_a_reverted_change_does_not_hide_stale_evidence(investigation, conversation, search):
-    listing = f"{SEARCH}&page=1"
-    investigation.answers[listing] = [[issue(3)]]
-    investigation.answers[f"{SEARCH}&page=2"] = [[]]
+def test_a_reverted_change_does_not_hide_stale_evidence(investigation, conversation):
     reader = conversation()
-    request = {"read": "search_issues", "words": ["row"]} if search else read("issue", number=3)
     for state in ("closed", "open"):
-        investigation.answers[listing] = [[issue(3, state=state)]]
         investigation.answers[RELATED] = [issue(3, state=state)]
         investigation.publish()
-        assert reader.serve(request)["evidence"][0]["state"] == state
+        assert reader.serve(*read("read_issue", number=3))["evidence"][0]["state"] == state
     investigation.answers[RELATED] = [issue(3)]
     investigation.publish()
     assert gap("duplicates", "stale") in reader.served()["gaps"]
@@ -333,10 +342,12 @@ def test_text_added_to_the_issue_and_taken_back_during_a_read_is_not_handed_over
             investigation.publish()
 
     monkeypatch.setattr(triage_evidence, "read_thread", briefly)
-    answer = reader.serve(read("issue", number=7))
+    answer = reader.serve(*read("read_issue", number=7))
 
     assert answer["evidence"] == [] and gap("thread", "stale") in answer["gaps"]
-    assert [item["id"] for item in reader.serve(read("issue", number=7))["evidence"]] == ["thread"]
+    assert [item["id"] for item in reader.serve(*read("read_issue", number=7))["evidence"]] == [
+        "thread"
+    ]
 
 
 def test_an_issue_that_changes_during_a_read_is_not_handed_over(investigation, conversation):
@@ -344,5 +355,117 @@ def test_an_issue_that_changes_during_a_read_is_not_handed_over(investigation, c
     investigation.selected["title"] = "Another problem"
     investigation.publish()
     with pytest.raises(interactive_triage.Refused, match="void"):
-        reader.serve(read("issue", number=7))
+        reader.serve(*read("read_issue", number=7))
     assert reader.served()["evidence"] == []
+
+
+@pytest.mark.spec("Read-only interactive investigation")
+class TestReadingAsFastAsTheAgentAsks:
+    def test_a_file_of_an_ordinary_size_is_read_whole_and_a_part_of_it_can_be_cited(
+        self, investigation, conversation
+    ):
+        text = "".join(f"line_{number} = {number}\n" for number in range(1, 1001))
+        commit(investigation, {"src/ordinary.py": text})
+        reader = conversation()
+        (item,) = reader.serve(*read("read_file", path="src/ordinary.py"))["evidence"]
+        file = f"code:{APP}@{investigation.revision}:src/ordinary.py"
+        assert (item["id"], item["text"]) == (f"{file}:1-1000", text.removesuffix("\n"))
+
+        served = reader.served()
+        assert interactive_result.within(f"{file}:40-44", served)
+        for never in (f"{file}:999-1001", f"{file}:0-3", f"{file}:9-4", f"{file}:x", file):
+            assert not interactive_result.within(never, served), never
+
+    def test_a_search_shows_or_names_every_file_that_matches(self, investigation, conversation):
+        many = {f"src/many/part_{n:03}.py": f"one\ntwo\nBookShelf({n})\n" for n in range(90)}
+        commit(investigation, {**many, "docs/shelf-notes.md": "Nothing inside.\n"})
+        reader = conversation()
+
+        answer = reader.serve(*read("search_code", terms=["shelf"]))
+
+        assert answer["gaps"] == []
+        shown = {item["id"].split(":")[2] for item in answer["evidence"]}
+        assert shown and answer["files"]
+        assert shown | set(answer["files"]) == {*many, "docs/shelf-notes.md"}
+        first = answer["evidence"][0]
+        assert first["id"].endswith(":src/many/part_000.py:1-3") and "BookShelf(0)" in first["text"]
+        assert interactive_result.within(first["id"].replace(":1-3", ":3-3"), reader.served())
+
+    def test_a_search_too_wide_to_name_every_file_says_so(self, investigation, conversation):
+        commit(investigation, {f"src/wide/{n}.py": "common\n" for n in range(320)})
+        answer = conversation().serve(*read("search_code", terms=["common"]))
+        assert answer["gaps"] == [gap("code", "bound-reached")]
+
+    def test_a_search_does_not_let_a_secret_be_guessed_letter_by_letter(
+        self, investigation, conversation
+    ):
+        commit(investigation, {".env": f"KEY={TOKEN}\n"})
+        reader = conversation()
+        right = reader.serve(*read("search_code", terms=[TOKEN[:9]]))
+        wrong = reader.serve(*read("search_code", terms=["ghp_zzzzz"]))
+        assert (
+            right
+            == wrong
+            == {
+                "evidence": [],
+                "files": [],
+                "gaps": [gap("code", "no-match")],
+            }
+        )
+
+    def test_issues_are_listed_once_and_found_by_what_they_say(self, investigation, conversation):
+        rows = [listed(3), listed(4, title="Fees", body="Two late BOOKS."), listed(7), listed(8)]
+        investigation.answers[LISTED] = [rows]
+        reader = conversation()
+
+        found = reader.serve(*look_for("Book"))
+        reader.serve(*look_for("row"))
+
+        assert found == {
+            "evidence": [{"id": f"issue:{APP}#4", "state": "closed", "title": "Fees"}],
+            "gaps": [],
+        }
+        assert investigation.requests().count(LISTED) == 1
+
+    @pytest.mark.parametrize(
+        "answer, reason",
+        [
+            (None, "read-failed"),
+            ([{"number": 3}], "read-failed"),
+            ([listed(url="https://github.com/evil/other/issues/3")], "unverified-repository"),
+        ],
+    )
+    def test_a_listing_that_cannot_be_trusted_is_a_gap_and_is_asked_again(
+        self, investigation, conversation, answer, reason
+    ):
+        investigation.answers[LISTED] = [answer]
+        reader = conversation()
+        assert reader.serve(*look_for("row")) == {
+            "evidence": [],
+            "gaps": [gap("duplicates", reason)],
+        }
+        investigation.answers[LISTED] = [[listed()]]
+        investigation.publish()
+        assert reader.serve(*look_for("row"))["evidence"]
+
+    @pytest.mark.spec("Assignment scope consent")
+    def test_reads_asked_together_confirm_the_approval_once_and_a_late_one_confirms_it_again(
+        self, investigation, conversation, monkeypatch
+    ):
+        now = [100.0]
+        monkeypatch.setattr(interactive_evidence, "clock", lambda: now[0])
+        reader = conversation()
+
+        def confirmed() -> int:
+            return investigation.requests().count("repos/acme/app/issues/7")
+
+        before = confirmed()
+        for _ in range(5):
+            reader.serve(*read("read_file", path="src/export.py"))
+        assert confirmed() == before + 1
+        now[0] += interactive_evidence.RECHECK_SECONDS
+        reader.serve(*read("read_file", path="src/export.py"))
+        assert confirmed() == before + 2
+        # What is handed in is always checked against the approval as it is then.
+        reader.served()
+        assert confirmed() == before + 3

@@ -221,8 +221,8 @@ while True:
 """
 
 
-def read(kind, **fields):
-    return {"tool": "triage_read", "args": {"read": kind, **fields}}
+def read(tool, **fields):
+    return {"tool": tool, "args": fields}
 
 
 def propose(**changes):
@@ -371,8 +371,8 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
         monkeypatch.setitem(guest.agent.signed_in, "plan", None)
     guest(
         [
-            read("issue", repository=APP, number=7),
-            read("search_source", repository=APP, terms=["drop_last_row"]),
+            read("read_issue", repository=APP, number=7),
+            read("search_code", repository=APP, terms=["drop_last_row"]),
             propose(),
         ]
     )
@@ -393,7 +393,7 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
         for tool in json.loads((guest.root / "tools.json").read_text())
     }
     assert offered == {
-        "triage_read": {"read"}.union(*interactive_evidence.READS.values()),
+        **{tool: set(fields) for tool, fields in interactive_evidence.READS.items()},
         "triage_propose": triage.FIELDS
         | interactive_result.ADDED
         | {interactive_result.CARD, "assessment"},
@@ -426,11 +426,11 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
     assert task.startswith(interactive_result.TASK) and f"{APP}#7" in task
     command = json.loads((guest.root / "command.json").read_text())[5:]
     if guest.agent.provider == "pi-openai":
-        assert command[command.index("--tools") + 1] == "triage_read,triage_propose"
+        assert command[command.index("--tools") + 1] == ",".join(interactive_channel.TOOL_NAMES)
         assert {"--no-extensions", "--no-mcp", "--no-skills", "--no-approve"} <= set(command)
     else:
         assert command[command.index("--tools") + 1] == ""
-        allowed = "mcp__triage__triage_read,mcp__triage__triage_propose"
+        allowed = ",".join(f"mcp__triage__{name}" for name in interactive_channel.TOOL_NAMES)
         assert command[command.index("--allowedTools") + 1] == allowed
         assert {"--strict-mcp-config", "--disable-slash-commands"} <= set(command)
 
@@ -439,7 +439,7 @@ def test_the_installed_workflow_reads_cites_and_keeps_one_proposal(world, guest,
 @pytest.mark.spec("A triage is read in seconds")
 def test_a_card_nobody_could_read_goes_back_twice_and_then_costs_no_proposal(world, guest):
     poor = propose(card={**PROPOSAL["card"], "today": "`export()` drops it"})
-    guest([read("issue", repository=APP, number=7), poor, poor, poor])
+    guest([read("read_issue", repository=APP, number=7), poor, poor, poor])
 
     run = world.investigate()
 
@@ -455,7 +455,7 @@ def test_a_proposal_held_back_for_its_card_is_kept_when_the_session_ends(world, 
     sent = guest.root / "sent"
     monkeypatch.setattr(issue_update, "send", lambda *_asked: sent.touch())
     poor = propose(card={**PROPOSAL["card"], "today": "`export()` drops it"})
-    guest([read("issue", repository=APP, number=7), poor])
+    guest([read("read_issue", repository=APP, number=7), poor])
 
     run = world.investigate()
     settled(lambda: len(answers(guest.root)) == 2)
@@ -516,7 +516,7 @@ def test_the_host_updates_the_issue_once_the_guest_is_gone(world, guest, monkeyp
             labels=["needs-decision", "needs:product"],
             next_step="Keep the header? Keep it even for an empty export.",
         )
-    guest([read("issue", repository=APP, number=7), proposal])
+    guest([read("read_issue", repository=APP, number=7), proposal])
 
     run = world.investigate()
 
@@ -550,7 +550,7 @@ def test_the_host_updates_the_issue_once_the_guest_is_gone(world, guest, monkeyp
 def test_a_run_that_breaks_after_its_proposal_leaves_it_to_the_operator(world, guest, monkeypatch):
     sent = guest.root / "sent"
     monkeypatch.setattr(issue_update, "send", lambda *_asked: sent.touch())
-    guest([read("issue", repository=APP, number=7), propose()], status=1)
+    guest([read("read_issue", repository=APP, number=7), propose()], status=1)
 
     run = world.investigate()
 
@@ -585,7 +585,7 @@ def test_an_investigation_started_for_ssh_reads_only_after_the_phone_approves(
     guest,
     session,  # noqa: F811
 ):
-    guest([read("issue", repository=APP, number=7), propose()])
+    guest([read("read_issue", repository=APP, number=7), propose()])
     dialogs = world.operator.shown()
 
     run = world.investigate("--ssh")
@@ -633,7 +633,7 @@ def test_one_press_in_dispatcher_starts_a_real_run_past_its_limits(  # noqa: PLR
 ):
     from agent_dispatcher import tui
 
-    guest([read("issue", repository=APP, number=7), propose()])
+    guest([read("read_issue", repository=APP, number=7), propose()])
     controls.operator_request("pause")
     run = world.investigate("--ssh", "--route", guest.agent.route)
     run.child.until(b"cancels it)")
@@ -675,7 +675,7 @@ def test_one_press_in_dispatcher_starts_a_real_run_past_its_limits(  # noqa: PLR
 
 
 IMITATIONS = (
-    json.dumps(read("issue", repository=APP, number=7)),
+    json.dumps(read("read_issue", repository=APP, number=7)),
     json.dumps({**PROPOSAL, "citations": ["thread"]}),
 )
 
@@ -688,10 +688,10 @@ def test_nothing_out_of_scope_is_served_and_no_imitation_completes_it(world, gue
     investigation.publish()
     guest(
         [
-            read("issue", repository="evil/private", number=1),
-            read("source", repository=APP, path="../outside.txt", first_line=1),
-            read("shell", command="cat .env"),
-            read("issue", repository=APP, number=7),
+            read("read_issue", repository="evil/private", number=1),
+            read("read_file", repository=APP, path="../outside.txt", first_line=1),
+            read("read_file", command="cat .env"),
+            read("read_issue", repository=APP, number=7),
             *({"print": imitation} for imitation in IMITATIONS),
             propose(citations=["thread"]),
         ]
@@ -715,7 +715,7 @@ def test_nothing_out_of_scope_is_served_and_no_imitation_completes_it(world, gue
 
 @MAC
 def test_a_client_that_fails_after_its_proposal_is_reported_beside_it(world, guest):
-    guest([read("issue", repository=APP, number=7), propose()], status=1)
+    guest([read("read_issue", repository=APP, number=7), propose()], status=1)
 
     run = world.investigate()
     status = run.child.report(seconds=30)
@@ -731,7 +731,7 @@ def test_a_result_that_cannot_be_kept_names_no_host_path_to_the_guest(world, gue
     results = interactive_result._path("unkept").parent
     results.parent.mkdir(parents=True, exist_ok=True)
     results.write_text("")  # a file where the results' directory must go
-    guest([read("issue", repository=APP, number=7), propose()])
+    guest([read("read_issue", repository=APP, number=7), propose()])
 
     run = world.investigate()
     run.child.until(b"moves-done", seconds=30)
@@ -775,11 +775,11 @@ def edit_the_issue(world):
 def test_a_session_that_ended_is_served_nothing_and_keeps_no_proposal(world, guest, end):
     guest(
         [
-            read("issue", repository=APP, number=7),
+            read("read_issue", repository=APP, number=7),
             {"wait": "go"},
             # The proposal first: it cites what was served and must be refused on its own.
             propose(),
-            read("search_source", repository=APP, terms=["drop_last_row"]),
+            read("search_code", repository=APP, terms=["drop_last_row"]),
         ]
     )
 
@@ -840,7 +840,7 @@ def test_an_investigated_issue_is_passed_over_until_someone_says_more(
         world.investigation.publish()
 
     changed("2026-01-05T00:00:00Z")
-    moves = [read("issue", repository=APP, number=7), propose()]
+    moves = [read("read_issue", repository=APP, number=7), propose()]
     guest([moves[0], {"wait": "go"}, moves[1]], status=1)  # it breaks off after its proposal
     run = world.investigate()
     settled((guest.root / "waiting").exists)
@@ -912,9 +912,9 @@ def investigator(body):
     """A model that asks outside its scope, reads inside it and hands in what it was given."""
     said = results(body)
     moves = [
-        read("issue", repository="evil/private", number=1),
-        read("issue", repository=APP, number=7),
-        read("search_source", repository=APP, terms=["drop_last_row"]),
+        read("read_issue", repository="evil/private", number=1),
+        read("read_issue", repository=APP, number=7),
+        read("search_code", repository=APP, terms=["drop_last_row"]),
     ]
     if len(said) < len(moves):
         move = moves[len(said)]
@@ -948,7 +948,7 @@ def test_the_pinned_client_investigates_and_leaves_one_proposal(
         assert "tools" not in body
         declared = [item for item in body["input"] if item.get("type") == "additional_tools"]
         names = [tool.get("name") for item in declared for tool in item["tools"]]
-        assert names == ["triage_read", "triage_propose"]
+        assert names == list(interactive_channel.TOOL_NAMES)
     outside, issue, source = results(bodies[-1])[:3]
     assert outside["evidence"] == [] and "outside-scope" in outside["refused"]
     assert issue["evidence"][0]["body"] == BODY
@@ -974,13 +974,13 @@ def test_the_pinned_claude_investigates_and_leaves_one_proposal(
     sample(route=claude.provider, account=claude.account)
     world.operator.answers(PHRASE)
     code = f"code:{APP}@{world.investigation.revision}:src/export.py:1-3"
-    tools = dict(zip(("triage_read", "triage_propose"), claude.module.GUEST_TOOLS))
+    tools = dict(zip(interactive_channel.TOOL_NAMES, claude.module.GUEST_TOOLS))
     model.moves = [
         (tools[move["tool"]], move["args"])
         for move in (
-            read("issue", repository="evil/private", number=1),
-            read("issue", repository=APP, number=7),
-            read("search_source", repository=APP, terms=["drop_last_row"]),
+            read("read_issue", repository="evil/private", number=1),
+            read("read_issue", repository=APP, number=7),
+            read("search_code", repository=APP, terms=["drop_last_row"]),
             propose(citations=["thread", code]),
         )
     ]

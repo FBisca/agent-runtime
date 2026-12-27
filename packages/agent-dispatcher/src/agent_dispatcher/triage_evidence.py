@@ -17,6 +17,7 @@ THREAD_PAGES = 10
 THREAD_CHARS = 200_000
 SEARCH_PAGES = 20
 CANDIDATE_LIMIT = 20
+LIST_LIMIT = 1000
 STOP_WORDS = {"and", "are", "for", "from", "not", "that", "the", "this", "when", "with"}
 # A heuristic: it recognises common credential shapes and cannot show that a file holds none.
 SENSITIVE_TEXT = re.compile(
@@ -172,6 +173,33 @@ def issues(checkout: Path, repository: str):
                 raise Unfinished("unverified-repository")
             if "pull_request" not in item:
                 yield item
+
+
+def every_issue(checkout: Path, repository: str) -> tuple[list[dict], bool]:
+    """Every issue of one repository, open and closed, with its text, and whether that is all.
+
+    One request, where the list that issues() reads also holds every pull request. Raises
+    Unfinished when it cannot be read or answers for another repository.
+    """
+    command = ["gh", "issue", "list", "--repo", f"github.com/{repository}", "--state", "all"]
+    fields = ["--limit", str(LIST_LIMIT), "--json", "number,title,state,body,url"]
+    try:
+        listed = json.loads(read([*command, *fields], checkout))
+    except (PreviewError, ValueError) as error:
+        raise Unfinished("read-failed") from error
+    found = []
+    for item in listed if isinstance(listed, list) else [None]:
+        if not isinstance(item, dict) or not isinstance(item.get("state"), str):
+            raise Unfinished("read-failed")
+        item = {**item, "state": item["state"].casefold()}
+        if not is_issue(item) or not isinstance(item.get("body"), str):
+            raise Unfinished("read-failed")
+        # A renamed repository answers for the old name too.
+        own = f"https://github.com/{repository}/issues/{item['number']}"
+        if str(item.get("url")).casefold() != own.casefold():
+            raise Unfinished("unverified-repository")
+        found.append(item)
+    return found, len(found) < LIST_LIMIT
 
 
 def search(

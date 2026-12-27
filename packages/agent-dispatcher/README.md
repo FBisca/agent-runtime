@@ -1121,9 +1121,13 @@ and returns, printing the assignment id. In that child:
    discussion that could not be read. A published revision that your checkout
    lacks is fetched first, without changing its branches or files. A partial clone
    that lacks files of it is refused, with the command that completes it.
-2. The agent investigates without asking you anything. It has two tools and no other:
-   - `triage_read` reads the approved issue, related issues and committed source
-     at the approved revisions, each answer cited and with its omissions named.
+2. The agent investigates without asking you anything. It has these tools and no other:
+   - `read_issue` and `search_issues` read the approved issue and find related ones,
+     by what their titles and texts say. The issues are listed once a run.
+   - `read_file` and `search_code` read committed source at the approved revisions:
+     a file whole unless it is very long, and every file that matches, shown or named.
+     This Mac does the reading and leaves out files that may hold credentials, so no
+     copy of the code enters the guest. Each answer is cited and names its omissions.
    - `triage_propose` hands in the proposal, which is checked against what was
      read before it is kept.
    It starts from the rules the workspace repository publishes in `AGENTS.md` and
@@ -1161,7 +1165,7 @@ last valid reading's lifetime. Lost eligibility still shuts the guest down.
 
 - **Live proof for Claude:** its check and investigation were shown with the real
   client in an offline guest against a local stand-in. No real Claude model has
-  used the two tools yet.
+  used its tools yet.
 
 ### Releasing a held attempt
 

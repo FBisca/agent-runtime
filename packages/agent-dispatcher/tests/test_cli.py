@@ -248,6 +248,10 @@ TOKEN = "ghp_" + "a1" * 18
 ISSUE = "repos/acme/app/issues/7"
 HEAD = "repos/acme/app/commits/HEAD?per_page=1"
 SEARCH = "repos/acme/app/issues?state=all&sort=created&direction=desc&per_page=100"
+LISTED = (
+    "issue list --repo github.com/acme/app --state all --limit 1000 "
+    "--json number,title,state,body,url"
+)
 
 
 @pytest.fixture
@@ -357,6 +361,17 @@ print(json.dumps(answer))
             ]
         ],
         f"{SEARCH}&page=2": [None],
+        LISTED: [
+            [
+                {
+                    "number": 3,
+                    "title": "export drops the LAST row!",
+                    "body": "Seen before.",
+                    "state": "CLOSED",
+                    "url": "https://github.com/acme/app/issues/3",
+                }
+            ]
+        ],
         HEAD: [
             {
                 "sha": revision,

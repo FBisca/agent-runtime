@@ -473,6 +473,10 @@ Dispatcher SHALL require a one-use operator decision, given in a review or by ch
 - WHEN the grant is reused or its issue, eligibility, repositories, build or recipient changes
 - THEN the grant authorizes no further transmission
 
+#### Scenario: the agent asks for several reads within seconds of a confirmed approval
+- WHEN the agent asks for several reads within 15 seconds of a confirmed approval
+- THEN they are answered on that confirmation, a later read confirms it again, and a proposal is always checked against the approval as it is then
+
 #### Scenario: a commit is merged into an approved repository during the assignment
 - WHEN a commit is merged into an approved repository during the assignment
 - THEN the assignment goes on and still reads only the approved revision
@@ -483,6 +487,18 @@ The dispatcher SHALL expose only bounded attributable reads of the approved issu
 #### Scenario: the agent requests related issues and approved source
 - WHEN the agent requests related open or closed issues and source within approved revisions
 - THEN the response identifies permitted evidence with citations and explicit omissions
+
+#### Scenario: the agent reads a file or searches the source
+- WHEN the agent reads a file of an ordinary size or searches an approved repository
+- THEN it gets the file whole, and every matching file is shown or named unless the search is too wide, which is said
+
+#### Scenario: a proposal cites part of what was read
+- WHEN a proposal cites fewer lines of a file than one answer gave
+- THEN the citation counts as read, and one that reaches past them is refused
+
+#### Scenario: a search asks for part of a word that only a withheld file holds
+- WHEN a search asks for part of a word that only a file that may hold a credential has
+- THEN the answer is the same as for a word that is nowhere
 
 #### Scenario: the agent asks for something outside the reads
 - WHEN the agent asks for other repositories, excluded content, secrets, production data, arbitrary URLs, shell execution, tests or GitHub changes

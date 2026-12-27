@@ -3,7 +3,7 @@ and investigate the one issue the queue picks.
 
 `--check` and `--investigate` open a verified child of the operator's terminal and return. The
 child, its own command, asks for the approval and holds the session. Use a regular terminal for approval unless
---desktop was requested. An investigation's reads and its proposal pass between the guest's two tools and this host; nothing is
+--desktop was requested. An investigation's reads and its proposal pass between the guest's tools and this host; nothing is
 read from the terminal. Once the guest is gone, this host applies the proposal to the issue.
 """
 
@@ -319,7 +319,7 @@ def _investigate(args, launcher, refusals) -> None:
         message = message if isinstance(message, dict) else {}
         tool, arguments = message.get("tool"), message.get("arguments")
         if tool != "triage_propose":
-            return reader.serve(arguments if tool == "triage_read" else None)
+            return reader.serve(tool, arguments)
         served = reader.served()
         grant.authorize(args.attend)  # a voided or ended approval completes nothing
         return proposals.offer(arguments, served)

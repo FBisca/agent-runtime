@@ -1,6 +1,6 @@
 <!-- unvalidated: no live run was evaluated yet -->
 Include one more field in triage_propose: "assessment": {"type":"Bug","effort":"Low"}.
-Read company/issues.md in the workspace with triage_read. Use its Bug, Feature or Task and
+Read company/issues.md in the workspace with read_file. Use its Bug, Feature or Task and
 Low, Medium or High effort. Keep the project's single area, and don't add unrelated labels.
 Current type and Effort: {current}. Correct earlier estimates from evidence, never override an
 owner decision. A small visual change may need approval; a large internal change may not.
