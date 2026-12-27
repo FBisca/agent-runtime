@@ -70,6 +70,18 @@ def unasked(rows: list[dict], card: dict | None) -> list[dict]:
     return [row for row in rows if row["id"] not in asked]
 
 
+def undecided(plan: dict) -> bool:
+    """Whether a whole plan leaves its owner something to decide besides building it. One whose card
+    or board cannot be read may."""
+    card, board = plan.get("card"), plan.get("board")
+    if not card or not board:
+        return True
+    asked = {each["id"] for each in card["asks"]}
+    calls = {each["id"] for each in board["decisions"] if each["yours"]}
+    unanswered = (asked | calls) - set(card["answers"])
+    return bool(unanswered or left(unasked(board["concerns"], card)))
+
+
 def summary(rows: list[dict]) -> str:
     """What the owner reads of those they are not asked about, once the planner tried; or ""."""
     if not rows or not any(row.get("came") for row in rows):
