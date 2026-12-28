@@ -451,9 +451,10 @@ def test_who_works_on_it_is_seen_and_opens(world, monkeypatch):  # noqa: F811
 def test_a_conflict_is_seen_and_one_press_makes_it_ready(world, ran):  # noqa: F811
     screen = shows(world, builds=[built("ready", clash=True)])
     said = seen(screen)
-    assert said.count("PR conflicts") == 2 and "PR to merge" not in said, "the row, and Needs you"
-    assert "Get it ready" in opened(world, screen, "acme/app")
+    assert said.count("PR conflicts") == 1 and "PR to merge" not in said
+    assert "Get it ready" in opened(world, screen, "app #7")
     opened(world, screen, "Get it ready")
     assert ran == [["build", "--renew", BUILD]]
     merged = shows(world, builds=[built("ready", became="merged", clash=True)])
+    opened(world, merged, "1 done")
     assert "Get it ready" not in opened(world, merged, "app #7")

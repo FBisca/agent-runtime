@@ -47,7 +47,11 @@ QUESTION = "run_question"
 PLANNED = "plan_ready"
 # A built plan whose pull request waits for the operator.
 BUILT = "build_ready"
-RUN_NEEDS = (*TRIAGE_NEEDS.values(), HELD, QUESTION, PLANNED, BUILT)
+# A run that failed, which goes on only once the operator says so.
+FAILED = "run_failed"
+# What was merged and, as GitHub says, did not reach the people who use it.
+NOT_LIVE = "not_live"
+RUN_NEEDS = (*TRIAGE_NEEDS.values(), HELD, QUESTION, PLANNED, BUILT, FAILED, NOT_LIVE)
 # The phases of a run that ended by itself or was stopped, with nothing left to settle.
 ENDED = ("completed", "failed", "cancelled")
 # While in these a job accounts for its own slot. An outcome is published once its supervisor has
@@ -515,7 +519,9 @@ def triage_needs(status: dict) -> list[dict]:
     # Without an address its start was cut off, or it is about to have one.
     again = {(job["repository"], job["number"]) for job in running if job.get("address")}
     found += [(HELD, job) for of, job in latest.items() if of not in again and is_held(job)]
-    return [_run_need(kind, job) for kind, job in found] + [
+    return [
+        _run_need(kind, job, job.get("ended_at") if kind == HELD else None) for kind, job in found
+    ] + [
         {**_run_need(QUESTION, job, asked["since"]), "question": asked["id"]}
         for job in (*running, *status.get("planning", ()), *status.get("building", ()))
         for asked in open_questions(job)
@@ -552,6 +558,25 @@ def to_check(run: dict) -> bool:
     return after.get("live") == "yes" and not after.get("closed")
 
 
+def failures(status: dict) -> list[dict]:
+    """The runs that failed and are the latest of their issue. A check is about no issue."""
+    latest: dict = {}
+    for step in ("building", "planning", "interactive_jobs"):
+        for run in status.get(step, ()):  # the newest comes first
+            issue = (run["repository"], run["number"])
+            if not run["assignment_id"].startswith("check-") and (
+                issue not in latest or _start(run) > _start(latest[issue])
+            ):
+                latest[issue] = run
+    return [run for run in latest.values() if run["phase"] == "failed" and not run.get("result")]
+
+
+def _start(run: dict) -> float:
+    """When a run began. What nobody can say is long ago, or right now for one that goes on."""
+    unknown = float("-inf") if run["phase"] in ENDED else float("inf")
+    return run.get("began_at") or run.get("opened_at") or unknown
+
+
 def run_needs(status: dict, live: dict | None) -> list[dict]:
     """What the dispatcher's own runs hold for the operator."""
     # With no listing, whether a slot's worker is alive is unknown.
@@ -562,6 +587,12 @@ def run_needs(status: dict, live: dict | None) -> list[dict]:
         for run in status.get(step, ())
         if run["phase"] == "ready" and not run.get("build")
         if not run.get("became") or to_check(run)
+    ]
+    waits += [_run_need(FAILED, run, run.get("ended_at")) for run in failures(status)]
+    waits += [
+        _run_need(NOT_LIVE, run, run["ended_at"])
+        for run in status.get("building", ())
+        if (run.get("after") or {}).get("live") == "failed" and not run["after"].get("closed")
     ]
     return held + triage_needs(status) + waits
 
@@ -581,6 +612,8 @@ def runs_now(last: dict | None) -> dict:
 
     It starts one program, and one more for a run that just ended, where the whole overview starts
     several for each checkout, so a run can be followed closely without slowing it down."""
+    from . import attention  # which imports this one
+
     errors = []
     terminals, live = listed_terminals(errors)
     status = with_times(
@@ -590,7 +623,7 @@ def runs_now(last: dict | None) -> dict:
         "schema_version": SCHEMA_VERSION,
         "dispatcher": status,
         "projects": [],
-        "needs_you": run_needs(status, live),
+        "needs_you": attention.rated(run_needs(status, live), status, cleared=attention.cleared()),
         "errors": errors,
     }
     return with_runs(last, fresh) if last else fresh
@@ -614,7 +647,7 @@ def with_runs(projects: dict, runs: dict) -> dict:
 
 
 def overview() -> dict:
-    from . import building  # which imports modules that import this one
+    from . import attention, building  # which import modules that import this one
 
     errors: list = []
     terminals, live = listed_terminals(errors)
@@ -644,7 +677,7 @@ def overview() -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
         "dispatcher": status,
-        "needs_you": needs,
+        "needs_you": attention.rated(needs, status, cleared=attention.cleared()),
         "projects": [
             {"name": name, "repo": str(repo), "plans": [shown for shown, _ in rows]}
             for name, repo, rows in projects

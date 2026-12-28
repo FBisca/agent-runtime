@@ -15,7 +15,7 @@ from agent_dispatcher import (
     writing,
 )
 from test_team_screen import BOARD, opened
-from test_tui import BLOCKED, IDLE, job, refreshed, select, status, text, world  # noqa: F401
+from test_tui import BLOCKED, DONE, IDLE, WORKING, job, refreshed, select, status, text, world  # noqa: F401
 from test_tui import answer as answered
 
 pytestmark = [pytest.mark.spec("Plans drawn in Dispatcher")]
@@ -58,8 +58,11 @@ def seen(screen):
 
 def test_a_plan_under_way_shows_its_team_and_its_question(world):  # noqa: F811
     said = seen(shows(world, plan("asking")))
-    assert "#7" in said and "asks you" in said
-    assert "● decision" in said and "2 decisions" in said
+    assert "NEEDS YOU 1 app #7 Plan" in said and "May the old column be deleted?" in said
+    screen = shows(world, plan("asking"))
+    opened(world, screen, "app #7")
+    said = opened(world, screen, "Open the run")
+    assert "⣦⡀ decision" in said and "Stop" in said and "Read decisions" in said
 
 
 @pytest.mark.spec("Every step in the agent's own session")
@@ -71,10 +74,11 @@ def test_an_agent_at_work_opens_as_it_is_and_one_that_is_done_does_not(world, mo
         {"name": "decision", "state": "done", "doing": "for lead", "since": 999_940.0},
     ]
     screen = shows(world, plan(board={**BOARD, "agents": team}))
-    said = opened(world, screen, "app #7 · Claude")
+    opened(world, screen, "app #7")
+    said = opened(world, screen, "Open the run")
     assert "Enter to open" in said and "Open its terminal" not in said
     for name in ("lead", "gather"):
-        select(screen, f"● {name}" if name == "lead" else name)
+        select(screen, f" {name}")
         screen.press("enter")
     assert world.ran == [("agent", RUN, "lead"), ("agent", RUN, "gather")]
     keys = {row.key for row in screen._planned_card(screen.views[-1], 60) if row.key}
@@ -129,7 +133,7 @@ def test_a_terminal_without_an_agent_to_choose_opens_by_the_name_it_was_given(
 ):
     monkeypatch.setattr(tui, "foreground", lambda *args: world.ran.append(args))
     screen = shows(world, plan(assignment_id=name, board=None))
-    opened(world, screen, "app #7 · Claude")
+    opened(world, screen, "app #7")
     assert "Ctrl+] back" in seen(screen)
     opened(world, screen, "Open its terminal")
     assert world.ran == [("attach", "t4", "plan-app-7-claude-0a")]
@@ -144,7 +148,7 @@ def test_an_answer_reaches_the_plan_that_waits(world, monkeypatch):  # noqa: F81
     monkeypatch.setattr(tui, "ask_for", lambda job, question: "Keep it.")
     monkeypatch.setattr(team_board, "answer", lambda *said: given.append(said))
     screen = shows(world, plan("asking"))
-    opened(world, screen, "acme/app")
+    opened(world, screen, "app #7")
     opened(world, screen, "Answer and continue")
     assert given == [(RUN, "Q1", "Keep it.")]
 
@@ -152,8 +156,8 @@ def test_an_answer_reaches_the_plan_that_waits(world, monkeypatch):  # noqa: F81
 def test_a_whole_plan_waits_under_needs_you_and_is_read_there(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(planning, "brief", lambda name: f"the brief of {name}")
     screen = shows(world, plan("ready"))
-    assert "plan waits" in seen(screen)
-    said = opened(world, screen, "acme/app")
+    assert "Plan" in seen(screen) and "leaves something for you to decide" in seen(screen)
+    said = opened(world, screen, "app #7")
     assert "An export holds every row." in said and "1 ticket" in said
     assert "Answer and continue" not in said and "Stop" not in said
     opened(world, screen, "Read plan")
@@ -166,7 +170,7 @@ def test_a_whole_plan_is_sent_back_with_what_the_operator_types(world, monkeypat
     monkeypatch.setattr(tui, "ask_back", lambda _plan: said)
     monkeypatch.setattr(tui, "send_back", lambda *given: sent.append(given) or "opened")
     screen = shows(world, plan("ready"))
-    opened(world, screen, "acme/app")
+    opened(world, screen, "app #7")
     shown = opened(world, screen, "Send back")
     assert sent == ([(RUN, said)] if said else [])
     assert said or "Nothing was sent back." in shown
@@ -180,8 +184,9 @@ def test_a_plan_is_stopped_while_it_goes_on_and_set_aside_after(world, monkeypat
         planning, "set_aside", lambda name: ended.append(("Set aside", name)) or "x"
     )
     screen = shows(world, plan(phase))
-    select(screen, "#7")
-    opened(world, screen, "#7")
+    opened(world, screen, "app #7")
+    if phase == "planning":  # its question came first
+        opened(world, screen, "Open the run")
     opened(world, screen, word)
     assert ended == [(word, RUN)]
 
@@ -191,7 +196,9 @@ def test_a_plan_that_ended_early_goes_on(world, monkeypatch, phase):  # noqa: F8
     ran = []
     monkeypatch.setattr(tui, "run_command", lambda argv, *_a, **_k: ran.append(argv[4:]) or "")
     screen = shows(world, plan(phase))
-    opened(world, screen, "#7")
+    if phase == "stopped":  # by the operator, so it asks for nothing
+        opened(world, screen, "1 done")
+    opened(world, screen, "app #7")
     opened(world, screen, "Go on")
     assert ran == [["plan", "--go-on", RUN]]
 
@@ -206,7 +213,8 @@ def test_a_triaged_issue_is_planned_with_the_agent_the_operator_chooses(world, m
     ran = []
     monkeypatch.setattr(tui, "run_command", lambda argv, *_a, **k: ran.append((argv[4:], k)) or "")
     screen = shows(world, jobs=[triaged(plan_with=["claude-code", "pi-openai"])])
-    opened(world, screen, "#7")
+    opened(world, screen, "1 done")
+    opened(world, screen, "app #7")
     opened(world, screen, "Plan")
     opened(world, screen, "↳ Pi")
     assert ran == [
@@ -217,11 +225,13 @@ def test_a_triaged_issue_is_planned_with_the_agent_the_operator_chooses(world, m
 @pytest.mark.parametrize("over", [{"plan_with": []}, {}])
 def test_nothing_is_planned_where_planning_has_no_place(world, over):  # noqa: F811
     screen = shows(world, jobs=[triaged(**over)])
-    assert "Plan" not in opened(world, screen, "#7")
+    opened(world, screen, "1 done")
+    assert "Plan" not in opened(world, screen, "app #7")
 
 
 def test_a_second_plan_waits_for_the_first(world):  # noqa: F811
     screen = shows(world, plan(), jobs=[triaged(number=8, plan_with=["claude-code"])])
+    opened(world, screen, "1 done")
     opened(world, screen, "#8")
     assert "Another plan is being written." in opened(world, screen, "Plan")
 
@@ -273,7 +283,7 @@ def picked(world, screen, part):  # noqa: F811
 @pytest.mark.spec("A plan is read in seconds")
 def test_a_plan_opens_with_what_changes_and_what_it_asks(world):  # noqa: F811
     screen = shows(world, carded())
-    opened(world, screen, "acme/app")
+    opened(world, screen, "app #7")
     lines = [line.strip("│ ").rstrip() for line in text(screen, width=46, height=60)]
     said = "\n".join(lines)
     assert "Today    2 late books cost nothing" in lines
@@ -291,7 +301,7 @@ def test_each_question_leads_to_the_next_and_an_answer_changes_what_stands_first
     kept = []
     monkeypatch.setattr(planning, "answer", lambda *said: kept.append(said))
     screen = shows(world, carded())
-    opened(world, screen, "acme/app")
+    opened(world, screen, "app #7")
     said = opened(world, screen, "Two books")
     assert "Last week: Ana borrows 3 books" in said and "Does she pay for both?" in said
     assert said.index("for good.") < said.index("No, leave it out")
@@ -311,7 +321,7 @@ def test_an_answer_in_ones_own_words_is_kept_and_one_not_given_changes_nothing(w
     monkeypatch.setattr(planning, "answer", lambda *given: kept.append(given))
     monkeypatch.setattr(tui, "ask_own", lambda _plan, _each: said.pop(0))
     screen = shows(world, carded(asks=(HELP,)))
-    opened(world, screen, "acme/app")
+    opened(world, screen, "app #7")
     opened(world, screen, "Two books")
     assert "Does she pay for both?" in opened(world, screen, "Write my own") and not kept
     assert "✓ your own" in opened(world, screen, "Write my own")
@@ -321,7 +331,7 @@ def test_an_answer_in_ones_own_words_is_kept_and_one_not_given_changes_nothing(w
 @pytest.mark.spec("A plan is read in seconds")
 def test_a_gap_the_planner_can_close_puts_sending_back_first(world):  # noqa: F811
     screen = shows(world, carded(concerns=("C1", "C2")))
-    said = opened(world, screen, "acme/app")
+    said = opened(world, screen, "app #7")
     assert said.index("Send back 1 concern to settle") < said.index("Approve and build")
 
 
@@ -353,7 +363,7 @@ def test_what_became_of_the_concerns_is_one_line_and_a_build_stands_first(
     for row, well in zip(run["board"]["concerns"], settled, strict=True):
         row["came"] = {"settled": well, "how": "A scenario covers it.", "why": "It does not."}
     screen = shows(world, run)
-    said = opened(world, screen, "acme/app")
+    said = opened(world, screen, "app #7")
     assert says in said
     assert said.index("Approve and build") < said.index("Send back")
     said = opened(world, screen, "Read decisions")
@@ -378,7 +388,7 @@ def test_a_note_is_not_counted_as_open(world, monkeypatch, settled, says, counts
     for row, well in zip(others, settled, strict=True):
         row["came"] = {"settled": well, "how": "x", "why": "y"}
     screen = shows(world, run)
-    said = opened(world, screen, "acme/app")
+    said = opened(world, screen, "app #7")
     assert says in said and "1 note for the agents that build it." in said
     said = opened(world, screen, "Read decisions")
     assert counts in said and "2 concerns" not in said
@@ -415,7 +425,7 @@ def test_a_read_that_began_before_an_answer_does_not_undo_it(world, monkeypatch)
     monkeypatch.setattr(planning, "answer", lambda *_said: None)
     screen = shows(world, carded(asks=(HELP,)))
     before = copy.deepcopy(world.overview)
-    opened(world, screen, "acme/app")
+    opened(world, screen, "app #7")
     opened(world, screen, "Two books")
     world.overview = before
     screen.refresh()  # begins, and lands after the answer
@@ -462,7 +472,7 @@ def test_what_is_not_asked_is_said(world):  # noqa: F811
     left = {**BOARD["decisions"][0], "id": "D9", "yours": True}
     said = carded(asks=(HELP,))
     said["board"] = {**said["board"], "decisions": [left]}
-    assert "1 more in Read decisions" in opened(world, shows(world, said), "acme/app")
+    assert "1 more in Read decisions" in opened(world, shows(world, said), "app #7")
 
 
 @pytest.mark.spec("Only a plan with a decision alerts")
@@ -472,8 +482,8 @@ def test_a_whole_plan_that_asks_nothing_waits_without_an_alert(world):  # noqa: 
     for came in ({"settled": True, "how": "x", "why": "y"}, NOTED):
         run["board"]["concerns"][0]["came"] = came
         world.written.clear()
-        assert "plan waits" in seen(shows(world, run)), "it is still listed as waiting"
-        assert world.written == [IDLE]
+        assert "Ready for you 1 ◆ app #7" in seen(shows(world, run)), "it is still listed"
+        assert world.written == [DONE]
 
 
 def undecided(what):
@@ -500,7 +510,7 @@ def test_the_alert_ends_with_the_last_answer(world, monkeypatch):  # noqa: F811
     run["card"]["asks"].append({**WARNS, "id": "C1"})  # a warning is answered like a question
     run["board"]["concerns"][0]["came"] = {"settled": False, "how": "", "why": plan_concerns.CHOICE}
     screen = shows(world, run)
-    opened(world, screen, "acme/app")
+    opened(world, screen, "app #7")
     opened(world, screen, "Two books")
     picked(world, screen, "Yes, charge both books")
     assert world.written == [BLOCKED], "the warning still waits"
@@ -515,17 +525,17 @@ def test_a_plan_written_again_alerts_only_once_that_ended_without_a_new_one(worl
     screen = shows(world, old)
     for plans in (
         ({**old, "replaced": True}, plan("planning", **again)),
-        (old, plan("failed", **again)),
+        (plan("failed", **again), old),
     ):
         said = {**status(), "planning": list(plans), "interactive_jobs": []}
         refreshed(screen, world, answered(needs=overview.run_needs(said, {}), dispatcher=said))
-    assert world.written == [BLOCKED, IDLE, BLOCKED]
+    assert world.written == [BLOCKED, WORKING, BLOCKED]
 
 
 @pytest.mark.spec("Plans and status on GitHub")
 def test_a_plan_says_where_it_is_on_github_and_what_is_missing_there(world):  # noqa: F811
     said = {**carded(), "proposal": "https://github.com/acme/plans/pull/3"}
     screen = shows(world, {**said, "github": "GitHub refused pr merge"})
-    shown = opened(world, screen, "acme/app")
+    shown = opened(world, screen, "app #7")
     assert "github.com/acme/plans/pull/3" in shown
     assert "GitHub does not show all of this: GitHub refused pr merge" in shown

@@ -241,7 +241,7 @@ def test_a_build_under_way_shows_its_steps_by_name_and_that_nothing_is_needed(wo
     screen = shows(world, builds=[carded()])
     said = opened(world, screen, "app #7")
     assert said.index(str(CARD["change"])) < said.index("1 of 4 done") < said.index("in review")
-    assert "● Fee on the receipt" in said and "Needs you nothing" in said
+    assert "⣦⡀ Fee on the receipt" in said and "Needs you nothing" in said
     assert "T1" not in said, "no number of the plan"
 
 
@@ -255,12 +255,14 @@ def test_a_step_under_way_opens_its_agent_and_so_does_the_lead(world, monkeypatc
     screen = shows(world, builds=[run])
     said = opened(world, screen, "app #7")
     assert "Enter opens the agent's session. Ctrl+] back." in said
-    assert said.index("● Leader watches") < said.index("└ ● Drive runs") < said.index("└ ✓ Fee for")
+    assert (
+        said.index("◇ Leader watches") < said.index("└ ⣦⡀ Drive runs") < said.index("└ ✓ Fee for")
+    )
     assert "Open its terminal" not in said, "that is the leader's"
     keys = [row.key for row in screen._planned_card(screen.views[-1], 60) if row.key]
     agents = [key[2] for key in keys if key[0] == "agent"]
     assert agents == ["lead", "drive", "T2"]
-    select(screen, "● Fee on the receipt")
+    select(screen, " Fee on the receipt")
     screen.press("enter")
     assert world.ran == [("agent", run["assignment_id"], "T2")]
 
@@ -268,7 +270,10 @@ def test_a_step_under_way_opens_its_agent_and_so_does_the_lead(world, monkeypatc
 @pytest.mark.parametrize("phase", list(tui.PLAN_LOOKS))
 def test_a_build_opens_in_every_state_it_can_be_in(world, phase):  # noqa: F811
     run = {**carded(phase), "live": phase not in planning.OVER, "note": ""}
-    assert "Fee for a late book" in opened(world, shows(world, builds=[run]), "app #7") or (
+    screen = shows(world, builds=[run])
+    if phase == "stopped":  # it asks for nothing
+        opened(world, screen, "1 done")
+    assert "Fee for a late book" in opened(world, screen, "app #7") or (
         phase == "ready"  # shows what was checked instead of its steps
     )
 
@@ -288,7 +293,7 @@ def test_a_question_without_a_short_form_is_still_read_at_once(world):  # noqa: 
     asked = {**asked, "recommendation": "Yes", "why": "It gave none.", "answer": None}
     run = {**carded("asking"), "board": {**BOARD, "agents": [], "questions": [asked]}}
     said = opened(world, shows(world, builds=[run]), "app #7")
-    assert "Does fee() hold?" in said and "Answer it under Read decisions" in said
+    assert "Does fee() hold?" in said and "Answer and continue" in said
 
 
 @pytest.mark.spec("A question is read in seconds")
@@ -325,6 +330,6 @@ def test_an_answer_to_a_run_that_is_over_is_not_said_to_be_sent(world, monkeypat
     assert "was not sent" in said and str(ASK["question"]) in said
 
 
-def test_the_main_screen_names_the_step_that_goes_on_and_no_ticket(world):  # noqa: F811
+def test_the_main_screen_counts_the_steps_and_names_no_ticket(world):  # noqa: F811
     said = " ".join(text(shows(world, builds=[carded()])))
-    assert "● Fee on the receipt" in said and "in review" in said and "T1" not in said
+    assert "Build · step 2 of 4  ▰▰▱▱▱▱▱▱" in said and "T1" not in said

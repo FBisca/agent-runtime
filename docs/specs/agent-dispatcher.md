@@ -819,11 +819,11 @@ Dispatcher SHALL show what a waiting run asks in a few words on that run's own s
 - THEN the limit is shown as the runtime named it, and none is left out
 
 ### Requirement: Only a plan with a decision alerts
-A whole plan SHALL alert the operator in Herdr only while it holds a decision for them. It stays listed under Needs you either way.
+A whole plan SHALL be urgent only while it holds a decision for the operator. Without one it is ready for them.
 
 #### Scenario: S1
 - WHEN a plan is whole and asks nothing, with no concern open
-- THEN it waits under Needs you, and the screen does not report itself as blocked for it
+- THEN it is listed as ready, and the screen reports itself as done for it, not as blocked
 
 #### Scenario: S2
 - WHEN a whole plan has a question without an answer, a call of the owner that it could not ask, an open concern, or a card or board that cannot be read
@@ -831,7 +831,7 @@ A whole plan SHALL alert the operator in Herdr only while it holds a decision fo
 
 #### Scenario: S3
 - WHEN the operator answers the last question of a plan, and nothing else of S2 is left
-- THEN the screen at once no longer reports itself as blocked for it
+- THEN the screen at once no longer reports itself as blocked for it, nor as done
 
 #### Scenario: S4
 - WHEN a plan with a decision is being planned again
@@ -1124,7 +1124,7 @@ Dispatcher SHALL show the team of a run under that run, and take the operator's 
 
 #### Scenario: S1
 - WHEN a run goes on and its agents told what they do
-- THEN each agent stands under the run with its state, and one line leads to the decisions with their reasoning, the concerns and the pull requests
+- THEN each agent stands on the run's card with its state, and one line leads to the decisions with their reasoning, the concerns and the pull requests
 
 #### Scenario: S2
 - WHEN an agent of a running team waits for an answer
@@ -1217,11 +1217,11 @@ The screen SHALL show each plan a team writes with its team, its questions and i
 
 #### Scenario: S1
 - WHEN a plan is being written
-- THEN its row shows how far it is, each agent and what it does, and a question it asks stands under Needs you
+- THEN its row shows how far it is, its card each agent and what it does, and a question it asks is urgent and leads to its card too
 
 #### Scenario: S2
 - WHEN a plan is whole
-- THEN it waits under Needs you, where the operator reads it, its decisions and its concerns
+- THEN it waits under Ready for you, or under Needs you while something is left to decide, and the operator reads it, its decisions and its concerns there
 
 #### Scenario: S3
 - WHEN a triaged issue is opened and planning has a place
@@ -1475,7 +1475,7 @@ Once its owner merged what was built, the Dispatcher SHALL follow the issue unti
 
 #### Scenario: S4
 - WHEN the merge is live
-- THEN it waits under Needs you, and only the owner's own words of what they saw close the issue, with those words on it once
+- THEN it waits under Ready for you, and only the owner's own words of what they saw close the issue, with those words on it once
 
 ### Requirement: No agent waits at a question about the run's own copy
 The Dispatcher SHALL answer Claude's question whether a repository is trusted for the copies a started run makes, and for no other folder.
@@ -1497,11 +1497,11 @@ The screen SHALL show each build as it shows a plan, with its tickets and pull r
 
 #### Scenario: S2
 - WHEN a build goes on
-- THEN its row shows each ticket and how far it is, and its questions stand under Needs you
+- THEN its row shows the step it is at, its card each ticket and how far it is, and its questions stand under Needs you
 
 #### Scenario: S3
 - WHEN a build is over
-- THEN its pull request waits under Needs you, and one that failed can go on or be set aside
+- THEN its pull request waits under Ready for you, and one that failed stands under Needs you, where it can go on or be set aside
 
 ### Requirement: A place for every step
 Each step SHALL run only in the place that the operator's own file, outside every repository, gives it.

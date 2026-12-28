@@ -140,6 +140,6 @@ def test_a_plan_keeps_what_it_began_with(tmp_path, monkeypatch):
 def test_a_plan_and_a_build_say_so(world, open_, count):  # noqa: F811
     said = "not validated on live runs yet"
     screen = shows(world, plan("ready", unvalidated=open_))
-    assert opened(world, screen, "acme/app").count(said) == count
+    assert opened(world, screen, "app #7").count(said) == count
     screen = shows_builds(world, builds=[build("ready", unvalidated=open_)])
-    assert opened(world, screen, "acme/app").count(said) == count
+    assert opened(world, screen, "app #7").count(said) == count

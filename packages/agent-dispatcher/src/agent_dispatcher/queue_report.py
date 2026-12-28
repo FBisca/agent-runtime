@@ -33,6 +33,11 @@ def report(cwd: Path) -> dict:
             "next": proposal["first_candidate"],
             "triage": {k: triage[k] for k in ("repository", "number")} if triage else None,
             "by_step": dict(sorted(counts.items())),
+            "paused": [
+                {k: row[k] for k in ("repository", "number")}
+                for row in proposal["rows"]
+                if row["reason"] == "needs-decision"
+            ],
         },
         "way_out": None,
     }

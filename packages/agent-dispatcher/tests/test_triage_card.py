@@ -190,7 +190,8 @@ def screened(world, monkeypatch, *plans, card=None, times=None):  # noqa: F811
     said = {**status(), "interactive_jobs": [run], "planning": list(plans)}
     world.overview = answered(dispatcher=said)
     screen = world.screen()
-    return screen, opened(world, screen, "app #7 · Claude")
+    opened(world, screen, "▸ ")  # the runs that are over
+    return screen, opened(world, screen, "✓ app #7 · Claude")
 
 
 def test_a_finished_triage_opens_with_its_problem_one_case_and_its_question(world, monkeypatch):  # noqa: F811
@@ -252,6 +253,8 @@ def test_a_finished_triage_shows_its_next_step(world, monkeypatch, card):  # noq
     hc(monkeypatch, terminal, "done")
     world.overview = answered(dispatcher={**status(), "planning": [], "interactive_jobs": [run]})
     screen = world.screen()
+    select(screen, "▸ ")
+    screen.press("right")
     select(screen, "app #7")
     screen.press("right")
     world.settle()
