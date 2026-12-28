@@ -2526,7 +2526,8 @@ class Screen:
         if asked.get("text"):
             what = "model, account"
             actions.append(self._read_row(inner, "all details", what, lambda: asked["text"], "txt"))
-        actions += self._github_rows(inner, job)
+        # Until its question is read, a second Enter would open this instead of answering it.
+        actions += self._github_rows(inner, job) if asked else []
         return card(
             room,
             title,

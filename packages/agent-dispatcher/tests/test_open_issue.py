@@ -82,6 +82,14 @@ def test_a_browser_that_does_not_open_is_said(world, monkeypatch):  # noqa: F811
     assert "GitHub: no browser" in said
 
 
+def test_nothing_opens_before_what_a_run_asks_is_read(world):  # noqa: F811
+    screen = runs(world, {**job("a", "approval"), "request": "r"})
+    select(screen, "app #7")
+    screen.press("enter")  # and its question is still on its way
+    said = "\n".join(text(screen))
+    assert "reading what it asks" in said and "Open on GitHub" not in said
+
+
 def test_a_check_has_no_issue_to_open(world):  # noqa: F811
     one = {**job("a", "investigating"), "repository": "synthetic-example/readiness-check"}
     screen = runs(world, one)
