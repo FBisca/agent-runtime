@@ -1235,7 +1235,7 @@ class Screen:
             view.asked = None  # g asks again
         if queue and view.kind == "run":
             view.failure = None
-        if queue or view.kind not in ("triage", "issues"):
+        if queue or view.kind not in ("triage", "issues", "issue"):
             self._load(view)
 
     def _read_queue(self) -> None:
@@ -1506,12 +1506,15 @@ class Screen:
 
         def done(issues, error):
             view.loading, view.data = False, None  # what is not read again starts nothing
+            self.asked_at = self.clock()  # its actions come up now
             if error:
                 view.failure = str(error) or type(error).__name__
             elif workspace != self._workspace():
                 view.failure = "workspace changed; go back"
             else:
-                self.last_issues, view.data = (workspace, issues), find(issues)
+                view.data = find(issues)
+                if self.views[-1] is view:  # a card left meanwhile may bring an older list
+                    self.last_issues = workspace, issues
                 view.failure = None if view.data else "it is not open any more"
 
         self.start(partial(issue_list.read, workspace), done)
@@ -1655,7 +1658,7 @@ class Screen:
 
     def _open(self, view: View) -> None:
         self.views.append(view)
-        if view.kind in ("ask", "run"):
+        if view.kind in ("ask", "run", "issue"):
             self.asked_at = self.clock()
         self._load(view)
 
@@ -3035,7 +3038,8 @@ class Screen:
         rows += [Row(Line()), *wrapped(room, issue["said"])[:8], Row(Line())]
         status, installed = self._status(), self._installed()
         if view.loading:
-            return [*rows, Row(Line("reading what it says now…", style="dim"))]
+            rows += [Row(Line("reading what it says now…", style="dim")), Row(Line())]
+            return rows + self._github_rows(room, issue)
         if status is None or self.agents is None or not workspace:
             return [*rows, Row(Line("reading which agents can start…", style="dim"))]
         rows.append(Row(Line("Actions", style="work head")))
@@ -3067,6 +3071,8 @@ class Screen:
             return None
 
         def begin():
+            if self.clock() - self.asked_at < TWICE_SECONDS:
+                return  # the Enter that opened the card, or one from before it was read
             if not self.pick:
                 del self.views[1:]
             start()

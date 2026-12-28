@@ -17,7 +17,8 @@ from agent_dispatcher import (
 )
 from test_queue_report import github, issue, machine, workspace  # noqa: F401
 from test_tui import answer as answered
-from test_tui import report, select, status, styles, text, world  # noqa: F401
+from test_tui import report, status, styles, text, world  # noqa: F401
+from test_tui import select as moved_to
 
 pytestmark = [pytest.mark.spec("Choose any open issue")]
 APP, WEB = "acme/app", "acme/web"
@@ -66,6 +67,12 @@ def shows(world, pick=False, **queue):  # noqa: F811
     screen.refresh(queue=True)
     world.settle()
     return screen
+
+
+def select(screen, part):
+    """Moves to the row, as someone who had the time to read the card it stands on."""
+    moved_to(screen, part)
+    screen.asked_at = float("-inf")
 
 
 def typed(world, screen, said):  # noqa: F811
@@ -123,6 +130,47 @@ def test_a_next_issue_that_cannot_be_shown_says_why(world, ran, monkeypatch, rea
     world.settle()
     assert f"the issue was not read: {why}" in whole(screen)
     assert "Open on GitHub" in whole(screen) and "Investigate" not in whole(screen)
+
+
+def test_an_enter_from_before_the_card_was_read_starts_nothing(world, ran):  # noqa: F811
+    screen = upcoming(world)
+    select(screen, "web #30")
+    for _ in range(2):
+        screen.press("enter")
+        world.settle()
+        text(screen)
+    assert ran == [] and screen.views[-1].kind == "issue"
+    world.now += tui.TWICE_SECONDS
+    screen.press("enter")
+    world.settle()
+    assert ran and ran[0][0] == "plan"
+
+
+def test_the_timer_leaves_a_card_alone_that_could_not_be_read(world, ran, monkeypatch):  # noqa: F811
+    reads = []
+    monkeypatch.setattr(issue_list, "read", lambda _workspace: reads.append(1) or ISSUES)
+    screen = upcoming(world, number=99)
+    select(screen, "web #99")
+    screen.press("enter")
+    world.settle()
+    screen.refresh()
+    world.settle()
+    assert len(reads) == 1
+    select(screen, "Open on GitHub")
+    screen.press("g")
+    assert "Open on GitHub" in " ".join(text(screen))
+    world.settle()
+    assert len(reads) == 2
+
+
+def test_a_card_left_during_its_read_does_not_bring_back_an_older_list(world, ran):  # noqa: F811
+    screen = upcoming(world)
+    select(screen, "web #30")
+    screen.press("enter")
+    screen.press("left")
+    screen.last_issues = newer = ("/work/plans", ISSUES[:1])
+    world.settle()
+    assert screen.last_issues is newer and len(screen.views) == 1
 
 
 def assessed(monkeypatch):

@@ -239,7 +239,11 @@ def test_a_failed_triage_leaves_once_it_is_set_aside(world, tmp_path):  # noqa: 
 
 
 @pytest.mark.spec("One list by level")
-def test_a_paused_issue_opens_its_own_card(world):  # noqa: F811
+def test_a_paused_issue_opens_its_own_card(world, monkeypatch):  # noqa: F811
+    from test_choose_issue import listed
+
+    asks = listed("acme/app", 9, "Trophies", "your decision", next_step="Which of the two?")
+    monkeypatch.setattr(tui.issue_list, "read", lambda _workspace: [asks])
     world.queue = {"queue": {"workspace": "/work", "next": None, "triage": None, "by_step": {},
                              "paused": [{"repository": "acme/app", "number": 9}]}}  # fmt: skip
     screen = world.screen()
@@ -247,6 +251,10 @@ def test_a_paused_issue_opens_its_own_card(world):  # noqa: F811
     tui_select(screen, "app #9")
     screen.press("enter")
     assert text(screen)[0] == "‹ app #9" and "reading the issue…" in lines(screen)
+    world.settle()
+    assert "Which of the two?" in lines(screen) and "↳ Investigate with Claude" in " ".join(
+        lines(screen)
+    )
 
 
 def tui_select(screen, part):

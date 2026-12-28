@@ -923,7 +923,7 @@ Dispatcher SHALL let the operator choose any open issue of the configured reposi
 
 #### Scenario: opened from the main screen
 - WHEN the operator opens the next issue, or one that waits for their decision, from the main screen
-- THEN the same card opens at once and reads the issue meanwhile, offers no agent until it was read, and says so when it could not be read or is no longer open
+- THEN the same card opens at once and reads the issue meanwhile, offers no agent until it was read, takes no Enter from before that as a start, and says so when it could not be read or is no longer open
 
 #### Scenario: S3
 - WHEN the chosen issue has a status past triage or is paused
