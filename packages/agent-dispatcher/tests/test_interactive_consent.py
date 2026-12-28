@@ -309,6 +309,23 @@ def test_the_task_names_the_projects_published_rules_and_the_issues_labels(
     assert "Its current labels: debt, training." in task
 
 
+@pytest.mark.spec("Issue update after triage")
+@pytest.mark.parametrize("pushed", ["taxonomy"], indirect=True)
+def test_an_answer_given_during_a_run_does_not_end_it(
+    investigation, subscription, operator, pushed, monkeypatch
+):
+    from agent_dispatcher import taxonomy
+
+    said = iter(["triage-old:0f", "triage-old:ff"])
+    monkeypatch.setattr(taxonomy, "current", lambda *_: {"type": "Task", "effort": "High"})
+    monkeypatch.setattr(interactive_result, "resolving", lambda *_: next(said))
+    grant = review(investigation)
+    grant.claim(ID)
+    grant.authorize(ID)
+    grant.authorize(ID)
+    assert grant.approved()["issue"]["answer"] == "triage-old:0f", "what it was given at first"
+
+
 @pytest.mark.spec("Answer to a held decision")
 def test_the_task_hands_on_what_the_operator_answered(
     investigation, subscription, operator, monkeypatch

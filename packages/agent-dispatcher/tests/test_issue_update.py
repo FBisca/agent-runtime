@@ -323,7 +323,7 @@ def test_an_answer_lifts_the_pause_it_answers_without_another_approval(classifie
 
 @pytest.mark.parametrize(
     "case",
-    ["none", "late", "changed", "a later update", "a damaged result", "blocked too", "aside"],
+    ["none", "late", "changed", "updated", "left", "a damaged result", "blocked too", "aside"],
 )
 def test_a_pause_that_the_answer_does_not_settle_stays(classified, results, case):
     from agent_dispatcher import interactive_result
@@ -349,9 +349,9 @@ def test_a_pause_that_the_answer_does_not_settle_stays(classified, results, case
         interactive_result.note_answer(
             "triage-old", '- My answer: no · The question was "Build it?"'
         )
-    if case == "a later update":
+    if case in ("updated", "left"):  # one that was left may have changed the issue before that
         results("triage-between", 150)
-        interactive_result.note_update("triage-between", issue_update.outcome_of("updated", ""))
+        interactive_result.note_update("triage-between", issue_update.outcome_of(case, ""))
     if case == "a damaged result":
         results("triage-between", 150, revisions="lost")
     scope = given()

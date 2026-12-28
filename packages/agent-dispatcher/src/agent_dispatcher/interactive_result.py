@@ -391,8 +391,9 @@ def resolving(repository: str, number: int, besides: str = "") -> str:
         if "needs-decision" in kept["labels"]:
             said = _typed(name) if _decided(name) else ""
             return f"{name}:{hashlib.sha256(said.encode()).hexdigest()}" if said else ""
-        if (update_of(name) or {}).get("state") not in ("held", "left"):
-            return ""
+        noted = update_of(name) or {}
+        if noted.get("state") != "held" or noted["added"] or noted["next_step"]:
+            return ""  # it changed the issue, or may have
     return ""
 
 

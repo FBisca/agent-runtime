@@ -169,10 +169,10 @@ def review(root: Path, assignment_id: str, repository: str, number: int, route: 
     """
     runtime = controls.interactive_boundary()
     reviewed: dict[str, str] = {}
-    native = None
+    native, answer = None, ""
 
     def scope():
-        nonlocal native
+        nonlocal native, answer
         repositories = triage_evidence.configured_repositories(root)
         name, checkout = triage_evidence.selected_repository(repositories, repository)
         revisions = _revisions(repositories, reviewed)
@@ -181,11 +181,13 @@ def review(root: Path, assignment_id: str, repository: str, number: int, route: 
             project, base = next(iter(repositories.values()))
             if taxonomy.enabled(base, reviewed[project]):
                 native = taxonomy.current(checkout, name, number)
+                # The answer this run is given, which lifts the pause if it still stands at the
+                # end. Read once: another answer meanwhile is no change of what was approved.
+                answer = interactive_result.resolving(name, number, assignment_id)
         issue = _issue(checkout, name, number, assignment_id)
         if native is not None:
             issue["taxonomy"] = native
-            # The answer this run is given, which lifts the pause if it still stands at the end.
-            if answer := interactive_result.resolving(name, number, assignment_id):
+            if answer:
                 issue["answer"] = answer
         return runtime.Scope(
             assignment_id=assignment_id,
