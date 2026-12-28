@@ -184,6 +184,9 @@ def review(root: Path, assignment_id: str, repository: str, number: int, route: 
         issue = _issue(checkout, name, number, assignment_id)
         if native is not None:
             issue["taxonomy"] = native
+            # The answer this run is given, which lifts the pause if it still stands at the end.
+            if answer := interactive_result.resolving(name, number, assignment_id):
+                issue["answer"] = answer
         return runtime.Scope(
             assignment_id=assignment_id,
             repository=name,

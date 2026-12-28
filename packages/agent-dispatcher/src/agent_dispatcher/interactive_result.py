@@ -6,6 +6,7 @@ history stays in the Herdr terminal the record names; nothing of the transcript 
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -365,20 +366,46 @@ def answered(assignment: str) -> bool:
     return _path(assignment).with_suffix(".answer.json").exists()
 
 
-def follows_answer(assignment: str, repository: str, number: int) -> bool:
-    """Whether the last result of this issue before this assignment's asked the operator for a
-    decision, and they answered it. An answer to an older question settles no later pause."""
+def resolving(repository: str, number: int, besides: str = "") -> str:
+    """Names the operator's answer that resolves the pause of this issue, and "" without one. The
+    name changes with the answer. It is the answer to the last question a run asked, unless a later
+    result changed the issue since: an answer resolves one pause. `besides` is the run that asks."""
     found = []
     for path in _path("any").parent.glob("*.json"):
-        if path.stem == assignment or not ASSIGNMENT.fullmatch(path.stem):
+        if path.stem == besides or not ASSIGNMENT.fullmatch(path.stem):
             continue  # its own, or a note that stands beside a result
         try:
-            issue, at = reopen(path.stem)["issue"], path.stat().st_mtime_ns
-        except (Unavailable, OSError):
+            at = path.stat().st_mtime_ns
+            kept = reopen(path.stem)
+        except OSError:
+            return ""
+        except Unavailable:
+            found.append((at, path.stem, None))
             continue
-        if (issue["repository"].casefold(), issue["number"]) == (repository.casefold(), number):
-            found.append((at, path.stem))
-    return bool(found) and asks(max(found)[1]) and answered(max(found)[1])
+        issue = kept["issue"]["repository"].casefold(), kept["issue"]["number"]
+        if issue == (repository.casefold(), number):
+            found.append((at, path.stem, kept))
+    for _, name, kept in sorted(found, key=lambda row: row[:2], reverse=True):
+        if kept is None:
+            return ""  # nobody can say what it asked
+        if "needs-decision" in kept["labels"]:
+            said = _typed(name) if _decided(name) else ""
+            return f"{name}:{hashlib.sha256(said.encode()).hexdigest()}" if said else ""
+        if (update_of(name) or {}).get("state") not in ("held", "left"):
+            return ""
+    return ""
+
+
+def _decided(assignment: str) -> bool:
+    """Whether what the operator answered holds the decision itself: the first question of the
+    card, or words of their own. An answer to another question of the card is none."""
+    card = card_of(assignment)
+    if not card or not card["asks"] or card["asks"][0]["id"] in card["answers"]:
+        return True
+    picked = ("- My answer:", "- Before that I wrote:")
+    return any(
+        line.strip() and not line.startswith(picked) for line in _typed(assignment).split("\n")
+    )
 
 
 def answers(repository: str, number: int) -> list[tuple[list[str], str]]:

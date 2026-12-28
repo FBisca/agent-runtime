@@ -2489,6 +2489,7 @@ def test_an_issue_with_a_proposal_can_be_investigated_again(world, monkeypatch):
     select(screen, "↳ Run Pi")
     said = " ".join(" ".join(text(screen)).split())
     assert "Enter approves one Pi run" in said and "Paused or past triage" in said
+    assert "unless you answered its question" in " ".join(said.split())
     screen.press("enter")
     world.settle()
     assert world.chosen == [start_of("pi-openai")]

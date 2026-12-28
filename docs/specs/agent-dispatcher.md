@@ -572,9 +572,13 @@ Dispatcher SHALL apply a completed proposal only to the investigated issue’s l
 - AND a previously paused, changed or post-triage issue waits for review without a write, unless the operator resolved the pause
 
 #### Scenario: the operator resolves the pause
-- WHEN an opted-in proposal is applied to an issue with needs-decision, and the operator approved it, or answered the question of the last result before it
-- THEN the host removes needs-decision after its other changes, unless the proposal asks again, and says so
-- AND it never removes blocked, and an answer to an older question lifts no later pause
+- WHEN an opted-in proposal is applied to an issue with needs-decision, and the operator approved it, or its run was given their answer to the last question asked about the issue
+- THEN the host removes needs-decision after all its other changes, unless the proposal asks again, and says so
+- AND it never removes blocked
+
+#### Scenario: an answer that resolves no pause
+- WHEN the answer was given or changed after the run was approved, answers only another question of the card, was followed by a result that changed the issue, or a later result cannot be read
+- THEN the pause stays and the proposal waits for the operator
 
 #### Scenario: a choice that can wait for the plan
 - WHEN an opted-in proposal names needs:product without needs-decision

@@ -287,9 +287,11 @@ def test_the_published_policy_discloses_native_edits_and_supplies_the_current_as
 
     before = {"type": "Task", "effort": "High", "id": "not-for-the-guest"}
     monkeypatch.setattr(taxonomy, "current", lambda *_: before, raising=False)
+    monkeypatch.setattr(interactive_result, "resolving", lambda *_: "triage-old:0f")
     grant = review(investigation)
     approved = grant.approved()
     assert approved["issue"]["taxonomy"] == before
+    assert approved["issue"]["answer"] == "triage-old:0f", "the answer that this run is given"
     assert "type and Effort" in operator.shown()[-1]
     task = interactive_consent.task(investigation.repo, approved)
     assert '"assessment"' in task and "Task · High effort" in task

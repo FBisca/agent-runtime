@@ -127,12 +127,13 @@ def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = 
     try:
         ready = [name for name in added if native and name in STATUSES]
         rest = [name for name in added if name not in ready]
-        _send_changes(
-            checkout, endpoint, native, patch, body if body != before.body else None, rest, removed
-        )
+        lifts = [name for name in removed if name == PAUSE]
+        gone = [name for name in removed if name != PAUSE]
+        text = body if body != before.body else None
+        _send_changes(checkout, endpoint, native, patch, text, rest, gone)
         if ready:
             fields = taxonomy.current(checkout, repository, number)
-            labels = (set(stamp.labels) - set(removed)) | set(rest)
+            labels = (set(stamp.labels) - set(gone)) | set(rest)
             now = triage_evidence.read_issue(checkout, repository, number)
             if (
                 fields != {**native, **assessment}
@@ -142,6 +143,8 @@ def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = 
             ):
                 raise PreviewError("classification not confirmed before the status change")
             send(checkout, "POST", f"{endpoint}/labels", {"labels": ready})
+        for name in lifts:  # once all else is on the issue
+            send(checkout, "DELETE", f"{endpoint}/labels/{name}", {})
     except PreviewError as error:
         lost = str(error)
     try:
@@ -163,13 +166,10 @@ def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = 
             or after.title != before.title
             or not _same(after.body, body)
         ):
-            return outcome_of(
-                "failed",
-                lost or "classification incomplete; check the issue",
-                arrived,
-                stepped,
-                seen,
-            )
+            why = lost or "classification incomplete; check the issue"
+            if missing := [name for name in removed if name not in stamped.labels]:
+                why += f"; removed {', '.join(missing)}"
+            return outcome_of("failed", why, arrived, stepped, seen)
     if arrived == added and _same(after.body, body):
         changes = [f"{assessment['type']} · {assessment['effort']} effort"] if patch else []
         if removed:
@@ -200,12 +200,18 @@ def _send_changes(checkout, endpoint, native, patch, body, added, removed) -> No
 
 def _lifted(kept: dict, had: tuple[str, ...], approved: dict | None) -> set[str]:
     """The pause that the operator resolved: by approving what this run proposes for the issue, or
-    by the answer that the run was started with."""
+    by the answer that the run was given, if they did not change it since."""
     if "assessment" not in kept or PAUSE not in had:
         return set()
+    if approved is None:
+        return {PAUSE}
     its = kept["issue"]["repository"], kept["issue"]["number"]
-    resolved = approved is None or interactive_result.follows_answer(kept["assignment"], *its)
-    return {PAUSE} if resolved else set()
+    given = approved.get("answer")
+    return (
+        {PAUSE}
+        if given and given == interactive_result.resolving(*its, kept["assignment"])
+        else set()
+    )
 
 
 def _classification(checkout, kept, had, expected, automatic):
@@ -243,14 +249,14 @@ def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple:
     if read[1].state != "open":
         raise Held("the issue is closed")
     original = dict(approved or {})
-    expected = original.pop("taxonomy", None)
+    expected, _ = original.pop("taxonomy", None), original.pop("answer", None)
     if approved and interactive_consent.reads_as(read) != original:
         raise Held("the issue changed after this run started")
     before, had = read[0], read[1].labels
     lifted = _lifted(kept, had, approved)
     rest = tuple(label for label in had if label not in lifted)
     native, removed = _classification(checkout, kept, rest, expected, approved is not None)
-    removed += sorted(lifted - set(kept["labels"]))  # last, once all else about it was written
+    removed += sorted(lifted - set(kept["labels"]))
     if unknown := [label for label in kept["labels"] if label not in known]:
         raise Held(f"the repository has no label {', '.join(unknown)}")
     if approved:
