@@ -253,6 +253,8 @@ def test_a_finished_triage_shows_its_next_step(world, monkeypatch, card):  # noq
     hc(monkeypatch, terminal, "done")
     world.overview = answered(dispatcher={**status(), "planning": [], "interactive_jobs": [run]})
     screen = world.screen()
+    select(screen, "▸ ")
+    screen.press("right")
     select(screen, "app #7")
     screen.press("right")
     world.settle()
