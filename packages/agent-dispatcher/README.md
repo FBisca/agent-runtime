@@ -73,7 +73,8 @@ that cannot be read open in [`bat`](https://github.com/sharkdp/bat), or in `less
 where `bat` is not installed. `←` or `q` goes back. A live worker's output stays
 on the screen, where it goes on being read.
 
-**Next issue** and the counts describe the queue. **Actions** lists commands:
+**Next issue** opens that issue: what it says, its Next step and what you can start.
+The counts under it describe the queue. **Actions** lists commands:
 `↳` points to the verb and the right column names its target or shortcut.
 For example, the next issue can need verification while **Investigate** targets a
 different one. **Stop** is red.

@@ -239,16 +239,14 @@ def test_a_failed_triage_leaves_once_it_is_set_aside(world, tmp_path):  # noqa: 
 
 
 @pytest.mark.spec("One list by level")
-def test_a_paused_issue_opens_the_list_at_that_issue(world):  # noqa: F811
+def test_a_paused_issue_opens_its_own_card(world):  # noqa: F811
     world.queue = {"queue": {"workspace": "/work", "next": None, "triage": None, "by_step": {},
                              "paused": [{"repository": "acme/app", "number": 9}]}}  # fmt: skip
     screen = world.screen()
     assert "your decision" in " ".join(lines(screen)) and world.written[-1] == BLOCKED
     tui_select(screen, "app #9")
     screen.press("enter")
-    text(screen)  # drawn while the issues are still read
-    assert screen.views[-1].kind == "issues"
-    assert screen.views[-1].selected == ("issue", "acme/app", 9)
+    assert text(screen)[0] == "‹ app #9" and "reading the issue…" in lines(screen)
 
 
 def tui_select(screen, part):

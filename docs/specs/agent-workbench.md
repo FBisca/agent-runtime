@@ -89,7 +89,7 @@ The TUI SHALL list everything the dispatcher runs once, by its level: what needs
 
 #### Scenario: a paused issue
 - WHEN the operator opens an issue that waits for their decision
-- THEN the list of issues opens at it, also when it is still being read
+- THEN its card opens, with what the issue says and what can be done with it
 
 #### Scenario: a pause that was lifted
 - WHEN the issue's pause is lifted on GitHub, or the operator dismissed its question here

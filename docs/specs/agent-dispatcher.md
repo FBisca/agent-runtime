@@ -921,12 +921,16 @@ Dispatcher SHALL let the operator choose any open issue of the configured reposi
 - THEN Dispatcher shows what it says, with its Next step a sentence to a line, one over 320 characters cut to three sentences and said to be longer on GitHub, and offers to investigate it with each prepared agent, under the same approval and limits as the next issue, and to plan it where it is ready to plan and planning has a place
 - AND a plan started there gets the newest triage result kept for that issue
 
+#### Scenario: opened from the main screen
+- WHEN the operator opens the next issue, or one that waits for their decision, from the main screen
+- THEN the same card opens at once and reads the issue meanwhile, offers no agent until it was read, and says so when it could not be read or is no longer open
+
 #### Scenario: S3
 - WHEN the chosen issue has a status past triage or is paused
 - THEN it can be investigated, and what the agent proposes changes the issue only by the operator's word
 
 #### Scenario: S4
-- WHEN anything but the operator's choice in this list, their answer to a run or their word to investigate again names an issue
+- WHEN anything but the operator's choice in this list or on an issue's card, their answer to a run or their word to investigate again names an issue
 - THEN only the queue's pick, or an issue that waits for triage and was investigated before, is accepted
 
 #### Scenario: S5

@@ -1445,6 +1445,9 @@ class Screen:
         """The read an opened screen needs of its own."""
         if view.loading:
             return
+        if view.kind == "issue":
+            self._read_issue(view)
+            return
         if view.kind == "worker":
             work = partial(read_output, view.target[1])
         elif view.kind == "run" and (job := self._job(view.target[1])) and job.get("request"):
@@ -1487,6 +1490,35 @@ class Screen:
                 view.data, view.failure = data, None
 
         self.start(work, done)
+
+    def _read_issue(self, view: View) -> None:
+        """The issue of a card that was opened without the list, which has it already."""
+        workspace, wanted = self._workspace(), view.target[1:]
+        if view.data is not None or not workspace:
+            return
+
+        def find(issues) -> dict | None:
+            return next((i for i in issues if (i["repository"], i["number"]) == wanted), None)
+
+        if self.last_issues and self.last_issues[0] == workspace:
+            view.data = find(self.last_issues[1])
+        view.loading = True
+
+        def done(issues, error):
+            view.loading, view.data = False, None  # what is not read again starts nothing
+            if error:
+                view.failure = str(error) or type(error).__name__
+            elif workspace != self._workspace():
+                view.failure = "workspace changed; go back"
+            else:
+                self.last_issues, view.data = (workspace, issues), find(issues)
+                view.failure = None if view.data else "it is not open any more"
+
+        self.start(partial(issue_list.read, workspace), done)
+
+    def _issue_view(self, repository: str, number: int, name: str = "", data=None) -> View:
+        name = name or repository.rpartition("/")[2]
+        return View("issue", (f"{name} #{number}", repository, number), data=data)
 
     def _read_asked(self, view: View, request: str) -> None:
         """What this run asks before it starts, read once."""
@@ -1817,7 +1849,7 @@ class Screen:
         if view.kind == "issues":
             return self._issue_rows(view, room)
         if view.kind == "issue":
-            return self._issue_card(view.data, room)
+            return self._issue_card(view, room)
         inner, needs = room - 4, self._needs()
         loudest = needs[0]["level"] if needs else attention.NOTHING
         top = card(
@@ -2922,8 +2954,9 @@ class Screen:
                     "your review": "review",
                 }.get(word, word)
             line = phrase(room, *parts, right=word, tail=style)
-            act = partial(self._open, View("issue", (f"{name} #{issue['number']}",), data=issue))
-            rows.append(Row(line, ("issue", issue["repository"], issue["number"]), act))
+            its = issue["repository"], issue["number"]
+            act = partial(self._open, self._issue_view(*its, name, issue))
+            rows.append(Row(line, ("issue", *its), act))
         return rows or wrapped(room, "No open issue matches.", "dim")
 
     def _assessment(self, room: int, issue: dict) -> list[Row]:
@@ -2984,9 +3017,15 @@ class Screen:
             return [*rows, Row(line, ("proposal", assignment), read, enters=True)]
         return []
 
-    def _issue_card(self, issue: dict, room: int) -> list[Row]:
-        """One issue of the list, and the agents that can plan or investigate it."""
-        workspace = self._workspace()
+    def _issue_card(self, view: View, room: int) -> list[Row]:
+        """One open issue, and the agents that can plan or investigate it."""
+        workspace, issue = self._workspace(), view.data
+        if issue is None:
+            of = {"repository": view.target[1], "number": view.target[2]}
+            said = [Row(Line("reading the issue…", style="dim"))]
+            if view.failure and not view.loading:
+                said = wrapped(room, f"the issue was not read: {view.failure}", "need")
+            return [*said, Row(Line()), *self._github_rows(room, of)]
         rows = wrapped(room, issue["title"], "head")
         rows += self._assessment(room, issue)
         facts = (*issue["labels"], issue["word"], issue_list.age(issue, self.clock()))
@@ -2995,6 +3034,8 @@ class Screen:
             rows += [Row(Line()), *step]
         rows += [Row(Line()), *wrapped(room, issue["said"])[:8], Row(Line())]
         status, installed = self._status(), self._installed()
+        if view.loading:
+            return [*rows, Row(Line("reading what it says now…", style="dim"))]
         if status is None or self.agents is None or not workspace:
             return [*rows, Row(Line("reading which agents can start…", style="dim"))]
         rows.append(Row(Line("Actions", style="work head")))
@@ -3143,7 +3184,9 @@ class Screen:
             return rows + wrapped(room, self.queue["way_out"], "dim")
         if upcoming := found["next"]:
             line = fit(room, issue_name(upcoming), step_word(upcoming["step"]))
-            rows.append(Row(line._replace(tail="next")))
+            its = upcoming["repository"], upcoming["number"]
+            act = partial(self._open, self._issue_view(*its))
+            rows.append(Row(line._replace(tail="next"), ("next", *its), act, enters=True))
         else:
             rows.append(Row(Line("no next issue", style="dim")))
         counts = (f"{count} {step_word(step)}" for step, count in found["by_step"].items())
@@ -3168,9 +3211,9 @@ class Screen:
         if run:
             return self._run_row(run, line)
         if kind == attention.PAUSED:
-            issue = ("issue", item["project"], int(item["ticket"][1:]))
-            view = View("issues", selected=issue)
-            return Row(line, ("paused", *issue[1:]), partial(self._open, view), enters=True)
+            its = item["project"], int(item["ticket"][1:])
+            act = partial(self._open, self._issue_view(*its))
+            return Row(line, ("paused", *its), act, enters=True)
         # Held by the repository: a project's name can pass to another one that shares a folder.
         for project in self._projects():
             if project["name"] == item["project"] and self._plan(project["repo"], item["plan"]):
@@ -3539,8 +3582,8 @@ class Screen:
 
     def _found(self, view: View, rows: list[Row]) -> int | None:
         """Where the selected row is now. One that left the data is never replaced."""
-        if view.selected is None or (view.kind == "issues" and view.data is None):
-            return None  # nothing is chosen, or what it stands in is still being read
+        if view.selected is None:
+            return None
         for index, row in enumerate(rows):
             if row.key == view.selected:
                 return index

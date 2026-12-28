@@ -91,6 +91,40 @@ def test_i_lists_every_open_issue_by_repository(world, ran):  # noqa: F811
     assert "Lists load from the phone" in said and "blocked" in said
 
 
+def upcoming(world, number=30, repository=WEB):  # noqa: F811
+    return shows(world, next={"repository": repository, "number": number, "step": "planning"})
+
+
+def test_the_next_issue_opens_its_card_from_the_main_screen(world, ran):  # noqa: F811
+    screen = upcoming(world)
+    select(screen, "web #30")
+    screen.press("enter")
+    assert "reading the issue…" in whole(screen) and "Plan with" not in whole(screen)
+    world.settle()
+    assert "Rope climbs use a rope" in whole(screen) and "Plan with Pi" in whole(screen)
+    screen.press("left")
+    assert len(screen.views) == 1
+    select(screen, "web #30")
+    screen.press("right")
+    said = whole(screen)
+    assert "Rope climbs use a rope" in said, "what was read before stands there at once"
+    assert "Plan with" not in said and "reading what it says now…" in said
+
+
+@pytest.mark.parametrize("read, why", [
+    (lambda _workspace: ISSUES, "it is not open any more"),
+    (lambda _workspace: 1 / 0, "division by zero"),
+])  # fmt: skip
+def test_a_next_issue_that_cannot_be_shown_says_why(world, ran, monkeypatch, read, why):  # noqa: F811
+    monkeypatch.setattr(issue_list, "read", read)
+    screen = upcoming(world, number=99)
+    select(screen, "web #99")
+    screen.press("enter")
+    world.settle()
+    assert f"the issue was not read: {why}" in whole(screen)
+    assert "Open on GitHub" in whole(screen) and "Investigate" not in whole(screen)
+
+
 def assessed(monkeypatch):
     found = [
         listed(APP, 7, "Old bug", "blocked", labels=["independent"]),
