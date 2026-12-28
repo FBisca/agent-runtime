@@ -53,6 +53,9 @@ from . import (
 )
 from .reading import REASONS, clean
 
+# What a check is said to be about, as the runtime names it; the screen starts without the runtime.
+CHECK_REPOSITORY = "synthetic-example/readiness-check"
+GITHUB = "GitHub"  # what the outcome of opening an issue there is called
 # The way back from an agent's session. hc's own key could close an outer one instead.
 BACK = "Ctrl+] back"
 # Reading every project starts several programs for each checkout; reading the runs starts one.
@@ -348,6 +351,12 @@ def issue_name(hold: dict) -> str:
     if not repository:
         return str(hold.get("assignment_id"))
     return f"{repository.split('/')[-1]} #{hold.get('number')}"
+
+
+def open_issue(url: str) -> str:
+    """Open the issue in this Mac's browser. The address is said, for who reads this elsewhere."""
+    run_command(["open", url], 10)
+    return f"opened on this Mac, {url}"
 
 
 def step_word(step) -> str:
@@ -1705,7 +1714,7 @@ class Screen:
 
     def _finished(self) -> None:
         """A popup closes once all that was started from it went well and needs it no more."""
-        failed = any(outcome["failed"] for outcome in self.outcomes)
+        failed = any(said["failed"] and said["label"] != GITHUB for said in self.outcomes)
         self.over = self.pick and not (self.waits or failed or self.starting == "command")
 
     def close(self) -> None:
@@ -1736,7 +1745,11 @@ class Screen:
         outcome = {"label": label, "text": f"{label}: running…", "failed": False, "running": True}
         # A popup is all the operator sees, so it goes on saying what still waits for them.
         waits = self.waits - {label} if self.pick else set()
-        kept = [old for old in self.outcomes if old["running"] or old["label"] in waits]
+        kept = [
+            old
+            for old in self.outcomes
+            if old["running"] or old["label"] in waits or (label == GITHUB != old["label"])
+        ]
         self.outcomes = [*kept, outcome]
 
         def done(result, error):
@@ -1989,7 +2002,13 @@ class Screen:
             rows,
             *(self._ask_rows(inner, plan, by) for by in ("plan", "reviewer") if said),
             section(inner, "Team", "work", team, f"Enter to open, {BACK}" if chosen else ""),
-            section(inner, "Actions", "work", actions, "Enter to run"),
+            section(
+                inner,
+                "Actions",
+                "work",
+                [*actions, *self._github_rows(inner, plan)],
+                "Enter to run",
+            ),
             waiting=style == "need",
         )
 
@@ -2513,6 +2532,7 @@ class Screen:
         if asked.get("text"):
             what = "model, account"
             actions.append(self._read_row(inner, "all details", what, lambda: asked["text"], "txt"))
+        actions += self._github_rows(inner, job)
         return card(
             room,
             title,
@@ -2548,7 +2568,8 @@ class Screen:
         needs = (f"{counted(asks, 'answer')}", "need") if asks else ("nothing", "ok")
         rows = [Row(phrase(inner, ("Needs you  ", "dim"), needs))]
         rows += past_limits(inner, job) + self._team_rows(inner, job)
-        actions = section(inner, "Actions", "work", [*self._actions(inner, job)], "Enter to run")
+        actions = [*self._actions(inner, job), *self._github_rows(inner, job)]
+        actions = section(inner, "Actions", "work", actions, "Enter to run")
         return card(room, title, self._about(inner, job), rows, actions, waiting=bool(asks))
 
     def _over_card(self, view: View, job: dict, room: int) -> list[Row]:
@@ -2603,6 +2624,7 @@ class Screen:
             actions.append(
                 self._read_row(inner, "conversation", job["ran_at"], lambda: view.data, "txt")
             )
+        actions += self._github_rows(inner, job)
         return card(
             room,
             title,
@@ -2657,6 +2679,14 @@ class Screen:
             self.asked_at = self.clock()
 
         self._act(label, work, ended)
+
+    def _github_rows(self, room: int, of: dict) -> list[Row]:
+        """What opens the issue of a run, a plan, a build or the list; a check is about none."""
+        if of["repository"] == CHECK_REPOSITORY:
+            return []
+        url = f"https://github.com/{of['repository']}/issues/{of['number']}"
+        line = action_line(room, "Open on GitHub", issue_name(of))
+        return [Row(line, ("github", url), partial(self._act, GITHUB, partial(open_issue, url)))]
 
     def _read_row(self, room: int, what: str, named: str, read, language: str) -> Row:
         line = action_line(room, f"Read {what}", named)
@@ -2850,12 +2880,12 @@ class Screen:
                 line = phrase(room, ("↳ ", "work"), (f"Plan with {AGENTS[provider]}", "head"))
                 rows.append(Row(line, ("plan", provider, named), self._chosen(start)))
         if not installed:
-            return [*rows, *wrapped(room, "No agent is prepared to investigate.", "dim")]
+            rows += wrapped(room, "No agent is prepared to investigate.", "dim")
         for provider in installed:
             rows += self._agent_rows(
                 room, "Investigate", target, workspace, provider, named, "list"
             )
-        return rows
+        return rows + self._github_rows(room, issue)
 
     def _chosen(self, start):
         """`start`, after which the main screen shows how it goes; a popup stays to say it."""
@@ -3267,7 +3297,9 @@ class Screen:
         if drawing:
             self.previewed = None
             if view.selected is None and not view.lost:
-                view.selected = next((row.key for row in rows if row.open), None)
+                # Opening GitHub is never what Enter does first: a run's own action may come later.
+                keys = (row.key for row in rows if row.open and row.key)
+                view.selected = next((key for key in keys if key[0] != "github"), None)
         key = view.selected
         if key and key[0] == "start" and (key[3] or key[4]):
             at = self._found(view, rows)

@@ -1142,6 +1142,8 @@ and returns, printing the assignment id. In that child:
 5. A proposal that was not applied stands under **Needs you** as **approve result**. Open it
    for the reason, then choose **Approve**, which updates the issue as it is now,
    or **Leave the issue as it is**.
+   **Open on GitHub** opens the issue in this Mac's browser and shows its address. Every
+   screen about one issue has it: a run, a plan, a build and an issue of the list.
 6. One that needs your decision says **your decision** there. Choose **Answer and continue**,
    read what it asks and [write your answer](#writing-to-an-agent). The same agent then
    investigates the issue again with it. The answer stays on this Mac and goes to that agent

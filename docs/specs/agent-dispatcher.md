@@ -884,6 +884,21 @@ Dispatcher SHALL let the operator start and review a check or the eligible queue
 - WHEN the candidate or request is no longer the one displayed
 - THEN the action cannot silently target another assignment
 
+### Requirement: Open an issue on GitHub
+Every screen about one issue SHALL open that issue on GitHub: a triage run, a plan, a build and an issue of the list.
+
+#### Scenario: S1
+- WHEN the operator chooses Open on GitHub
+- THEN the issue opens in the browser of the Mac that runs Dispatcher, and its address or the reason it did not open is shown
+
+#### Scenario: S2
+- WHEN the run is a check on synthetic data
+- THEN nothing is offered to open
+
+#### Scenario: S3
+- WHEN a screen has no other action yet, or another failure stands on it
+- THEN Enter opens nothing until the operator moves to Open on GitHub, an action that comes later is selected first, and opening the issue keeps that failure in sight
+
 ### Requirement: Choose any open issue
 Dispatcher SHALL let the operator choose any open issue of the configured repositories, whatever its state, and start what can be done with it.
 
