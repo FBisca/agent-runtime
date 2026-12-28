@@ -568,8 +568,17 @@ Dispatcher SHALL apply a completed proposal only to the investigated issue’s l
 
 #### Scenario: the assessment needs a decision
 - WHEN the opted-in proposal states a question followed by a recommendation
-- THEN the host posts needs-decision before the assessment and Next step, with no ready status or removal of a pause
-- AND a previously paused, changed or post-triage issue waits for review without a write
+- THEN the host posts needs-decision before the assessment and Next step, with no ready status
+- AND a previously paused, changed or post-triage issue waits for review without a write, unless the operator resolved the pause
+
+#### Scenario: the operator resolves the pause
+- WHEN an opted-in proposal is applied to an issue with needs-decision, and the operator approved it, or answered the question of the last result before it
+- THEN the host removes needs-decision after its other changes, unless the proposal asks again, and says so
+- AND it never removes blocked, and an answer to an older question lifts no later pause
+
+#### Scenario: a choice that can wait for the plan
+- WHEN an opted-in proposal names needs:product without needs-decision
+- THEN it is accepted, and the issue can be planned
 
 #### Scenario: the issue still reads as it did when the run was approved
 - WHEN the guest is gone and the issue still reads as it did when the run was approved
@@ -592,7 +601,7 @@ Dispatcher SHALL let the operator answer a proposal that asks for a decision and
 
 #### Scenario: a published decision still needs the operator
 - WHEN a completed update published the decision pause
-- THEN Dispatcher offers Answer and continue or a local dismissal, not Approve, and the pause stays on GitHub
+- THEN Dispatcher offers Answer and continue or a local dismissal, not Approve, and the pause stays on GitHub until the run that got the answer is applied
 - AND a previously settled proposal without an assessment stays settled
 
 #### Scenario: the operator answers a proposal that needs a decision

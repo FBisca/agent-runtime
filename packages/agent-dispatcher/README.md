@@ -1026,8 +1026,9 @@ Dispatcher may correct both fields and replace superseded type labels (`bug`, `f
 It preserves unrelated labels. Independence must be confirmed again and never grants approval.
 
 An opted-in decision posts `needs-decision` first, then the assessment and a public question
-and recommendation in Next step. **Answer and continue** still asks for your decision.
-It does not lift the pause. Resolve it on GitHub; until then new proposals wait for review.
+and recommendation in Next step. **Answer and continue** takes your decision, and once the
+run that got it ends, Dispatcher removes `needs-decision`. **Approve** on a held proposal
+removes it too. It never removes `blocked`: do that on GitHub.
 **Dismiss question** clears the local request without changing anything on GitHub.
 Edits are separate requests. An interrupted or unverified change needs inspection, not a retry.
 

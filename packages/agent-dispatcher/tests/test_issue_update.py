@@ -1,6 +1,7 @@
 """A kept proposal applied to its own issue, against a GitHub this file keeps in memory."""
 
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -76,6 +77,7 @@ def approved():
 
 def proposal(**over):
     return {
+        "assignment": "triage-new",
         "issue": {"repository": REPO, "number": 7},
         "labels": ["bug", "status:ready-to-plan"],
         "next_step": "Plan it.",
@@ -235,12 +237,89 @@ def test_a_short_answer_is_not_a_substring_ban_on_the_next_step(classified, monk
     assert done["state"] == "updated", done
 
 
-def test_a_pause_is_not_given_a_ready_status_even_on_manual_apply(classified):
-    classified.issue["labels"].append({"name": "needs-decision"})
-    done = issue_update.apply(
-        HERE, proposal(assessment=CHOICE["assessment"], labels=["status:ready-to-plan"]), None
-    )
+PLANNED: dict = {
+    "assessment": CHOICE["assessment"],
+    "labels": ["debt", "needs:product", "status:ready-to-plan"],
+}
+
+
+def test_a_blocked_issue_is_not_given_a_ready_status_even_on_manual_apply(classified):
+    classified.issue["labels"] += [{"name": "blocked"}, {"name": "needs-decision"}]
+    done = issue_update.apply(HERE, proposal(**PLANNED), None)
     assert done["state"] == "held" and not classified.writes
+
+
+def test_the_operators_approval_lifts_their_pause_after_all_else(classified):
+    classified.issue["labels"].append({"name": "needs-decision"})
+    done = issue_update.apply(HERE, proposal(**PLANNED), None)
+    assert done["state"] == "updated" and "needs-decision" in done["reason"], done
+    assert set(classified.names()) == {"keep-me", "impact:low", *PLANNED["labels"]}
+    deleted = [where for how, where, _ in classified.writes if how == "DELETE"]
+    assert deleted[-1].endswith("/needs-decision")
+
+
+def test_a_pause_stays_when_the_issue_could_not_be_changed(classified, monkeypatch):
+    classified.issue["labels"].append({"name": "needs-decision"})
+
+    def refused(*_args):
+        raise PreviewError("no")
+
+    monkeypatch.setattr(issue_update, "send", refused)
+    assert issue_update.apply(HERE, proposal(**PLANNED), None)["state"] == "failed"
+    assert "needs-decision" in classified.names()
+
+
+@pytest.fixture
+def results(monkeypatch, tmp_path):
+    """Keeps a result of the issue, with what the operator answered."""
+    from agent_dispatcher import interactive_result
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    folder = tmp_path / "agent-dispatcher" / "triage-results"
+    folder.mkdir(parents=True)
+    record: dict = dict.fromkeys(("route", "terminal", "outcome", "next_step"), "x")
+    record |= dict.fromkeys(("labels", "evidence", "missing_checks", "gaps", "open_questions"), [])
+    record |= {"revisions": {}, "complete": True, "handoff": None}
+
+    def keep(name, at, answer="", **over):
+        its = {"assignment": name, "issue": {"repository": REPO, "number": 7}}
+        path = folder / f"{name}.json"
+        path.write_text(json.dumps({**record, **its, **over}))
+        os.utime(path, (at, at))
+        if answer:
+            interactive_result.note_answer(name, answer)
+
+    return keep
+
+
+ASKS = {"labels": ["needs-decision"], "next_step": "Build it? I would."}
+
+
+@pytest.mark.parametrize("again", [False, True], ids=["goes on", "asks again"])
+def test_an_answer_lifts_the_pause_it_answers_without_another_approval(classified, results, again):
+    results("triage-old", 100, "Go ahead.", **ASKS)
+    results("triage-new", 200)
+    classified.issue["labels"].append({"name": "needs-decision"})
+    done = applied({**approved(), "taxonomy": NATIVE}, **(CHOICE if again else PLANNED))
+    assert done["state"] == "updated", done
+    assert ("needs-decision" in classified.names()) is again
+
+
+@pytest.mark.parametrize("case", ["no answer", "an older question", "blocked too"])
+def test_a_pause_that_the_answer_does_not_settle_stays(classified, results, case):
+    results("triage-old", 100, "" if case == "no answer" else "Go ahead.", **ASKS)
+    if case == "an older question":
+        results("triage-between", 150)
+    if case == "blocked too":
+        classified.issue["labels"].append({"name": "blocked"})
+    classified.issue["labels"].append({"name": "needs-decision"})
+    done = applied({**approved(), "taxonomy": NATIVE}, **PLANNED)
+    assert done["state"] == "held" and not classified.writes
+
+
+def test_a_choice_that_can_wait_for_the_plan_needs_no_pause():
+    step = "Plan it. The plan asks which of the two."
+    assert taxonomy.valid(PLANNED["assessment"], PLANNED["labels"], step)
 
 
 def test_an_agent_cannot_apply_a_ready_status_to_an_unconfirmed_native_change(

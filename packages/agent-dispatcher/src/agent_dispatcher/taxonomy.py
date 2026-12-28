@@ -94,7 +94,7 @@ def current(checkout: Path, repository: str, number: int) -> dict:
 
 
 def obsolete(had: tuple[str, ...], labels: list[str], kind: str) -> list[str]:
-    """Only withdraw known labels superseded by this assessment. Pauses are never withdrawn."""
+    """Only withdraw known labels superseded by this assessment. A pause is lifted elsewhere."""
     wanted = set(labels)
     replace = {name for name, old in KINDS.items() if old != kind}
     replace.add("independent")  # independence must be affirmed on each assessment
@@ -129,8 +129,6 @@ def valid(assessment, labels: list[str], step: str) -> bool:
     if len(names & IMPACT) > 1:
         return False
     if "independent" in names and names & (NEEDS | {"blocked", "needs-decision"}):
-        return False
-    if "needs:product" in names and "needs-decision" not in names:
         return False
     if "needs-decision" in names:
         question, _, advice = step.partition("?")

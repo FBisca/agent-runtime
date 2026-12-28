@@ -113,15 +113,14 @@ def dismissed(status: dict) -> set[tuple[str, str]]:
     """The issues whose latest triage asked for a decision that the operator waved aside here."""
     latest: dict = {}
     for job in status.get("interactive_jobs", ()):  # the newest comes first
-        latest.setdefault((job["repository"], f"#{job['number']}"), job.get("update") or {})
-    return {
-        issue
-        for issue, update in latest.items()
-        if update.get("state") == "left"
-        or update.get("state") == "updated"
-        and "needs-decision" in update.get("added", ())
-        and not update.get("pending_decision")
-    }
+        latest.setdefault((job["repository"], f"#{job['number']}"), job)
+    return {issue for issue, job in latest.items() if _waved_aside(job)}
+
+
+def _waved_aside(job: dict) -> bool:
+    update = job.get("update") or {}
+    settled = update.get("state") == "updated" and not update.get("pending_decision")
+    return update.get("state") == "left" or bool(settled and job.get("asks"))
 
 
 def goes_on(run: dict) -> bool:

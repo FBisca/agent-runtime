@@ -92,9 +92,11 @@ books cost 2 euros." Use plain words, with no file, no name from the code and no
 planner must also know goes in handoff. Leave the issue so that somebody can act on it: give it the status that the project's
 rules let triage give for what you found. If they have none for it, next_step says what should
 happen next and who does it, because no run picks the issue up again until it changes; if that is a
-choice of the owner's, propose "needs-decision" instead. Propose "needs-decision" only for a choice that no rule, decision or source settles and
-that belongs to the project's owner; next_step then says the choice and what you recommend. The
-host asks them.
+choice of the owner's that can't wait for a plan, propose "needs-decision" instead. That stops the work and alerts the owner,
+so all of this must be true: no rule, decision or source settles the choice and it belongs to the owner; the answer
+decides whether to do the work at all, or a wrong guess would waste the plan; and it is one question. next_step then
+says the choice, its options and what you recommend. The host asks them. A choice that a plan can show with a
+recommendation is not one: let the issue be planned, and say in handoff what the plan has to ask.
 """
 LEGACY_DECISION = "Omit assessment. The host writes nothing when it asks for a decision.\n"
 
@@ -361,6 +363,22 @@ def asked(kept: dict) -> list[str]:
 def answered(assignment: str) -> bool:
     """Whether the operator's answer to this assignment's proposal is kept."""
     return _path(assignment).with_suffix(".answer.json").exists()
+
+
+def follows_answer(assignment: str, repository: str, number: int) -> bool:
+    """Whether the last result of this issue before this assignment's asked the operator for a
+    decision, and they answered it. An answer to an older question settles no later pause."""
+    found = []
+    for path in _path("any").parent.glob("*.json"):
+        if path.stem == assignment or not ASSIGNMENT.fullmatch(path.stem):
+            continue  # its own, or a note that stands beside a result
+        try:
+            issue, at = reopen(path.stem)["issue"], path.stat().st_mtime_ns
+        except (Unavailable, OSError):
+            continue
+        if (issue["repository"].casefold(), issue["number"]) == (repository.casefold(), number):
+            found.append((at, path.stem))
+    return bool(found) and asks(max(found)[1]) and answered(max(found)[1])
 
 
 def answers(repository: str, number: int) -> list[tuple[list[str], str]]:
