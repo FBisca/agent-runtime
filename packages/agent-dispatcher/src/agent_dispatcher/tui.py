@@ -31,7 +31,6 @@ from typing import Any, NamedTuple
 
 from agent_orchestrator import plan as yaml_plan
 from agent_orchestrator import workbench, workbench_needs
-from agent_runtime.interactive_triage import CHECK_REPOSITORY
 
 from . import (
     controls,
@@ -54,6 +53,9 @@ from . import (
 )
 from .reading import REASONS, clean
 
+# What a check is said to be about, as the runtime names it; the screen starts without the runtime.
+CHECK_REPOSITORY = "synthetic-example/readiness-check"
+GITHUB = "GitHub"  # what the outcome of opening an issue there is called
 # The way back from an agent's session. hc's own key could close an outer one instead.
 BACK = "Ctrl+] back"
 # Reading every project starts several programs for each checkout; reading the runs starts one.
@@ -1712,7 +1714,7 @@ class Screen:
 
     def _finished(self) -> None:
         """A popup closes once all that was started from it went well and needs it no more."""
-        failed = any(outcome["failed"] for outcome in self.outcomes)
+        failed = any(said["failed"] and said["label"] != GITHUB for said in self.outcomes)
         self.over = self.pick and not (self.waits or failed or self.starting == "command")
 
     def close(self) -> None:
@@ -1743,7 +1745,11 @@ class Screen:
         outcome = {"label": label, "text": f"{label}: running…", "failed": False, "running": True}
         # A popup is all the operator sees, so it goes on saying what still waits for them.
         waits = self.waits - {label} if self.pick else set()
-        kept = [old for old in self.outcomes if old["running"] or old["label"] in waits]
+        kept = [
+            old
+            for old in self.outcomes
+            if old["running"] or old["label"] in waits or (label == GITHUB != old["label"])
+        ]
         self.outcomes = [*kept, outcome]
 
         def done(result, error):
@@ -2526,8 +2532,7 @@ class Screen:
         if asked.get("text"):
             what = "model, account"
             actions.append(self._read_row(inner, "all details", what, lambda: asked["text"], "txt"))
-        # Until its question is read, a second Enter would open this instead of answering it.
-        actions += self._github_rows(inner, job) if asked else []
+        actions += self._github_rows(inner, job)
         return card(
             room,
             title,
@@ -2681,7 +2686,7 @@ class Screen:
             return []
         url = f"https://github.com/{of['repository']}/issues/{of['number']}"
         line = action_line(room, "Open on GitHub", issue_name(of))
-        return [Row(line, ("github", url), partial(self._act, "GitHub", partial(open_issue, url)))]
+        return [Row(line, ("github", url), partial(self._act, GITHUB, partial(open_issue, url)))]
 
     def _read_row(self, room: int, what: str, named: str, read, language: str) -> Row:
         line = action_line(room, f"Read {what}", named)
@@ -3292,7 +3297,9 @@ class Screen:
         if drawing:
             self.previewed = None
             if view.selected is None and not view.lost:
-                view.selected = next((row.key for row in rows if row.open), None)
+                # Opening GitHub is never what Enter does first: a run's own action may come later.
+                keys = (row.key for row in rows if row.open and row.key)
+                view.selected = next((key for key in keys if key[0] != "github"), None)
         key = view.selected
         if key and key[0] == "start" and (key[3] or key[4]):
             at = self._found(view, rows)
