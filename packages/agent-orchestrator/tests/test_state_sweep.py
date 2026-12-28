@@ -38,6 +38,18 @@ def plant(state, key, slug, plan_state="ARCHIVED", digests=(), days=30):
     return ledger, run_dir
 
 
+def plant_ci(parent, sha, days):
+    """One finished local CI run, last written `days` ago."""
+    directory = parent / ("local-ci-" + sha)
+    directory.mkdir(parents=True)
+    at = (datetime.now(timezone.utc) - timedelta(days=days)).timestamp()
+    for name in ("ci.log", "exit"):
+        (directory / name).write_text("0\n", encoding="utf-8")
+        os.utime(directory / name, (at, at))
+    os.utime(directory, (at, at))
+    return directory
+
+
 class SweepTests(unittest.TestCase):
     def setUp(self):
         self.state = Path(tempfile.mkdtemp())
@@ -49,14 +61,14 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(left, [])  # nothing of it is left, snapshots included
         self.assertFalse(ledger.exists() or run_dir.exists())
 
-    def test_an_archived_plan_younger_than_14_days_is_kept(self):
-        ledger, run_dir = plant(self.state, "r-1", "recent", digests=("d1",), days=13)
+    def test_an_archived_plan_younger_than_30_days_is_kept(self):
+        ledger, run_dir = plant(self.state, "r-1", "recent", digests=("d1",), days=29)
         prune.sweep(self.state)
         self.assertTrue(ledger.is_file() and run_dir.is_dir())
         self.assertTrue((self.state / "approvals" / "d1" / "plan.yaml").is_file())
 
-    def test_an_archived_plan_14_days_old_is_swept(self):
-        ledger, run_dir = plant(self.state, "r-1", "aged", digests=("d1",), days=14)
+    def test_an_archived_plan_30_days_old_is_swept(self):
+        ledger, run_dir = plant(self.state, "r-1", "aged", digests=("d1",), days=30)
         prune.sweep(self.state)
         self.assertFalse(ledger.exists() or run_dir.exists())
 
@@ -84,6 +96,42 @@ class SweepTests(unittest.TestCase):
         events.append(run_dir / "events.jsonl", "start", pid=os.getpid())
         prune.sweep(self.state)
         self.assertTrue(ledger.is_file() and run_dir.is_dir())
+
+    def test_ci_runs_30_days_old_go_and_the_rest_of_the_plan_stays(self):
+        for plan_state in ("RUNNING", "ACCEPTED", "ARCHIVED"):
+            with self.subTest(plan_state):
+                ledger, run_dir = plant(self.state, "r-1", plan_state, plan_state, days=1)
+                old = [plant_ci(run_dir, "base-a", 31), plant_ci(run_dir / "t1", "b", 31)]
+                recent = plant_ci(run_dir / "t1", "c", 29)
+                (run_dir / "t1" / "task.md").write_text("x")
+                prune.sweep(self.state)
+                self.assertFalse(any(directory.exists() for directory in old))
+                self.assertTrue((recent / "ci.log").is_file())
+                self.assertTrue(ledger.is_file() and (run_dir / "t1" / "task.md").is_file())
+
+    def test_an_old_ci_run_that_was_written_to_again_is_kept(self):
+        _, run_dir = plant(self.state, "r-1", "live", plan_state="RUNNING")
+        directory = plant_ci(run_dir / "t1", "a", 31)
+        (directory / "ci.log").write_text("again")
+        prune.sweep(self.state)
+        self.assertTrue(directory.is_dir())
+
+    def test_an_old_ci_run_that_still_has_its_worktree_is_kept(self):
+        _, run_dir = plant(self.state, "r-1", "live", plan_state="RUNNING")
+        directory = plant_ci(run_dir / "t1", "a", 31)
+        (directory / "tree").mkdir()
+        at = (datetime.now(timezone.utc) - timedelta(days=31)).timestamp()
+        os.utime(directory / "tree", (at, at))
+        os.utime(directory, (at, at))
+        prune.sweep(self.state)
+        self.assertTrue(directory.is_dir())
+
+    def test_old_ci_runs_of_a_live_driver_are_kept(self):
+        _, run_dir = plant(self.state, "r-1", "live", plan_state="RUNNING")
+        directory = plant_ci(run_dir / "t1", "a", 31)
+        events.append(run_dir / "events.jsonl", "start", pid=os.getpid())
+        prune.sweep(self.state)
+        self.assertTrue(directory.is_dir())
 
 
 class SweepTriggerTests(RunFixture, unittest.TestCase):
