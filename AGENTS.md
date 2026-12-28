@@ -40,6 +40,13 @@ must not undo a newer result or move a keypress to another target.
 Test with a slow read still pending. Measure time to visible feedback separately from time to
 completion, with many checkouts. Check that the work per keypress stays independent of their count.
 
+## Everything that asks for the operator has a level
+
+Before you add or change a screen, alert, message or channel in Dispatcher, read
+[Levels of attention](packages/agent-dispatcher/README.md#levels-of-attention). Take the level from
+`packages/agent-dispatcher/src/agent_dispatcher/attention.py`, and add a new kind of event there.
+Never decide a level in the channel itself.
+
 ## The orchestrator serves any repository
 
 `packages/agent-orchestrator` drives workers in repositories of any language, runner and shell, so

@@ -73,7 +73,8 @@ that cannot be read open in [`bat`](https://github.com/sharkdp/bat), or in `less
 where `bat` is not installed. `←` or `q` goes back. A live worker's output stays
 on the screen, where it goes on being read.
 
-**Next issue** and the counts describe the queue. **Actions** lists commands:
+**Next issue** opens that issue: what it says, its Next step and what you can start.
+The counts under it describe the queue. **Actions** lists commands:
 `↳` points to the verb and the right column names its target or shortcut.
 For example, the next issue can need verification while **Investigate** targets a
 different one. **Stop** is red.
@@ -149,7 +150,9 @@ its time since it was last started. `●` is working, `◇` waits for its next s
 
 A project you fold stays folded the next time you start the screen.
 
-The first card is one list, by how loudly each thing asks for you:
+### Levels of attention
+
+Every screen, alert and message follows the same four levels. The first card is one list by level:
 
 | Level | What it shows | Herdr's Inbox |
 |---|---|---|
@@ -158,8 +161,22 @@ The first card is one list, by how loudly each thing asks for you:
 | **Working**, blue | what an agent works on. Its mark moves, and stands still while only GitHub or a release is waited for | working |
 | `▸ 4 done` | what is over, until you open it | idle |
 
-The rule is in `attention.py`, and `overview --json` gives each item its `level`, `word`,
-`says` and `event`. A channel tells you of each `event` once.
+A new screen, alert or channel keeps to these rules:
+
+- **The level comes from what happened, not from the channel.** `attention.py` decides it, and
+  `overview --json` gives each item its `level`, `word`, `says` and `event`.
+- **Urgent alerts you, ready tells you quietly.** Work that goes on, or is over, sends nothing.
+- **Each `event` is told once.** A new one is told even if an older one still waits.
+- **Looking at it doesn't settle it.** It stays on the list until you act.
+- **What an agent can solve alone isn't urgent.** A spending limit is only when it stops work
+  that had started.
+- **A ready plan with an open question is urgent.** One that only needs your yes is ready.
+- **A message holds no secret, log, code or private content.** The full story stays here.
+- **If a channel fails, the work goes on.**
+
+A project can say in its own rules when an issue gets `needs-decision`. It can't change the levels.
+
+### Keys and status
 
 For a plan that you drive yourself, a decision or a stopped driver is listed once it is two
 minutes old and the lead isn't working, and a step that is yours once no other ticket of its
