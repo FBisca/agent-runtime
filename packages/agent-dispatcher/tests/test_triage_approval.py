@@ -285,6 +285,7 @@ def starts(world, ran, asked, monkeypatch):  # noqa: F811
     def start(screen, label, said=LATE):
         late["said"] = said
         select(screen, label)
+        later(world)
         run = {**pending(assignment_id=RUN), "route": "claude-code"}
         world.overview = triage(run, needs=[("approval", run)])
         typed(world, screen, ["enter"])
@@ -329,6 +330,7 @@ def test_a_run_does_not_come_up_over_what_the_operator_went_on_to(  # noqa: F811
     screen = shows(world)
     typed(world, screen, ["i", "7", "enter"])
     select(screen, "Investigate with Claude")
+    later(world)
     screen.press("enter")
     work, done = world.jobs.pop(0)
     done(work(), None)
