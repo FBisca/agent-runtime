@@ -267,7 +267,7 @@ def test_dispatcher_takes_the_check_decision_at_its_own_terminal(  # noqa: PLR09
 
         phone = Terminal(screen)
         try:
-            phone.until(b"approve start")
+            phone.until(b"once you approve")
             phone.until(b"no active plans")  # not the plans of whoever runs this
             phone.type(b"\r")
             phone.until(b"Review")

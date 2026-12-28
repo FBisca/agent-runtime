@@ -62,6 +62,8 @@ BACK = "Ctrl+] back"
 # Reading every project starts several programs for each checkout; reading the runs starts one.
 REFRESH_SECONDS = 60
 FOLLOW_SECONDS = 120  # between two looks at what became of the builds that were merged
+QUEUE_SECONDS = 300  # between two looks at the issues, where the operator may lift a pause
+HEARD_SECONDS = 1  # that `working` stands between two alerts, for Herdr to see both
 FREE_SECONDS = 300  # between two tries to free the slot of a run whose end is not proven
 RUNS_SECONDS = 0.35
 # How often a run that was chosen is looked at until it asks for its approval.
@@ -1195,9 +1197,15 @@ class Screen:
         self.standing: dict[str, str] = {}
         self.lapsed: set[str] = set()
         # How loudly Herdr heard of each event, and whether another of the same level must be told.
-        self.heard = folds.with_name("tui-told.json") if folds else None
+        self.heard = folds.with_name("tui-told.json") if folds and not pick else None
         self.told = attention.read_told(self.heard) if self.heard else {}
         self.tells_again = False
+        self.tells_at: float | None = None
+        # The issues that runs spoke for since the queue was asked for what it now says, and since
+        # it was asked again. What it says of their pause may be over.
+        self.spoken: set[tuple[str, str]] = set()
+        self.spoken_next: set[tuple[str, str]] = set()
+        self.queue_due: float | None = None
         self.size = (46, 40)
         self.previewed: tuple | None = None
 
@@ -1233,14 +1241,21 @@ class Screen:
     def _read_queue(self) -> None:
         if not self.queue_loading:
             self.queue_loading = True
+            self.spoken_next = self._speaking()
             self.start(read_workspace if self.pick else read_queue, self._queue_read)
 
     def tick(self, now: float) -> None:
         """Reads what is due at `now`, a time that only grows: every project now and then, and in
         between only the runs, while one is under way."""
         if self.tells_again:
-            self.tells_again = False
-            self._report()
+            self.tells_at = now + HEARD_SECONDS if self.tells_at is None else self.tells_at
+            if now >= self.tells_at:
+                self.tells_again, self.tells_at = False, None
+                self._report()
+        if self.queue_due is None or now >= self.queue_due:
+            if self.queue_due and not self.pick:
+                self._read_queue()
+            self.queue_due = now + QUEUE_SECONDS
         if self.due is None:
             self.due, self.runs_due = now + REFRESH_SECONDS, now + RUNS_SECONDS
         elif now >= self.due:
@@ -1313,6 +1328,8 @@ class Screen:
     def _show(self, answer) -> None:
         before = self._status() or {}
         self.answer = self._spared(answer)
+        self.spoken |= self._speaking()
+        self.spoken_next |= self._speaking()
         running = overview.triage_jobs(before, overview.RUNNING_PHASES)
         ended = overview.triage_jobs(answer["dispatcher"], overview.ENDED)
         if not self.pick and {job["assignment_id"] for job in running} & {
@@ -1411,6 +1428,7 @@ class Screen:
         else:
             previous = self._workspace()
             self.queue, self.queue_failure = answer, None
+            self.spoken = set(self.spoken_next)
             if previous and previous != self._workspace():
                 self.last_issues = None
                 if self.views[-1].kind in ("issues", "issue"):
@@ -1488,13 +1506,15 @@ class Screen:
 
         Herdr alerts when the word changes. One more event of the level it already heard is told by
         going back to work for a moment."""
+        if self.tells_again:
+            return  # that moment is not over
         status, needs = (self.answer or {})["dispatcher"], self._needs()
         of_runs = {n["event"]: n["level"] for n in needs if n.get("assignment_id")}
         others = {n["event"]: n["level"] for n in needs if not n.get("assignment_id")}
         before = self.told
         # A status that cannot be read says nothing about its jobs: what stood still stands.
         if "error" not in status:
-            self.lapsed |= set(self.standing) - set(of_runs)
+            self.lapsed |= (set(self.standing) - set(of_runs)) & set(self.told)
             self.standing = of_runs
             kept = {*self.standing, *self.lapsed, *others}
             if self.scanned and self.queue:  # all that can ask was read
@@ -1552,7 +1572,13 @@ class Screen:
         return attention.rated(found, self._status() or {}, paused, self.folded)
 
     def _paused(self) -> list[dict]:
-        return ((self.queue or {}).get("queue") or {}).get("paused", [])
+        """The issues that wait for the operator's decision, as far as the queue can still say."""
+        found = ((self.queue or {}).get("queue") or {}).get("paused", [])
+        return [i for i in found if (i["repository"], f"#{i['number']}") not in self.spoken]
+
+    def _speaking(self) -> set[tuple[str, str]]:
+        found = (self.answer or {}).get("needs_you", [])
+        return attention.speaking(found, self._status() or {})
 
     def _level(self, assignment: str) -> str:
         """How loudly this run asks for the operator."""
@@ -1923,7 +1949,11 @@ class Screen:
     def _released(self, run: dict) -> bool:
         """Whether it was merged and is on its way to the people who use it."""
         after = run.get("after") or {}
-        return after.get("live") == "no" and not after.get("closed")
+        if after.get("live") != "no" or after.get("closed"):
+            return False
+        # After some days GitHub is not asked any more, so nobody would ever say that it is live.
+        merged = after.get("merged") or run["ended_at"]
+        return self.clock() - merged < following.LOOKS_SECONDS
 
     def _doing(self, run: dict) -> str:
         """What a run that goes on does now, in a few words."""
@@ -2696,7 +2726,8 @@ class Screen:
                 rows += wrapped(inner, said, "dim")
             if actions and not self._workspace():
                 rows += wrapped(inner, "You can apply it once the triage queue is read.", "dim")
-        if (job.get("result") or job["phase"] == "failed") and (workspace := self._workspace()):
+        again = job.get("result") or job["phase"] == "failed"
+        if again and job["repository"] != CHECK_REPOSITORY and (workspace := self._workspace()):
             actions += self._plan_menu(inner, job) if job.get("result") else []
             # The queue passes over it until something on it changes; the operator need not wait.
             issue, installed = f"{job['repository']}#{job['number']}", self._installed()
@@ -2732,7 +2763,7 @@ class Screen:
 
     def _aside_rows(self, room: int, job: dict, level: str) -> list[Row]:
         """What takes a triage that failed off what needs the operator."""
-        if level != attention.URGENT or job["phase"] != "failed":
+        if level != attention.URGENT or job["phase"] != "failed" or job.get("result"):
             return []
         name = job["assignment_id"]
         act = partial(self._leave_failed, attention.CLEARED + name)
@@ -3135,7 +3166,7 @@ class Screen:
             key = ("asked", run["assignment_id"], item["question"])
             return Row(line, key, partial(self._open, view), enters=True)
         if run:
-            return self._run_row(run, line)._replace(key=(kind, run["assignment_id"]))
+            return self._run_row(run, line)
         if kind == attention.PAUSED:
             issue = ("issue", item["project"], int(item["ticket"][1:]))
             view = View("issues", selected=issue)
@@ -3508,8 +3539,8 @@ class Screen:
 
     def _found(self, view: View, rows: list[Row]) -> int | None:
         """Where the selected row is now. One that left the data is never replaced."""
-        if view.selected is None:
-            return None
+        if view.selected is None or (view.kind == "issues" and view.data is None):
+            return None  # nothing is chosen, or what it stands in is still being read
         for index, row in enumerate(rows):
             if row.key == view.selected:
                 return index

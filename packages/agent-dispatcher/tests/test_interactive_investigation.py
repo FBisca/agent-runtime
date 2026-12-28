@@ -653,7 +653,7 @@ def test_one_press_in_dispatcher_starts_a_real_run_past_its_limits(  # noqa: PLR
 
     phone = Terminal(screen)
     try:
-        phone.until(b"approve start")
+        phone.until(b"once you approve")
         phone.until(b"no active plans")
         phone.type(b"\r")
         phone.until(b"Dispatcher is paused")

@@ -95,13 +95,33 @@ def rated(needs, status: dict, paused=(), cleared=frozenset()) -> list[dict]:
         if each["kind"] == overview.PLANNED and run and run.get("replaced"):
             continue  # it is being planned again
         found.append({**each, **_said(each, run)})
-    spoken = {(each["project"], each["ticket"]) for each in needs if each.get("assignment_id")}
-    spoken |= {(run["repository"], f"#{run['number']}") for run in runs(status) if goes_on(run)}
+    spoken = speaking(needs, status) | dismissed(status)
     for issue in paused:
         each = overview.need(PAUSED, issue["repository"], ticket=f"#{issue['number']}")
         if (each["project"], each["ticket"]) not in spoken:
             found.append({**each, **_said(each, None)})
     return sorted(found, key=lambda each: (-RANK[each["level"]], each["since"] or "9"))
+
+
+def speaking(needs, status: dict) -> set[tuple[str, str]]:
+    """The issues whose own runs go on or already ask."""
+    spoken = {(each["project"], each["ticket"]) for each in needs if each.get("assignment_id")}
+    return spoken | {(r["repository"], f"#{r['number']}") for r in runs(status) if goes_on(r)}
+
+
+def dismissed(status: dict) -> set[tuple[str, str]]:
+    """The issues whose latest triage asked for a decision that the operator waved aside here."""
+    latest: dict = {}
+    for job in status.get("interactive_jobs", ()):  # the newest comes first
+        latest.setdefault((job["repository"], f"#{job['number']}"), job.get("update") or {})
+    return {
+        issue
+        for issue, update in latest.items()
+        if update.get("state") == "left"
+        or update.get("state") == "updated"
+        and "needs-decision" in update.get("added", ())
+        and not update.get("pending_decision")
+    }
 
 
 def goes_on(run: dict) -> bool:
@@ -116,16 +136,22 @@ def _said(each: dict, run: dict | None) -> dict:
     if kind == overview.QUESTION:
         word, says, stage = "asks you", _question(each, run), each["question"]
     elif kind == overview.FAILED:
-        word, says, stage = "failed", _failed(run), str(each["since"])
+        # Its end may be learned later, so a second failure is told by when that try began.
+        again = run is not None and step(run) != "Triage"
+        word, says = "failed", _failed(run)
+        stage = str(run.get("began_at")) if run and again else ""
     elif kind == overview.HELD:
         level, word, says = _result(run)
     elif kind == overview.PLANNED:
         level, word, says = _plan(run)
+        stage = str(each["since"])
     elif kind == overview.BUILT:
         level, word, says = HIGH, _pull(run), ""
-        stage = word
+        stage = f"{word} {each['since']}"
     if each.get("assignment_id"):
-        name = (each["assignment_id"], kind, stage)
+        # A triage that died is first blocked and then failed, once its place is free.
+        ended = kind in (overview.FAILED, overview.TRIAGE_NEEDS["blocked"])
+        name = (each["assignment_id"], "ended" if ended else kind, stage)
     else:
         name = (each["project"], each["plan"], each["ticket"], each["reservation_id"], kind)
         name += () if each["since"] is None else (each["since"],)

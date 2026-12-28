@@ -184,8 +184,8 @@ approve or send anything: the pilot still needs your approval in a plain termina
 
 It reports `blocked` while something is urgent, `done` when something got ready, `working`
 while a run goes on and `idle` otherwise, so Herdr lists it as an agent and alerts you. One
-more event of the same level is told once too. What you were told isn't
-repeated, also after a restart.
+more event of the same level is told once too. What got ready isn't told
+again after a restart. Something urgent that still waits is.
 
 Its keys run the same controls as the commands, under the same
 [operator check](#local-subscription-observations): a screen started from inside

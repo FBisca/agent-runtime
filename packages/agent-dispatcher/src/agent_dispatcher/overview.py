@@ -559,19 +559,22 @@ def to_check(run: dict) -> bool:
 
 
 def failures(status: dict) -> list[dict]:
-    """The runs that failed, but none that a later run of its issue followed. A plan or a build that
-    is listed for an issue is later than its triage, and a check is about no issue."""
-    found, followed = [], set()
+    """The runs that failed and are the latest of their issue. A check is about no issue."""
+    latest: dict = {}
     for step in ("building", "planning", "interactive_jobs"):
-        newest: dict = {}
         for run in status.get(step, ()):  # the newest comes first
-            if not run["assignment_id"].startswith("check-"):
-                newest.setdefault((run["repository"], run["number"]), run)
-        for issue, run in newest.items():
-            if run["phase"] == "failed" and not run.get("result") and issue not in followed:
-                found.append(run)
-        followed |= set(newest)
-    return found
+            issue = (run["repository"], run["number"])
+            if not run["assignment_id"].startswith("check-") and (
+                issue not in latest or _start(run) > _start(latest[issue])
+            ):
+                latest[issue] = run
+    return [run for run in latest.values() if run["phase"] == "failed" and not run.get("result")]
+
+
+def _start(run: dict) -> float:
+    """When a run began. What nobody can say is long ago, or right now for one that goes on."""
+    unknown = float("-inf") if run["phase"] in ENDED else float("inf")
+    return run.get("began_at") or run.get("opened_at") or unknown
 
 
 def run_needs(status: dict, live: dict | None) -> list[dict]:

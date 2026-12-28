@@ -119,12 +119,38 @@ def test_an_event_keeps_its_name_until_something_new_happens():
     name = lambda **runs: rated(**runs)[0]["event"]  # noqa: E731
     assert name(builds=[build("ready")]) == name(builds=[{**build("ready"), "note": "x"}])
     live = build("ready", became="merged", after={"moved": 1, "live": "yes"})
-    failed_again = build("failed") | {"ended_at": NOW}
+    failed_again = build("failed") | {"began_at": NOW}
+    ready_again = build("ready") | {"ended_at": NOW}
     events = [
         name(builds=[one])
-        for one in (build("ready"), build("ready", clash=True), live, build("failed"), failed_again)
+        for one in (
+            build("ready"),
+            build("ready", clash=True),
+            live,
+            build("failed"),
+            failed_again,
+            ready_again,
+        )
     ]
-    assert len(set(events)) == 5
+    assert len(set(events)) == 6
+    gone = {**build("failed"), "ended_at": None}
+    assert name(builds=[gone]) == events[3], "its end may be learned later"
+    triage = job("triage-a", "failed")
+    died = {
+        name(jobs=[one])
+        for one in (triage, {**triage, "ended_at": NOW}, {**triage, "phase": "blocked"})
+    }
+    assert len(died) == 1
+
+
+@pytest.mark.spec("Levels of attention")
+def test_only_a_later_run_of_its_issue_follows_a_failure():
+    triage = {**job("triage-a", "failed"), "began_at": NOW - 60}
+    stopped = {**plan("stopped", board=None), "began_at": NOW - 600}
+    assert [each["word"] for each in rated(jobs=[triage], plans=[stopped])] == ["failed"]
+    assert not rated(jobs=[triage], plans=[{**stopped, "began_at": NOW}])
+    newer = plan("planning", board=None) | {"began_at": NOW}
+    assert not rated(plans=[newer], builds=[build("failed")])
 
 
 @pytest.mark.spec("Levels of attention")
@@ -190,7 +216,7 @@ def test_what_an_agent_works_on_moves_and_what_waits_for_a_machine_stands_still(
         plans=[plan("planning", number=4, board=None)],
         builds=[
             build("building", number=5),
-            build("ready", number=6, became="merged", after={"moved": 1, "live": "no"}),
+            build("ready", number=6, became="merged", after={"live": "no", "merged": NOW}),
         ],
     )
     before = {n: next(x for x in lines(screen) if f"app #{n}" in x) for n in (3, 4, 5, 6)}
@@ -220,6 +246,7 @@ def test_a_paused_issue_opens_the_list_at_that_issue(world):  # noqa: F811
     assert "your decision" in " ".join(lines(screen)) and world.written[-1] == BLOCKED
     tui_select(screen, "app #9")
     screen.press("enter")
+    text(screen)  # drawn while the issues are still read
     assert screen.views[-1].kind == "issues"
     assert screen.views[-1].selected == ("issue", "acme/app", 9)
 
@@ -230,12 +257,105 @@ def tui_select(screen, part):
     select(screen, part)
 
 
-def looks(screen, world, seconds=1.0):  # noqa: F811
-    """What the terminal is told while the screen is looked at for a moment."""
+def looks(screen, world):  # noqa: F811
+    """What the terminal is told while the screen is looked at for some seconds."""
     screen.due = screen.runs_due = float("inf")
-    for _ in range(3):
+    for seconds in range(4):
         screen.tick(seconds)
         world.settle()
+
+
+def pausing(world, *numbers):  # noqa: F811
+    paused = [{"repository": "acme/app", "number": number} for number in numbers]
+    world.queue = {"queue": {"workspace": "/w", "next": None, "by_step": {}, "paused": paused}}
+
+
+@pytest.mark.spec("One list by level")
+def test_a_pause_is_not_told_from_a_queue_read_before_its_run_ended(world):  # noqa: F811
+    pausing(world, 7)
+    world.overview = said(jobs=[job("triage-a", "investigating")])
+    screen = world.screen()
+    pausing(world)  # it was lifted meanwhile
+    refreshed(screen, world, said(jobs=[{**job("triage-a", "completed"), "result": 1}]))
+    assert world.written == [WORKING, IDLE] and "Nothing needs you" in " ".join(lines(screen))
+    pausing(world, 7)
+    screen.tick(0)
+    screen.tick(tui.QUEUE_SECONDS + 1)
+    world.settle()
+    assert world.written[-1] == BLOCKED, "it is looked at again now and then"
+
+
+@pytest.mark.spec("One list by level")
+def test_a_dismissed_question_does_not_come_back_as_a_pause(world):  # noqa: F811
+    pausing(world, 7)
+    update = {"state": "updated", "added": ["needs-decision"], "reason": "", "next_step": True}
+    triage = {**job("triage-a", "completed"), "result": 1, "update": update}
+    world.overview = said(jobs=[triage])
+    assert "Nothing needs you" in " ".join(lines(world.screen()))
+    asks = {**update, "pending_decision": True}
+    refreshed(screen := world.screen(), world, said(jobs=[{**triage, "update": asks}]))
+    assert " ".join(lines(screen)).count("app #7") == 1
+
+
+@pytest.mark.spec("TUI program status")
+def test_the_moment_between_two_alerts_lasts_a_second(world):  # noqa: F811
+    screen = shows(world, builds=[asking(number=1)])
+    screen.due = screen.runs_due = float("inf")
+    both = said(builds=[asking(number=1), {**asking(number=2), "assignment_id": BUILD + "2"}])
+    refreshed(screen, world, both)
+    screen.tick(5.0)
+    refreshed(screen, world, both)
+    screen.tick(5.5)
+    assert world.written == [BLOCKED, WORKING]
+    screen.tick(6.0)
+    assert world.written == [BLOCKED, WORKING, BLOCKED]
+
+
+@pytest.mark.spec("TUI program status")
+def test_what_got_ready_again_is_heard_and_what_was_never_told_is_not_lost(world):  # noqa: F811
+    first, later = build("ready", number=1), {**build("ready", number=1), "ended_at": NOW}
+    screen = shows(world, builds=[first])
+    for runs in ([build("building", number=1)], [later]):
+        refreshed(screen, world, said(builds=runs))
+    assert world.written == [DONE, WORKING, DONE]
+    world.written.clear()
+    urgent = plan("failed", number=3)
+    screen = shows(world, plans=[urgent])
+    for runs in ([another(number=2)], [], [another(number=2)]):
+        refreshed(screen, world, said(plans=[urgent], builds=runs))
+    refreshed(screen, world, said(builds=[another(number=2)]))
+    assert world.written == [BLOCKED, DONE]
+
+
+@pytest.mark.spec("TUI program status")
+def test_the_popup_takes_no_alert_from_dispatcher(world, tmp_path):  # noqa: F811
+    world.overview = said(builds=[build("ready")])
+    popup = tui.Screen(world.start, lambda _said: None, lambda: world.now, pick=True,
+                       folds=tmp_path / "folds.json")  # fmt: skip
+    popup.refresh()
+    world.settle()
+    assert not (tmp_path / "tui-told.json").exists()
+
+
+@pytest.mark.spec("Work moves while an agent works")
+def test_a_release_nobody_confirms_leaves_the_list_after_some_days(world):  # noqa: F811
+    after = {"moved": 1, "live": "no", "merged": NOW}
+    screen = shows(world, builds=[build("ready", became="merged", after=after)])
+    assert "Working 1" in lines(screen)
+    world.now += tui.following.LOOKS_SECONDS + 1
+    assert "▸ 1 done" in lines(screen) and "Working 1" not in lines(screen)
+
+
+@pytest.mark.spec("Triage runs")
+def test_a_failed_triage_offers_only_what_helps(world):  # noqa: F811
+    kept = {**job("triage-a", "failed"), "result": 1, "asks": True,
+            "update": {"state": "held", "reason": "x", "added": [], "next_step": False}}  # fmt: skip
+    screen = shows(world, jobs=[kept])
+    assert "Set aside" not in opened(world, screen, "app #7")
+    check = {**job("check-a", "failed"), "repository": tui.CHECK_REPOSITORY}
+    screen = shows(world, jobs=[check])
+    opened(world, screen, "1 done")
+    assert "Investigate again" not in opened(world, screen, "readiness-check")
 
 
 @pytest.mark.spec("TUI program status")
@@ -265,7 +385,7 @@ def test_what_got_ready_during_something_urgent_is_heard_after_it(world):  # noq
     screen = shows(world, plans=[plan("failed", number=3)])
     refreshed(screen, world, said(plans=[plan("failed", number=3)], builds=[build("ready")]))
     refreshed(screen, world, said(builds=[build("ready")]))
-    later = {**plan("failed", number=4), "ended_at": NOW}
+    later = {**plan("failed", number=4), "began_at": NOW}
     refreshed(screen, world, said(plans=[later], builds=[build("ready")]))
     refreshed(screen, world, said(builds=[build("ready")]))
     assert world.written == [BLOCKED, DONE, BLOCKED, IDLE], "what was heard is not said again"

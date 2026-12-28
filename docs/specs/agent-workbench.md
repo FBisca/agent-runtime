@@ -70,7 +70,7 @@ Every thing that asks for the operator SHALL have one level, one word, one sente
 
 #### Scenario: the name of an event
 - WHEN the same thing is read again
-- THEN its event name is the same, and it changes once it failed again, its pull request began to conflict or it went live
+- THEN its event name is the same, also when its end is learned later or a triage that died gives its place back, and it changes once it failed again, got ready again, its pull request began to conflict or it went live
 
 #### Scenario: a card
 - WHEN the operator opens a run
@@ -89,7 +89,11 @@ The TUI SHALL list everything the dispatcher runs once, by its level: what needs
 
 #### Scenario: a paused issue
 - WHEN the operator opens an issue that waits for their decision
-- THEN the list of issues opens at it
+- THEN the list of issues opens at it, also when it is still being read
+
+#### Scenario: a pause that was lifted
+- WHEN the issue's pause is lifted on GitHub, or the operator dismissed its question here
+- THEN it leaves the list within minutes, or at once
 
 ### Requirement: Work moves while an agent works
 The TUI SHALL mark what an agent works on with a mark that moves, on the main screen and on a run's card.
@@ -100,7 +104,7 @@ The TUI SHALL mark what an agent works on with a mark that moves, on the main sc
 
 #### Scenario: a machine is waited for
 - WHEN what was merged is on its way to the people who use it
-- THEN its mark stands still
+- THEN its mark stands still, until GitHub is not asked about it any more
 
 ### Requirement: Overview needs you
 The overview SHALL carry a `needs_you` list of what waits for the operator, each item naming its project.
@@ -359,7 +363,7 @@ The TUI SHALL report its state to the terminal with OSC 7501, so that Herdr list
 
 #### Scenario: one more of the same level
 - WHEN another urgent or ready thing comes while an earlier one of its level still waits
-- THEN it reports `working` for a moment and then the level again, once
+- THEN it reports `working` for a second and then the level again, once
 
 #### Scenario: what was reported is not repeated
 - WHEN what is urgent was settled and only what was already reported as ready is left
