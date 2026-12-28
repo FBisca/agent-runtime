@@ -448,10 +448,10 @@ def test_one_that_was_closed_on_github_asks_nothing_more(github, merged):
 
 def test_what_is_live_waits_for_its_owner_who_says_what_they_saw(world, monkeypatch):  # noqa: F811
     quiet = shows(world, builds=[built("ready", became="merged", after={"moved": True})])
-    assert "merged" in seen(quiet) and "Needs you" not in seen(quiet)
+    assert "Nothing needs you" in seen(quiet) and "merged" in opened(world, quiet, "1 done")
     live = built("ready", became="merged", after={"moved": True, "live": "yes"})
     screen = shows(world, builds=[live])
-    assert seen(screen).count("check it") == 2 and "Needs you" in seen(screen)
+    assert "Ready for you 1 ◆ app #7" in seen(screen) and "Build · check it live" in seen(screen)
     closed = []
     monkeypatch.setattr(following, "close", lambda *given: closed.append(given) or "closed")
     for said in ("", "12 rows gave 12."):
@@ -462,7 +462,7 @@ def test_what_is_live_waits_for_its_owner_who_says_what_they_saw(world, monkeypa
     assert closed == [(BUILD, "12 rows gave 12.")]
     over = built("ready", became="merged", after={"moved": True, "live": "yes", "closed": True})
     done = shows(world, builds=[over])
-    assert "done" in seen(done) and "Needs you" not in seen(done)
+    assert "Nothing needs you" in seen(done) and "✓ app #7" in opened(world, done, "1 done")
     assert "It works" not in opened(world, done, "app #7")
 
 

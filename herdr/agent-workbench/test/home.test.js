@@ -227,11 +227,13 @@ test("a triage approval or blocker needs the operator by its issue and opens not
     need("triage_approval", "acme/app", null, { ticket: "#4", assignment_id: "a" }),
     need("triage_blocked", "acme/app", null, { ticket: "#5", assignment_id: "b" }),
     need("triage_held", "acme/app", null, { ticket: "#6", assignment_id: "c" }),
+    need("plan_ready", "acme/app", null, { ticket: "#8", assignment_id: "d", word: "plan to approve" }),
   ];
   const view = await panel({ answers: { overview: overview({ needs_you: needs }) } });
   assert.equal(view.text("need-0"), "acme/app #4 approve start", view.text());
   assert.equal(view.text("need-1"), "acme/app #5 blocked", view.text());
   assert.equal(view.text("need-2"), "acme/app #6 approve result", view.text());
+  assert.equal(view.text("need-3"), "acme/app #8 plan to approve", "it says the dispatcher's own word");
   assert.ok(!view.buttons().some(([id]) => id.startsWith("need-")));
 });
 

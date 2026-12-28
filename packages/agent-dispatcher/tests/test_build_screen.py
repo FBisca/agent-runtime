@@ -38,7 +38,7 @@ def ran(monkeypatch):
 
 def test_one_press_approves_a_plan_and_builds_it(world, ran):  # noqa: F811
     screen = shows(world, [plan("ready", can_build=True)])
-    opened(world, screen, "acme/app")
+    opened(world, screen, "app #7")
     opened(world, screen, "Approve and build")
     assert ran == [["build", RUN]]
 
@@ -46,7 +46,7 @@ def test_one_press_approves_a_plan_and_builds_it(world, ran):  # noqa: F811
 @pytest.mark.parametrize("over", [{}, {"can_build": False}])
 def test_nothing_is_built_where_building_has_no_place(world, over):  # noqa: F811
     screen = shows(world, [plan("ready", **over)])
-    assert "Approve and build" not in opened(world, screen, "acme/app")
+    assert "Approve and build" not in opened(world, screen, "app #7")
 
 
 def test_a_second_build_waits_for_the_first(world):  # noqa: F811
@@ -58,29 +58,32 @@ def test_a_second_build_waits_for_the_first(world):  # noqa: F811
 def test_a_plan_that_is_built_leads_to_its_build_and_waits_no_more(world):  # noqa: F811
     screen = shows(world, [plan("ready", build=BUILD)], [build()])
     assert not overview.run_needs({"planning": [plan("ready", build=BUILD)]}, {})
-    said = seen(screen)
-    assert "building" in said and "T1" in said and "in review" in said
-    opened(world, screen, "#7")
+    assert "Working 1 ⣦⡀ app #7" in seen(screen)
+    opened(world, screen, "1 done")
+    opened(world, screen, "✓ app #7")
     assert "Stop" in opened(world, screen, "Open its build")
 
 
 def test_a_built_plan_leaves_a_pull_request_that_waits(world):  # noqa: F811
     screen = shows(world, builds=[build("ready")])
     assert "PR to merge" in seen(screen)
-    said = opened(world, screen, "acme/app")
+    said = opened(world, screen, "app #7")
     assert "Read decisions" in said and "Read plan" not in said and "Go on" not in said
 
 
 def test_a_merged_build_and_its_plan_say_so_and_wait_for_nobody(world):  # noqa: F811
     done = build("ready", became="merged")
     screen = shows(world, [plan("ready", build=BUILD, built=True)], [done])
-    said = seen(screen)
+    said = opened(world, screen, "2 done")
     assert "merged" in said and "built" in said
-    assert "Needs you" not in said and "waits" not in said and "to merge" not in said
+    assert "Nothing needs you" in said and "to merge" not in said
     assert "✓ built" in opened(world, screen, "app #7")
-    assert "✓ merged" in opened(world, shows(world, builds=[done]), "app #7")
+    alone = shows(world, builds=[done])
+    opened(world, alone, "1 done")
+    assert "✓ merged" in opened(world, alone, "app #7")
     closed = shows(world, builds=[build("ready", became="closed")])
-    assert "PR closed" in seen(closed) and "Needs you" not in seen(closed)
+    said = opened(world, closed, "1 done")
+    assert "PR closed" in said and "Nothing needs you" in said
 
 
 def test_a_build_that_failed_goes_on_or_is_set_aside(world, ran, monkeypatch):  # noqa: F811

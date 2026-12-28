@@ -149,11 +149,22 @@ its time since it was last started. `●` is working, `◇` waits for its next s
 
 A project you fold stays folded the next time you start the screen.
 
-**Needs you** lists only what is stuck without you: a held slot at once, a decision
-or a stopped driver once it is two minutes old and the lead isn't working, and a
-step that is yours once no other ticket of its plan is getting on. Until then the
-plan's line counts it, as in `1 step for you`. A pull request to merge and a plan
-file that doesn't load show on the plan's own row instead.
+The first card is one list, by how loudly each thing asks for you:
+
+| Level | What it shows | Herdr's Inbox |
+|---|---|---|
+| **! NEEDS YOU**, red | work that can't go on without you: an agent asks, a run failed, a result or a plan has a question, or an issue has `needs-decision` | needs you |
+| **Ready for you**, amber | a plan or a result to approve, a pull request to merge, a fix to check live | done |
+| **Working**, blue | what an agent works on. Its mark moves, and stands still while only GitHub or a release is waited for | working |
+| `▸ 4 done` | what is over, until you open it | idle |
+
+The rule is in `attention.py`, and `overview --json` gives each item its `level`, `word`,
+`says` and `event`. A channel tells you of each `event` once.
+
+For a plan that you drive yourself, a decision or a stopped driver is listed once it is two
+minutes old and the lead isn't working, and a step that is yours once no other ticket of its
+plan is getting on. Until then the plan's line counts it, as in `1 step for you`. A pull
+request to merge and a plan file that doesn't load show on the plan's own row instead.
 
 | Key | Does |
 |---|---|
@@ -171,9 +182,10 @@ holds, and what to do next. The references follow below it. It reads GitHub and
 the code only when you open it or press `g`, shows no issue text, and can't
 approve or send anything: the pilot still needs your approval in a plain terminal.
 
-It reports `blocked` while anything needs you, `working` while a worker slot is
-held and `idle` otherwise, so Herdr lists it as an agent. A finished plan with
-nothing left to decide stays under **Needs you** but doesn't count as `blocked`.
+It reports `blocked` while something is urgent, `done` when something got ready, `working`
+while a run goes on and `idle` otherwise, so Herdr lists it as an agent and alerts you. One
+more event of the same level is told once too. What you were told isn't
+repeated, also after a restart.
 
 Its keys run the same controls as the commands, under the same
 [operator check](#local-subscription-observations): a screen started from inside

@@ -266,7 +266,7 @@ function recencyOf(iso, now) {
 
 // ---- home: what needs the operator and every project's plans ------------------------------------------------
 
-// What each kind of `needs_you` item says. A kind the mod does not know is shown as its own text.
+// What each kind of `needs_you` item says in an answer without the dispatcher's own `word`.
 const NEEDS = {
   needs_you: "asks you",
   lead_pending: "decision",
@@ -309,7 +309,7 @@ export function runningLine(listed, needs, live, now, { counted = true } = {}) {
   const merges = list(listed.awaiting_merge).length;
   const kind = needs[0]?.kind;
   const lead = LEADS[listed.lead?.state] ?? null;
-  const open = kind === "lead_pending" ? "decision open" : kind && (NEEDS[kind] ?? kind);
+  const open = kind === "lead_pending" ? "decision open" : kind && (needs[0].word ?? NEEDS[kind] ?? kind);
   const yours = listed.tickets?.by_state?.["needs you"] ?? 0;
   const said = [
     open ?? (working && (counted || !lead) ? `${working} agent${working === 1 ? "" : "s"}` : null),
@@ -366,7 +366,7 @@ export function homeView(overview, live = null, now = Date.now()) {
     return {
       name: item.plan ? [item.plan, item.ticket].filter(Boolean).join(" · ")
         : [item.project ?? "unknown repository", item.ticket].filter(Boolean).join(" "),
-      word: [NEEDS[item.kind] ?? item.kind, lasted(item.since, now)].filter(Boolean).join(" "),
+      word: [item.word ?? NEEDS[item.kind] ?? item.kind, lasted(item.since, now)].filter(Boolean).join(" "),
       why: left && UNDONE[item.kind] ? `${left} ${UNDONE[item.kind]}` : null,
       open: plan?.open ?? null,
     };

@@ -146,6 +146,7 @@ def test_the_queue_passes_over_an_issue_already_investigated(
 
     assert found["triage"] == {"repository": "acme/app", "number": 8}
     assert found["by_step"] == {"triage": 2, "waiting": 1}
+    assert found["paused"] == []
     # The command that picks one by itself agrees.
     assert cli.selection(root) == ("acme/app", 8)
     assert cli.main(["run-once", "--dry-run", "--step", "triage", "--json"]) == 0
@@ -158,6 +159,9 @@ def test_the_queue_passes_over_an_issue_already_investigated(
     monkeypatch.setattr(interactive_result, "investigated", lambda: {("acme/app", 10): old})
     assert cli.selection(root) == ("acme/app", 7)
     assert cli.selection(root, "acme/app#10") == ("acme/app", 10)
+    issues["app"][1]["labels"] = [{"name": "needs-decision"}]
+    paused = queue(monkeypatch, root, capsys)["queue"]["paused"]
+    assert paused == [{"repository": "acme/app", "number": 8}], "it waits for the operator"
     issues["app"][2]["labels"] = [{"name": "status:verify"}]
     assert cli.selection(root, "acme/app#10") is None
 
@@ -179,6 +183,7 @@ def expected_queue(root):
                 "planning": 1,
                 "waiting": 1,
             },
+            "paused": [],
         },
         "way_out": None,
     }

@@ -24,6 +24,7 @@ from test_tui import (
     shown,
     text,
     triage,
+    unfold,
     world,  # noqa: F401
 )
 
@@ -65,7 +66,7 @@ def waiting(world, *others, **more):  # noqa: F811
     run = pending(**more)
     world.overview = triage(run, *others, needs=[("approval", run)])
     screen = world.screen()
-    select(screen, "app #7 · Pi")
+    select(screen, "app #7")
     screen.press("enter")
     world.settle()
     return screen
@@ -75,16 +76,18 @@ def later(world):  # noqa: F811
     world.now += tui.TWICE_SECONDS
 
 
-def test_the_run_that_asks_stands_first_and_opens_from_either_place(world, asked):  # noqa: F811
+def test_the_run_that_asks_stands_first_and_opens_its_own_screen(world, asked):  # noqa: F811
     run = pending(title="Taps are missed")
     world.overview = triage(job("b", "investigating", number=8), run, needs=[("approval", run)])
     screen = world.screen()
     rows = run_rows(screen)
-    assert rows[:2] == ["! app #7 · Pi  start?", "  Taps are missed"]
-    assert "Needs you" in text(screen) and "Running" in text(screen)
+    assert rows[0] == "app #7  Triage" and rows[3:] == [
+        "⣦⡀ app #8",
+        "   Triage · investigating  Claude",
+    ]
     assert not [line for line in text(screen) if "↳ Stop" in line or "↳ Review" in line]
 
-    assert selected(screen)[0].startswith("acme/app"), "what needs the operator is under the cursor"
+    assert selected(screen)[0].startswith("app #7"), "what needs the operator is under the cursor"
     screen.press("enter")
     world.settle()
     assert "Start this triage?" in whole(screen)
@@ -194,7 +197,7 @@ def test_a_start_past_a_limit_comes_up_to_be_approved(world, asked, monkeypatch)
 def test_the_same_screen_follows_the_run_to_its_end(world, asked):  # noqa: F811
     screen = waiting(world)
     refreshed(screen, world, triage({**open_job(CHOSEN), "route": "pi-openai"}))
-    assert "● investigating" in whole(screen) and shown(screen, "↳ Stop")
+    assert "⣦⡀ investigating" in whole(screen) and shown(screen, "↳ Stop")
     refreshed(screen, world, triage(job(CHOSEN, "cancelled", route="pi-openai")))
     assert "cancelled" in whole(screen) and "↳ Stop" not in whole(screen)
 
@@ -246,8 +249,7 @@ def test_a_run_that_goes_on_says_for_how_long(world, monkeypatch):  # noqa: F811
     assert asked == ["t9"], "asked once, not at every look"
     world.overview = triage(*timed["interactive_jobs"])
     screen = world.screen()
-    assert run_rows(screen) == ["● app #7 · Claude  at work 6m"]
-    assert "investigating" in run_rows(screen, width=72)[0]
+    assert run_rows(screen) == ["⣦⡀ app #7  6m", "   Triage · investigating  Claude"]
 
     listed["name"] = "another"
     (job_now,) = overview.with_times({"interactive_jobs": [run]})["interactive_jobs"]
@@ -343,7 +345,7 @@ def test_a_result_is_settled_once_however_often_enter_is_pressed(world, monkeypa
     kept, _ = over("kept", "completed", result=1, update=HELD)
     world.overview = triage(kept, needs=[("held", kept)])
     screen = world.screen()
-    select(screen, "acme/app")
+    select(screen, "app #7")
     screen.press("enter")
     world.settle()
     later(world)
@@ -368,6 +370,7 @@ def test_a_conversation_that_is_gone_is_looked_for_once_until_asked(world, monke
     kept, _ = over("kept", "completed", result=1)
     world.overview = triage(kept)
     screen = world.screen()
+    unfold(screen)
     select(screen, "app #7")
     screen.press("enter")
     world.settle()
@@ -378,16 +381,6 @@ def test_a_conversation_that_is_gone_is_looked_for_once_until_asked(world, monke
     screen.press("g")
     world.settle()
     assert len(tries) == 2
-
-
-@pytest.mark.spec("Triage runs")
-def test_a_run_whose_agent_asks_stands_under_what_needs_the_operator(world, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(overview, "open_questions", lambda run: [1] if run.get("board") else [])
-    asks = {**open_job(), "board": {"questions": [], "agents": []}}
-    monkeypatch.setattr(tui.Screen, "_team_rows", lambda *_said: [])
-    world.overview = triage(job("b", "investigating", number=8), asks)
-    rows = run_rows(world.screen())
-    assert rows == ["● app #7 · Claude  asks you", "● app #8 · Claude  at work"]
 
 
 def test_a_long_limit_counts_once(world, asked):  # noqa: F811

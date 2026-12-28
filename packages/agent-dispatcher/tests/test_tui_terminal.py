@@ -10,7 +10,7 @@ import time
 
 import pytest
 import yaml
-from agent_dispatcher import tui
+from agent_dispatcher import attention, tui
 
 pytestmark = pytest.mark.integration
 
@@ -239,7 +239,7 @@ def test_a_damaged_record_of_the_folds_leaves_every_project_open(tmp_path, kept)
     folds = tmp_path / "folded.json"
     folds.write_text(kept, encoding="utf-8")
 
-    assert tui.read_folds(folds) == set()
+    assert attention.read_folds(folds) == set()
 
 
 @pytest.mark.spec("TUI navigation")

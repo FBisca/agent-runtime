@@ -49,8 +49,61 @@ The overview SHALL report what it could read when a part of it fails.
 - WHEN the dispatcher's status cannot be read
 - THEN the plans are listed and the dispatcher's entry is its error with the way out
 
+### Requirement: Levels of attention
+Every thing that asks for the operator SHALL have one level, one word, one sentence and one lasting event name, which every screen and channel takes from `needs_you`.
+
+#### Scenario: urgent
+- WHEN work cannot go on without the operator: an agent asks, a start waits for approval, a run failed, a result or a plan holds a question, a merge did not go live, or an issue has `needs-decision` and no run speaks for it
+- THEN its level is `urgent`, and its sentence says what it waits for
+
+#### Scenario: high
+- WHEN a plan or a result only waits for approval, a pull request for its merge, or what is live for the operator's look
+- THEN its level is `high`
+
+#### Scenario: nothing to ask
+- WHEN the operator stopped or cancelled a run, a later run of its issue followed it, or a plan is being planned again
+- THEN it is not in the list
+
+#### Scenario: the order
+- WHEN things of both levels wait
+- THEN the urgent come first, and the oldest first within a level
+
+#### Scenario: the name of an event
+- WHEN the same thing is read again
+- THEN its event name is the same, and it changes once it failed again, its pull request began to conflict or it went live
+
+#### Scenario: a card
+- WHEN the operator opens a run
+- THEN the first line of its card says its level or, where it asks for nothing, what it does
+
+### Requirement: One list by level
+The TUI SHALL list everything the dispatcher runs once, by its level: what needs the operator, what is ready for them, what works and what is over.
+
+#### Scenario: each thing once
+- WHEN runs ask, are ready, go on and are over
+- THEN they stand in that order, an urgent one with its sentence, a ready one and one that goes on with its step and state, and those that are over as one line
+
+#### Scenario: nothing asks
+- WHEN nothing is urgent or ready
+- THEN the screen says that nothing needs the operator
+
+#### Scenario: a paused issue
+- WHEN the operator opens an issue that waits for their decision
+- THEN the list of issues opens at it
+
+### Requirement: Work moves while an agent works
+The TUI SHALL mark what an agent works on with a mark that moves, on the main screen and on a run's card.
+
+#### Scenario: an agent works
+- WHEN a triage, a plan or a build goes on
+- THEN its mark moves
+
+#### Scenario: a machine is waited for
+- WHEN what was merged is on its way to the people who use it
+- THEN its mark stands still
+
 ### Requirement: Overview needs you
-The overview SHALL carry a `needs_you` list of only what is stuck until the operator acts, each item naming its project.
+The overview SHALL carry a `needs_you` list of what waits for the operator, each item naming its project.
 
 #### Scenario: what only the operator can do
 - WHEN a ticket of an active plan is the operator's own step, its lead is not working, and every ticket in progress waits for a merge or an answer
@@ -131,11 +184,11 @@ A driven plan SHALL show on the terminal screen and in the panel what its lead d
 
 #### Scenario: the sections
 - WHEN the overview has needs and plans in two projects
-- THEN the screen shows Dispatcher, Needs you and the plans by project, in that order
+- THEN the screen shows Dispatcher, what asks for the operator by level, what works, what is over and the plans by project, in that order
 
 #### Scenario: the card
-- WHEN something needs the operator
-- THEN the border around the dispatcher, Needs you and Next is amber, and dim otherwise
+- WHEN something asks for the operator
+- THEN the border around the dispatcher's card is red for an urgent thing, amber for one that is ready, and dim otherwise
 
 #### Scenario: a run under way
 - WHEN an investigation, plan or build is under way
@@ -181,23 +234,27 @@ The TUI SHALL show the local evidence report of one triage candidate as a card: 
 - THEN no evidence is collected until the operator presses refresh
 
 ### Requirement: Triage runs
-The TUI and the panel SHALL list the triage runs under a header of their own and open each one.
+The TUI and the panel SHALL list the triage runs and open each one.
 
 #### Scenario: the list
-- WHEN some runs ended without a proposal
-- THEN one line counts them until the operator opens it, and every other run has a row with its outcome and, once it is over, how long ago that was; the line stays as the operator left it after a restart
+- WHEN runs are over and ask for nothing
+- THEN one line of the screen counts them until the operator opens it, and then each has a row with its outcome and how long ago that was; the line stays as the operator left it after a restart
 
-#### Scenario: what needs the operator comes first
-- WHEN runs wait for the operator, go on and are done
-- THEN they stand in that order under Needs you, Running and Done, with the issue's title under each that waits or goes on
+#### Scenario: the panel
+- WHEN the panel lists the runs
+- THEN they stand under a header of their own, with a row for each, and one line counts those without a proposal until the operator opens it
 
 #### Scenario: a run that waits or goes on
-- WHEN the operator presses Enter or Right on it, in the list or under Needs you
+- WHEN the operator presses Enter or Right on it
 - THEN its own screen opens with what it asks or does and with its actions, and the same screen follows it to its end
 
 #### Scenario: a fresh start
 - WHEN the operator presses Clear below the list
-- THEN every finished run goes into that one line, also after a restart, and still opens from there; a run that goes on or whose proposal waits for the operator stays, and nothing of any run is removed
+- THEN that line counts every finished run as an earlier one, also after a restart, and it still opens from there; a run that goes on or whose proposal waits for the operator stays, and nothing of any run is removed
+
+#### Scenario: a failed triage is set aside
+- WHEN the operator presses Set aside on a triage that failed
+- THEN it no longer asks for them, also after a restart, and it still opens as an earlier one
 
 #### Scenario: a run that is over
 - WHEN the operator presses Enter or Right on it
@@ -292,16 +349,28 @@ The TUI SHALL run the operator's actions through the dispatcher's own controls a
 ### Requirement: TUI program status
 The TUI SHALL report its state to the terminal with OSC 7501, so that Herdr lists it as an agent.
 
-#### Scenario: something needs the operator
-- WHEN `needs_you` holds an item that is not a triage event already reported and since gone
+#### Scenario: something is urgent
+- WHEN something urgent asks for the operator, other than an event of a run already reported and since gone
 - THEN it reports `blocked`
 
-#### Scenario: a worker is running
-- WHEN nothing is to be reported as `blocked` and a slot is held or a triage job is running
+#### Scenario: something got ready
+- WHEN nothing is to be reported as `blocked` and something is ready that was not reported yet
+- THEN it reports `done`
+
+#### Scenario: one more of the same level
+- WHEN another urgent or ready thing comes while an earlier one of its level still waits
+- THEN it reports `working` for a moment and then the level again, once
+
+#### Scenario: what was reported is not repeated
+- WHEN what is urgent was settled and only what was already reported as ready is left
+- THEN it does not report `done` again, also after a restart
+
+#### Scenario: something is at work
+- WHEN nothing is to be reported as `blocked` or `done`, and a slot is held or a triage, a plan or a build goes on
 - THEN it reports `working`
 
 #### Scenario: nothing to do
-- WHEN nothing is to be reported as `blocked`, no slot is held and no triage job is running
+- WHEN nothing is to be reported as `blocked` or `done`, and nothing goes on
 - THEN it reports `idle`
 
 ### Requirement: Workbench plan list

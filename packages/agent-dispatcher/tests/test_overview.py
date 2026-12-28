@@ -357,6 +357,12 @@ def ago(seconds):
     return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
 
 
+def bare(needs):
+    """What is stuck, without how loudly each asks, which `test_attention` covers."""
+    rating = ("level", "word", "says", "run", "event")
+    return [{key: each[key] for key in each if key not in rating} for each in needs]
+
+
 def item(kind, plan, *, ticket=None, since=None, project="app", reservation=None):
     return {
         "kind": kind,
@@ -420,7 +426,7 @@ def test_a_decision_or_a_stopped_driver_needs_you_once_the_lead_stopped_acting(
         item("driver_gone", "stopped", since=since),
         item("lead_pending", "asking", ticket="T2", since=since),
     ]
-    needs = sorted(answer["needs_you"], key=lambda row: row["kind"])
+    needs = sorted(bare(answer["needs_you"]), key=lambda row: row["kind"])
     assert needs == (expected if needed else [])
     leads = [plan["lead"] for plan in listed(answer)]
     assert leads == [{"address": "lead", "state": state}] * 2
@@ -457,7 +463,9 @@ def test_the_operators_own_step_needs_you_once_no_other_ticket_gets_on(
     machine.amend(repo, "alpha", lead_terminal="lead")
     machine.open(repo, **terminals)
 
-    assert shown()["needs_you"] == ([item("needs_you", "alpha", ticket="T1")] if needed else [])
+    assert bare(shown()["needs_you"]) == (
+        [item("needs_you", "alpha", ticket="T1")] if needed else []
+    )
 
 
 @pytest.mark.spec("Overview needs you")
@@ -475,7 +483,7 @@ def test_a_step_of_the_operators_with_a_question_open_is_one_item(machine, shown
     )
     machine.open(repo)
 
-    assert shown()["needs_you"] == [item("needs_you", "alpha", ticket="T1", since=since)]
+    assert bare(shown()["needs_you"]) == [item("needs_you", "alpha", ticket="T1", since=since)]
 
 
 @pytest.mark.spec("Overview needs you")
@@ -599,7 +607,7 @@ def test_a_held_slot_with_no_live_terminal_needs_you(machine, shown, monkeypatch
     )
     machine.open(live=["term-1"])
 
-    assert shown()["needs_you"] == [
+    assert bare(shown()["needs_you"]) == [
         item("held_slot", None, project="acme/app", reservation="r-gone"),
         item("held_slot", None, project="acme/app", reservation="r-none"),
         item("held_slot", None, project=None, reservation="r-bare"),
@@ -732,7 +740,7 @@ def test_a_job_keeps_its_address_only_while_hc_lists_its_own_child_there(
         "unlaunched": nowhere,
     }
     # A legacy hold has no address, and is still the operator's to reconcile.
-    assert answer["needs_you"] == [
+    assert bare(answer["needs_you"]) == [
         item("held_slot", None, project="acme/app", reservation="r-legacy")
     ]
 
@@ -791,7 +799,9 @@ def test_only_the_slot_of_a_run_whose_terminal_is_gone_is_freed_and_only_on_proo
 @pytest.mark.spec("Herdr triage visibility")
 @pytest.mark.spec("Quiet triage notifications")
 @pytest.mark.spec("Interactive assignment settlement")
-def test_of_the_triage_jobs_only_an_approval_or_a_blocker_needs_you(machine, shown, monkeypatch):
+def test_of_the_triage_jobs_an_approval_a_blocker_and_a_failure_need_you(
+    machine, shown, monkeypatch
+):
     jobs = [
         job("prepares", "preparing", 1),
         job("collects", "collecting", 2),
@@ -814,7 +824,7 @@ def test_of_the_triage_jobs_only_an_approval_or_a_blocker_needs_you(machine, sho
     monkeypatch.setattr(controls, "request", lambda _action: status)
     machine.open()
 
-    needs = shown()["needs_you"]
+    needs = bare(shown()["needs_you"])
 
     assert needs == [
         item("held_slot", None, project="acme/app", reservation="r-completes"),
@@ -824,6 +834,7 @@ def test_of_the_triage_jobs_only_an_approval_or_a_blocker_needs_you(machine, sho
         item("held_slot", None, project="acme/app", reservation="r-legacy"),
         {**item("triage_approval", None, ticket="#4", project="acme/app"), "assignment_id": "asks"},
         {**item("triage_blocked", None, ticket="#5", project="acme/app"), "assignment_id": "stuck"},
+        {**item("run_failed", None, ticket="#7", project="acme/app"), "assignment_id": "fails"},
     ]
 
 
