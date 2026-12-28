@@ -5,7 +5,8 @@ Low, Medium or High effort. Keep the project's single area, and don't add unrela
 Current type and Effort: {current}. Correct earlier estimates from evidence, never override an
 owner decision. A small visual change may need approval; a large internal change may not.
 List only the labels to apply. Omit bug and feature: they are types now. Keep debt, docs or
-chore only for Task. Include at most one impact label. Use needs:product with needs-decision for an unresolved behavior choice. Name every outstanding needs: label,
+chore only for Task. Include at most one impact label. Use needs:product for an unresolved behavior choice:
+the plan puts it to the owner. Add needs-decision only if it can't wait for the plan. Name every outstanding needs: label,
 or independent only for confirmed internal work with a clear check. Cite evidence for changes.
 If the owner must decide, include needs-decision, no status, and a public-safe question and
 recommendation in next_step (question first, ending in ?, then the recommendation). The host can publish these while the issue waits. Never quote an

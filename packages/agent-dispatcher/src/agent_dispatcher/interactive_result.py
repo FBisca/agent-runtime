@@ -6,6 +6,7 @@ history stays in the Herdr terminal the record names; nothing of the transcript 
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -92,9 +93,11 @@ books cost 2 euros." Use plain words, with no file, no name from the code and no
 planner must also know goes in handoff. Leave the issue so that somebody can act on it: give it the status that the project's
 rules let triage give for what you found. If they have none for it, next_step says what should
 happen next and who does it, because no run picks the issue up again until it changes; if that is a
-choice of the owner's, propose "needs-decision" instead. Propose "needs-decision" only for a choice that no rule, decision or source settles and
-that belongs to the project's owner; next_step then says the choice and what you recommend. The
-host asks them.
+choice of the owner's that can't wait for a plan, propose "needs-decision" instead. That stops the work and alerts the owner,
+so all of this must be true: no rule, decision or source settles the choice and it belongs to the owner; the answer
+decides whether to do the work at all, or a wrong guess would waste the plan; and it is one question. next_step then
+says the choice, its options and what you recommend. The host asks them. A choice that a plan can show with a
+recommendation is not one: let the issue be planned, and say in handoff what the plan has to ask.
 """
 LEGACY_DECISION = "Omit assessment. The host writes nothing when it asks for a decision.\n"
 
@@ -361,6 +364,49 @@ def asked(kept: dict) -> list[str]:
 def answered(assignment: str) -> bool:
     """Whether the operator's answer to this assignment's proposal is kept."""
     return _path(assignment).with_suffix(".answer.json").exists()
+
+
+def resolving(repository: str, number: int, besides: str = "") -> str:
+    """Names the operator's answer that resolves the pause of this issue, and "" without one. The
+    name changes with the answer. It is the answer to the last question a run asked, unless a later
+    result changed the issue since: an answer resolves one pause. `besides` is the run that asks."""
+    found = []
+    for path in _path("any").parent.glob("*.json"):
+        if path.stem == besides or not ASSIGNMENT.fullmatch(path.stem):
+            continue  # its own, or a note that stands beside a result
+        try:
+            at = path.stat().st_mtime_ns
+            kept = reopen(path.stem)
+        except OSError:
+            return ""
+        except Unavailable:
+            found.append((at, path.stem, None))
+            continue
+        issue = kept["issue"]["repository"].casefold(), kept["issue"]["number"]
+        if issue == (repository.casefold(), number):
+            found.append((at, path.stem, kept))
+    for _, name, kept in sorted(found, key=lambda row: row[:2], reverse=True):
+        if kept is None:
+            return ""  # nobody can say what it asked
+        if "needs-decision" in kept["labels"]:
+            said = _typed(name) if _decided(name) else ""
+            return f"{name}:{hashlib.sha256(said.encode()).hexdigest()}" if said else ""
+        noted = update_of(name) or {}
+        if noted.get("state") != "held" or noted["added"] or noted["next_step"]:
+            return ""  # it changed the issue, or may have
+    return ""
+
+
+def _decided(assignment: str) -> bool:
+    """Whether what the operator answered holds the decision itself: the first question of the
+    card, or words of their own. An answer to another question of the card is none."""
+    card = card_of(assignment)
+    if not card or not card["asks"] or card["asks"][0]["id"] in card["answers"]:
+        return True
+    picked = ("- My answer:", "- Before that I wrote:")
+    return any(
+        line.strip() and not line.startswith(picked) for line in _typed(assignment).split("\n")
+    )
 
 
 def answers(repository: str, number: int) -> list[tuple[list[str], str]]:

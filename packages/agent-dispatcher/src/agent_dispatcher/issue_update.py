@@ -33,6 +33,9 @@ ENTANGLED = re.compile(r"<[A-Za-z/!?]|-->|^ {0,3}\[[^\]\n]+\]:", re.MULTILINE)
 UNDERLINED = re.compile(r"\S[^\n]*\n {0,3}(?:=+|-+)[ \t]*\r?$", re.MULTILINE)
 
 
+PAUSE = "needs-decision"  # lifted by the operator's answer or approval, unlike `blocked`
+
+
 class Held(PreviewError):
     """The operator has to settle this; nothing was written."""
 
@@ -77,7 +80,7 @@ def _write(root: Path, assignment: str, approved: dict | None, noted: dict) -> N
     added = list(dict.fromkeys([*noted["added"], *done["added"]]))
     stepped = noted["next_step"] or done["next_step"]
     outcome = {**done, "state": state, "added": added, "next_step": stepped}
-    if state == "updated" and "assessment" in kept and "needs-decision" in added:
+    if state == "updated" and "assessment" in kept and PAUSE in kept["labels"]:
         outcome["pending_decision"] = True
     interactive_result.note_update(assignment, outcome)
 
@@ -124,12 +127,13 @@ def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = 
     try:
         ready = [name for name in added if native and name in STATUSES]
         rest = [name for name in added if name not in ready]
-        _send_changes(
-            checkout, endpoint, native, patch, body if body != before.body else None, rest, removed
-        )
+        lifts = [name for name in removed if name == PAUSE]
+        gone = [name for name in removed if name != PAUSE]
+        text = body if body != before.body else None
+        _send_changes(checkout, endpoint, native, patch, text, rest, gone)
         if ready:
             fields = taxonomy.current(checkout, repository, number)
-            labels = (set(stamp.labels) - set(removed)) | set(rest)
+            labels = (set(stamp.labels) - set(gone)) | set(rest)
             now = triage_evidence.read_issue(checkout, repository, number)
             if (
                 fields != {**native, **assessment}
@@ -139,6 +143,8 @@ def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = 
             ):
                 raise PreviewError("classification not confirmed before the status change")
             send(checkout, "POST", f"{endpoint}/labels", {"labels": ready})
+        for name in lifts:  # once all else is on the issue
+            send(checkout, "DELETE", f"{endpoint}/labels/{name}", {})
     except PreviewError as error:
         lost = str(error)
     try:
@@ -160,13 +166,10 @@ def apply(checkout: Path, kept: dict, approved: dict | None, seen: str | None = 
             or after.title != before.title
             or not _same(after.body, body)
         ):
-            return outcome_of(
-                "failed",
-                lost or "classification incomplete; check the issue",
-                arrived,
-                stepped,
-                seen,
-            )
+            why = lost or "classification incomplete; check the issue"
+            if missing := [name for name in removed if name not in stamped.labels]:
+                why += f"; removed {', '.join(missing)}"
+            return outcome_of("failed", why, arrived, stepped, seen)
     if arrived == added and _same(after.body, body):
         changes = [f"{assessment['type']} · {assessment['effort']} effort"] if patch else []
         if removed:
@@ -195,7 +198,24 @@ def _send_changes(checkout, endpoint, native, patch, body, added, removed) -> No
         send(checkout, "POST", f"{endpoint}/labels", {"labels": added})
 
 
+def _lifted(kept: dict, had: tuple[str, ...], approved: dict | None) -> set[str]:
+    """The pause that the operator resolved: by approving what this run proposes for the issue, or
+    by the answer that the run was given, if they did not change it since."""
+    if "assessment" not in kept or PAUSE not in had:
+        return set()
+    if approved is None:
+        return {PAUSE}
+    its = kept["issue"]["repository"], kept["issue"]["number"]
+    given = approved.get("answer")
+    return (
+        {PAUSE}
+        if given and given == interactive_result.resolving(*its, kept["assignment"])
+        else set()
+    )
+
+
 def _classification(checkout, kept, had, expected, automatic):
+    """`had` is without a pause that the operator resolved."""
     if "assessment" not in kept:
         if expected:
             raise Held("assessment missing; investigate again")
@@ -208,7 +228,7 @@ def _classification(checkout, kept, had, expected, automatic):
     if set(had) & {"blocked", "needs-decision"} and (
         "independent" in labels or any(name.startswith("status:") for name in labels)
     ):
-        raise Held("resolve the pause on GitHub first")
+        raise Held("the issue is still paused; remove that label on GitHub first")
     if any(name.startswith("status:") for name in had) and "needs-decision" in labels:
         raise Held("review the existing status on GitHub first")
     repository, number = kept["issue"]["repository"], kept["issue"]["number"]
@@ -229,11 +249,14 @@ def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple:
     if read[1].state != "open":
         raise Held("the issue is closed")
     original = dict(approved or {})
-    expected = original.pop("taxonomy", None)
+    expected, _ = original.pop("taxonomy", None), original.pop("answer", None)
     if approved and interactive_consent.reads_as(read) != original:
         raise Held("the issue changed after this run started")
     before, had = read[0], read[1].labels
-    native, removed = _classification(checkout, kept, had, expected, approved is not None)
+    lifted = _lifted(kept, had, approved)
+    rest = tuple(label for label in had if label not in lifted)
+    native, removed = _classification(checkout, kept, rest, expected, approved is not None)
+    removed += sorted(lifted - set(kept["labels"]))
     if unknown := [label for label in kept["labels"] if label not in known]:
         raise Held(f"the repository has no label {', '.join(unknown)}")
     if approved:
@@ -252,7 +275,7 @@ def _decided(checkout: Path, kept: dict, approved: dict | None) -> tuple:
     body = with_next_step(before.body, step)
     if with_next_step(body, step) != body:
         raise Held("its Next step would not read as one")
-    if approved and step_of(set(had))[0] != "triage" and (added or body != before.body):
+    if approved and step_of(set(rest))[0] != "triage" and (added or body != before.body):
         raise Held("the issue was past triage or paused already")
     # Last before the writes: GitHub cannot be told to write only over what was read.
     now = triage_evidence.read_issue(checkout, repository, number)

@@ -712,12 +712,14 @@ def consequence(room: int, view: View, key: tuple, limits: list[str]) -> list[Li
         if provider == "pi-openai":
             rows += wrapped(room, "Requires your personal ChatGPT plan", "dim")
         if view.kind == "issue" and not view.data["ordinary"]:
-            rows += wrapped(room, "No automatic edits · waits for you", "dim")
+            unless = ", unless you answered its question" if view.data.get("decision") else ""
+            rows += wrapped(room, f"No automatic edits · waits for you{unless}", "dim")
         else:
             rows += scope_fact(room, "Edits", "labels, type, Effort & Next step")
             rows += scope_fact(room, "Choice", "post question & pause")
             if view.kind == "run":
-                rows += wrapped(room, "Paused or past triage: waits for you", "dim")
+                said = "Paused or past triage: waits for you, unless you answered its question"
+                rows += wrapped(room, said, "dim")
     return [row.line for row in rows]
 
 
@@ -2645,6 +2647,7 @@ class Screen:
                 ("Sends", f"what it reads, to {COMPANIES[provider]}", ""),
                 ("Changes", f"{changes} and next step; may post a question and pause it", ""),
                 ("", "waits for you if paused or past triage", "dim"),
+                ("", "an answered question ends its pause", "dim"),
             ]
             if provider == "pi-openai":
                 rows.append(("Plan", "your own ChatGPT, not a company's", "need"))

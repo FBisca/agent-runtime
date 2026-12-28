@@ -107,7 +107,6 @@ def test_only_an_opted_in_investigation_accepts_a_typed_assessment():
         {"labels": ["impact:high", "impact:low"]},
         {"labels": ["independent", "needs:visual"]},
         {"labels": ["independent", "needs-decision"]},
-        {"labels": ["needs:product"]},
         {"labels": ["needs-decision", "status:ready-to-plan"]},
         {"labels": ["needs-decision"], "next_step": "Wait for the owner."},
         {"labels": ["needs:product", "needs-decision"], "next_step": "What do you want?"},

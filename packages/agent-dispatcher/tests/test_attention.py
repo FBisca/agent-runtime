@@ -295,7 +295,7 @@ def test_a_pause_is_not_told_from_a_queue_read_before_its_run_ended(world):  # n
 def test_a_dismissed_question_does_not_come_back_as_a_pause(world):  # noqa: F811
     pausing(world, 7)
     update = {"state": "updated", "added": ["needs-decision"], "reason": "", "next_step": True}
-    triage = {**job("triage-a", "completed"), "result": 1, "update": update}
+    triage = {**job("triage-a", "completed"), "result": 1, "asks": True, "update": update}
     world.overview = said(jobs=[triage])
     assert "Nothing needs you" in " ".join(lines(world.screen()))
     asks = {**update, "pending_decision": True}

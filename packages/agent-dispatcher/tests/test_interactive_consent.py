@@ -287,9 +287,11 @@ def test_the_published_policy_discloses_native_edits_and_supplies_the_current_as
 
     before = {"type": "Task", "effort": "High", "id": "not-for-the-guest"}
     monkeypatch.setattr(taxonomy, "current", lambda *_: before, raising=False)
+    monkeypatch.setattr(interactive_result, "resolving", lambda *_: "triage-old:0f")
     grant = review(investigation)
     approved = grant.approved()
     assert approved["issue"]["taxonomy"] == before
+    assert approved["issue"]["answer"] == "triage-old:0f", "the answer that this run is given"
     assert "type and Effort" in operator.shown()[-1]
     task = interactive_consent.task(investigation.repo, approved)
     assert '"assessment"' in task and "Task · High effort" in task
@@ -305,6 +307,23 @@ def test_the_task_names_the_projects_published_rules_and_the_issues_labels(
     task = interactive_consent.task(investigation.repo, grant.approved())
     assert "The project's rules are AGENTS.md in acme/app" in task
     assert "Its current labels: debt, training." in task
+
+
+@pytest.mark.spec("Issue update after triage")
+@pytest.mark.parametrize("pushed", ["taxonomy"], indirect=True)
+def test_an_answer_given_during_a_run_does_not_end_it(
+    investigation, subscription, operator, pushed, monkeypatch
+):
+    from agent_dispatcher import taxonomy
+
+    said = iter(["triage-old:0f", "triage-old:ff"])
+    monkeypatch.setattr(taxonomy, "current", lambda *_: {"type": "Task", "effort": "High"})
+    monkeypatch.setattr(interactive_result, "resolving", lambda *_: next(said))
+    grant = review(investigation)
+    grant.claim(ID)
+    grant.authorize(ID)
+    grant.authorize(ID)
+    assert grant.approved()["issue"]["answer"] == "triage-old:0f", "what it was given at first"
 
 
 @pytest.mark.spec("Answer to a held decision")

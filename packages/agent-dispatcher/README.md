@@ -100,7 +100,8 @@ or **Dismiss question**, which only dismisses the local reminder.
 
 Reopen the list to search the previous rows while
 GitHub refreshes. Enter waits for fresh results. You can investigate any open issue.
-On an issue past triage or paused, the agent's proposal waits for your word.
+On an issue past triage or paused, the agent's proposal waits for your word, unless you
+answered the question it is paused for.
 
 Herdr can open the same list as a popup from anywhere. In Herdr's `config.toml`:
 
@@ -1026,14 +1027,17 @@ Dispatcher may correct both fields and replace superseded type labels (`bug`, `f
 It preserves unrelated labels. Independence must be confirmed again and never grants approval.
 
 An opted-in decision posts `needs-decision` first, then the assessment and a public question
-and recommendation in Next step. **Answer and continue** still asks for your decision.
-It does not lift the pause. Resolve it on GitHub; until then new proposals wait for review.
+and recommendation in Next step. **Answer and continue** takes your decision, and once the
+run that got it ends, Dispatcher removes `needs-decision`. **Approve** on a held proposal
+removes it too. It stays when the proposal asks again, or when you answered only another
+question of the card. Dispatcher never removes `blocked`: do that on GitHub.
 **Dismiss question** clears the local request without changing anything on GitHub.
 Edits are separate requests. An interrupted or unverified change needs inspection, not a retry.
 
 It writes nothing, and says why with the proposal, when:
 
-- the issue changed before the write, was already paused or was past triage
+- the issue changed before the write, was past triage, or was already paused and you
+  hadn't answered its question before the run
 - the proposal needs your decision (`needs-decision`) and the workspace has not opted in
 - it proposes a status that isn’t triage’s to give, such as `status:ready-to-build`
 - it would give the issue a second type or status, or a label the repository doesn’t have

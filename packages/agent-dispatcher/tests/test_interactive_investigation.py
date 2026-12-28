@@ -547,6 +547,48 @@ def test_the_host_updates_the_issue_once_the_guest_is_gone(world, guest, monkeyp
 
 @MAC
 @pytest.mark.spec("Issue update after triage")
+def test_a_run_that_was_given_the_answer_lifts_the_pause(world, guest, monkeypatch):
+    investigation, log = world.investigation, guest.root / "sent"
+    pause, ready = "needs-decision", "status:ready-to-plan"
+    investigation.selected["labels"] = [{"name": pause}]
+    names = [{"name": name} for name in (pause, ready)]
+    investigation.answers[f"repos/{APP}/labels?per_page=100&page=1"] = [names]
+    investigation.answers[f"repos/{APP}"] = [{"private": True}]
+    investigation.publish()
+
+    def send(_checkout, method, endpoint, payload):
+        had = [each["name"] for each in investigation.selected["labels"]]
+        if method == "DELETE":
+            had.remove(endpoint.rpartition("/")[2])
+        payload = {**payload, "labels": [{"name": n} for n in [*had, *payload.get("labels", ())]]}
+        investigation.selected.update(payload)
+        log.write_text(f"{log.read_text() if log.exists() else ''}{method} {endpoint}\n")
+        investigation.publish()
+
+    assessment = {"type": "Bug", "effort": "Medium"}
+    native = {**assessment, "id": "issue7", "types": {"Bug": "bug-id"}}
+    monkeypatch.setattr(issue_update, "send", send)
+    monkeypatch.setattr(taxonomy, "enabled", lambda *_: True)
+    monkeypatch.setattr(taxonomy, "current", lambda *_: native)
+    monkeypatch.setattr(interactive_result, "resolving", lambda *_: "triage-old:0f")
+    guest(
+        [
+            read("read_issue", repository=APP, number=7),
+            propose(assessment=assessment, labels=[ready]),
+        ]
+    )
+
+    run = world.investigate("--desktop", "--issue", f"{APP}#7", "--any")
+
+    assert run.child.report(seconds=30) == 0, run.child.shown
+    noted = interactive_result.update_of(run.assignment)
+    assert noted and noted["state"] == "updated", noted
+    assert noted["added"] == [ready] and f"removed {pause}" in noted["reason"]
+    assert log.read_text().splitlines()[-1].endswith(f"/labels/{pause}")
+
+
+@MAC
+@pytest.mark.spec("Issue update after triage")
 def test_a_run_that_breaks_after_its_proposal_leaves_it_to_the_operator(world, guest, monkeypatch):
     sent = guest.root / "sent"
     monkeypatch.setattr(issue_update, "send", lambda *_asked: sent.touch())
