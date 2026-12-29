@@ -753,6 +753,7 @@ def test_every_state_is_in_the_operators_words(machine, github, monkeypatch, tmp
         3: ["status:verify"],
         4: ["blocked"],
         5: ["status:ready-to-review"],
+        6: ["status:ready-to-build"],
     }
     issues.update(
         plans=[],
@@ -769,7 +770,7 @@ def test_every_state_is_in_the_operators_words(machine, github, monkeypatch, tmp
     monkeypatch.setattr(interactive_result, "investigated", dict)
     monkeypatch.setattr(planning, "offered", lambda _repository: ["claude-code"])
     listed_ = issue_list.read(str(root))
-    assert [each["number"] for each in listed_] == [5, 2, 1, 3, 4]
+    assert [each["number"] for each in listed_] == [5, 2, 6, 1, 3, 4]
     found = {each["number"]: each for each in listed_}
     assert {n: each["word"] for n, each in found.items()} == {
         1: "not investigated",
@@ -777,14 +778,48 @@ def test_every_state_is_in_the_operators_words(machine, github, monkeypatch, tmp
         3: "verify",
         4: "blocked",
         5: "your review",
+        6: "ready to build",
     }
-    assert [n for n, each in found.items() if each["plan_with"]] == [2]
+    assert [n for n, each in found.items() if each["plan_with"]] == [2, 6]
     assert [n for n, each in found.items() if each["ordinary"]] == [1]
     assert found[1]["said"] == "It breaks." and found[4]["labels"] == ["bug"]
     # The operator may start any of them; the queue's own pick stays as strict as it was.
     assert [cli.selection(root, f"acme/app#{n}", True) for n in (3, 4)] == [(APP, 3), (APP, 4)]
     assert cli.selection(root, "acme/app#4") is None
-    assert cli.selection(root, "acme/app#6", True) is None
+    assert cli.selection(root, "acme/app#7", True) is None
+
+
+@pytest.mark.spec("Triaged issues in line for a plan")
+def test_the_main_screen_lists_what_can_be_planned_next(world, ran):  # noqa: F811
+    line = [
+        {"repository": APP, "number": number, "title": f"Issue {number}", "effort": effort}
+        for number, effort in ((7, "Low"), (8, "Low"), (9, ""), (10, ""), (11, ""))
+    ]
+    screen = shows(world, to_plan=line)
+    said = whole(screen)
+    assert "Ready to plan 5" in said and "#7 Issue 7" in said and "app · Low effort" in said
+    assert "app · no effort set" in said and "#10" not in said and "▸ 2 more" in said
+    assert "✓ Nothing needs you" in said, "it asks for nothing"
+    typed(world, select(screen, "2 more") or screen, ["enter"])
+    assert "#11 Issue 11" in whole(screen) and "show fewer" in whole(screen)
+    typed(world, select(screen, "show fewer") or screen, ["left"])
+    assert "#11" not in whole(screen)
+    typed(world, select(screen, "#7 ") or screen, ["enter"])
+    assert screen.views[-1].kind == "issue" and screen.views[-1].target[1:] == (APP, 7)
+
+
+@pytest.mark.spec("Triaged issues in line for a plan")
+def test_an_issue_leaves_the_line_once_its_plan_starts(world, ran):  # noqa: F811
+    screen = shows(world, to_plan=[{"repository": APP, "number": 7, "title": "A", "effort": ""}])
+    assert "Ready to plan" in whole(screen)
+    planned = {
+        "assignment_id": "planning-0123456789ab", "repository": APP, "number": 7, "live": True,
+        "phase": "planning", "route": "claude-code", "board": None, "began_at": 1.0,
+    }  # fmt: skip
+    world.overview = answered(dispatcher={**status(), "planning": [planned]})
+    screen.refresh()
+    world.settle()
+    assert "Ready to plan" not in whole(screen)
 
 
 def test_backspace_reaches_the_screen_from_every_terminal():

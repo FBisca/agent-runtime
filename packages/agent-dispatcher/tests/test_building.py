@@ -321,11 +321,14 @@ def test_a_ticket_of_a_person_waits_for_them_and_the_build_goes_on(build, owner)
     mine = TWO.replace("    size: small\n    difficulty: simple\n", "    owner: Ana\n", 1)
     run = build(mine, BOTH)
     assert run.phase == "ready", run.note
-    assert asked == ['Is "Step 1" done?'] * 4, "neither an order nor a yes to the advice counts"
+    plain, told = 'Have you done "Step 1" already?', "No agent here can do it for you. "
+    assert asked == [plain, *[told + plain] * 3], "neither an order nor a yes to the advice counts"
     kept = json.loads((run.folder / "asks.json").read_text())
-    assert [each["short"] for each in kept["Q2"]["options"]] == ["open", "done"]
+    assert [each["short"] for each in kept["Q2"]["options"]] == ["go on", "done"]
     assert "steps after it" in kept["Q2"]["options"][0]["why"]
     assert kept["Q2"]["example"][-1] == "You said: Do it"
+    typed = (stand_ins.world().parent / "programs/typed").read_text()
+    assert f"asked on its page in Dispatcher: {plain}" in typed, "its session says where to answer"
     assert kept["Q4"]["example"] == [
         *kept["Q1"]["example"],
         "What you wrote is neither of the two",
@@ -337,7 +340,7 @@ def test_a_ticket_of_a_person_waits_for_them_and_the_build_goes_on(build, owner)
 
 
 def test_a_step_its_owner_leaves_open_is_nowhere_said_to_be_built(build, owner):
-    owner("Leave it open")
+    owner("Go on without it")
     mine = TWO.replace("    blocked_by: [T1]\n", "    blocked_by: [T1]\n    owner: Ana\n")
     head, tail = mine.split("    owner: Ana\n")
     mine = (
@@ -346,7 +349,7 @@ def test_a_step_its_owner_leaves_open_is_nowhere_said_to_be_built(build, owner):
     run = build(mine, BOTH, card=CARDED)
     assert run.phase == "ready", run.note
     kept = json.loads((run.folder / "asks.json").read_text())
-    assert [each["short"] for each in kept["Q1"]["options"]] == ["open", "done"]
+    assert [each["short"] for each in kept["Q1"]["options"]] == ["go on", "done"]
     assert building.checks(run, {"steps": CARDED["steps"]})[:2] == [
         [True, "1 of 2 steps are in"],
         [False, "Not built here: Fee on the receipt"],

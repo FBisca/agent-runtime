@@ -130,6 +130,9 @@ def leads():  # stays open, and does one turn for each line that is typed
         time.sleep(0.02)
 
 def does(argv, line):
+    if line.startswith("The run now waits for its owner"):
+        keep("user", line if who == "claude" else text(line))
+        return answer("It is asked in Dispatcher.")
     turn = taken(argv)
     if turn.get("mute"):
         sys.exit(turn["code"]) if "code" in turn else time.sleep(60)

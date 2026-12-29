@@ -76,7 +76,7 @@ MERGE_SECONDS = 1_800
 OWNERS = ("skip", "mark blocked")  # what leaves a part of the plan out is the owner's to say
 YES = re.compile(r"\s*(yes|ok|okay|yes,? leave it out|leave it out)[.!]?\s*", re.IGNORECASE)
 DID = re.compile(r"\s*(done|it is done|i did it( myself)?)[.!]?\s*", re.IGNORECASE)
-OPEN = re.compile(r"\s*(open|leave it open)[.!]?\s*", re.IGNORECASE)
+OPEN = re.compile(r"\s*(open|leave it open|go on without it)[.!]?\s*", re.IGNORECASE)
 # A checkout is made with its file choice switched on, so that the setup only writes the choice: the
 # switch is one of Git's settings, and those stay closed.
 CHOOSE = """git() {
@@ -114,6 +114,11 @@ GATES = {
     "requested": "waits for a decision",
     "decided": "goes on with a decision",
 }
+ASKED = (
+    "The run now waits for its owner, who is asked on its page in Dispatcher: {question} They may open"
+    " this session and look for that question here. Say in two short, plain sentences what is asked, and"
+    " that they answer it in Dispatcher, on this build's page. Hand nothing in."
+)
 UNSHOWN = {
     "question": "The agent that leads the build needs your decision. How should it go on?",
     "recommendation": "Open the leader to read what it asks.",
@@ -769,15 +774,16 @@ def _owned(plan: Path) -> frozenset[str]:
 def _whether(step: str, needs: str, after: bool, heard: str) -> dict:
     """The question whether a step of the owner's is done, with what they said to it before. That it is
     done nobody can suggest to them."""
-    left = "It is not built here, and the pull request says so."
-    left += " The steps after it are built without it." if after else ""
+    left = "It stays yours to do, and the pull request says so."
+    left += " The steps after it are built now." if after else ""
     done = "The pull request then says that this step is in."
+    asks = f'Have you done "{step}" already?'
     said = {
-        "title": "A step no agent builds",
+        "title": "A step only you can do",
         "example": [f"Step: {step}"],
-        "question": f'Is "{step}" done?',
+        "question": f"No agent here can do it for you. {asks}" if heard else asks,
         "options": [
-            {"short": "open", "says": "Leave it open", "why": left},
+            {"short": "go on", "says": "Go on without it", "why": left},
             {"short": "done", "says": "I did it myself", "why": done},
         ],
     }
@@ -831,7 +837,10 @@ def ask_owner(
             if not kept["kept"]:
                 raise Failed(f"a question could not be shown: {kept['refused']}")
     if agent:  # the owner can talk to it about the question before they answer
-        agent.keep("The owner is asked. End your turn: their answer comes here.")
+        if agent.owes:
+            agent.keep("The owner is asked. End your turn: their answer comes here.")
+        else:  # it did not ask, and whoever opens its session would find nothing of it there
+            agent.tell(ASKED.format(question=_line(str(told["question"]))))
     answer = planning._answered(run, board, name, told, agent.look if agent else lambda: None)
     run.enter("building", "goes on with your answer")
     return answer

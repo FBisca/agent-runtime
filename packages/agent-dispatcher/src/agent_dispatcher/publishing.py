@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from agent_orchestrator import config
 
-from . import plan_card, plan_concerns, prompts, team_board, triage_evidence
+from . import plan_card, plan_concerns, prompts, records, team_board, triage_evidence
 from .discovery import PreviewError
 
 PLANNED, REVIEW = "status:ready-to-plan", "status:plan-review"
@@ -68,6 +68,14 @@ def _keep(run, **steps: str) -> None:
     kept.proposal, kept.proposed, kept.label = run.proposal, run.proposed, run.label
     kept.github = run.github
     kept.save()
+
+
+def takes(run) -> bool:
+    """Whether its plan gets a pull request. Where GitHub does not say, it is taken to."""
+    try:
+        return _place(run) is not None
+    except Trouble:
+        return True
 
 
 @_guarded
@@ -199,6 +207,7 @@ def _publish(run, repository: str, main: str, folder: str) -> None:
 
     body, title = _body(run), _title(run)
     files = {f"{_in(folder, run.plan)}/{each}": (run.folder / each).read_bytes() for each in FILES}
+    files |= {path: text.encode() for path, text in records.kept(run.folder).items()}
     before = planning.load(run.instead) if run.instead else None
     pull = run.proposal or (before.proposal if before else "")
     seen = _pull(pull) if pull else {"state": ""}
@@ -206,12 +215,11 @@ def _publish(run, repository: str, main: str, folder: str) -> None:
     # One that anybody else committed to is left to them: its merge would take what nobody saw here.
     if seen["state"] == "OPEN" and seen["headRefOid"] in ours:
         branch, head = seen["headRefName"], seen["headRefOid"]
-        if before and before.plan != run.plan:
-            there = _in(folder, before.plan)
+        there = {f"{_in(folder, before.plan)}/{x}" for x in FILES} if before else set()
+        there |= set(records.kept(before.folder)) if before else set()
+        if there := there - set(files):
             held = json.loads(_gh("pr", "view", pull, "--json", "files"))["files"]
-            gone = [
-                each["path"] for each in held if each["path"] in {f"{there}/{x}" for x in FILES}
-            ]
+            gone = [each["path"] for each in held if each["path"] in there]
     else:
         pull, branch = "", f"plan/{run.number}-{run.id[-6:]}"
         head = _branched(repository, main, branch)
@@ -278,6 +286,8 @@ def _body(run) -> str:
     lines += [
         f"For {run.repository}#{run.number}, in {count}. Each decision has its reason in `brief.md`."
     ]
+    if also := records.titles(run.folder):
+        lines += ["", f"Merging it also writes down: {_inert('; '.join(also))}."]
     if run.unvalidated:
         lines += ["", prompts.SAID]
     if said and said["asks"]:

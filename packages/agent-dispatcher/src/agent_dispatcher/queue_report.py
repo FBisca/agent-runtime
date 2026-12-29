@@ -21,7 +21,7 @@ def report(cwd: Path) -> dict:
     workspace, refusals = find_workspace(cwd)
     if workspace is None:
         return {"queue": None, "way_out": way_out(refusals)}
-    from . import interactive_result  # which imports modules that import this one
+    from . import interactive_result, issue_list  # which import modules that import this one
 
     issues = snapshot(workspace_checkouts(workspace))
     proposal = preview(issues, investigated=interactive_result.investigated())
@@ -38,6 +38,7 @@ def report(cwd: Path) -> dict:
                 for row in proposal["rows"]
                 if row["reason"] == "needs-decision"
             ],
+            "to_plan": issue_list.to_plan(issues, proposal["rows"]),
         },
         "way_out": None,
     }

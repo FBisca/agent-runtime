@@ -156,6 +156,8 @@ AGENT_LOOKS = {
 UPDATED = {"updated": "updated", "left": "issue left as it was"}
 # What `folds` keeps once the operator opens the runs that are over.
 EARLIER = "runs without a proposal"
+TO_PLAN = "every issue to plan"
+FEW = 3  # how many of a list that asks for nothing are shown until it is opened
 # What the runtime says of an agent whose guest was never prepared: it is not installed.
 NOT_INSTALLED = "guest-unprepared"
 STATES = {"DRAFT": "needs approval", "APPROVED": "ready to start"}
@@ -1866,6 +1868,7 @@ class Screen:
             [Row(Line("✓ Nothing needs you", style="ok"))] if self.scanned and not needs else [],
             self._working_rows(inner),
             self._over_rows(inner),
+            self._to_plan_rows(inner),
             section(inner, "→ Next issue", "next", self._queue_rows(inner)),
             section(inner, "Actions", "work", self._action_rows(inner), "Enter to run"),
             edge=LEVELS.get(loudest, "dim"),
@@ -2177,6 +2180,8 @@ class Screen:
             quiet = plan_concerns.unasked(plan["board"]["concerns"], said)
             if summary := plan_concerns.summary(quiet):
                 rows += wrapped(inner, summary, "need" if "open" in summary else "dim")
+        for each in plan.get("records", ()) if not told else ():
+            rows += wrapped(inner, f"Your approval also writes down: {each}")
         if plan["tickets"] and not told:
             rows += wrapped(inner, counted(plan["tickets"], "ticket"), "dim")
         rows += wrapped(inner, prompts.SAID, "need") if plan.get("unvalidated") else []
@@ -3201,6 +3206,29 @@ class Screen:
         counts = (f"{count} {step_word(step)}" for step, count in found["by_step"].items())
         return rows + wrapped(room, " · ".join(counts), "dim")
 
+    def _to_plan_rows(self, room: int) -> list[Row]:
+        """The triaged issues that wait for a plan. Nothing is stopped by them, so they are quiet."""
+        spoken = self._speaking() | self.spoken
+        found = [
+            issue
+            for issue in ((self.queue or {}).get("queue") or {}).get("to_plan", ())
+            if (issue["repository"], f"#{issue['number']}") not in spoken
+        ]
+        opened, rows = TO_PLAN in self.folded, []
+        for issue in found if opened else found[:FEW]:
+            its = issue["repository"], issue["number"]
+            act = partial(self._open, self._issue_view(*its))
+            line = fit(room, f"#{issue['number']}  {triage_consent.inert(issue['title'])}")
+            rows.append(Row(line, ("to-plan", *its), act, enters=True))
+            effort = f"{issue['effort']} effort" if issue["effort"] else "no effort set"
+            said = f"   {its[0].rpartition('/')[2]} · {effort}"
+            rows.append(Row(fit(room, said, "", "dim")))
+        if len(found) > FEW:
+            said = "▾ show fewer" if opened else f"▸ {len(found) - FEW} more"
+            fold = partial(self._fold, TO_PLAN)
+            rows.append(Row(Line(said, style="dim"), ("all-to-plan",), fold, enters=not opened))
+        return section(room, "Ready to plan", "dim", rows, str(len(found)))
+
     def _need_name(self, item: dict) -> str:
         if item["kind"] == "held_slot":
             holds = {hold["reservation_id"]: hold for hold in self._holds()}
@@ -3679,6 +3707,8 @@ class Screen:
             self._fold(named[0])
         elif kind == "earlier" and EARLIER in self.folded:
             self._fold(EARLIER)
+        elif kind == "all-to-plan" and TO_PLAN in self.folded:
+            self._fold(TO_PLAN)
         elif kind == "menu" and named[0] in self.menus:
             self._toggle(named[0])
         elif kind == "start":
