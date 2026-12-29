@@ -350,6 +350,8 @@ def dispatcher_status() -> dict:
         status["building"] = planning.listed("building")
         status["follows"] = following.due()
         status["planning"] = planning.listed()
+        for run in (*status.get("interactive_jobs", ()), *status["planning"], *status["building"]):
+            run["explains"] = planning.offered(run["repository"])
         for plan in status["planning"]:
             made = building.of(plan["assignment_id"]) if plan["phase"] == "ready" else None
             plan["build"] = made.id if made else ""

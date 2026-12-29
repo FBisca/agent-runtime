@@ -79,6 +79,10 @@ The counts under it describe the queue. **Actions** lists commands:
 For example, the next issue can need verification while **Investigate** targets a
 different one. **Stop** is red.
 
+**Ready to plan** lists the triaged issues that wait for a plan, the ones with the least effort
+first. It shows three until you open the rest, and it never alerts you. Enter opens the issue,
+where you start its plan. It leaves the list once a plan starts.
+
 **Investigate** opens with `→` or Enter to the agents whose guest you prepared,
 **Claude** and **Pi**; `←` folds it. An agent whose conversation is still open
 can't be started again until it ends: both would use the same sign-in. With
@@ -176,6 +180,18 @@ A new screen, alert or channel keeps to these rules:
 - **If a channel fails, the work goes on.**
 
 A project can say in its own rules when an issue gets `needs-decision`. It can't change the levels.
+
+### Explain
+
+Every screen that needs you has **Explain**. It opens an agent that reads that screen and what the
+run keeps, and tells you in plain words what is going on, what is asked of you, what each choice
+does and which one it would take. Ask it anything. It can only read, and what you say there
+reaches no run: press `Ctrl+]` and answer on the screen you came from. There is one explanation
+at a time. It needs the project's [place](#where-each-step-runs) for planning.
+
+A screen that needs an explanation is one to make clearer. Each use is kept on this Mac, with the
+screen it was pressed on, in `~/.local/state/agent-dispatcher/explaining/uses.jsonl`. Read it before
+you change a screen. Explain can go once nobody presses it.
 
 ### Keys and status
 
@@ -423,6 +439,9 @@ private repository on GitHub, Dispatcher shows there what waits for whom:
   wrote when you sent a plan back. That one goes on in the same pull request, unless somebody else
   committed to it: then it gets a new one. **Approve and build** merges it, as you saw it: one that was changed
   on GitHub since is left open. **Set aside** closes it.
+- **A decision the plan rests on**, such as a company decision your rules want in writing, is a new
+  Markdown file in the same pull request. The plan's screen names it and **Read plan** shows it whole,
+  so your approval writes it down and no step of the build is left to you for it.
 - **The issue's status label** follows its newest run: `ready-to-plan` while it is planned,
   `plan-review` when the plan waits, `building`, `ready-to-build` when a build failed or was
   stopped, and `ready-to-review` when its pull request waits. A closed issue, one that is at

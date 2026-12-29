@@ -35,6 +35,7 @@ from agent_orchestrator import workbench, workbench_needs
 from . import (
     attention,
     controls,
+    explaining,
     following,
     interactive_result,
     issue_list,
@@ -56,6 +57,7 @@ from .reading import REASONS, clean
 
 # What a check is said to be about, as the runtime names it; the screen starts without the runtime.
 CHECK_REPOSITORY = "synthetic-example/readiness-check"
+EXPLAIN = "Explain"  # what the outcome of opening an explanation is called
 GITHUB = "GitHub"  # what the outcome of opening an issue there is called
 # The way back from an agent's session. hc's own key could close an outer one instead.
 BACK = "Ctrl+] back"
@@ -1209,6 +1211,7 @@ class Screen:
         # it was asked again. What it says of their pause may be over.
         self.spoken: set[tuple[str, str]] = set()
         self.spoken_next: set[tuple[str, str]] = set()
+        self.explaining = False  # while the session that explains a screen opens
         self.queue_due: float | None = None
         self.size = (46, 40)
         self.previewed: tuple | None = None
@@ -2144,7 +2147,7 @@ class Screen:
                 inner,
                 "Actions",
                 "work",
-                [*actions, *self._github_rows(inner, plan)],
+                [*actions, *self._explain_rows(inner, plan), *self._github_rows(inner, plan)],
                 "Enter to run",
             ),
             edge=LEVELS.get(level, "dim"),
@@ -2365,6 +2368,7 @@ class Screen:
         own = Row(line, ("pick", "own"), partial(self._pick_own, plan, each))
         options += wrapped(inner, over, "need") if over else [own]
         options += quoted(inner, picked, "dim") if isinstance(picked, str) else []
+        options += [] if over else self._explain_rows(inner, plan)
         question = wrapped(inner, inert(each["question"]), "head")
         return card(room, title, case, question, options, edge="need" if picked is None else "dim")
 
@@ -2557,6 +2561,7 @@ class Screen:
         if not any(each.target == view.target for each in self.views if each is not view):
             line = action_line(inner, "Open the run", "its agents, and Stop")
             actions.append(self._run_row(job, line))
+        actions += self._explain_rows(inner, job)
         return card(
             room,
             self._card_title(inner, level, ("", "Team", ""), job_name(job)),
@@ -2690,6 +2695,7 @@ class Screen:
         if asked.get("text"):
             what = "model, account"
             actions.append(self._read_row(inner, "all details", what, lambda: asked["text"], "txt"))
+        actions += self._explain_rows(inner, job)
         actions += self._github_rows(inner, job)
         return card(
             room,
@@ -2727,7 +2733,11 @@ class Screen:
         needs = (f"{counted(asks, 'answer')}", "bad") if asks else ("nothing", "ok")
         rows = [Row(phrase(inner, ("Needs you  ", "dim"), needs))]
         rows += past_limits(inner, job) + self._team_rows(inner, job)
-        actions = [*self._actions(inner, job), *self._github_rows(inner, job)]
+        actions = [
+            *self._actions(inner, job),
+            *self._explain_rows(inner, job),
+            *self._github_rows(inner, job),
+        ]
         actions = section(inner, "Actions", "work", actions, "Enter to run")
         return card(
             room, title, self._about(inner, job), rows, actions, edge=LEVELS.get(level, "dim")
@@ -2787,7 +2797,7 @@ class Screen:
             row = self._team_row(inner, job, "")
             line = action_line(inner, "Read decisions", team_counts(job["board"]))
             actions.append(row._replace(line=line))
-        actions += self._aside_rows(inner, job, level)
+        actions += self._aside_rows(inner, job, level) + self._explain_rows(inner, job)
         if view.data:
             actions.append(
                 self._read_row(inner, "conversation", job["ran_at"], lambda: view.data, "txt")
@@ -2855,6 +2865,52 @@ class Screen:
             self.asked_at = self.clock()
 
         self._act(label, work, ended)
+
+    def _explain_rows(self, room: int, of: dict) -> list[Row]:
+        """What tells the operator in plain words what waits for them, wherever something does."""
+        its = of["repository"], f"#{of['number']}"
+        run, found = of.get("assignment_id"), of.get("explains")
+        waits = (
+            n
+            for n in self._needs()
+            if (n["assignment_id"] == run if run else (n["project"], n["ticket"]) == its)
+        )
+        if not found or (need := next(waits, None)) is None:
+            return []
+        route = of["route"] if of.get("route") in found else found[0]
+        line = action_line(room, EXPLAIN, "an agent tells you")
+        act = None if self.explaining else partial(self._explain, of, need, route)
+        return [Row(line, ("explain", *its), act, enters=True)]
+
+    def _explain(self, of: dict, need: dict, route: str) -> None:
+        """Open the session that explains this screen, unless the operator left it meanwhile."""
+        here, found = self.views[-1], []
+        about = {
+            "repository": of["repository"],
+            "number": of["number"],
+            "run": of.get("assignment_id") or "",
+            "event": f"{need['event']} {' '.join(map(str, here.target))}",
+            **{name: need[name] for name in ("word", "says")},
+            "step": need["run"],
+            "screen": "\n\n".join(self._as_read(view) for view in self.views[1:]),
+        }
+
+        def work() -> str:
+            found.extend(explaining.explain(about, route))
+            return explaining.said()
+
+        def ended(error) -> None:
+            self.explaining = False
+            if not error and self.views[-1] is here:
+                self._foreground("attach", *found)
+
+        self.explaining = True
+        self._act(EXPLAIN, work, ended)
+
+    def _as_read(self, view: View) -> str:
+        """A screen as text, without its frame."""
+        lines = (f"{row.line.left}  {row.line.right}" for row in self._rows(view, WIDTH))
+        return "\n".join(line.strip("╭╮╰╯─│ ") for line in lines)
 
     def _github_rows(self, room: int, of: dict) -> list[Row]:
         """What opens the issue of a run, a plan, a build or the list; a check is about none."""
@@ -3065,6 +3121,7 @@ class Screen:
                 start = partial(self._start, label, work, self._finished)
                 line = phrase(room, ("↳ ", "work"), (f"Plan with {AGENTS[provider]}", "head"))
                 rows.append(Row(line, ("plan", provider, named), self._chosen(start)))
+        rows += self._explain_rows(room, issue)
         if not installed:
             rows += wrapped(room, "No agent is prepared to investigate.", "dim")
         for provider in installed:

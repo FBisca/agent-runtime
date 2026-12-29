@@ -132,6 +132,7 @@ def read(workspace: str) -> list[dict]:
                 "said": _said(issue.get("body") or ""),
                 "created_at": issue.get("created_at") or "",
                 "plan_with": planners[name] if (name, number) in waits else [],
+                "explains": planners[name],
                 # Whether what a run proposes is applied without the operator's word.
                 "ordinary": reason in ("no-status", "investigated"),
             }

@@ -804,6 +804,7 @@ def test_the_main_screen_lists_what_can_be_planned_next(world, ran):  # noqa: F8
     assert "#11 Issue 11" in whole(screen) and "show fewer" in whole(screen)
     typed(world, select(screen, "show fewer") or screen, ["left"])
     assert "#11" not in whole(screen)
+    typed(world, screen, ["up"] * 9)
     typed(world, select(screen, "#7 ") or screen, ["enter"])
     assert screen.views[-1].kind == "issue" and screen.views[-1].target[1:] == (APP, 7)
 

@@ -24,7 +24,7 @@ from . import controls
 
 AGENTS = {"claude-code": "claude", "pi-openai": "pi"}
 # What a run is for, by how its id begins.
-TASKS = {"planning": "plan", "building": "build"}
+TASKS = {"planning": "plan", "building": "build"}  # any other is called by its own name
 NAME_CHARS = 32  # the longest name hc takes
 
 

@@ -47,6 +47,10 @@ Before you add or change a screen, alert, message or channel in Dispatcher, read
 `packages/agent-dispatcher/src/agent_dispatcher/attention.py`, and add a new kind of event there.
 Never decide a level in the channel itself.
 
+A screen that needs the operator says by itself what is asked, why, and what each choice does. **Explain**
+is there for the ones that fail at it, so never point to it in place of a clearer text. It must stand on
+every new screen that needs the operator, and its prompt names what each of that screen's choices does.
+
 ## The orchestrator serves any repository
 
 `packages/agent-orchestrator` drives workers in repositories of any language, runner and shell, so
