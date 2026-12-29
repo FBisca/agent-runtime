@@ -153,6 +153,35 @@ def test_each_screen_that_needs_the_operator_offers_it(world, explained, of):  #
     assert explained["opened"] == [("attach", "t9", "explain-app-7")]
 
 
+def test_an_issue_is_explained_with_what_its_triage_found(world, explained, monkeypatch):  # noqa: F811
+    screen = shows(world, jobs=[{**over("triage-a", "completed", result=1)[0], "update": HELD}])
+    need = {
+        "level": "urgent",
+        "event": "e",
+        "word": "decide",
+        "says": "",
+        "run": "Issue",
+        "assignment_id": None,
+    }
+    monkeypatch.setattr(screen, "_needs", lambda: [{**need, "project": APP, "ticket": "#7"}])
+    (row,) = screen._explain_rows(60, {"repository": APP, "number": 7, "explains": BOTH})
+    row.open()
+    world.settle()
+    ((said, _route),) = explained["about"]
+    assert said["run"] == "triage-a"
+
+
+def test_enter_never_explains_before_something_else_is_there(world, explained, monkeypatch):  # noqa: F811
+    screen = runs(world, {**job("a", "approval"), "request": "r", "explains": BOTH}, ["triage"])
+    opened(world, screen, "app #7")
+    screen.views[-1].selected = None
+    keys = [("explain", APP, "#7"), ("github", "u")]
+    rows = [tui.Row(tui.Line("x"), key, lambda: None) for key in keys]
+    monkeypatch.setattr(screen, "_rows", lambda *_a: rows)
+    screen.frame(60, 30)
+    assert screen.views[-1].selected is None
+
+
 def test_what_needs_nobody_is_not_explained(world, explained):  # noqa: F811
     screen = shows(world, plan("planning", board=None, explains=BOTH))
     opened(world, screen, "app #7")

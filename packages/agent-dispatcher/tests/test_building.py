@@ -168,6 +168,27 @@ def test_a_small_ticket_ends_in_one_pull_request_that_the_owner_merges(build):
     assert [each for each in kept if kept[each]["hasTrustDialogAccepted"]] == ours
 
 
+@pytest.mark.parametrize("said", ["go on", "Go on without it.", "leave it open", "open"])
+def test_the_words_that_leave_a_step_to_its_owner(said):
+    assert building.OPEN.fullmatch(said) and not building.DID.fullmatch(said)
+
+
+@pytest.mark.spec("A decision written down with its plan")
+def test_nothing_is_built_on_a_decision_that_was_not_merged(build, goes_on, monkeypatch):
+    plan = planning.Run(PLANNED, REPOSITORY, 7, "Last row", "claude", phase="ready")
+    plan.save()
+    building.records.keep(plan.folder, {"decisions/a.md": "# A"})
+    said = ["it was changed on GitHub", ""]
+    monkeypatch.setattr(
+        building.publishing, "approve", lambda run: run.github.update(approve=said.pop(0))
+    )
+    run = build(PLAN, ONE)
+    assert run.phase == "failed" and "is not merged: it was changed on GitHub" in run.note
+    assert not pulls()
+    run = goes_on()
+    assert (run.phase, len(pulls())) == ("ready", 1), run.note
+
+
 def test_the_copy_does_not_get_from_github_what_it_has(home, tmp_path, monkeypatch):  # noqa: F811
     run = building.Build(BUILD, REPOSITORY, 7, "Last row", "claude")
     code = tmp_path / "code"

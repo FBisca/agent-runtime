@@ -12,47 +12,46 @@ from pathlib import Path
 from . import plan_check, triage_consent
 from .plan_check import Refused
 
-FOLDER, MOST = "records", 3
+FOLDER, MOST, UNFINISHED = "records", 3, 12
 PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 OBEYED = ("agents.md", "claude.md", "skill.md")  # what an agent that works there takes for orders
 
 
-def read(folder: Path) -> dict[str, str]:
-    """The texts the planner left beside its plan, by the path each gets."""
-    from . import planning
-
-    found, top = {}, folder / FOLDER
+def read(folder: Path, whole: bool = True) -> dict[str, str]:
+    """The texts the planner left beside its plan, by the path each gets. One that cannot be written
+    down is refused; without `whole`, for a plan that is not finished, it is left out."""
+    top, found = folder / FOLDER, {}
     if top.is_symlink():
-        raise Refused(f"{FOLDER} must be a folder of its own, not a link")
+        if whole:
+            raise Refused(f"{FOLDER} must be a folder of its own, not a link")
+        return found
     for at, folders, names in os.walk(top):
-        for name in (*names, *(each for each in folders if Path(at, each).is_symlink())):
-            file = Path(at, name)
-            path = file.relative_to(top).as_posix()
-            parts = path.split("/")
-            if not all(map(PART.fullmatch, parts)) or not name.endswith(".md"):
-                raise Refused(
-                    f"{FOLDER}/{path}: only Markdown with a plain name can be written down"
-                )
-            if name.casefold() in OBEYED:
-                raise Refused(f"{FOLDER}/{path}: what agents obey is no record; make it a ticket")
-            if len(found) == MOST:
-                raise Refused(f"{FOLDER} holds more than {MOST} files; keep what the plan rests on")
-            found[path] = planning._text(file)
-            plan_check._require_text(f"{FOLDER}/{path}", found[path])
+        for name in sorted((*names, *(x for x in folders if Path(at, x).is_symlink()))):
+            path = Path(at, name).relative_to(top).as_posix()
+            try:
+                found[path] = _record(Path(at, name), path)
+            except Refused:
+                if whole:
+                    raise
+            if len(found) > (MOST if whole else UNFINISHED):
+                if whole:
+                    raise Refused(
+                        f"{FOLDER} holds more than {MOST} files; keep what the plan rests on"
+                    )
+                return found
     return dict(sorted(found.items()))
 
 
-def fit(found: dict[str, str], top: Path, plans: Path) -> None:
-    """Refuse what the plans repository at `top` has already, or keeps for plans."""
-    for path in found:
-        if (top / path).resolve().is_relative_to(plans.resolve()):
-            raise Refused(
-                f"{FOLDER}/{path}: that folder is for plans; choose where decisions stand"
-            )
-        if (top / path).exists():
-            raise Refused(
-                f"{FOLDER}/{path}: it exists already; only a new file can be written down"
-            )
+def _record(file: Path, path: str) -> str:
+    from . import planning
+
+    if not all(map(PART.fullmatch, path.split("/"))) or file.suffix != ".md":
+        raise Refused(f"{FOLDER}/{path}: only Markdown with a plain name can be written down")
+    if file.name.casefold() in OBEYED:
+        raise Refused(f"{FOLDER}/{path}: what agents obey is no record; make it a ticket")
+    text = planning._text(file)
+    plan_check._require_text(f"{FOLDER}/{path}", text)
+    return text
 
 
 def keep(folder: Path, found: dict[str, str]) -> None:

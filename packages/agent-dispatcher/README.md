@@ -183,7 +183,7 @@ A project can say in its own rules when an issue gets `needs-decision`. It can't
 
 ### Explain
 
-Every screen that needs you has **Explain**. It opens an agent that reads that screen and what the
+Every triage, plan, build and issue that needs you has **Explain**. It opens an agent that reads that screen and what the
 run keeps, and tells you in plain words what is going on, what is asked of you, what each choice
 does and which one it would take. Ask it anything. It can only read, and what you say there
 reaches no run: press `Ctrl+]` and answer on the screen you came from. There is one explanation
@@ -441,7 +441,8 @@ private repository on GitHub, Dispatcher shows there what waits for whom:
   on GitHub since is left open. **Set aside** closes it.
 - **A decision the plan rests on**, such as a company decision your rules want in writing, is a new
   Markdown file in the same pull request. The plan's screen names it and **Read plan** shows it whole,
-  so your approval writes it down and no step of the build is left to you for it.
+  so your approval writes it down and no step of the build is left to you for it. It never replaces
+  a file. If it can't be merged, the build stops there and says why.
 - **The issue's status label** follows its newest run: `ready-to-plan` while it is planned,
   `plan-review` when the plan waits, `building`, `ready-to-build` when a build failed or was
   stopped, and `ready-to-review` when its pull request waits. A closed issue, one that is at

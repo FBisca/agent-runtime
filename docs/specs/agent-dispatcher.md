@@ -928,15 +928,15 @@ The main screen SHALL list the issues that can be planned next, those with the l
 - THEN it can be planned, since a build needs a plan, and one whose work is done is offered none
 
 ### Requirement: Explain what waits
-Every screen that needs the operator SHALL offer an agent that explains it in plain words, from that screen and what the run keeps, and that changes neither.
+Every triage, plan, build and issue that needs the operator SHALL offer an agent that explains it in plain words, from that screen and what the run keeps, and that changes neither.
 
 #### Scenario: S1
 - WHEN the operator chooses Explain
 - THEN the agent's own session opens, with the screen as they saw it, and choosing it again for the same question opens the same session until it is closed
 
 #### Scenario: S2
-- WHEN another question is explained, or the session is closed
-- THEN the session before it ends, and what was laid out for it is removed
+- WHEN another question is explained
+- THEN the session before it ends, and what was laid out for any that is over is removed
 
 #### Scenario: S3
 - WHEN nothing waits for the operator, or the repository has no place for the agent
@@ -1197,16 +1197,20 @@ A new text for the plans repository that the owner's approval of a plan settles 
 - THEN the plan's screen names it, its brief holds it whole, and approving the plan merges it at its path
 
 #### Scenario: S2
-- WHEN it is no plain Markdown, may hold a secret, is what agents obey, exists already, or is where plans stand
-- THEN the plan is refused with why
+- WHEN it is no plain Markdown, may hold a secret, is what agents obey, exists already on the default branch, or is where plans stand
+- THEN the plan is refused with why, and it is looked at again before it is published
 
 #### Scenario: S3
-- WHEN the plan gets no pull request
+- WHEN the plan gets no pull request, or the plans repository is public
 - THEN the text is refused, and stays a step of the owner's
 
 #### Scenario: S4
 - WHEN a plan is sent back and no longer has the text
-- THEN it leaves the pull request too
+- THEN it leaves the pull request too, also where the run was stopped in between
+
+#### Scenario: S5
+- WHEN the plan is approved and its pull request cannot be merged
+- THEN the build stops before anything is built and says why, and going on tries it again
 
 ### Requirement: A plan by a team of agents
 A run SHALL plan one issue without a person present and end with a whole plan that waits for the owner, or with why there is none.

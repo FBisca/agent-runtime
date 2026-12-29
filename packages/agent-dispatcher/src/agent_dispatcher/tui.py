@@ -2885,10 +2885,15 @@ class Screen:
     def _explain(self, of: dict, need: dict, route: str) -> None:
         """Open the session that explains this screen, unless the operator left it meanwhile."""
         here, found = self.views[-1], []
+        run = (
+            of.get("assignment_id") or need["assignment_id"]
+        )  # an issue has neither, but its triage
+        kept = self._results(of, self._status() or {}) if not run else ()
+        run = run or next((job["assignment_id"] for job in kept), "")
         about = {
             "repository": of["repository"],
             "number": of["number"],
-            "run": of.get("assignment_id") or "",
+            "run": run,
             "event": f"{need['event']} {' '.join(map(str, here.target))}",
             **{name: need[name] for name in ("word", "says")},
             "step": need["run"],
@@ -3543,9 +3548,11 @@ class Screen:
         if drawing:
             self.previewed = None
             if view.selected is None and not view.lost:
-                # Opening GitHub is never what Enter does first: a run's own action may come later.
+                # Neither GitHub nor Explain is what Enter does first: a run's own action may come later.
                 keys = (row.key for row in rows if row.open and row.key)
-                view.selected = next((key for key in keys if key[0] != "github"), None)
+                view.selected = next(
+                    (key for key in keys if key[0] not in ("github", "explain")), None
+                )
         key = view.selected
         if key and key[0] == "start" and (key[3] or key[4]):
             at = self._found(view, rows)

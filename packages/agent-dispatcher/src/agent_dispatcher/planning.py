@@ -893,7 +893,7 @@ def _texts(folder: Path) -> dict[str, str]:
                 with contextlib.suppress(plan_check.Refused):
                     found[name] = _text(folder / name)
             with contextlib.suppress(plan_check.Refused):
-                said = records.read(folder)
+                said = records.read(folder, whole=False)
                 found |= {f"{records.FOLDER}/{path}": text for path, text in said.items()}
     return found
 
@@ -944,6 +944,7 @@ def _drafts_back(run: Run, desk: "Desk") -> list[str]:
     for each in sorted(draft.iterdir()) if draft.is_dir() else ():
         if said := _texts(each):
             (desk.plans / each.name).mkdir(exist_ok=True)
+            run_place._removed(desk.plans / each.name / records.FOLDER)  # it may have dropped one
             for file, text in said.items():
                 (desk.plans / each.name / file).parent.mkdir(parents=True, exist_ok=True)
                 (desk.plans / each.name / file).write_text(text, encoding="utf-8")
@@ -1142,12 +1143,8 @@ def _whole(run: Run, desk: "Desk", checkout: Path, given: dict) -> Written:
     texts = [_text(folder / name) for name in ("plan.yaml", "brief.md")]
     checked = plan_check.checked(checkout, run.revisions["code"], *texts)
     found = records.read(folder)
-    records.fit(found, desk.top, desk.plans)
-    if found and not publishing.takes(run):
-        raise plan_check.Refused(
-            f"{records.FOLDER}: this plan gets no pull request to write them down in; make it a"
-            " ticket of the owner's"
-        )
+    if found and (why := publishing.refuses(run, found)):
+        raise plan_check.Refused(f"{records.FOLDER}/{why}")
     return Written(folder.name, texts, checked, found)
 
 
@@ -1171,7 +1168,6 @@ class Desk:
     cwd: Path
     read: list[Path]
     plans: Path
-    top: Path  # the repository those are in
     card: Path
     words: dict[str, str]
 
@@ -1230,8 +1226,7 @@ def _desk(run: Run, checkout: Path) -> Desk:
     kept = {"plans": str(plans), "card": words["card"], "had": had}
     interactive_result._note(run.folder / DESK, kept, "what its plans were")
     read = [given, *(desk / _under_home(source) for source in sources if source != beside)]
-    top = desk / _under_home(beside)
-    return Desk(desk, read, plans, top, desk / "card.json", words)
+    return Desk(desk, read, plans, desk / "card.json", words)
 
 
 def _under_home(folder: Path) -> Path:

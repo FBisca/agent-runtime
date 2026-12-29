@@ -42,6 +42,7 @@ from . import (
     planning,
     prompts,
     publishing,
+    records,
     run_place,
     team_board,
     triage_consent,
@@ -76,7 +77,7 @@ MERGE_SECONDS = 1_800
 OWNERS = ("skip", "mark blocked")  # what leaves a part of the plan out is the owner's to say
 YES = re.compile(r"\s*(yes|ok|okay|yes,? leave it out|leave it out)[.!]?\s*", re.IGNORECASE)
 DID = re.compile(r"\s*(done|it is done|i did it( myself)?)[.!]?\s*", re.IGNORECASE)
-OPEN = re.compile(r"\s*(open|leave it open|go on without it)[.!]?\s*", re.IGNORECASE)
+OPEN = re.compile(r"\s*(open|leave it open|go on( without it)?)[.!]?\s*", re.IGNORECASE)
 # A checkout is made with its file choice switched on, so that the setup only writes the choice: the
 # switch is one of Git's settings, and those stay closed.
 CHOOSE = """git() {
@@ -347,7 +348,13 @@ def _build(run: Build) -> None:
     board = team_board.Board(run.id)
     _left(run)
     with contextlib.suppress(Refused):  # the plan may not be kept any more
-        publishing.approve(planning.load(run.of))
+        plan = planning.load(run.of)
+        publishing.approve(plan)
+        if (why := plan.github.get("approve")) and records.kept(plan.folder):
+            raise planning.Failed(
+                f"What your approval writes down is not merged: {why}. Merge the plan's pull request"
+                " and go on, or set this aside and send the plan back"
+            )
     desk = _desk(run)
     if run.cli == "claude":
         trusted.trust(run.folder, desk.code)

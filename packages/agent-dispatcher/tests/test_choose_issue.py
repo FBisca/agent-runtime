@@ -781,6 +781,7 @@ def test_every_state_is_in_the_operators_words(machine, github, monkeypatch, tmp
         6: "ready to build",
     }
     assert [n for n, each in found.items() if each["plan_with"]] == [2, 6]
+    assert all(each["explains"] == ["claude-code"] for each in listed_)
     assert [n for n, each in found.items() if each["ordinary"]] == [1]
     assert found[1]["said"] == "It breaks." and found[4]["labels"] == ["bug"]
     # The operator may start any of them; the queue's own pick stays as strict as it was.

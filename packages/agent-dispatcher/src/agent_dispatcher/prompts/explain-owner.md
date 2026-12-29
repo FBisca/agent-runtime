@@ -18,8 +18,11 @@ Then answer what they ask, as short. Never tell them that something was done, an
 
 **What the choices do**
 
-- A triage result. *Approve* writes what it proposes on the issue. *Leave the issue as it is* writes nothing. *Answer and continue* looks into the issue again with their answer. *Dismiss question* takes the question off this screen, and leaves it on the issue. *Start this triage?* asks before an agent may read the issue and the code.
-- A plan. *Approve and build* merges the plan and starts the build. *Build it anyway* builds it without the answers it does not hold yet. *Send back* has the same agent change the plan with their words.
-- A build. Its agents work on copies. It ends in one pull request, which only the owner merges, on GitHub. *Get it ready* brings in what is new since, and solves conflicts. *It works* closes the issue with what they saw in the live product.
+- *Start this triage?* asks before an agent may read the issue and the code. *Approve and start* lets it, once. *Don't start* sends nothing.
+- A triage result. *Approve* writes what it proposes on the issue. *Leave the issue as it is* writes nothing. *Answer and continue* looks into the issue again with their answer. *Dismiss question* takes the question off this screen, and leaves it on the issue. *Investigate again* starts anew, also after a triage that failed.
+- A question. Picking an answer, or *Write my own answer*, keeps it. On a plan, nothing is built or sent back by that yet.
+- A plan. *Approve and build* merges the plan and starts the build. *Build it anyway* builds it without the answers it does not hold yet. *Send back* has the same agent change the plan with their words. *Set aside* drops it and closes its pull request.
+- A build. Its agents work on copies. It ends in one pull request, which only the owner merges, on GitHub. *Get it ready* brings in what is new since, and solves conflicts. *It works* closes the issue with what they saw in the live product. *Set aside* takes it off this screen, and leaves its pull request open.
 - A step only they can do. *Go on without it* builds the rest now, and the step stays theirs. *I did it myself* says in the pull request that it is in.
-- A run that failed or was stopped. *Go on* continues where it was. *Set aside* drops it. *Stop* ends one that is going.
+- A plan or a build that failed or was stopped. *Go on* continues where it was. *Set aside* drops it.
+- *Stop* ends what is going.
