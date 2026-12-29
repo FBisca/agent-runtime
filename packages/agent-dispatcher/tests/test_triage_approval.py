@@ -3,7 +3,7 @@
 from typing import Any
 
 import pytest
-from agent_dispatcher import controls, interactive_result, overview, triage_approval, tui
+from agent_dispatcher import controls, interactive_result, overview, planning, triage_approval, tui
 from agent_runtime import ssh_approval
 from test_choose_issue import RUN, ran, shows, typed  # noqa: F401
 from test_interactive_result import state  # noqa: F401
@@ -235,7 +235,13 @@ def test_a_run_shows_what_its_issue_is_called(state, monkeypatch):  # noqa: F811
     monkeypatch.setattr(controls, "request", lambda _what: kept)
     for part in ("building", "planning"):
         monkeypatch.setattr(overview, part, None, raising=False)
+    asked = []
+    monkeypatch.setattr(planning, "offered", lambda *of: asked.append(of) or ["claude-code"])
     named, unnamed = overview.dispatcher_status()["interactive_jobs"]
+    assert asked == [(kept["interactive_jobs"][0]["repository"],)], (
+        "asked once for all runs of a repository, at every look"
+    )
+    assert named["explains"] == ["claude-code"]
     assert named["title"].startswith("Taps are missed") and len(named["title"]) == 300
     assert unnamed["title"] == ""
 

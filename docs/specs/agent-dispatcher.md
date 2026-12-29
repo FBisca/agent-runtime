@@ -912,6 +912,44 @@ Every screen about one issue SHALL open that issue on GitHub: a triage run, a pl
 - WHEN a screen has no other action yet, or another failure stands on it
 - THEN Enter opens nothing until the operator moves to Open on GitHub, an action that comes later is selected first, and opening the issue keeps that failure in sight
 
+### Requirement: Triaged issues in line for a plan
+The main screen SHALL list the issues that can be planned next, those with the least effort first and the oldest first among equals, without asking for the operator's attention.
+
+#### Scenario: S1
+- WHEN more than three issues can be planned
+- THEN three are shown with how many more there are, and each opens the issue
+
+#### Scenario: S2
+- WHEN a plan of the issue starts, or something about it already asks for the operator
+- THEN it leaves the line
+
+#### Scenario: S3
+- WHEN an issue is ready to build and has no plan here
+- THEN it can be planned, since a build needs a plan, and one whose work is done is offered none
+
+### Requirement: Explain what waits
+Every triage, plan, build and issue that needs the operator SHALL offer an agent that explains it in plain words, from that screen and what the run keeps, and that changes neither.
+
+#### Scenario: S1
+- WHEN the operator chooses Explain
+- THEN the agent's own session opens, with the screen as they saw it, and choosing it again for the same question opens the same session until it is closed
+
+#### Scenario: S2
+- WHEN another question is explained
+- THEN the session before it ends, and what was laid out for any that is over is removed
+
+#### Scenario: S3
+- WHEN nothing waits for the operator, or the repository has no place for the agent
+- THEN nothing is offered
+
+#### Scenario: S4
+- WHEN a session opens
+- THEN the screen it was chosen on is noted on this Mac alone, so that the screens that need it can be made clearer
+
+#### Scenario: S5
+- WHEN the operator left the screen before the session opened
+- THEN they stay where they are
+
 ### Requirement: Choose any open issue
 Dispatcher SHALL let the operator choose any open issue of the configured repositories, whatever its state, and start what can be done with it.
 
@@ -1151,6 +1189,29 @@ Dispatcher SHALL show the team of a run under that run, and take the operator's 
 - WHEN the operator answers it
 - THEN the answer is kept for that agent, and nothing is started
 
+### Requirement: A decision written down with its plan
+A new text for the plans repository that the owner's approval of a plan settles SHALL be in the plan's own pull request, so that no step of the build is left to the owner for it.
+
+#### Scenario: S1
+- WHEN the planner leaves such a text in the plan's `records` folder
+- THEN the plan's screen names it, its brief holds it whole, and approving the plan merges it at its path
+
+#### Scenario: S2
+- WHEN it is no plain Markdown, may hold a secret, is what agents obey, exists already on the default branch, or is where plans stand
+- THEN the plan is refused with why, and it is looked at again before it is published
+
+#### Scenario: S3
+- WHEN the plan gets no pull request, or the plans repository is public
+- THEN the text is refused, and stays a step of the owner's
+
+#### Scenario: S4
+- WHEN a plan is sent back and no longer has the text
+- THEN it leaves the pull request too, also where the run was stopped in between
+
+#### Scenario: S5
+- WHEN the plan is approved and its pull request cannot be merged
+- THEN the build stops before anything is built and says why, and going on tries it again
+
 ### Requirement: A plan by a team of agents
 A run SHALL plan one issue without a person present and end with a whole plan that waits for the owner, or with why there is none.
 
@@ -1351,7 +1412,7 @@ A build SHALL open with what it changes for people and how far each step is, by 
 
 #### Scenario: S3
 - WHEN a step is its owner's to do
-- THEN they are asked whether it is done, only a clear answer counts, and a step they leave open is said to be not built on the screen and in the pull request
+- THEN they are asked whether they have done it, only a clear answer counts, other words are answered with why no agent can do it here, the build goes on without a step they leave to themselves, and the screen and the pull request say so
 
 #### Scenario: S4
 - WHEN the owner has merged the pull request, or a plan was built

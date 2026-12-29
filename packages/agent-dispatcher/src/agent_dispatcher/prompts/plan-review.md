@@ -17,6 +17,7 @@ Your session stays open until the plan waits for its owner, who may open it at a
    - Code: what the plan names in the code exists and works the way the plan relies on.
    - Scenarios: a build that gets a promised behaviour wrong fails one of the scenarios.
    - Today: what people can do today still works, or the brief says how it changes.
+   - Records: a text in `{plan}/records/` says what the plan decides, and nothing more. It is merged with the plan, at that path in the plans repository.
    - Tickets: each ticket can be finished and merged in its order.
 3. For whatever does not hold, follow the plan as its builder would, who reads the code and runs its tests, to what people end up with. That outcome decides the severity. It weighs the same when the brief admits it: a risk the brief names, or a fact it leaves open, still reaches people if the tickets are built as they stand.
 

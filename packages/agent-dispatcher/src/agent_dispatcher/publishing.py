@@ -16,7 +16,7 @@ from urllib.parse import quote
 
 from agent_orchestrator import config
 
-from . import plan_card, plan_concerns, prompts, team_board, triage_evidence
+from . import plan_card, plan_concerns, prompts, records, team_board, triage_evidence
 from .discovery import PreviewError
 
 PLANNED, REVIEW = "status:ready-to-plan", "status:plan-review"
@@ -38,8 +38,18 @@ COMMIT = (
 )
 
 
+HELD = (
+    "query($owner:String!,$name:String!,$at:String!){repository(owner:$owner,name:$name)"
+    "{object(expression:$at){... on Blob{text}}}}"
+)
+
+
 class Trouble(PreviewError):
     """GitHub, or what would be published, stood in the way."""
+
+
+class Unfit(Trouble):
+    """It would be in the way at every try, so whoever wrote it has to change it."""
 
 
 def _guarded(does):
@@ -68,6 +78,34 @@ def _keep(run, **steps: str) -> None:
     kept.proposal, kept.proposed, kept.label = run.proposal, run.proposed, run.label
     kept.github = run.github
     kept.save()
+
+
+def refuses(run, texts: dict[str, str]) -> str:
+    """Why these cannot be written down with this plan. Where GitHub does not say, nothing: it is
+    asked again before they are published."""
+    try:
+        if not (place := _place(run)):
+            return ": this plan gets no pull request to carry them; make it a ticket of the owner's"
+        _require_new(run, texts, *place)
+    except Unfit as error:
+        return str(error)
+    except Trouble:
+        pass
+    return ""
+
+
+def _require_new(run, texts: dict[str, str], repository: str, main: str, folder: str) -> None:
+    """Refuse a text that would replace one its owner never saw replaced, or stand among the plans.
+    What an earlier version of this plan wrote down may change."""
+    was, (owner, _, name) = records.kept(run.folder / "before"), repository.partition("/")
+    for path, text in texts.items():
+        if folder == "." or f"{path}/".casefold().startswith(f"{folder}/".casefold()):
+            raise Unfit(f"{path}: that folder is for plans; choose where decisions stand")
+        asks = {"owner": owner, "name": name, "at": f"{main}:{path}"}
+        said = _gh("api", "graphql", "--input", "-", given={"query": HELD, "variables": asks})
+        held = json.loads(said)["data"]["repository"]["object"]
+        if held and held.get("text") not in (text, was.get(path)):
+            raise Unfit(f"{path}: it exists already; only a new file can be written down")
 
 
 @_guarded
@@ -186,7 +224,7 @@ def _place(run) -> tuple[str, str, str] | None:
     view = _gh("repo", "view", remote[1], "--json", "nameWithOwner,visibility,defaultBranchRef")
     said = json.loads(view)
     if said["visibility"] == "PUBLIC":
-        raise Trouble(f"{said['nameWithOwner']} is public, so the plan was not published there")
+        raise Unfit(f"{said['nameWithOwner']} is public, so the plan was not published there")
     return (
         said["nameWithOwner"],
         said["defaultBranchRef"]["name"],
@@ -199,6 +237,9 @@ def _publish(run, repository: str, main: str, folder: str) -> None:
 
     body, title = _body(run), _title(run)
     files = {f"{_in(folder, run.plan)}/{each}": (run.folder / each).read_bytes() for each in FILES}
+    written = records.kept(run.folder)
+    _require_new(run, written, repository, main, folder)
+    files |= {path: text.encode() for path, text in written.items()}
     before = planning.load(run.instead) if run.instead else None
     pull = run.proposal or (before.proposal if before else "")
     seen = _pull(pull) if pull else {"state": ""}
@@ -206,12 +247,11 @@ def _publish(run, repository: str, main: str, folder: str) -> None:
     # One that anybody else committed to is left to them: its merge would take what nobody saw here.
     if seen["state"] == "OPEN" and seen["headRefOid"] in ours:
         branch, head = seen["headRefName"], seen["headRefOid"]
-        if before and before.plan != run.plan:
-            there = _in(folder, before.plan)
+        there = {f"{_in(folder, before.plan)}/{x}" for x in FILES} if before else set()
+        there |= set(records.kept(before.folder)) if before else set()
+        if there := there - set(files):
             held = json.loads(_gh("pr", "view", pull, "--json", "files"))["files"]
-            gone = [
-                each["path"] for each in held if each["path"] in {f"{there}/{x}" for x in FILES}
-            ]
+            gone = [each["path"] for each in held if each["path"] in there]
     else:
         pull, branch = "", f"plan/{run.number}-{run.id[-6:]}"
         head = _branched(repository, main, branch)
@@ -278,6 +318,8 @@ def _body(run) -> str:
     lines += [
         f"For {run.repository}#{run.number}, in {count}. Each decision has its reason in `brief.md`."
     ]
+    if also := records.titles(run.folder):
+        lines += ["", f"Merging it also writes down: {_inert('; '.join(also))}."]
     if run.unvalidated:
         lines += ["", prompts.SAID]
     if said and said["asks"]:

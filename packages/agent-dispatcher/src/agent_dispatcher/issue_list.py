@@ -76,11 +76,40 @@ def _effort(issue: dict) -> str:
     return ""
 
 
+def with_a_plan() -> set[tuple[str, int]]:
+    """The issues whose plan is whole here, and waits, is approved or is being built."""
+    return {(run.repository, run.number) for run in planning.runs() if run.phase == "ready"}
+
+
+def plannable(row: dict, planned: set[tuple[str, int]]) -> bool:
+    """Whether a plan is what this issue of the queue needs next. A small one may be said to be ready
+    to build, and a build here starts from a plan."""
+    return row["reason"] == "ready-to-plan" or (
+        row["reason"] == "ready-to-build" and (row["repository"], row["number"]) not in planned
+    )
+
+
+def to_plan(issues: list[dict], rows: list[dict]) -> list[dict]:
+    """The issues that wait for a plan that can be written here: the least effort first, then the
+    oldest, as `rows` has them."""
+    said = {(issue["repository"], issue["number"]): issue for issue in issues}
+    planned, found = with_a_plan(), []
+    for row in rows:
+        if not plannable(row, planned) or not planning.offered(row["repository"]):
+            continue
+        issue = said[row["repository"], row["number"]]
+        its = {k: row[k] for k in ("repository", "number")}
+        found.append({**its, "title": issue.get("title") or "", "effort": _effort(issue)})
+    return sorted(found, key=lambda each: [*taxonomy.EFFORT, ""].index(each["effort"]))
+
+
 def read(workspace: str) -> list[dict]:
     """The open issues, by repository, then in the order of STATES, then the newest first."""
     snapshot = read_snapshot(Path(workspace))
     rows = preview(snapshot, "triage", interactive_result.investigated())["rows"]
     reasons = {(row["repository"], row["number"]): row["reason"] for row in rows}
+    planned = with_a_plan()
+    waits = {(row["repository"], row["number"]) for row in rows if plannable(row, planned)}
     planners = {name: planning.offered(name) for name in {row["repository"] for row in rows}}
     found = []
     for issue in snapshot:
@@ -102,7 +131,8 @@ def read(workspace: str) -> list[dict]:
                 "next_step": issue_update.next_step(issue.get("body") or "")[:2000],
                 "said": _said(issue.get("body") or ""),
                 "created_at": issue.get("created_at") or "",
-                "plan_with": planners[name] if reason == "ready-to-plan" else [],
+                "plan_with": planners[name] if (name, number) in waits else [],
+                "explains": planners[name],
                 # Whether what a run proposes is applied without the operator's word.
                 "ordinary": reason in ("no-status", "investigated"),
             }

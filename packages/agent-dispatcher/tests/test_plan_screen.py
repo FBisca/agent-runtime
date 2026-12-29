@@ -6,6 +6,9 @@ import json
 
 import pytest
 from agent_dispatcher import (
+    controls,
+    following,
+    interactive_result,
     overview,
     plan_concerns,
     planning,
@@ -227,6 +230,20 @@ def test_nothing_is_planned_where_planning_has_no_place(world, over):  # noqa: F
     screen = shows(world, jobs=[triaged(**over)])
     opened(world, screen, "1 done")
     assert "Plan" not in opened(world, screen, "app #7")
+
+
+@pytest.mark.parametrize("labels", [["bug", "status:verify"], ["bug", "status:ready-to-plan"]])
+def test_work_that_is_done_is_offered_no_plan(monkeypatch, labels):
+    kept = {"labels": labels, "next_step": "", "issue": {}, "open_questions": []}
+    monkeypatch.setattr(interactive_result, "reopen", lambda _assignment: kept)
+    monkeypatch.setattr(planning, "offered", lambda _repository, *_step: ["claude-code"])
+    monkeypatch.setattr(planning, "listed", lambda *_kind: [])
+    monkeypatch.setattr(following, "due", list)
+    monkeypatch.setattr(
+        controls, "request", lambda _asked: {"interactive_jobs": [triaged(repository="acme/app")]}
+    )
+    (found,) = overview.dispatcher_status()["interactive_jobs"]
+    assert found["plan_with"] == ([] if "status:verify" in labels else ["claude-code"])
 
 
 def test_a_second_plan_waits_for_the_first(world):  # noqa: F811

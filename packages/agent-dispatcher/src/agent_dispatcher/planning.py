@@ -42,6 +42,7 @@ from . import (
     plan_concerns,
     prompts,
     publishing,
+    records,
     run_place,
     team_board,
     triage_sources,
@@ -252,6 +253,7 @@ def listed(kind: str = "planning") -> list[dict]:
                 "plan": run.plan,
                 "goal": run.goal,
                 "tickets": run.tickets,
+                "records": records.titles(run.folder) if run.phase == "ready" else [],
                 "unvalidated": run.unvalidated,
                 "proposal": run.proposal,
                 "github": "; ".join(run.github.values()),
@@ -301,7 +303,11 @@ def brief(name: str) -> str:
         raise Refused("this run has no whole plan")
     contract = (run.folder / "plan.yaml").read_text(encoding="utf-8")
     said = (run.folder / "brief.md").read_text(encoding="utf-8")
-    return f"{said}\n\n## The contract\n\n```yaml\n{contract}```\n"
+    also = "".join(
+        f"\n\n## Your approval also writes down `{path}`\n\n{text.rstrip()}"
+        for path, text in records.kept(run.folder).items()
+    )
+    return f"{said}{also}\n\n## The contract\n\n```yaml\n{contract}```\n"
 
 
 def stop(name: str) -> str:
@@ -475,6 +481,7 @@ def again(name: str, remarks: str) -> Run:
     old.mkdir(mode=0o700)
     for each in ("plan.yaml", "brief.md"):
         shutil.copyfile(before.folder / each, old / each)
+    records.keep(old, records.kept(before.folder))
     (old / "remarks.md").write_text(_remarks(name, remarks), encoding="utf-8")
     return opened(run)
 
@@ -816,6 +823,7 @@ class Written:
     name: str
     texts: list[str]
     checked: plan_check.Checked
+    records: dict[str, str]  # what its approval also writes down, by where it goes
     card: dict | None = None
     given: str = ""  # that card, word for word
 
@@ -855,6 +863,7 @@ def _laid_out(run: Run, desk: "Desk") -> bool:
     for name in ("plan.yaml", "brief.md"):
         said = (run.folder / "before" / name).read_text(encoding="utf-8")
         (folder / name).write_text(plan_concerns.without(said), encoding="utf-8")
+    records.keep(folder, records.kept(run.folder / "before"))
     if (kept := before.folder / WRITTEN_CARD).exists():
         shutil.copyfile(kept, desk.card)
     now = _code_now(run.read or before.revisions.get("code", ""), run.revisions["code"])
@@ -883,6 +892,9 @@ def _texts(folder: Path) -> dict[str, str]:
             for name in ("plan.yaml", "brief.md"):
                 with contextlib.suppress(plan_check.Refused):
                     found[name] = _text(folder / name)
+            with contextlib.suppress(plan_check.Refused):
+                said = records.read(folder, whole=False)
+                found |= {f"{records.FOLDER}/{path}": text for path, text in said.items()}
     return found
 
 
@@ -912,6 +924,7 @@ def _drafted(run: Run) -> bool:
             for name, said in wrote.items():
                 (fresh / name).mkdir(parents=True, mode=0o700)
                 for file, text in said.items():
+                    (fresh / name / file).parent.mkdir(parents=True, exist_ok=True)
                     (fresh / name / file).write_text(text, encoding="utf-8")
             with contextlib.suppress(plan_check.Refused):
                 (fresh / "card.json").write_text(_text(Path(began["card"])), encoding="utf-8")
@@ -931,7 +944,9 @@ def _drafts_back(run: Run, desk: "Desk") -> list[str]:
     for each in sorted(draft.iterdir()) if draft.is_dir() else ():
         if said := _texts(each):
             (desk.plans / each.name).mkdir(exist_ok=True)
+            run_place._removed(desk.plans / each.name / records.FOLDER)  # it may have dropped one
             for file, text in said.items():
+                (desk.plans / each.name / file).parent.mkdir(parents=True, exist_ok=True)
                 (desk.plans / each.name / file).write_text(text, encoding="utf-8")
             found.append(str(desk.plans / each.name))
     if (draft / "card.json").exists():
@@ -964,6 +979,8 @@ def _shown(run: Run, board: team_board.Board, written: Written) -> None:
     for name, text in zip(("plan.yaml", "brief.md"), written.texts, strict=True):
         for folder in (run.folder, shown):
             (folder / name).write_text(text, encoding="utf-8")
+    for folder in (run.folder, shown):
+        records.keep(folder, written.records)
 
 
 def _settling(  # noqa: PLR0913 - what one round between the two needs
@@ -1125,7 +1142,10 @@ def _whole(run: Run, desk: "Desk", checkout: Path, given: dict) -> Written:
     folder = _written(desk, given)
     texts = [_text(folder / name) for name in ("plan.yaml", "brief.md")]
     checked = plan_check.checked(checkout, run.revisions["code"], *texts)
-    return Written(folder.name, texts, checked)
+    found = records.read(folder)
+    if found and (why := publishing.refuses(run, found)):
+        raise plan_check.Refused(f"{records.FOLDER}/{why}")
+    return Written(folder.name, texts, checked, found)
 
 
 def _card(desk: "Desk", written: Written) -> str:

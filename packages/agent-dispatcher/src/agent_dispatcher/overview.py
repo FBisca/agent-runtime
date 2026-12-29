@@ -14,6 +14,7 @@ import subprocess
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -334,6 +335,7 @@ def dispatcher_status() -> dict:
         team_board,
     )
 
+    offered = cache(planning.offered)  # it reads the settings, and many runs are of one repository
     try:
         status = controls.request("status")
         for job in status.get("interactive_jobs", ()):
@@ -345,16 +347,19 @@ def dispatcher_status() -> dict:
                 job["answered"] = interactive_result.answered(job["assignment_id"])
                 job["card"] = interactive_result.card_of(job["assignment_id"])
                 job["next_step"] = interactive_result.step_of(job["assignment_id"])
-                job["plan_with"] = planning.offered(job["repository"])
+                done = interactive_result.built(job["assignment_id"])
+                job["plan_with"] = [] if done else offered(job["repository"])
         status["building"] = planning.listed("building")
         status["follows"] = following.due()
         status["planning"] = planning.listed()
+        for run in (*status.get("interactive_jobs", ()), *status["planning"], *status["building"]):
+            run["explains"] = offered(run["repository"])
         for plan in status["planning"]:
             made = building.of(plan["assignment_id"]) if plan["phase"] == "ready" else None
             plan["build"] = made.id if made else ""
             plan["built"] = bool(made and made.phase == "ready")
-            offered = planning.offered(plan["repository"], "building")
-            plan["can_build"] = not made and plan["route"] in offered
+            can = offered(plan["repository"], "building")
+            plan["can_build"] = not made and plan["route"] in can
         return status
     except Exception as error:
         return {

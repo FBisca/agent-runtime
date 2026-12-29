@@ -22,6 +22,7 @@ from agent_dispatcher import (
     plan_card,
     plan_concerns,
     planning,
+    records,
     run_place,
     seat,
     team_board,
@@ -130,6 +131,9 @@ def leads():  # stays open, and does one turn for each line that is typed
         time.sleep(0.02)
 
 def does(argv, line):
+    if line.startswith("The run now waits for its owner"):
+        keep("user", line if who == "claude" else text(line))
+        return answer("It is asked in Dispatcher.")
     turn = taken(argv)
     if turn.get("mute"):
         sys.exit(turn["code"]) if "code" in turn else time.sleep(60)
@@ -139,6 +143,8 @@ def does(argv, line):
     keep("user", line if who == "claude" else text(line))
     while True:
         written(turn.get("files", {{}}))
+        for name in turn.get("gone", ()):
+            (home / name).unlink()
         if turn.get("dies"):
             sys.exit(1)
         if turn.get("error") and who == "claude":
@@ -1435,6 +1441,38 @@ def ended(plan, goes_on):
     run, _ = plan({**DIES, "files": files(BETTER)}, DIES)
     assert run.phase == "failed" and drafted(run)[f"{SLUG}/brief.md"] == BETTER
     return run
+
+
+@pytest.mark.spec("A decision written down with its plan")
+def test_a_plan_keeps_the_decision_it_writes_down_and_forgets_the_one_it_dropped(
+    plan, sent_back, goes_on, home, monkeypatch
+):
+    monkeypatch.setattr(planning.publishing, "refuses", lambda *_a: "")
+    old = sent_back
+    records.keep(old.folder, {"decisions/old.md": "# Old"})
+    run = planning.again(old.id, "Count the rows first.")
+    assert records.kept(run.folder / "before") == {"decisions/old.md": "# Old"}
+    folder, texts = f"work/plans/app/{SLUG}", files(BETTER)
+    drops = {"dies": True, "files": texts, "gone": [f"{folder}/records/decisions/old.md"]}
+    run, given = plan(drops, DIES, held=run)
+    assert run.phase == "failed" and "old.md" not in str(drafted(run)), run.note
+    run, _ = plan(PLANNED, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready" and records.kept(run.folder) == {}, run.note
+
+
+@pytest.mark.spec("A decision written down with its plan")
+def test_a_decision_stays_with_the_plan_that_is_sent_back_or_goes_on(
+    plan, sent_back, goes_on, monkeypatch
+):
+    monkeypatch.setattr(planning.publishing, "refuses", lambda *_a: "")
+    records.keep(sent_back.folder, {"decisions/old.md": "# Old"})
+    run = planning.again(sent_back.id, "Count the rows first.")
+    new = f"work/plans/app/{SLUG}/records/decisions/new.md"
+    run, _ = plan({"dies": True, "files": {new: "# New"}}, DIES, held=run)
+    assert run.phase == "failed", run.note
+    run, _ = plan(PLANNED, SOUND, held=goes_on(run.id))
+    assert run.phase == "ready", run.note
+    assert records.kept(run.folder) == {"decisions/new.md": "# New", "decisions/old.md": "# Old"}
 
 
 def another(home):

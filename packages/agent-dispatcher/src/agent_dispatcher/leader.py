@@ -242,6 +242,16 @@ class Leader(planning.Agent):
             self._answer(self._pending, says)
         self._pending = self._line = ""
 
+    @property
+    def owes(self) -> bool:
+        """Whether it handed something in that was not answered yet."""
+        return bool(self._pending)
+
+    def tell(self, line: str) -> None:
+        """Type a line that wants nothing handed in, where its session is open."""
+        if self._held and self._seat.address:
+            self._say(line)
+
     def settled(self, says: str = "It is kept. Nothing else is asked of you now.") -> None:
         self.keep(says)
         self._now("waiting")

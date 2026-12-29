@@ -5,9 +5,18 @@ import json
 import signal
 
 import pytest
-from agent_dispatcher import building, plan_card, plan_concerns, planning, publishing, team_board
+from agent_dispatcher import (
+    building,
+    plan_card,
+    plan_check,
+    plan_concerns,
+    planning,
+    publishing,
+    records,
+    team_board,
+)
 from test_plan_card import CARD
-from test_planning import BRIEF, REVIEWED, SLUG, WRITTEN, git, home, plan, quick  # noqa: F401
+from test_planning import BRIEF, REVIEWED, SLUG, WRITTEN, files, git, home, plan, quick  # noqa: F401
 
 pytestmark = [pytest.mark.spec("Plans and status on GitHub"), pytest.mark.integration]
 APP, PLANS = "acme/app", "acme/plans"
@@ -43,6 +52,11 @@ class GitHub:
     def api(self, *args, given):
         where = next(each for each in args if each.startswith("repos/") or each == "graphql")
         if where == "graphql":
+            if at := given["variables"].get("at", ""):
+                branch, _, path = at.partition(":")
+                held = self.heads[branch][1]
+                kept = {"text": held[path]} if path in held else None
+                return json.dumps({"data": {"repository": {"object": kept}}})
             return self.commit(given["variables"]["input"])
         if "/issues/" in where:
             return self.labelled(args, where, given)
@@ -194,6 +208,125 @@ def test_a_plan_that_was_never_published_is_published_when_it_is_approved(github
     run = ready(home)
     publishing.approve(run)
     assert [each["state"] for each in github.pulls] == ["MERGED"] and not run.github
+
+
+DECIDED = "decisions/2026-12-25-exports-hold-every-row.md"
+YES = "# Exports hold every row\n\n**Why:** people lost what they wrote.\n"
+
+
+def decides(path=DECIDED, text=YES):
+    """The planner's files, with a decision to write down."""
+    return {**WRITTEN, "files": {**files(), f"work/plans/app/{SLUG}/records/{path}": text}}
+
+
+@pytest.mark.spec("A decision written down with its plan")
+def test_a_decision_the_plan_rests_on_is_merged_with_it(github, plan):  # noqa: F811
+    run, _ = plan(decides(), REVIEWED)
+    assert run.phase == "ready", run.note
+    (pull,) = github.pulls
+    assert github.heads[pull["head"]][1][DECIDED] == YES
+    assert "Merging it also writes down: Exports hold every row." in pull["body"]
+    (listed,) = planning.listed()
+    assert listed["records"] == ["Exports hold every row"]
+    assert f"writes down `{DECIDED}`" in planning.brief(run.id) and YES.strip() in planning.brief(
+        run.id
+    )
+    publishing.approve(run)
+    assert github.heads["main"][1][DECIDED] == YES and run.github == {}
+
+
+@pytest.mark.spec("A decision written down with its plan")
+@pytest.mark.parametrize(
+    ("path", "text", "why"),
+    [
+        (".github/workflows/x.md", YES, "plain name"),
+        ("decisions/run.sh", YES, "only Markdown"),
+        ("decisions/AGENTS.md", YES, "agents obey"),
+        (".orchestrate/x.md", YES, "plain name"),
+        ("decisions/a.md", "token ghp_" + "a" * 36, "may hold a secret"),
+    ],
+)
+def test_nothing_else_is_written_down_with_a_plan(tmp_path, path, text, why):
+    folder = tmp_path / SLUG
+    (folder / "records" / path).parent.mkdir(parents=True)
+    (folder / "records" / path).write_text(text)
+    with pytest.raises(plan_check.Refused, match=why):
+        records.read(folder)
+    assert records.read(folder, whole=False) == {}
+
+
+@pytest.mark.spec("A decision written down with its plan")
+def test_no_link_and_no_heap_of_files_is_written_down(tmp_path):
+    folder = tmp_path / "plan"
+    (folder / "records").mkdir(parents=True)
+    (folder / "records/a.md").symlink_to("/etc/hosts")
+    with pytest.raises(plan_check.Refused, match="no plain text"):
+        records.read(folder)
+    (folder / "records/a.md").unlink()
+    (folder / "records/there").symlink_to("/etc")
+    with pytest.raises(plan_check.Refused, match="only Markdown"):
+        records.read(folder)
+    (folder / "records/there").unlink()
+    for name in "abcd":
+        (folder / f"records/{name}.md").write_text(YES)
+    with pytest.raises(plan_check.Refused, match="more than 3"):
+        records.read(folder)
+    assert len(records.read(folder, whole=False)) == 4, "a draft keeps what is still to be cut"
+    (folder / "records/d.md").unlink()
+    assert list(records.read(folder)) == ["a.md", "b.md", "c.md"]
+
+
+@pytest.mark.spec("A decision written down with its plan")
+@pytest.mark.parametrize(
+    "why", ["gets no pull request", "is public", "is for plans", "exists already"]
+)
+def test_a_decision_that_cannot_be_merged_goes_back_to_the_planner(github, plan, home, why):  # noqa: F811
+    path = "app/other.md" if why == "is for plans" else DECIDED
+    if why == "gets no pull request":
+        github.labels = {"bug"}
+    github.private = why != "is public"
+    if why == "exists already":  # on GitHub alone: the planner's own copy proves nothing
+        github.heads["main"] = ("c0", {DECIDED: "Another one."})
+    run, given = plan(decides(path), {"hands": ("question", {})}, {"mute": 1, "code": 0})
+    assert why in given[1][0][-1] and run.phase == "failed"
+
+
+@pytest.mark.spec("A decision written down with its plan")
+def test_a_file_that_came_meanwhile_is_not_replaced(github, home):  # noqa: F811
+    run = ready(home)
+    records.keep(run.folder, {DECIDED: YES})
+    github.heads["main"] = ("c9", {DECIDED: "Another one."})
+    publishing.publish(run)
+    assert "exists already" in run.github["publish"] and not github.pulls
+    publishing.approve(run)
+    assert "exists already" in run.github["approve"]
+    assert github.heads["main"][1] == {DECIDED: "Another one."}
+
+
+@pytest.mark.spec("A decision written down with its plan")
+def test_a_decision_that_was_merged_can_be_changed_by_the_next_plan(github, home):  # noqa: F811
+    run = ready(home)
+    records.keep(run.folder, {DECIDED: YES})
+    publishing.approve(run)
+    new = ready(home, "planning-ba9876543210", instead=run.id)
+    records.keep(new.folder / "before", {DECIDED: YES})
+    records.keep(new.folder, {DECIDED: "# Only finished rows\n"})
+    publishing.approve(new)
+    assert not new.github and github.heads["main"][1][DECIDED] == "# Only finished rows\n"
+
+
+@pytest.mark.spec("A decision written down with its plan")
+def test_a_plan_sent_back_takes_the_decision_it_no_longer_makes_along(github, home):  # noqa: F811
+    old = ready(home)
+    records.keep(old.folder, {DECIDED: YES})
+    publishing.publish(old)
+    new = ready(home, "planning-ba9876543210", instead=old.id)
+    records.keep(new.folder, {"decisions/other.md": YES})
+    publishing.publish(new)
+    files = github.heads[github.pulls[0]["head"]][1]
+    assert (
+        "decisions/other.md" in files and DECIDED not in files and f"app/{SLUG}/plan.yaml" in files
+    )
 
 
 def test_what_was_changed_on_github_is_not_merged_unseen(github, home):  # noqa: F811

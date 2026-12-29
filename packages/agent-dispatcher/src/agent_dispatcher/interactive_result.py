@@ -355,6 +355,14 @@ def asks(assignment: str) -> bool:
         return False
 
 
+def built(assignment: str) -> bool:
+    """Whether this assignment found the work done, so that only its check is left."""
+    try:
+        return "status:verify" in reopen(assignment)["labels"]
+    except Unavailable:
+        return False
+
+
 def asked(kept: dict) -> list[str]:
     """What a proposal asks the operator, numbered when it is more than one question."""
     lines = [kept["next_step"], *kept["open_questions"]]

@@ -5,7 +5,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from agent_dispatcher import cli, interactive_result
+from agent_dispatcher import cli, interactive_result, planning
 
 pytestmark = pytest.mark.unit
 
@@ -166,6 +166,38 @@ def test_the_queue_passes_over_an_issue_already_investigated(
     assert cli.selection(root, "acme/app#10") is None
 
 
+@pytest.mark.spec("Triaged issues in line for a plan")
+def test_the_triaged_issues_wait_in_line_for_a_plan(machine, github, monkeypatch, tmp_path, capsys):
+    issues, _, _ = github
+    root = workspace(tmp_path, "repos: {app: ../app, lib: ../lib}\n")
+
+    def ready(number, effort="", status="status:ready-to-plan"):
+        fields = [{"issue_field_name": "Effort", "single_select_option": {"name": effort}}]
+        return {**issue(number, status), "issue_field_values": fields if effort else []}
+
+    issues.update(
+        plans=[],
+        lib=[ready(9)],
+        app=[
+            ready(1),
+            ready(2, "High"),
+            ready(3, "Low"),
+            ready(4, "Low", "status:ready-to-build"),
+            ready(5, "Low", "status:ready-to-build"),
+            ready(6, "Low", "status:verify"),
+        ],
+    )
+    monkeypatch.setattr(interactive_result, "investigated", dict)
+    offered = {"acme/app": ["claude-code"], "acme/lib": []}
+    monkeypatch.setattr(planning, "offered", offered.__getitem__)
+    whole = planning.Run("planning-0123456789ab", "acme/app", 5, "Five", "claude", phase="ready")
+    monkeypatch.setattr(planning, "runs", lambda: [whole])
+    found = queue(monkeypatch, root, capsys)["queue"]["to_plan"]
+    # The least effort first, then the oldest. 5 has a plan, and lib has no place to write one.
+    assert [each["number"] for each in found] == [3, 4, 2, 1]
+    assert found[0] == {**found[0], "repository": "acme/app", "effort": "Low"}
+
+
 def expected_queue(root):
     return {
         "queue": {
@@ -184,6 +216,7 @@ def expected_queue(root):
                 "waiting": 1,
             },
             "paused": [],
+            "to_plan": [],
         },
         "way_out": None,
     }
