@@ -53,6 +53,7 @@ def uses():
     return [json.loads(line) for line in (explaining.root() / explaining.USES).open()]
 
 
+@pytest.mark.integration
 @pytest.mark.parametrize("route", BOTH)
 def test_it_reads_the_screen_and_what_the_run_keeps_and_can_change_neither(desk, route):
     run = planning.Run("planning-0123456789ab", APP, 7, "Last row", "claude", phase="ready")
@@ -75,6 +76,7 @@ def test_it_reads_the_screen_and_what_the_run_keeps_and_can_change_neither(desk,
     assert not any(str(run.folder).startswith(each) for each in place["write"] + place["read"])
 
 
+@pytest.mark.integration
 def test_the_same_question_opens_the_same_session_until_it_is_closed(desk):
     first = explaining.explain(about("a"), BOTH[0])
     assert explaining.explain(about("a"), BOTH[0]) == first and len(desk["opened"]) == 1
@@ -94,6 +96,7 @@ def test_the_same_question_opens_the_same_session_until_it_is_closed(desk):
     ]  # fmt: skip
 
 
+@pytest.mark.integration
 def test_one_that_does_not_open_leaves_nothing(desk, monkeypatch):
     def fails(*_a):
         raise Refused("no terminal")
