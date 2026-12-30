@@ -3,7 +3,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from . import interactive_result, issue_update, planning, taxonomy
+from . import checking, interactive_result, issue_update, planning, taxonomy
 from .discovery import read_snapshot
 from .queue import preview
 
@@ -133,6 +133,7 @@ def read(workspace: str) -> list[dict]:
                 "created_at": issue.get("created_at") or "",
                 "plan_with": planners[name] if (name, number) in waits else [],
                 "explains": planners[name],
+                "built_as": checking.of(name, number) if reason == "release-verification" else "",
                 # Whether what a run proposes is applied without the operator's word.
                 "ordinary": reason in ("no-status", "investigated"),
             }

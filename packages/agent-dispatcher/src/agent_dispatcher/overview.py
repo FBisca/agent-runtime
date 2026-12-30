@@ -570,9 +570,9 @@ def is_held(job: dict) -> bool:
 
 
 def to_check(run: dict) -> bool:
-    """Whether what was built is live, and its issue waits for what its owner sees."""
+    """Whether what was built is live, or was checked, and its issue waits for what its owner says."""
     after = run.get("after") or {}
-    return after.get("live") == "yes" and not after.get("closed")
+    return bool(after.get("live") == "yes" or after.get("found")) and not after.get("closed")
 
 
 def failures(status: dict) -> list[dict]:

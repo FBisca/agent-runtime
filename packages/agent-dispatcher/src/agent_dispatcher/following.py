@@ -1,8 +1,10 @@
 """What is left of an issue once its owner merged what was built for it.
 
 The issue moves to where somebody checks it, a step that the build left over gets an issue of its own,
-and GitHub is asked whether the merge is live. Only the owner says that it works, and only their words
-close the issue. All of it waits until the published rules allow it, and none of it touches production.
+and GitHub is asked whether the merge is live. An agent may then look whether it works (checking.py).
+Its owner closes the issue, with that proof or their own words; once they judged live runs of the check
+and marked its instructions so, a check that saw all of it work closes it. All of this waits until the
+published rules allow it, and none of it touches production.
 """
 
 import contextlib
@@ -12,6 +14,7 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import yaml
 from agent_orchestrator import config
@@ -35,6 +38,8 @@ PAUSES = {"independent", "blocked", "needs-decision"}
 def follow() -> bool:
     """Do what is due for each merged build. Whether anything changed. No agent's session does it: all
     of it is written with the login of the owner."""
+    from . import checking  # which is written on top of this module
+
     changed, runs = False, [run for run in planning.runs("building") if _follows(run)]
     runtime = controls.runtime_boundary()
     try:
@@ -44,8 +49,15 @@ def follow() -> bool:
     for run in runs:
         with _alone(run) as ours:
             now = planning.load(run.id)
+            ours = ours and _follows(now)  # its check may have begun since
+            starts = False
             if ours and isinstance(now, building.Build):
                 changed |= _followed(now)
+                before = json.dumps(now.after)
+                starts = checking.begin(now)
+                changed |= json.dumps(now.after) != before
+        if starts:  # its own program takes the run from here on, and waits for the lock
+            checking.launch(run.id)
     return changed
 
 
@@ -106,6 +118,8 @@ def _followed(run: building.Build) -> bool:
 
 @publishing._guarded
 def _follow(run: building.Build) -> None:
+    from . import checking
+
     after = run.after
     try:
         place = publishing._place(run)
@@ -131,6 +145,8 @@ def _follow(run: building.Build) -> None:
             after |= _live(run)
         except Exception as error:
             wrong.append(f"{error or type(error).__name__}")
+    if not after.get("closed") and checking.settles(run, issue["body"] or ""):
+        wrong += _closed(run, "")
     if not wrong and (after.get("moved") or after.get("closed")):
         after.pop("owes", None)
         _note(run, "owes")
@@ -174,14 +190,17 @@ def _path(run: building.Build) -> str:
 
 def _allowed(plans: str) -> bool:
     """Whether the rules published beside the plans have this permission in them."""
+    return ALLOWED in published(plans, RULES).splitlines()
+
+
+def published(repository: str, path: str) -> str:
+    """This file as it is on the default branch now, or "" where there is none."""
     raw = ("-H", "Accept: application/vnd.github.raw+json")
     try:
-        return (
-            ALLOWED in publishing._gh("api", *raw, f"repos/{plans}/contents/{RULES}").splitlines()
-        )
+        return publishing._gh("api", *raw, f"repos/{repository}/contents/{path}")
     except Trouble as error:
         if "404" in str(error):
-            return False
+            return ""
         raise
 
 
@@ -192,21 +211,25 @@ def _live(run: building.Build) -> dict:
     """What GitHub was told of the deployments of the merge: "yes", "failed", "no" while they go on, or
     "" where nobody tells it. An older one that a newer took over from was live too."""
     seen = json.loads(publishing._gh("pr", "view", run.pull, "--json", "mergeCommit,mergedAt"))
-    commit, there = seen["mergeCommit"]["oid"], f"repos/{run.repository}"
-    said = {"merged": datetime.fromisoformat(seen["mergedAt"]).timestamp()}
-    states = set()
+    merged = datetime.fromisoformat(seen["mergedAt"]).timestamp()
+    return {"merged": merged, "live": went_live(run.repository, seen["mergeCommit"]["oid"])}
+
+
+def went_live(repository: str, commit: str) -> str:
+    """The same of any commit."""
+    states, there = set(), f"repos/{repository}"
     for each in json.loads(publishing._gh("api", f"{there}/deployments?sha={commit}&per_page=100")):
         told = json.loads(
             publishing._gh("api", f"{there}/deployments/{each['id']}/statuses?per_page=1")
         )
         states.add(told[0]["state"] if told else "pending")
     if not states:  # any other tool may tell of the commit, so that says nothing by itself
-        return {**said, "live": ""}
+        return ""
     if {"failure", "error"} & states:
-        return {**said, "live": "failed"}
+        return "failed"
     whole = json.loads(publishing._gh("api", f"{there}/commits/{commit}/status"))
     waits = whole["total_count"] and whole["state"] == "pending"  # one that is only announced
-    return {**said, "live": "no" if waits or states - {"success", "inactive"} else "yes"}
+    return "no" if waits or states - {"success", "inactive"} else "yes"
 
 
 # What the build left over -----------------------------------------------------------------------
@@ -344,38 +367,83 @@ def _body(run: building.Build, plan: dict, ticket: dict, ours: str, public: bool
 # What its owner saw -----------------------------------------------------------------------------
 
 
-def close(name: str, said: str) -> str:
-    """Close the issue with what its owner saw as the proof, and take the build and its plan off the
-    screen. A step that has no issue yet is still seen to."""
+def close(name: str, said: str = "") -> str:
+    """Close the issue with what its owner saw as the proof, or with what a check saw where that was
+    all of it, and take the build and its plan off the screen. A step that has no issue yet is still
+    seen to."""
+    from . import checking
+
+    with _merged(name, "closed") as run:
+        if not said.strip():
+            if checking.result(run.after) != checking.WORKS:
+                raise Refused("say what you saw: it is the proof that closes the issue")
+            issue = json.loads(publishing._gh("api", _path(run)))
+            if not checking.answers(run, issue["body"] or ""):
+                raise Refused("the issue asks for something else since it was checked; check again")
+        wrong = _closed(run, said.strip())
+    planning.set_aside(name)
+    told = f"{run.repository}#{run.number} is closed, with "
+    return " ".join([f"{told}{'your words' if said.strip() else 'the proof'} on it.", *wrong])
+
+
+def take_back(name: str) -> str:
+    """Put what a check saw go wrong on the issue and have its triage begin again. Its build and its
+    plan leave the screen: what mends it is planned anew."""
+    from . import checking
+
+    with _merged(name, "taken back") as run:
+        if checking.result(run.after) != checking.FAILS:
+            raise Refused("the check saw nothing that does not work")
+        issue = json.loads(publishing._gh("api", _path(run)))
+        if issue["state"] != "open":
+            raise Refused("this issue is closed on GitHub; open it there first")
+        _said_once(run, f"It does not work yet, seen after the merge of {run.pull}.", "")
+        run.after["moved"] = True  # so nobody moves it to be checked again
+        _note(run)
+        for each in [label["name"] for label in issue["labels"]]:
+            if each.startswith("status:"):
+                there = f"{_path(run)}/labels/{quote(each, safe='')}"
+                publishing._gh("api", "-X", "DELETE", there)
+    planning.set_aside(name)
+    return f"{run.repository}#{run.number} waits for triage again, with what the check saw on it."
+
+
+@contextlib.contextmanager
+def _merged(name: str, wants: str):
+    """The merged build whose issue its owner acts on, while nothing else of Dispatcher's does."""
     runtime = controls.runtime_boundary()
     try:
         runtime.require_operator()
     except runtime.ControlError as error:
         raise Refused(str(error)) from error
-    if not said.strip():
-        raise Refused("say what you saw: it is the proof that closes the issue")
     with _alone(planning.load(name), WAIT_SECONDS) as ours:
         if not ours:
             raise Refused("Dispatcher is at work on this issue; try again in a minute")
         run = planning.load(name)
         if not isinstance(run, building.Build) or run.phase != "ready" or run.became != "merged":
-            raise Refused("only the issue of a merged build that is still open can be closed")
+            raise Refused(f"only the issue of a merged build that is still open can be {wants}")
         place = publishing._place(run)
         if not place or not _allowed(place[0]):
-            raise Refused("the published rules do not let Dispatcher close an issue yet")
-        wrong = _closed(run, said.strip())
-    planning.set_aside(name)
-    told = f"{run.repository}#{run.number} is closed, with your words on it."
-    return " ".join([told, *wrong])
+            raise Refused("the published rules do not let Dispatcher change this issue yet")
+        yield run
+
+
+def _said_once(run: building.Build, begins: str, said: str) -> None:
+    """Write this on the issue, with what a check saw. It is there already where a step after it went
+    wrong, and is not said twice."""
+    from . import checking
+
+    found = run.after.get("found")
+    words = "\n\n".join(filter(None, (begins, said, checking.report(found) if found else "")))
+    if run.after.get("said") != words:
+        post = ("api", "-X", "POST", f"{_path(run)}/comments", "--input", "-")
+        publishing._gh(*post, given={"body": f"{words.rstrip()}\n"})
+        run.after["said"] = words
+        _note(run)
 
 
 def _closed(run: building.Build, said: str) -> list[str]:
-    if run.after.get("said") != said:  # it is there already where closing went wrong after it
-        words = f"Checked after the merge of {run.pull}:\n\n{said}\n"
-        post = ("api", "-X", "POST", f"{_path(run)}/comments", "--input", "-")
-        publishing._gh(*post, given={"body": words})
-        run.after["said"] = said
-        _note(run)
+    _said_once(run, f"Checked after the merge of {run.pull}:", said)
     given = {"state": "closed", "state_reason": "completed"}
     publishing._gh("api", "-X", "PATCH", _path(run), "--input", "-", given=given)
     issue = json.loads(publishing._gh("api", _path(run)))
@@ -395,16 +463,35 @@ def rows(run: building.Build, card: dict) -> list[list]:
         "no": [False, "It is not live yet" if asks else "GitHub never said that it is live"],
         "failed": [False, "GitHub says that it did not go live"],
     }.get(after.get("live") or "")
-    said = [live] if live else []
+    said, seen = [live] if live else [], after.get("found")
     if not live and after.get("moved"):
         said = [[False, card.get("live") or "GitHub does not say when it is live"]]
     for step, url in after.get("filed", {}).items():
         said.append([True, f"Left over: {_title(run, step)}. It is in {_short(url)}"])
+    if seen:
+        said += _seen(seen)
     if after.get("closed"):
         return [*said, [True, "Its issue is closed"]]
-    if after.get("moved") and card.get("after"):
+    if after.get("refused") and not seen:
+        said.append([False, f"Its check did not start: {after['refused']}"])
+    if after.get("holds") and not seen:
+        said.append([False, f"An agent checks it once {after['holds']}, or when you choose to"])
+    if after.get("moved") and card.get("after") and not seen:
         said.append([False, f"Check it where people use it: {card['after']}"])
     return said
+
+
+def _seen(found: dict) -> list[list]:
+    """What a check saw: what does not work first, then what is its owner's, then what works."""
+    from . import checking
+
+    begins = {checking.FAILS: "Doesn't work: ", checking.UNSURE: "For you: ", checking.WORKS: ""}
+    rows = []
+    for how, says in begins.items():
+        for each in (row for row in found["rows"] if row["result"] == how):
+            proof = "" if how == checking.WORKS else f". {each['proof']}"
+            rows.append([how == checking.WORKS, f"{says}{each['short'].rstrip('.')}{proof}"])
+    return rows
 
 
 def _short(url: str) -> str:

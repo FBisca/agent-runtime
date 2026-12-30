@@ -1572,7 +1572,44 @@ Once its owner merged what was built, the Dispatcher SHALL follow the issue unti
 
 #### Scenario: S4
 - WHEN the merge is live
-- THEN it waits under Ready for you, and only the owner's own words of what they saw close the issue, with those words on it once
+- THEN it waits under Ready for you, and only the owner's press closes the issue, with their own words of what they saw or the whole proof of a check on it once
+
+### Requirement: A merged change checked where people use it
+Once a merge is live, an agent that did not build it SHALL say whether each thing its issue asked for works, by running that version with made-up data and without a login or a way to production. What it cannot prove SHALL stay the owner's.
+
+#### Scenario: S1
+- WHEN a merge is live, the published rules allow it, its repository says how it is checked, and no limit, pause or other build holds it
+- THEN one check starts by itself, once for that merge; where something holds it, the build says what
+
+#### Scenario: S2
+- WHEN the repository has no page that says how it is checked
+- THEN no check starts, and the owner is asked to look, as without one
+
+#### Scenario: S3
+- WHEN the owner starts one, also for a build they set aside
+- THEN neither the published rule nor a limit holds it, and what an earlier check saw no longer counts
+- AND one that GitHub says is not live is refused
+
+#### Scenario: S4
+- WHEN the agent hands in what it saw
+- THEN each thing the issue asked for, or its plan where the issue does not say, has one result with its proof; anything missing, unclear or that may hold a secret is given back
+
+#### Scenario: S5
+- WHEN all of it works
+- THEN the owner closes the issue with one press and the proof on it; without a press only where its instructions were marked as judged on live runs when it began
+- AND where the issue asks for something else by then, that proof does not close it
+
+#### Scenario: S6
+- WHEN something could not be told
+- THEN it waits under Ready for you with only that part and why, and the owner's own words close the issue
+
+#### Scenario: S7
+- WHEN something does not work
+- THEN it is urgent, and one press puts the proof on the issue, takes its status away so that triage begins again, and sets the build aside
+
+#### Scenario: S8
+- WHEN a check fails, is stopped or loses its terminal
+- THEN the build is as merged as before, says that the check did not finish, and can be checked again
 
 ### Requirement: No agent waits at a question about the run's own copy
 The Dispatcher SHALL answer Claude's question whether a repository is trusted for the copies a started run makes, and for no other folder.

@@ -15,6 +15,7 @@ OF = {
     "planning": "plan-",
     "building": "build-",
     "explaining": "explain-",
+    "checking": "check-",
 }  # which step each prompt's name starts with
 
 

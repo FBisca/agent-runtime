@@ -6,7 +6,15 @@ from datetime import datetime, timezone
 
 import pytest
 import yaml
-from agent_dispatcher import building, controls, following, plan_card, planning, publishing, tui
+from agent_dispatcher import (
+    building,
+    controls,
+    following,
+    plan_card,
+    planning,
+    publishing,
+    tui,
+)
 from test_build_screen import BUILD, seen, shows
 from test_build_screen import build as built
 from test_plan_card import CARD
@@ -38,6 +46,9 @@ PLANNED = {
 class GitHub:
     def __init__(self):
         self.rules = f"# Issues\n\n{following.ALLOWED}\n"
+        self.page = ""  # how the repository says that it is checked
+        self.commits = ["abc"]  # the newest first
+        self.gone: set[str] = set()  # commits that nobody deployed
         self.issue: dict = {
             "number": 7,
             "title": "Last row",
@@ -64,16 +75,12 @@ class GitHub:
             return self.changed(where, given)
         if where.startswith("search/"):
             return json.dumps({"items": []})
-        if where.endswith(following.RULES):
-            if not self.rules:
+        if "/contents/" in where:
+            if not (text := self.rules if where.endswith(following.RULES) else self.page):
                 raise publishing.Trouble("GitHub refused api: Not Found (HTTP 404)")
-            return self.rules
-        if "/deployments?" in where:
-            return json.dumps([{"id": at} for at in range(len(self.deployed))])
-        if "/deployments/" in where:
-            return json.dumps([{"state": self.deployed[int(where.split("/")[4])]}])
-        if where.endswith("/status"):
-            return json.dumps(self.status)
+            return text
+        if "/commits" in where or "/deployments" in where:
+            return json.dumps(self.live(where))
         if where == f"repos/{APP}/issues/7":
             named = [{"name": each} for each in self.issue["labels"]]
             return json.dumps({**self.issue, "labels": named})
@@ -82,6 +89,17 @@ class GitHub:
             return json.dumps(self.others[repository])
         kind = "Organization" if repository == PHONE else "User"
         return json.dumps({"owner": {"type": kind}})
+
+    def live(self, where):
+        """What it says of commits and of what was deployed of them."""
+        if "/commits?" in where:
+            return [{"sha": each} for each in self.commits]
+        if "/deployments?" in where:
+            gone = where.partition("sha=")[2].partition("&")[0] in self.gone
+            return [] if gone else [{"id": at} for at in range(len(self.deployed))]
+        if "/deployments/" in where:
+            return [{"state": self.deployed[int(where.split("/")[4])]}]
+        return self.status
 
     def named(self, what, _view, repository, *_):
         if what == "label":
