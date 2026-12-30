@@ -117,6 +117,7 @@ LEADS = {
     "stopped": ("◇", "lead stopped", "need"),
     "gone": ("✕", "lead gone", "bad"),
 }
+REACHED = ("working", "idle", "stopped")  # the states of a lead whose terminal is there
 # How a live worker's state reads: its mark, its word and their style. One at work needs no word.
 WORKERS = {
     "working": ("●", "", "next"),
@@ -418,38 +419,76 @@ def number_of(pr) -> str:
 
 
 def read_pulls(urls: list[str]) -> dict[str, dict]:
-    """What GitHub says of these pull requests: the `state`, the `body`, and what `holds` it by its
-    own words. One that cannot be read is left out."""
+    """What GitHub says of these pull requests: the `state`, the `body`, what `holds` it by its own
+    words, and the `trouble` that keeps it from being merged. One it did not answer for is empty."""
     found = {}
     for url in urls:
+        found[url] = {}
         with contextlib.suppress(ValueError, OSError, subprocess.SubprocessError):
-            asked = ["gh", "pr", "view", url, "--json", "state,body"]
+            asked = ["gh", "pr", "view", url, "--json", "state,body,mergeable,statusCheckRollup"]
             said = json.loads(run_command(asked, 15))
             first = next(filter(None, map(str.strip, (said["body"] or "").splitlines())), "")
-            holds = first.replace("*", "") if NOT_YET.search(first) else ""
-            found[url] = {**said, "holds": holds}
+            trouble = ""
+            if said["state"] == "CLOSED":
+                trouble = "was closed without a merge"
+            elif said["state"] == "OPEN" and said["mergeable"] == "CONFLICTING":
+                trouble = "conflicts with what is new"
+            elif said["state"] == "OPEN" and any(map(_failed, said["statusCheckRollup"] or ())):
+                trouble = "fails its checks"
+            found[url] = {
+                "state": said["state"],
+                "body": said["body"],
+                "holds": first.replace("*", "") if NOT_YET.search(first) else "",
+                "trouble": trouble,
+            }
     return found
+
+
+def _failed(check: dict) -> bool:
+    """A check run has a conclusion, and an older kind of status only a state."""
+    said = check.get("conclusion") or check.get("state")
+    return said in ("FAILURE", "ERROR", "TIMED_OUT", "STARTUP_FAILURE")
+
+
+def pulls_of(plan: dict) -> list[str]:
+    """The pull requests that this plan waits for, and that can be opened."""
+    urls = (each["pr"] or "" for each in plan.get("awaiting_merge", ()))
+    return [url for url in urls if PULL.fullmatch(url)]
+
+
+def merges(plan: dict, pulls: dict, tell: str) -> str:
+    """What is left to do about a plan's merges, where `tell` is how its lead is reached."""
+    urls, ask = pulls_of(plan), f"and ask it to finish {plan['slug']}."
+    known = {url: pulls.get(url, {}) for url in urls}
+    if wrong := [url for url in urls if known[url].get("trouble")]:
+        said = " and ".join(f"{number_of(url)} {known[url]['trouble']}" for url in wrong)
+        return f"{said}. {tell}, and ask it to go on with {plan['slug']}." if tell else f"{said}."
+    left = [url for url in urls if known[url].get("state") != "MERGED"]
+    named = " and ".join(map(number_of, left or urls)) or "what is left"
+    if left or not urls:
+        then = f" Then: {tell[:1].lower()}{tell[1:]}, {ask}" if tell else ""
+        held = any(known[url].get("holds") for url in left)
+        return f"{'Once that has happened, merge' if held else 'Merge'} {named} on GitHub.{then}"
+    return f"{named} {'are' if len(urls) > 1 else 'is'} merged.{f' {tell}, {ask}' if tell else ''}"
 
 
 def to_do(plan: dict, need: dict, repo: str, pulls: dict) -> str:
     """What the operator can do about a plan that they drive themselves."""
-    lead = (plan.get("lead") or {}).get("state")
-    there = lead in ("working", "idle", "stopped")
-    opened = "Open its lead" if there else f"Its lead is gone: open an agent in {Path(repo).name}"
-    kind = need["kind"]
+    lead, kind = (plan.get("lead") or {}).get("state"), need["kind"]
+    tell = "Open its lead"
+    if lead == "gone":
+        tell = f"Its lead is gone: open an agent in {Path(repo).name}"
+    elif lead not in REACHED:  # nobody can tell, so it may still be there
+        tell = "Go to its lead's terminal"
     if kind == overview.LEFT:
-        waits = [each["pr"] for each in plan["awaiting_merge"]]
-        left = [url for url in waits if pulls.get(url, {}).get("state") != "MERGED"]
-        named = " and ".join(number_of(url) for url in left or waits)
-        ask = f"and ask it to finish {plan['slug']}."
-        if left:
-            return f"Merge {named} on GitHub. Then: {opened[:1].lower()}{opened[1:]}, {ask}"
-        return f"{named} {'are' if len(waits) > 1 else 'is'} merged. {opened}, {ask}"
+        return merges(plan, pulls, tell)
     if kind == "driver_gone":
-        return f"{opened}, and ask it to go on with {plan['slug']}."
+        return f"{tell}, and ask it to go on with {plan['slug']}."
     if kind == "needs_you":
-        return f"{need['ticket']} is yours. Once it is done: {opened[:1].lower()}{opened[1:]}, and say so."
-    return f"{opened}, and answer what it was asked about {need['ticket']}."
+        return (
+            f"{need['ticket']} is yours. Once it is done: {tell[:1].lower()}{tell[1:]}, and say so."
+        )
+    return f"{tell}, and answer what it was asked about {need['ticket']}."
 
 
 def plan_word(plan: dict) -> str:
@@ -1252,6 +1291,7 @@ class Screen:
         self.pulls: dict[
             str, dict
         ] = {}  # what GitHub last said of the merges an open plan waits for
+        self.asked_pulls: set[str] = set()
         self.explaining = False  # while the session that explains a screen opens
         self.queue_due: float | None = None
         self.size = (46, 40)
@@ -1489,8 +1529,20 @@ class Screen:
         if self.views[0].kind == "issues":  # which needs to know the workspace first
             self._load(self.views[0])
 
-    def _pulls_read(self, found, _error) -> None:
-        self.pulls.update(found or {})
+    def _read_pulls(self, plan: dict) -> None:
+        """Ask GitHub about the merges an open plan waits for. One that is asked about already is not
+        asked about beside it, so no older answer comes last; a merge is final."""
+        known = {url for url, said in self.pulls.items() if said.get("state") == "MERGED"}
+        urls = [url for url in pulls_of(plan) if url not in self.asked_pulls | known]
+        if not urls:
+            return
+        self.asked_pulls |= set(urls)
+
+        def done(found, _error):
+            self.asked_pulls -= set(urls)
+            self.pulls.update(found or {url: {} for url in urls})
+
+        self.start(partial(read_pulls, urls), done)
 
     def _load(self, view: View) -> None:
         """The read an opened screen needs of its own."""
@@ -1510,9 +1562,7 @@ class Screen:
             work = partial(read_conversation, job)
         elif view.kind == "plan" and (found := self._plan(*view.target)):
             work = partial(read_tickets, found[1]["path"], view.target[0])
-            urls = [each["pr"] for each in found[1].get("awaiting_merge", ())]
-            if urls := [url for url in urls if PULL.fullmatch(url or "")]:
-                self.start(partial(read_pulls, urls), self._pulls_read)
+            self._read_pulls(found[1])
         elif view.kind == "triage":
             view.picked = None
             work = partial(read_triage, view.target[0], partial(setattr, view, "picked"))
@@ -2946,13 +2996,13 @@ class Screen:
             "run": run,
             "event": f"{need['event']} {' '.join(map(str, here.target))}",
             **{name: need[name] for name in ("word", "says")},
-            "step": need["run"] or ("Plan" if "path" in of else ""),
+            "step": need["run"] or ("Plan" if "driven" in of else ""),
             "screen": "\n\n".join(self._as_read(view) for view in self.views[1:]),
         }
 
         def work() -> str:
-            if "path" in of:
-                about["texts"] = self._plan_texts(Path(of["path"]), here.data)
+            if "driven" in of:
+                about["texts"] = self._plan_texts(of["driven"], here.data)
             found.extend(explaining.explain(about, route))
             return explaining.said()
 
@@ -2964,10 +3014,11 @@ class Screen:
         self.explaining = True
         self._act(EXPLAIN, work, ended)
 
-    def _plan_texts(self, at: Path, tickets: list | None) -> dict[str, str]:
+    def _plan_texts(self, plan: dict, tickets: list | None) -> dict[str, str]:
         """What explains a plan that is driven outside Dispatcher, by the name of its file."""
+        at, seen = Path(plan["path"]), {url: self.pulls.get(url) for url in pulls_of(plan)}
         texts = {"tickets.json": json.dumps(tickets or [], indent=1)}
-        texts["pulls.json"] = json.dumps(self.pulls, indent=1)
+        texts["pulls.json"] = json.dumps(seen, indent=1)
         for file in (at.with_name("brief.md"), at):
             with contextlib.suppress(OSError, UnicodeDecodeError):
                 texts[file.name] = file.read_text("utf-8")
@@ -3544,18 +3595,22 @@ class Screen:
         """What the operator can do about each thing that waits, and what speaks against a merge."""
         rows = []
         for held in plan.get("awaiting_merge", ()):
-            seen = self.pulls.get(held["pr"], {})
-            if seen.get("holds") and seen["state"] == "OPEN":
+            seen = self.pulls.get(held["pr"])
+            if seen == {}:
+                rows += wrapped(room, f"GitHub didn't answer about {number_of(held['pr'])}.", "dim")
+            elif seen and seen.get("holds") and seen["state"] == "OPEN":
                 says = triage_consent.inert(f"{number_of(held['pr'])} says: {seen['holds']}")
                 rows += wrapped(room, says, "bad")
         for need in needs:
             rows += wrapped(room, to_do(plan, need, repo, self.pulls))
+        if not needs and pulls_of(plan):  # nothing else stops it, so nobody has to be told
+            rows += wrapped(room, merges(plan, self.pulls, ""))
         return section(room, "→ What to do", "next", rows) if rows else []
 
     def _plan_does(self, room: int, repo: str, plan: dict, needs: list[dict]) -> list[Row]:
         """What can be opened of a plan that is driven outside Dispatcher, which only watches it."""
         rows, lead = [], plan.get("lead") or {}
-        if driven(plan) and lead.get("state") in ("working", "idle", "stopped"):
+        if driven(plan) and lead.get("state") in REACHED:
             target = ("attach", lead["address"], lead.get("name") or lead["address"])
             line, act = action_line(room, "Open its lead", BACK), partial(self._foreground, *target)
             rows.append(Row(line, target, act, enters=True))
@@ -3568,7 +3623,7 @@ class Screen:
             "repository": Path(repo).name,
             "number": plan["slug"],
             "explains": plan.get("explains"),
-            "path": plan["path"],
+            "driven": plan,
         }
         return rows + self._explain_rows(room, of, needs)
 

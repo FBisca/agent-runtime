@@ -126,8 +126,12 @@ The overview SHALL carry a `needs_you` list of what waits for the operator, each
 - THEN `needs_you` holds no item for it
 
 #### Scenario: what the plan's own row says
-- WHEN a plan has a pull request to merge or a file that does not load
+- WHEN a plan has a pull request to merge while its driver runs, or a file that does not load
 - THEN its entry under `projects` carries it and `needs_you` holds no item for it
+
+#### Scenario: only merges are left
+- WHEN a stopped driver is two minutes old, the lead is not working, and every ticket that is not done waits for its merge
+- THEN `needs_you` holds one item for the plan, which is ready and not urgent, in place of the stopped driver
 
 #### Scenario: not yet started
 - WHEN a plan only waits for approval or for its first start
@@ -145,7 +149,7 @@ The overview SHALL say of each driven plan whether the agent that leads it is wo
 - THEN the plan's `lead` carries its address and the state `working`, `idle` or `gone`
 
 #### Scenario: a lead that stopped
-- WHEN the lead is at rest and `needs_you` holds a decision or a stopped driver of its plan
+- WHEN the lead is at rest and `needs_you` holds a decision or a stopped driver of its plan, with more than merges left
 - THEN its state is `stopped`
 
 #### Scenario: a lead nobody can tell
