@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from agent_dispatcher import explaining, planning, run_place, seat, tui
 from agent_dispatcher.places import Refused
+from test_attention import asks_nothing
 from test_build_screen import build
 from test_open_issue import builds, runs
 from test_plan_screen import HELP, carded, plan, shows
@@ -130,7 +131,7 @@ SCREENS = {
     "a start to approve": lambda w: runs(w, {**job("a", "approval"), "request": "r"}, ["triage"]),
     "a failed triage": lambda w: runs(w, job("a", "failed"), ["triage"]),
     "a plan": lambda w: shows(w, carded(asks=(HELP,))),
-    "a plan to approve": lambda w: shows(w, carded()),
+    "a plan to approve": lambda w: shows(w, asks_nothing()),
     "a plan that asks": lambda w: shows(w, plan("asking")),
     "a build": lambda w: builds(w, build("ready")),
     "a failed build": lambda w: builds(w, build("failed")),
