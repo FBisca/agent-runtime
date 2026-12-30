@@ -161,8 +161,8 @@ Every screen, alert and message follows the same four levels. The first card is 
 
 | Level | What it shows | Herdr's Inbox |
 |---|---|---|
-| **! NEEDS YOU**, red | work that can't go on without you: an agent asks, a run failed, a result or a plan has a question, or an issue has `needs-decision` | needs you |
-| **Ready for you**, amber | a plan or a result to approve, a pull request to merge, a fix to check live | done |
+| **! NEEDS YOU**, red | work that can't go on without you: an agent asks, a run failed, a result or a plan has a question, an issue has `needs-decision`, or what went live doesn't work | needs you |
+| **Ready for you**, amber | a plan or a result to approve, a pull request to merge, a fix to check live or to close | done |
 | **Working**, blue | what an agent works on. Its mark moves, and stands still while only GitHub or a release is waited for | working |
 | `▸ 4 done` | what is over, until you open it | idle |
 
@@ -472,6 +472,41 @@ press approves that plan; a team then builds it in a terminal of its own.
   --no-cone` works only in that line itself, not in a script it calls.
 - A question of the build stands under Needs you. A build that failed or was
   stopped keeps its work: **Go on** continues it, **Set aside** drops it.
+
+### After the merge
+
+Dispatcher follows a merged build until its issue is closed, as far as `company/issues.md` beside the
+plans allows it. Each line in that file switches one thing on:
+
+| Line in the rules | What it allows |
+|---|---|
+| `<!-- dispatcher:after-merge-v1 -->` | move the issue to `status:verify`, say when it is live, file what was left over, and close it on your press |
+| `<!-- dispatcher:live-check-v1 -->` | start the check below by itself, once for each merge, and later close on its proof |
+
+**The check.** An agent that didn't build it runs the live version in the building sandbox, with
+made-up data. It has no login and can't reach production. For each "Done when" line of the issue it
+says one of three things, with what it saw:
+
+- **All of it works:** press **Close the issue**. The proof goes on it.
+- **Something is left for you:** only that part is listed, with why the agent couldn't tell.
+- **Something doesn't work:** this one is urgent. **Back to triage** puts the proof on the issue and
+  sets the build aside.
+
+You can always close it in your own words with **It works**.
+
+**Each repository says how it is checked**, in `docs/guides/live-check.md` on its default branch: when
+a change is live, how to run it, what is never allowed and what only a person can check. Without that
+page nothing starts and you check it yourself, as before.
+
+It starts by itself only while Dispatcher is running, no other build goes on and the agent's limit is
+eligible. Its screen says what it waits for. **Check it live** starts it all the same, also from the
+issue of a build you set aside. Only a change that GitHub says is not live can't be checked.
+
+It closes no issue by itself while `check-live.md` is marked unvalidated. Once you judged live runs and
+marked it validated, a later check where all of it works does. If the issue asks for something else by
+then, it stays open and has to be checked again.
+
+## What a sandbox run can reach
 
 Each run gets a home folder of its own for its commands, so no tool finds your
 settings or caches, and its own copy of each of its `copies` (macOS shares the

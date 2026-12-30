@@ -221,7 +221,7 @@ def listed(kind: str = "planning") -> list[dict]:
             continue
         live = run.phase not in OVER and (lives(run) or time.time() - run.began < OPEN_SECONDS)
         gone = run.phase not in OVER and not live
-        if gone and getattr(run, "renews", False):  # it is as built as before
+        if gone and getattr(run, "extra", ""):  # it is as built as before
             run = load(run.id)  # nobody else writes to it any more, and it may have ended well
             if run.phase not in OVER and isinstance(run, building.Build):
                 run.cut_short()
@@ -364,7 +364,7 @@ def where(name: str, agent: str) -> tuple[str, str]:
     every other one has another under it."""
     run = load(name)
     own = _terminal(run)
-    if agent in ("lead", "merger"):
+    if agent in ("lead", "merger", "tester"):
         return own, _name(run)
     names = run.sessions(agent)
     found = [
@@ -517,7 +517,8 @@ def restarted(run: Run, kind: str) -> Run:
     if lives(run):
         raise Refused("this run still closes its agents; try again in a moment")
     run.phase, run.note, run.began, run.ended = "starting", "", time.time(), None
-    run.unvalidated = run.unvalidated or prompts.unvalidated(kind)
+    if kind != "checking":  # that says nothing of how it was built
+        run.unvalidated = run.unvalidated or prompts.unvalidated(kind)
     _kept(run)
     return opened(run)
 
@@ -639,8 +640,12 @@ def _settled(kind: str = "planning") -> None:
         if each.phase not in OVER:
             if lives(each) or time.time() - each.began < OPEN_SECONDS:
                 raise Refused(each.BUSY)
+            each = load(each.id)  # it may have ended well while its terminal was asked for
+        if each.phase not in OVER:
+            checked = getattr(each, "checks", False)
             each.enter("failed", VANISHED)
-            publishing.move(each, each.label)
+            if not checked:
+                publishing.move(each, each.label)
         if any((each.room / name).exists() for name in COPIES):
             each.close()
 
@@ -668,7 +673,7 @@ The owner had sent an earlier version of this plan back. That version is in `{be
 it has to be settled in the plan.
 """
 SEAT = "reviewer"  # what its reviewer's own terminal starts from
-COPIES = ("desk", "given", "review", "in", "in-review", SEAT, "renew")
+COPIES = ("desk", "given", "review", "in", "in-review", SEAT, "renew", "check")
 
 
 def lives(run: Run) -> bool:
@@ -695,8 +700,10 @@ def hold(name: str) -> int:
         raise Refused(f"{name} was started already")
     for each in (signal.SIGTERM, signal.SIGHUP):  # a closed terminal says the second
         signal.signal(each, _stopped)
+    checks = getattr(run, "checks", False)  # it says nothing new of where its issue stands
     try:
-        publishing.move(run)
+        if not checks:
+            publishing.move(run)
         run.work()
     except PreviewError as error:
         run.enter("failed", _line(str(error)))
@@ -710,7 +717,8 @@ def hold(name: str) -> int:
         for each in (signal.SIGTERM, signal.SIGHUP):  # hc says both, and this must end
             signal.signal(each, signal.SIG_IGN)
         _dismissed()
-        publishing.move(run)
+        if not checks:
+            publishing.move(run)
         run.close()
     return 0 if run.phase == "ready" else 1
 
@@ -1249,10 +1257,10 @@ def _top(folder: Path) -> Path:
     return Path(_git("rev-parse", "--show-toplevel", cwd=folder))
 
 
-def _copied(source: Path, copy: Path, whole: bool = False) -> str:
-    """A copy of what is published on the default branch, and of nothing else that the operator's
-    own repository holds. It shares no file with that one and has no way back to it."""
-    revision = _git("ls-remote", "origin", "HEAD", cwd=source).split("\t")[0]
+def _copied(source: Path, copy: Path, whole: bool = False, revision: str = "") -> str:
+    """A copy of what is published on the default branch, or of this commit, and of nothing else that
+    the operator's own repository holds. It shares no file with that one and has no way back to it."""
+    revision = revision or _git("ls-remote", "origin", "HEAD", cwd=source).split("\t")[0]
     triage_sources.obtain(source, source.name, revision)
     copy.parent.mkdir(parents=True, exist_ok=True)
     _git("init", "-q", str(copy))

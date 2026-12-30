@@ -147,6 +147,7 @@ class Build(planning.Run):
     became: str = ""  # what the owner did with that pull request: "merged" or "closed"
     clash: bool = False  # whether that one conflicts with the default branch now
     renews: bool = False  # whether it is only brought up to date, which its owner asked for
+    checks: bool = False  # whether it was merged, and an agent looks whether it works
     after: dict = field(default_factory=dict)  # what became of its issue since the merge
     renewed: dict = field(default_factory=dict)  # when it was last, and how it was checked
 
@@ -154,22 +155,31 @@ class Build(planning.Run):
     BUSY: ClassVar[str] = "another plan is being built; one runs at a time"
 
     def work(self) -> None:
-        from . import renewing  # which is written on top of this module
+        from . import checking, renewing  # which are written on top of this module
 
-        (renewing.renew if self.renews else _build)(self)
+        (renewing.renew if self.renews else checking.check if self.checks else _build)(self)
+
+    @property
+    def extra(self) -> str:
+        """What is said where the job it does on top of a finished build ends early; "" where it has
+        none, and is built."""
+        from . import checking
+
+        return CUT if self.renews else checking.CUT if self.checks else ""
 
     def enter(self, phase: str, note: str = "") -> None:
-        """One that was only brought up to date is as built as before, however that ended: its pull
-        request waits for its owner again."""
-        if self.renews and phase in ("failed", "stopped"):
-            self.renews = False
-            phase, note = "ready", _line(f"{CUT}: {note}")
+        """One that was only brought up to date, or checked, is as built as before, however that ended:
+        it waits for its owner again."""
+        if (cut := self.extra) and phase in ("failed", "stopped"):
+            self.renews = self.checks = False
+            phase, note = "ready", _line(f"{cut}: {note}")
         super().enter(phase, note)
 
     def cut_short(self) -> None:
-        """Note that the try to bring it up to date ended with its terminal."""
-        self.renews, self.phase, self.ended = False, "ready", time.time()
-        self.note = f"{CUT}: {planning.VANISHED}"
+        """Note that the job on top of a finished build ended with its terminal."""
+        self.note = f"{self.extra}: {planning.VANISHED}"
+        self.renews = self.checks = False
+        self.phase, self.ended = "ready", time.time()
         self.save()
 
     CLOSED: ClassVar[str] = "No agent works on this step right now."
@@ -190,23 +200,27 @@ class Build(planning.Run):
 
     def told(self, board: dict | None) -> dict:
         """What it changes for people, how far each step is, and once it is done what was checked."""
+        from . import checking
+
         card = plan_card.kept(self.folder) or {}
+        cut = self.note.startswith(checking.CUT if self.became else CUT)
         return {
             "change": card.get("change") or self.goal,
             **{name: card.get(name, "") for name in ("today", "after")},
             "steps": _steps(card.get("steps", {}), board),
             "checks": checks(self, card) if self.phase == "ready" else [],
             "pull": self.pull if self.phase == "ready" else "",
-            "doing": self.note if self.renews else "",
-            "cut": self.note if self.note.startswith(CUT) and not self.became else "",
+            "doing": self.note if self.extra else "",
+            "cut": self.note if cut else "",
         }
 
     def close(self) -> None:
         """What a run that failed or was stopped has done so far stays, so that it can go on."""
-        from . import renewing
+        from . import checking, renewing
 
         _left(self)
         renewing.dropped(self)
+        checking.dropped(self)
         if self.phase == "set aside" or (self.phase == "ready" and self.trunk):
             run_place.close(self.id)
             run_place.close(f"{self.id}-lead")
@@ -1189,6 +1203,8 @@ def checks(run: Build, card: dict) -> list[list]:
     from . import following  # which is written on top of this module
 
     since = following.rows(run, card) if run.became == "merged" else []
+    if run.after.get("found"):  # what was seen of it live says more than how it was built
+        return since
     return [*_whole(run, card), *_proven(run), *_current(run), live[run.became], *since]
 
 

@@ -34,6 +34,7 @@ from agent_orchestrator import workbench, workbench_needs
 
 from . import (
     attention,
+    checking,
     controls,
     explaining,
     following,
@@ -143,6 +144,7 @@ PLAN_LOOKS = {
     "planning": ("●", "planning", "work"),
     "building": ("●", "building", "work"),
     "reviewing": ("●", "in review", "work"),
+    "checking": ("●", "checks it live", "work"),
     "asking": ("!", "asks you", "bad"),
     "ready": ("✓", "plan to approve", "need"),
     "failed": ("✕", "failed", "bad"),
@@ -689,6 +691,12 @@ def get_ready(run: str) -> str:
     return "opened; its pull request waits for you again once it is tested"
 
 
+def check_live(run: str) -> str:
+    """Have an agent look whether this merged build works in the version people use."""
+    run_command([sys.executable, "-P", "-m", "agent_dispatcher.cli", "build", "--check", run], 120)
+    return "opened; it says what works, and what is left for you"
+
+
 def answer_choice(start: dict, over: threading.Event) -> str | None:
     """Approve the run the operator chose once it asks; what is left for them to do, or "", and None
     where the run was never approved.
@@ -1004,7 +1012,8 @@ def plan_look(run: dict) -> tuple[str, str, str]:
     if run["assignment_id"].startswith("building-"):
         ended = {"merged": ("✓", "merged", "ok"), "closed": ("○", "PR closed", "dim")}
         if overview.to_check(run):
-            return "✓", "check it live", "need"
+            level, word, _ = attention._built(run)
+            return ("!", word, "bad") if level == attention.URGENT else ("✓", word, "need")
         if (run.get("after") or {}).get("closed"):
             return "✓", "done", "ok"
         waits = ("!", "PR conflicts", "need") if run.get("clash") else ("✓", "PR to merge", "need")
@@ -2109,7 +2118,7 @@ class Screen:
     def _share(self, run: dict) -> list[tuple[str, str]]:
         """A short bar of the steps of a build that are done."""
         found = [each["state"] for each in (run.get("told") or {}).get("steps", ())]
-        if len(found) < 2 or not attention.goes_on(run):
+        if len(found) < 2 or not attention.goes_on(run) or run["told"].get("doing"):
             return []
         full = 8 * found.count("done") // len(found)
         return [("  ", ""), ("▰" * full, "next"), ("▱" * (8 - full), "dim")]
@@ -2225,10 +2234,7 @@ class Screen:
                 work = partial(get_ready, name)
                 start = None if self.starting else partial(self._start, "Get it ready", work)
                 actions.append(Row(line, ("ready", name), start))
-            if (after := plan.get("after") or {}).get("moved") and not after.get("closed"):
-                line = action_line(inner, "It works", "closes the issue")
-                act = partial(self._saw, plan)
-                actions.append(Row(line, ("saw", name), act, enters=True))
+            actions += self._live_rows(inner, plan)
             line = action_line(inner, "Set aside", issue_name(plan))
             act = partial(self._act, "set aside", partial(planning.set_aside, name))
             actions.append(Row(line, ("aside", name), act))
@@ -2249,6 +2255,33 @@ class Screen:
             ),
             edge=LEVELS.get(level, "dim"),
         )
+
+    def _live_rows(self, room: int, plan: dict) -> list[Row]:
+        """What the operator can do about a merged build whose issue is still open. What a check saw
+        decides which of it stands first."""
+        after, name = plan.get("after") or {}, plan["assignment_id"]
+        if not (after.get("moved") or after.get("found")) or after.get("closed"):
+            return []
+        how, rows = checking.result(after), []
+        if how == checking.WORKS:
+            line = action_line(room, "Close the issue", "with the proof")
+            act = partial(self._act, "close the issue", partial(following.close, name))
+            rows.append(Row(line, ("close", name), act))
+        if how == checking.FAILS:
+            line = action_line(room, "Back to triage", "with what it saw")
+            act = partial(self._act, "take it back", partial(following.take_back, name))
+            rows.append(Row(line, ("retriage", name), act))
+        if how:
+            read = partial(checking.read, name)
+            rows.append(self._read_row(room, "check", "how it saw that", read, "markdown"))
+        if after.get("page") and after.get("live") not in ("no", "failed"):
+            label = "Check it again" if how else "Check it live"
+            start = (
+                None if self.starting else partial(self._start, label, partial(check_live, name))
+            )
+            rows.append(Row(action_line(room, label, "an agent does it"), ("check", name), start))
+        line = action_line(room, "It works", "closes the issue")
+        return [*rows, Row(line, ("saw", name), partial(self._saw, plan), enters=True)]
 
     def _ready_rows(self, room: int, plan: dict) -> list[Row]:
         """What a plan that waits can become. What the operator most likely wants stands first."""
@@ -2363,9 +2396,12 @@ class Screen:
         return rows
 
     def _fitting_rows(self, room: int, plan: dict, agents) -> list[Row]:
-        """Who fits a finished build to the default branch, each with a session to open."""
-        rows = []
-        for agent, name in (("merger", "Solves what does not fit"), ("reviewer", "Checks it")):
+        """Who fits a finished build to the default branch or looks whether it works, each with a
+        session to open."""
+        rows, team = [], (("merger", "Solves what does not fit"), ("reviewer", "Checks it"))
+        if plan.get("became"):
+            team = (("tester", "Runs the live version"),)
+        for agent, name in team:
             states = [each["state"] for each in agents if each["name"] == agent]
             if plan["live"] and states and states[0] in ("working", "waiting"):
                 mark, style = self._look(states[0])
@@ -3238,6 +3274,10 @@ class Screen:
                 start = partial(self._start, label, work, self._finished)
                 line = phrase(room, ("↳ ", "work"), (f"Plan with {AGENTS[provider]}", "head"))
                 rows.append(Row(line, ("plan", provider, named), self._chosen(start)))
+        if built := issue.get("built_as"):
+            line = phrase(room, ("↳ ", "work"), ("Check it live", "head"), right="an agent does it")
+            start = partial(self._start, f"Check it live, {target}", partial(check_live, built))
+            rows.append(Row(line, ("check", built), self._chosen(start)))
         rows += self._explain_rows(room, issue)
         if not installed:
             rows += wrapped(room, "No agent is prepared to investigate.", "dim")

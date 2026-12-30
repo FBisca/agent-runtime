@@ -1,7 +1,7 @@
 """How loudly each thing asks for the operator: the one rule of every screen and channel.
 
-- urgent: work cannot go on without the operator. An agent asks, a run failed, or an issue is paused
-  for their decision. Herdr alerts.
+- urgent: work cannot go on without the operator. An agent asks, a run failed, an issue is paused for
+  their decision, or a check saw that what went live does not work. Herdr alerts.
 - high: something is ready for them, and nothing is stopped. Herdr says so once, more quietly.
 - medium: an agent works. It shows on the screen, where it moves.
 - nothing: it is over, or it only informs.
@@ -146,7 +146,7 @@ def _said(each: dict, run: dict | None) -> dict:
         level, word, says = _plan(run)
         stage = str(each["since"])
     elif kind == overview.BUILT:
-        level, word, says = HIGH, _pull(run), ""
+        level, word, says = _built(run)
         stage = f"{word} {each['since']}"
     elif kind == overview.LEFT:
         level = HIGH
@@ -205,7 +205,17 @@ def _first(card: dict | None) -> str:
     return next((each["question"] for each in left), "")
 
 
-def _pull(run: dict | None) -> str:
-    if run and overview.to_check(run):
-        return "check it live"
-    return "PR conflicts" if run and run.get("clash") else "PR to merge"
+def _built(run: dict | None) -> tuple[str, str, str]:
+    from . import checking  # which imports modules that import this one
+
+    if not run or not overview.to_check(run):
+        return HIGH, "PR conflicts" if run and run.get("clash") else "PR to merge", ""
+    how = checking.result(run["after"])
+    rows = [
+        row for row in (run["after"].get("found") or {}).get("rows", ()) if row["result"] == how
+    ]
+    if how == checking.FAILS:
+        return URGENT, "doesn't work live", f"{rows[0]['short'].rstrip('.')}: it doesn't work live."
+    if how == checking.UNSURE:
+        return HIGH, f"checked, {len(rows)} left for you", ""
+    return HIGH, "works, close it" if how else "check it live", ""
