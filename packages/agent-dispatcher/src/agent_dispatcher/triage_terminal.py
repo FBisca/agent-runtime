@@ -28,7 +28,7 @@ TASKS = {"planning": "plan", "building": "build"}  # any other is called by its 
 NAME_CHARS = 32  # the longest name hc takes
 
 
-def named(run: str, repository: str, number: int, agent: str) -> str:
+def named(run: str, repository: str, number: int | str, agent: str) -> str:
     """The name of a run's terminal: its task first, so that a list of terminals reads by task.
     Another run of the same issue has another."""
     task = run.partition("-")[0]

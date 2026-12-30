@@ -183,7 +183,7 @@ A project can say in its own rules when an issue gets `needs-decision`. It can't
 
 ### Explain
 
-Every triage, plan, build and issue that needs you has **Explain**. It opens an agent that reads that screen and what the
+Every triage, plan, build and issue that needs you has **Explain**, and so does a plan you drive yourself. It opens an agent that reads that screen and what the
 run keeps, and tells you in plain words what is going on, what is asked of you, what each choice
 does and which one it would take. Ask it anything. It can only read, and what you say there
 reaches no run: press `Ctrl+]` and answer on the screen you came from. There is one explanation
@@ -199,6 +199,11 @@ For a plan that you drive yourself, a decision or a stopped driver is listed onc
 minutes old and the lead isn't working, and a step that is yours once no other ticket of its
 plan is getting on. Until then the plan's line counts it, as in `1 step for you`. A pull
 request to merge and a plan file that doesn't load show on the plan's own row instead.
+
+A plan whose driver stopped with only merges left is **Ready for you**, not an alarm. Its screen says
+what to do, and opens its lead's session, its pull request and **Explain**. Dispatcher only watches
+such a plan, so its lead finishes it. When a pull request starts with "Do not merge", its screen says
+that too.
 
 | Key | Does |
 |---|---|
