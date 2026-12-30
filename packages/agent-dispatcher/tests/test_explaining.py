@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from agent_dispatcher import explaining, planning, run_place, seat, tui
 from agent_dispatcher.places import Refused
+from test_attention import asks_nothing
 from test_build_screen import build
 from test_open_issue import builds, runs
 from test_plan_screen import HELP, carded, plan, shows
@@ -130,14 +131,16 @@ SCREENS = {
     "a start to approve": lambda w: runs(w, {**job("a", "approval"), "request": "r"}, ["triage"]),
     "a failed triage": lambda w: runs(w, job("a", "failed"), ["triage"]),
     "a plan": lambda w: shows(w, carded(asks=(HELP,))),
+    "a plan to approve": lambda w: shows(w, asks_nothing()),
     "a plan that asks": lambda w: shows(w, plan("asking")),
     "a build": lambda w: builds(w, build("ready")),
     "a failed build": lambda w: builds(w, build("failed")),
 }
 
 
+@pytest.mark.parametrize("beside", ["alone", "beside a paused issue"])
 @pytest.mark.parametrize("of", SCREENS)
-def test_each_screen_that_needs_the_operator_offers_it(world, explained, of):  # noqa: F811
+def test_each_screen_that_needs_the_operator_offers_it(world, explained, of, beside):  # noqa: F811
     screen = SCREENS[of](world)
     told = world.overview["dispatcher"]
     for name in ("interactive_jobs", "planning", "building"):
@@ -145,6 +148,8 @@ def test_each_screen_that_needs_the_operator_offers_it(world, explained, of):  #
             each["explains"] = BOTH
     screen.refresh()
     world.settle()
+    if beside != "alone":
+        paused(screen, 9)
     opened(world, screen, "app #7")
     opened(world, screen, "Explain")
     ((said, _route),) = explained["about"]
@@ -153,22 +158,21 @@ def test_each_screen_that_needs_the_operator_offers_it(world, explained, of):  #
     assert explained["opened"] == [("attach", "t9", "explain-app-7")]
 
 
-def test_an_issue_is_explained_with_what_its_triage_found(world, explained, monkeypatch):  # noqa: F811
-    screen = shows(world, jobs=[{**over("triage-a", "completed", result=1)[0], "update": HELD}])
-    need = {
-        "level": "urgent",
-        "event": "e",
-        "word": "decide",
-        "says": "",
-        "run": "Issue",
-        "assignment_id": None,
-    }
-    monkeypatch.setattr(screen, "_needs", lambda: [{**need, "project": APP, "ticket": "#7"}])
+def paused(screen, number):
+    """An issue that waits for its decision on GitHub: it asks, and no run of it does."""
+    issue = {"repository": APP, "number": number}
+    screen.queue = {"queue": {"workspace": "/w", "next": None, "by_step": {}, "paused": [issue]}}
+    return screen
+
+
+def test_a_paused_issue_is_explained_with_what_its_triage_found(world, explained):  # noqa: F811
+    done = {**over("triage-a", "completed", result=1)[0], "update": {"state": "updated"}}
+    screen = paused(shows(world, jobs=[done]), 7)
     (row,) = screen._explain_rows(60, {"repository": APP, "number": 7, "explains": BOTH})
     row.open()
     world.settle()
     ((said, _route),) = explained["about"]
-    assert said["run"] == "triage-a"
+    assert said["run"] == "triage-a" and said["word"]
 
 
 def test_enter_never_explains_before_something_else_is_there(world, explained, monkeypatch):  # noqa: F811
