@@ -29,6 +29,7 @@ from . import (
 )
 
 ROOT, USES, KEPT, DESK = "explaining", "uses.jsonl", "about.json", "desk"
+SHORT = 12  # of a plan's name, so that the terminal's keeps within what hc takes
 EFFORT = "medium"  # it reads little, and somebody waits for it
 FIRST = "Explain it to me now."
 # What a plan or a build keeps that says what is going on. Its logs may hold more than one needs.
@@ -44,7 +45,8 @@ def explain(about: dict, route: str) -> tuple[str, str]:
     There is one at a time, so none is left at work behind the operator's back.
 
     `about` holds the `repository` and `number` of the issue, the `run` if there is one, the `event`
-    that waits, how it is said (`step`, `word`, `says`) and the `screen` as the operator sees it."""
+    that waits, how it is said (`step`, `word`, `says`) and the `screen` as the operator sees it. A
+    plan they drive themselves has its name for a number, and `texts` to read by their file names."""
     cli = next(name for name, each in planning.ROUTES.items() if each == route)
     planning.may_start("planning", about["repository"], cli)
     live = {(each["address"], each.get("name")) for each in planning._live()}
@@ -73,7 +75,7 @@ def explain(about: dict, route: str) -> tuple[str, str]:
 def _opened(folder: Path, about: dict, cli: str) -> tuple[str, str]:
     from agent_runtime import place
 
-    given, desk = folder / "given", root() / DESK
+    given, desk, number = folder / "given", root() / DESK, about["number"]
     given.mkdir(parents=True, mode=0o700)
     desk.mkdir(exist_ok=True, mode=0o700)  # one for all, so that Claude is told of one folder only
     read = [given, *_shown(about, given)]
@@ -82,7 +84,7 @@ def _opened(folder: Path, about: dict, cli: str) -> tuple[str, str]:
         trusted.trust(desk)
     words = {
         "repository": about["repository"],
-        "number": str(about["number"]),
+        "subject": f"issue #{number}" if isinstance(number, int) else f"the plan {number}",
         "given": str(given),
         "also": ", ".join(f"`{each}`" for each in read[1:]) or "nothing else",
     }
@@ -95,7 +97,8 @@ def _opened(folder: Path, about: dict, cli: str) -> tuple[str, str]:
                "--session-id", session, message],
     }[cli]  # fmt: skip
     env = {**os.environ, place.VARIABLE: str(file)}
-    child = triage_terminal.named(folder.name, about["repository"], about["number"], cli)
+    short = number if isinstance(number, int) else number[:SHORT].rstrip("-")
+    child = triage_terminal.named(folder.name, about["repository"], short, cli)
     beside = seat.Beside(folder / "seat", child)
     beside.open(place.within(program, cli, env), desk, env)
     return beside.address, child
@@ -106,6 +109,8 @@ def _shown(about: dict, given: Path) -> list[Path]:
     of the run it may read: its copy of the code."""
     waits = " · ".join(filter(None, (about["step"], about["word"], about["says"])))
     (given / "screen.md").write_text(f"{waits}\n\n{about['screen']}\n", encoding="utf-8")
+    for name, text in about.get("texts", {}).items():
+        (given / name).write_text(text, encoding="utf-8")
     run = about["run"]
     if not planning.RUN.fullmatch(run):
         with contextlib.suppress(interactive_result.Unavailable):

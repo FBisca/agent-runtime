@@ -950,6 +950,21 @@ Every triage, plan, build and issue that needs the operator SHALL offer an agent
 - WHEN the operator left the screen before the session opened
 - THEN they stay where they are
 
+### Requirement: Plans driven outside Dispatcher
+A plan that the operator drives themselves SHALL say what they can do whenever it waits for them, and open what they need for it.
+
+#### Scenario: S1
+- WHEN its driver stopped and each ticket that is not done waits for its merge
+- THEN it is ready for the operator, not urgent
+
+#### Scenario: S2
+- WHEN it waits for the operator and they open it
+- THEN its screen says what to do, and offers its lead's own session while that is open, each pull request to merge, and Explain
+
+#### Scenario: S3
+- WHEN GitHub says that a pull request was merged, or that one starts by asking not to be merged yet
+- THEN the plan's screen says so
+
 ### Requirement: Choose any open issue
 Dispatcher SHALL let the operator choose any open issue of the configured repositories, whatever its state, and start what can be done with it.
 

@@ -29,7 +29,9 @@ SCHEMA_VERSION = 1
 # A repository's directory under the state dir ends with the hash of its git common dir.
 REPO_HOME = re.compile(r"-[0-9a-f]{12}$")
 # What the lead of a plan acts on. The operator is only asked once the lead stopped without doing so.
-LEADS = ("driver_gone", "lead_pending")
+# Without its driver a plan whose agents are all done is not stuck: only its merges are left.
+LEFT = "merges_left"
+LEADS = ("driver_gone", "lead_pending", LEFT)
 # What holds a plan up. A plan waiting for approval or its first start is not stuck, a live driver
 # gets past its own errors, and the plan's own row says that its file is broken or a merge waits.
 STUCK = (*LEADS, "needs_you")
@@ -274,12 +276,22 @@ def stuck(shown: dict, items: list) -> list[tuple]:
     are one question."""
     asked = {item["ticket"] for item in items if item["kind"] == "needs_you"}
     since = {row["ticket"]: row["since"] for row in shown["asking"]}
+    gone = LEFT if merges_left(shown) else "driver_gone"
     # A driver logs as it goes, so a gone one stopped when its plan last moved.
     return [
-        (kind, ticket, shown["last_activity"] if kind == "driver_gone" else since.get(ticket))
+        (gone, ticket, shown["last_activity"])
+        if kind == "driver_gone"
+        else (kind, ticket, since.get(ticket))
         for kind, ticket in ((item["kind"], item["ticket"]) for item in items)
         if kind in STUCK and not (kind == "lead_pending" and ticket in asked)
     ]
+
+
+def merges_left(shown: dict) -> bool:
+    """Whether every ticket that is not done waits for its merge and for nothing else."""
+    tickets, waits = shown["tickets"] or {}, len(shown["awaiting_merge"])
+    done = (tickets.get("by_state") or {}).get("COMPLETE", 0)
+    return waits > 0 and done + waits == tickets.get("total")
 
 
 def lead_state(lead: dict | None, live: dict | None) -> str | None:
@@ -310,7 +322,7 @@ def for_operator(shown: dict, items: list, live: dict | None, now: datetime) -> 
         for item in items
         if state != "working" and (overdue(item[2], now) if item[0] in LEADS else not moving)
     ]
-    if state == "idle" and any(item[0] in LEADS for item in held):
+    if state == "idle" and any(item[0] in LEADS and item[0] != LEFT for item in held):
         state = "stopped"
     if lead:
         lead["state"] = state
@@ -652,7 +664,7 @@ def with_runs(projects: dict, runs: dict) -> dict:
 
 
 def overview() -> dict:
-    from . import attention, building  # which import modules that import this one
+    from . import attention, building, planning  # which import modules that import this one
 
     errors: list = []
     terminals, live = listed_terminals(errors)
@@ -669,15 +681,18 @@ def overview() -> dict:
             if rows:
                 projects.append((named[repo], repo, rows))
     projects.sort(key=lambda row: (workbench_needs.order_key(row[2][0][0]), row[0]))
-    for name, _, rows in projects:
+    called = {row["address"]: row["name"] for row in terminals or () if row.get("name")}
+    for name, repo, rows in projects:
         for shown, items in rows:
             for agent in shown["agents"]:
                 agent["live"] = None if live is None else agent["address"] in live
                 agent["status"] = (live or {}).get(agent["address"])
-            needs += [
-                need(item[0], name, shown["slug"], *item[1:])
-                for item in for_operator(shown, items, live, now)
-            ]
+            held = for_operator(shown, items, live, now)
+            needs += [need(item[0], name, shown["slug"], *item[1:]) for item in held]
+            if held:
+                shown["explains"] = planning.offered(repo.name)
+            if shown["lead"] and (child := called.get(shown["lead"]["address"])):
+                shown["lead"]["name"] = child
     needs += run_needs(status, live)
     return {
         "schema_version": SCHEMA_VERSION,

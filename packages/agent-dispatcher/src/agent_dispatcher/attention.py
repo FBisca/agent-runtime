@@ -27,6 +27,7 @@ CLEARED = "cleared "  # and the run, once the operator took it off the list
 # What each kind says where nothing of its run says more: its word, and what holds it up.
 SAID = {
     "driver_gone": ("driver stopped", "Its driver stopped, and its lead did not restart it."),
+    overview.LEFT: ("to finish", "Its agents are done. Its lead finishes it once it is merged."),
     "lead_pending": ("decision", "Its lead stopped without answering a question."),
     "needs_you": ("asks you", "This step is yours, and the others wait for it."),
     "held_slot": ("held slot", "A run that is gone still holds a place."),
@@ -147,6 +148,8 @@ def _said(each: dict, run: dict | None) -> dict:
     elif kind == overview.BUILT:
         level, word, says = HIGH, _pull(run), ""
         stage = f"{word} {each['since']}"
+    elif kind == overview.LEFT:
+        level = HIGH
     if each.get("assignment_id"):
         # A triage that died is first blocked and then failed, once its place is free.
         ended = kind in (overview.FAILED, overview.TRIAGE_NEEDS["blocked"])

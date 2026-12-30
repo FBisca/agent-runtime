@@ -147,6 +147,7 @@ class World:
         self.overview = answer()
         self.queue = {"queue": None, "way_out": "no workspace lists its repositories"}
         self.tickets = []
+        self.pulls = {}
         self.output = ""
         self.newest = {}
         self.agents = {"claude-code": None, "pi-openai": None}
@@ -231,6 +232,9 @@ def world(monkeypatch):
     monkeypatch.setattr(controls, "newest_clients", lambda: built.newest)
     monkeypatch.setattr(controls, "agents", lambda: built.agents)
     monkeypatch.setattr(tui, "read_triage", built.triage)
+    monkeypatch.setattr(
+        tui, "read_pulls", lambda urls: {u: built.pulls[u] for u in urls if u in built.pulls}
+    )
     monkeypatch.setattr(tui, "page", lambda *text: built.paged.append(text))
     monkeypatch.setattr(
         tui, "read_tickets", lambda path, repo: built.read.append((path, repo)) or built.tickets

@@ -434,6 +434,41 @@ def test_a_decision_or_a_stopped_driver_needs_you_once_the_lead_stopped_acting(
 
 @pytest.mark.spec("Overview needs you")
 @pytest.mark.parametrize(
+    ("first", "terminals", "state", "asked"),
+    [
+        ("COMPLETE", {"resting": ["lead"]}, "idle", "merges_left"),
+        ("COMPLETE", {}, "gone", "merges_left"),
+        ("COMPLETE", {"live": ["lead"]}, "working", None),
+        ("TO-DO", {"resting": ["lead"]}, "stopped", "driver_gone"),
+    ],
+)
+def test_a_stopped_driver_is_no_trouble_once_only_merges_are_left(
+    machine, shown, dead, first, terminals, state, asked
+):
+    repo = machine.repository("app")
+    machine.plan(repo, "alpha")
+    since = ago(600)
+    machine.ledger(
+        repo,
+        "alpha",
+        state="RUNNING",
+        statuses={"T1": first, "T2": "IN PROGRESS · awaiting merge"},
+        tasks={"t2": {"packet": {"unit": "t2"}, "gate": "awaiting-merge", "pr": PULL}},
+        events=[{"at": since, "kind": "start", "pid": dead}],
+    )
+    machine.amend(repo, "alpha", lead_terminal="lead")
+    machine.open(repo, **terminals)
+
+    answer = shown()
+
+    assert bare(answer["needs_you"]) == ([item(asked, "alpha", since=since)] if asked else [])
+    levels = {"merges_left": "high", "driver_gone": "urgent"}
+    assert [each["level"] for each in answer["needs_you"]] == ([levels[asked]] if asked else [])
+    assert listed(answer)[0]["lead"]["state"] == state
+
+
+@pytest.mark.spec("Overview needs you")
+@pytest.mark.parametrize(
     ("other", "gate", "terminals", "needed"),
     [
         ("IN PROGRESS", None, {"resting": ["lead"]}, False),
