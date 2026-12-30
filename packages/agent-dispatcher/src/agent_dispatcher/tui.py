@@ -2873,7 +2873,7 @@ class Screen:
         waits = (
             n
             for n in self._needs()
-            if (n["assignment_id"] == run if run else (n["project"], n["ticket"]) == its)
+            if (n.get("assignment_id") == run if run else (n["project"], n["ticket"]) == its)
         )
         if not found or (need := next(waits, None)) is None:
             return []
@@ -2885,9 +2885,7 @@ class Screen:
     def _explain(self, of: dict, need: dict, route: str) -> None:
         """Open the session that explains this screen, unless the operator left it meanwhile."""
         here, found = self.views[-1], []
-        run = (
-            of.get("assignment_id") or need["assignment_id"]
-        )  # an issue has neither, but its triage
+        run = of.get("assignment_id") or need.get("assignment_id")  # an issue has its triage's
         kept = self._results(of, self._status() or {}) if not run else ()
         run = run or next((job["assignment_id"] for job in kept), "")
         about = {
