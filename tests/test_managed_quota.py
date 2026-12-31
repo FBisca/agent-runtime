@@ -1093,8 +1093,9 @@ def test_a_reading_that_an_older_runtime_stored_is_counted_from(quota_pool):
     old = stored_history()  # it moves the newest reading and leaves what it does not know
     old["latest"]["observed_at"] = today("12:06:00")
     old["latest"]["weekly"]["used_percent"] = 6
+    old["baseline"] = -5  # it saw 11 points of today, 5 of them in the week before
     with controls.control_database(write=True) as db:
         db.execute("UPDATE quota SET history=? WHERE route='pi-openai'", (json.dumps(old),))
         db.execute("UPDATE sampling SET sample=?", (json.dumps(old["latest"]),))
     readings(quota_pool, ("12:09:00", 7, 5))
-    assert decision()["daily_used_percent"] == 9, "2 of the old week and 7 of the new one"
+    assert decision()["daily_used_percent"] == 12, "what it counted, and one more"
