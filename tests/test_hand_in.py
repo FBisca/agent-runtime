@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from agent_runtime import hand_in, mcp_server, pi_mcp, place
 
-pytestmark = pytest.mark.spec("An agent hands in through a tool")
+pytestmark = [pytest.mark.integration, pytest.mark.spec("An agent hands in through a tool")]
 REAL_HOME = os.environ.get("HOME", "")
 
 
