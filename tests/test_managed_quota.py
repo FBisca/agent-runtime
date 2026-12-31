@@ -1072,3 +1072,29 @@ def test_a_late_reading_may_give_the_same_week_a_slightly_different_end(quota_po
     reset = today("12:00:00") + 3 * 86400 + off
     publish(quota_pool, today("00:03:00"), 60, reset=reset, received_at=today("00:07:00"))
     assert decision()["state"] == state
+
+
+@pytest.mark.spec("Uncertain consumption")
+def test_a_late_contradiction_loses_the_day_but_not_what_jumped(quota_pool):
+    controls.configure_quota(DAILY)
+    readings(quota_pool, ("00:00:00", 19, 3), ("12:00:00", 24, 3), ("12:06:00", 3, 5))
+    late = {"reset": today("12:00:00") + 3 * 86400, "received_at": today("12:07:00")}
+    publish(quota_pool, today("12:03:00"), 24, **late)
+    assert decision()["daily_used_percent"] == 8, "it repeats what its week showed"
+    publish(quota_pool, today("12:04:00"), 40, **late)
+    assert decision()["state"] == "unknown"
+    assert len(decision()["jumps"]) == 1
+
+
+@pytest.mark.spec("All-use daily allowance")
+def test_a_reading_that_an_older_runtime_stored_is_counted_from(quota_pool):
+    controls.configure_quota(DAILY)
+    readings(quota_pool, ("00:00:00", 60, 3), ("12:00:00", 62, 3), ("12:03:00", 1, 5))
+    old = stored_history()  # it moves the newest reading and leaves what it does not know
+    old["latest"]["observed_at"] = today("12:06:00")
+    old["latest"]["weekly"]["used_percent"] = 6
+    with controls.control_database(write=True) as db:
+        db.execute("UPDATE quota SET history=? WHERE route='pi-openai'", (json.dumps(old),))
+        db.execute("UPDATE sampling SET sample=?", (json.dumps(old["latest"]),))
+    readings(quota_pool, ("12:09:00", 7, 5))
+    assert decision()["daily_used_percent"] == 9, "2 of the old week and 7 of the new one"
