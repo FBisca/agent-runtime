@@ -378,11 +378,13 @@ def quota_rows(room: int, route: str, provider: dict, now: float) -> list[Row]:
     if used is None:
         return [Row(fit(room, name, "no reading", "dim"))]
     state = (provider.get("quota") or {}).get("state")
-    style, word = ("ok", "") if state == "eligible" else ("need", f" {state or 'unknown'}")
+    # Without a count for today the week's own reading still stands, and nothing asks for the operator.
+    today = " today unknown" if state in (None, "unknown") else ""
+    style, word = ("ok", "") if today or state == "eligible" else ("need", f" {state}")
     wide = room >= 50
     count, left = 12 if wide else 10, 100 - used
     bar = f"{blocks(count, left / 100)}  {left:.0f}%{word}"
-    rows = [Row(phrase(room, (f"{name:<8}", ""), (bar, style)))]
+    rows = [Row(phrase(room, (f"{name:<8}", ""), (bar, style), (today, "dim")))]
     resets, minutes = weekly.get("resets_at"), weekly.get("window_minutes")
     if resets and minutes:
         rest, at = resets - now, datetime.fromtimestamp(resets)

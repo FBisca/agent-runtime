@@ -537,6 +537,21 @@ def test_a_weekly_quota_stands_above_the_week_it_must_last_and_when_that_resets(
     assert narrow.count("  week  ▰▰▰▰▰▰▰▰▱▱  5d 22h") == 2, "the time left outlasts the day"
 
 
+@pytest.mark.spec("Dispatcher TUI")
+def test_an_unknown_day_leaves_the_week_as_it_is(world):
+    world.overview["dispatcher"]["providers"]["pi-openai"] = {
+        "available": True,
+        "observation": {"weekly": {"used_percent": 3}},
+        "quota": {"state": "unknown", "reason": "daily-discontinuity"},
+    }
+    screen = world.screen()
+
+    assert "OpenAI  ▰▰▰▰▰▰▰▰▰▰  97% today unknown" in text(screen)
+    line = next(line for line in screen.frame(46, 60) if "97%" in line.left)
+    styles = {style for start, stop, style in line.spans if line.left[start:stop].strip()}
+    assert styles == {"", "ok", "dim"}, "nothing in it asks for the operator"
+
+
 @pytest.mark.spec("TUI navigation")
 def test_enter_on_a_project_folds_its_plans_behind_their_count_and_opens_them_again(world):
     world.overview = answer(

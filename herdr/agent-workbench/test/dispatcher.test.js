@@ -124,6 +124,7 @@ test("a route with no weekly reading reads no reading, never 0", () => {
     stale: route(40, "unknown", { available: false, reason: "sample-stale" }),
     short: route(1, "eligible", { observation: { short: { used_percent: 10 } } }),
     spent: route(100, "held"),
+    uncounted: route(3, "unknown"),
   };
   const section = mount({ dispatcher: status({ providers }) });
   assert.equal(section.text("quota-claude-code"), "Claude ▰▰▱▱▱▱▱▱▱▱ 17% held");
@@ -131,6 +132,7 @@ test("a route with no weekly reading reads no reading, never 0", () => {
   assert.equal(section.text("quota-stale"), "stale no reading");
   assert.equal(section.text("quota-short"), "short no reading");
   assert.equal(section.text("quota-spent"), "spent ▱▱▱▱▱▱▱▱▱▱ 0% held");
+  assert.equal(section.text("quota-uncounted"), "uncounted ▰▰▰▰▰▰▰▰▰▰ 97% today unknown");
 });
 
 // spec: Dispatcher section

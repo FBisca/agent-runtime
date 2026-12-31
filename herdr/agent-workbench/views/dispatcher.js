@@ -68,9 +68,12 @@ const blocks = (share) => {
 };
 
 /** A name, a bar and its value, in the same columns on every line. */
-const barLine = (name, share, value, colour) => h_flex().gap(8).items_center().child(name.w(52).flex_none())
+const barLine = (name, share, value, colour, aside = "", dim = colour) => h_flex().gap(8).items_center().child(name.w(52).flex_none())
   .child(div().flex_none().text_size(12).text_color(colour).child(blocks(share)))
-  .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(colour).child(value));
+  .child(aside
+    ? h_flex().flex_1().min_w(0).gap(4).text_size(12).child(div().flex_none().text_color(colour).child(value))
+      .child(div().min_w(0).truncate().text_color(dim).child(aside))
+    : div().flex_1().min_w(0).truncate().text_size(12).text_color(colour).child(value));
 
 /** The share of the week's quota left, above the share of the week it must last. */
 function quotaRow(route, provider, t) {
@@ -82,8 +85,11 @@ function quotaRow(route, provider, t) {
       .child(div().text_size(12).text_color(t.dim).child("no reading")));
   }
   const state = provider.quota?.state;
-  const eligible = state === "eligible";
-  row.child(barLine(name, left / 100, `${left}%${eligible ? "" : ` ${state ?? "unknown"}`}`, eligible ? t.done : t.blocked));
+  // Without a count for today the week's own reading still stands, and nothing asks for the operator.
+  const today = (state ?? "unknown") === "unknown";
+  const held = !today && state !== "eligible";
+  row.child(barLine(name, left / 100, held ? `${left}% ${state}` : `${left}%`, held ? t.blocked : t.done,
+    today ? "today unknown" : "", t.dim));
   const { resets_at: resets, window_minutes: minutes } = provider.observation.weekly;
   if (!resets || !minutes) return row;
   const rest = resets * 1000 - Date.now();

@@ -1580,13 +1580,12 @@ and daily history. Use matching dispatcher and runtime builds for these options.
 ### Daily allowance across sleep
 
 A local day without a midnight reading opens from the newest reading of an
-earlier day, however old, if the first reading of the day is in the same weekly
-window, shows no less use beyond a one-point slip, and the readings since name no two billing
-organizations. All use in the gap counts toward the new day, so
-`daily_used_percent` is an upper bound: a day read at 20% on Friday evening and
-30% on Monday morning starts with 10 points spent. The current reading must
-still be within `max_age_seconds`. Where this file says today's readings, a day
-opened this way also counts those back to the reading it opened from.
+earlier day, however old, if the readings since name no two billing
+organizations. All use in the gap counts toward the new day: a day read at 20%
+on Friday evening and 30% on Monday morning starts with 10 points spent. The
+current reading must still be within `max_age_seconds`. Where this file says
+today's readings, a day opened this way also counts those back to the reading
+it opened from.
 
 If there is no previous balance, the first trustworthy weekly reading opens
 the day, even at 21:00. Usage before that reading is outside the daily count.
@@ -1594,41 +1593,41 @@ On upgrade, if the old monitor kept only today's latest reading and no opening,
 the next compatible refresh counts from that retained reading. For example,
 60% followed by 63% counts three points. A 30% reserve still stops use at 70%.
 
-Missing evidence is different from contradictory evidence. Changing the account
-or invalidating an opening cannot restart the allowance. An unproven reset,
-a decrease of over one point or a conflicting identity still leaves the day unknown.
+Changing the account or invalidating an opening cannot restart the allowance: the
+day is unknown until a later local day that follows a good reading.
 
 A provider rounds what it reports, so its count can slip back by a point. The
 higher reading then stands, for the daily limit and for the weekly reserve, and
 the day's opening takes the lower one. Slips are measured from the highest
 reading, so they never add up to more allowance.
 
-### Daily allowance across a weekly reset
+### Readings that do not follow from the last one
 
-An on-time weekly reset during the local day keeps daily accounting only when all of this
-holds: the day already has a trustworthy opening; the readings before and after
-the reset are less than `max_age_seconds` apart; the new window resets exactly
-seven days after the old one; and the readings since the opening name no two
-billing organizations. A field a reading omits contradicts nothing.
+A provider can start a new week, on time or early, or correct its count. The day
+is never lost to that. It keeps what it counted and adds what the new reading shows:
 
-Nothing shows what was spent after the last reading of the old window, so the
-whole of it since the opening counts as used: `100 - opening + current`. A day
-opened at 90% with 2% used since the reset counts 12 points; one opened at 20%
-counts 82. `daily_used_percent` is then an upper bound and can exceed 100.
+- **Another week:** all of it. With 5 points counted, a new week at 3% makes 8.
+- **A lower count in the same week:** the new count or the decrease, whichever is
+  smaller. A correction from 60% to 58% adds 2 points; a restart at 1% adds 1.
+- **Back to a week or count seen before:** only what it grew since its highest. So
+  one wrong 0% adds nothing. Two answers in turn that both grow are both counted.
+- **After a gap** of `max_age_seconds` or more: all that the count read last grew,
+  once two readings in a row had shown it.
 
-A provider can also start a new week before the old one is over. The day then
-counts what the old week showed since the opening plus everything in the new
-one, if the new week began less than `max_age_seconds` before or after the last
-reading of the old one. Use in that short gap can go unseen. If the new week
-began before midnight, all of it counts toward today and nothing else does.
+Two ends of the week at most ten minutes apart are the same week. Use between the
+two readings can go uncounted, and so can part of a restart that nobody read for
+hours. The monitor reads every 180 seconds, so that is little unless the Mac slept.
+With a daily limit set, one lower reading alone does not lift the weekly reserve: it
+waits until two readings in a row are of the same count.
 
-Otherwise the day stays unknown until a later local day has a proven opening.
-That includes a day already lost before this accounting was installed, a window
-that the provider starts late or reports long after it began, a later organization conflict, and any
-ended-window reading observed at or after the opening but received after the
-reset was accepted. Use matching publishers throughout the day: older collectors
-can omit organization evidence. The monitor reads every 180 seconds,
-so a shorter `max_age_seconds` will usually miss the reset.
+`agent-dispatcher status --json` lists the last twenty jumps of each subscription
+under `quota.jumps`: when, both readings, and what was counted.
+
+The day stays unknown when the readings since its opening name two billing
+organizations, when two readings of the same moment disagree, when a late reading
+shows more or less than its week did, or when the day was already lost.
+Use matching publishers throughout the day: older collectors can omit
+organization evidence.
 
 ## Fixture provenance
 

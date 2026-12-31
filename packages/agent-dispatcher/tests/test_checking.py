@@ -315,7 +315,7 @@ def test_an_agent_runs_the_live_version_and_says_what_it_saw(check, tmp_path):
     assert (said["live"], said["judged"]) == (True, False)
     assert "What was asked" in checking.read(BUILD) and LINES[0] in checking.read(BUILD)
     assert run.after["found"]["commit"] == check.newest, "the version people use, not the merge"
-    first = json.loads(next((tmp_path / "programs").glob("turn-*")).read_text())[0][-1]
+    first = json.loads((tmp_path / "programs/turn-0").read_text())[0][-1]
     assert "Check that a merged change works" in first and "wanted.md" in first
     assert not (run.folder / checking.ROOM).exists()
     assert not (run_place.folder(checking._place(run))).exists()

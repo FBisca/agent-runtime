@@ -220,7 +220,7 @@ A driven plan SHALL show on the terminal screen and in the panel what its lead d
 
 #### Scenario: a weekly quota
 - WHEN a route has a weekly reading
-- THEN its row shows the quota left as a bar and a percentage, with its quota state unless that is eligible
+- THEN its row shows the quota left as a bar and a percentage, with its quota state unless that is eligible, and `today unknown` beside the week where only the day has no count
 
 #### Scenario: the week of a quota
 - WHEN a weekly reading says when its week resets
@@ -598,7 +598,7 @@ The panel's Dispatcher section SHALL show the dispatcher's state, slots, weekly 
 
 #### Scenario: a route with no weekly reading
 - WHEN a route has a weekly reading and another has none
-- THEN the first shows its percentage left, with its quota state unless that is eligible, and the second reads `no reading`, never 0
+- THEN the first shows its percentage left, with its quota state unless that is eligible, and `today unknown` beside the week where only the day has no count, and the second reads `no reading`, never 0
 
 #### Scenario: the week of a quota
 - WHEN a weekly reading says when its week resets

@@ -10,7 +10,7 @@ from agent_dispatcher.planning import Failed
 
 BUILD = "building-0123456789ab"
 ASKS = "T1 asks for a decision: read it."
-pytestmark = pytest.mark.spec("Every step in the agent's own session")
+pytestmark = [pytest.mark.integration, pytest.mark.spec("Every step in the agent's own session")]
 
 
 class World:

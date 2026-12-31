@@ -8,7 +8,10 @@ import pytest
 from agent_dispatcher import trusted
 from agent_dispatcher.places import Refused
 
-pytestmark = pytest.mark.spec("No agent waits at a question about the run's own copy")
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.spec("No agent waits at a question about the run's own copy"),
+]
 
 
 @pytest.fixture

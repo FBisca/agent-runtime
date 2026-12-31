@@ -414,13 +414,13 @@ def test_a_native_refresh_keeps_the_existing_cli_daily_spend(native, route, monk
         assert ledger["reason"] == "daily-limit-reached"
         assert ledger["daily_used_percent"] == 15
     if route == "claude-code":
-        # A different instant, even a fraction later, is not proof of the same window.
+        # The same week, though its end is given a fraction later.
         native.write_text("fraction")
         monkeypatch.setattr(managed_controls.time, "time", lambda: NOW + 30)
         row = next(quota.refresh(route))
         assert row["observation"]["weekly"]["resets_at"] == 1797969600.123456
         ledger = managed_controls.operator_request("status")["providers"][route]["quota"]
-        assert ledger["state"] == "unknown" and not ledger["available"]
+        assert ledger["reason"] == "daily-limit-reached" and ledger["daily_used_percent"] == 15
 
 
 @pytest.mark.spec("Subscription sampling")
