@@ -39,8 +39,8 @@ def test_the_issue_opens_from_each_screen_about_it(world, ran, of):  # noqa: F81
         "a build": lambda: builds(world, build("ready")),
     }[of]()
     if of == "a proposal":  # that waits for nobody
-        opened(world, screen, "1 done")
-    opened(world, screen, "app #7")
+        opened(world, screen, "#7")
+    opened(world, screen, "✓ Triage" if of == "a proposal" else "app #7")
     ran.clear()
     said = opened(world, screen, "Open on GitHub")
     assert ran == [["open", ISSUE]]
@@ -117,9 +117,10 @@ def test_a_failed_run_still_offers_its_conversation_first(world, monkeypatch):  
     failed, terminal = over("a", "failed")
     hc(monkeypatch, terminal, "no quota\n")
     screen = runs(world, failed)
-    select(screen, "1 done")
+    select(screen, "#7")
     screen.press("enter")
-    select(screen, "app #7")
+    world.settle()
+    select(screen, "✕ Triage")
     screen.press("enter")
     text(screen)  # drawn before its conversation was read
     world.settle()

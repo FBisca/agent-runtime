@@ -378,8 +378,8 @@ def test_a_conversation_that_is_gone_is_looked_for_once_until_asked(world, monke
     kept, _ = over("kept", "completed", result=1)
     world.overview = triage(kept)
     screen = world.screen()
-    unfold(screen)
-    select(screen, "app #7")
+    unfold(world, screen)
+    select(screen, "✓ Triage")
     screen.press("enter")
     world.settle()
     for _ in range(3):

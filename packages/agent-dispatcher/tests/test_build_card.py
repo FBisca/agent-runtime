@@ -271,9 +271,10 @@ def test_a_step_under_way_opens_its_agent_and_so_does_the_lead(world, monkeypatc
 def test_a_build_opens_in_every_state_it_can_be_in(world, phase):  # noqa: F811
     run = {**carded(phase), "live": phase not in planning.OVER, "note": ""}
     screen = shows(world, builds=[run])
-    if phase == "stopped":  # it asks for nothing
-        opened(world, screen, "1 done")
-    assert "Fee for a late book" in opened(world, screen, "app #7") or (
+    over = phase in ("stopped", "set aside")  # it asks for nothing
+    if over:
+        opened(world, screen, "#7")
+    assert "Fee for a late book" in opened(world, screen, "Build" if over else "app #7") or (
         phase == "ready"  # shows what was checked instead of its steps
     )
 

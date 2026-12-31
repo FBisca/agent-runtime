@@ -289,6 +289,24 @@ def test_status_names_the_limits_that_were_passed(
     assert listed == {ID: "weekly-reserve-reached, operator-paused", "triage-plain": None}
 
 
+def test_status_says_when_each_assignment_was_started(
+    ready,  # noqa: F811
+    provider,  # noqa: F811
+    answer,
+):
+    for assignment in (ID, "triage-never-started"):
+        interactive.jobs.register(
+            {"assignment_id": assignment, "repository": "acme/app", "number": 7, "route": "x"},
+            "child",
+        )
+    before = controls.time.time()
+    hold(approve(), provider)
+    listed = controls.operator_request("status")["interactive_jobs"]
+    started = {job["assignment_id"]: job["started_at"] for job in listed}
+    assert before <= started[ID] <= controls.time.time()
+    assert started["triage-never-started"] is None
+
+
 @OVERRIDE
 def test_a_reading_of_another_account_is_no_limit_to_pass(
     ready,  # noqa: F811

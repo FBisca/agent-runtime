@@ -6,7 +6,7 @@ Add `--step triage` to select the oldest issue with no status instead: the rows
 stay the same, and only the first candidate changes. An issue whose investigation left
 a proposal waits until something on it changes, such as a comment or an edit, also one made
 while the run was going. A mention of it elsewhere counts as a change too. To redo it
-sooner, open its run under **Triage runs** and choose **Investigate again**.
+sooner, open its run from its issue in **History** and choose **Investigate again**.
 
 ## Install
 
@@ -61,8 +61,14 @@ While a run is active, Dispatcher checks it about twice a second. It reads the
 issue queue from GitHub at startup, after an investigation ends and when you
 press `g`, which reads everything else anew too.
 
-**Triage runs** lists what `triage-interactive` ran. The runs that ended without
-a proposal fold into one line. `→` or Enter on a run that is over shows when it
+**Recent** keeps the last three issues whose triage, plan or build is over, with
+how each step stands: `✓` done, `✕` failed, `○` stopped or set aside. **Clear** tidies it.
+Press `h` for the **History**: every issue an agent worked on, by day, the last one
+first. Clear takes nothing out of it. `/` searches it by number, word or repository.
+Enter opens the issue with **What ran on it**, and from there each run. A plan or a
+build you set aside opens too, to be read only.
+
+`→` or Enter on a triage that is over shows when it
 ended, how long it took and why, and offers its proposal and its conversation.
 The conversation is there only while Herdr still has the run's terminal; the
 proposal is kept apart from it. The Herdr panel lists the same runs, and a press on
@@ -1141,7 +1147,7 @@ eligible route with most headroom. It never switches providers after selection.
 
 ### Terminal approval
 
-Open a run that says **approve start**, under **Needs you** or **Triage runs**. Its screen says
+Open a run that says **approve start**, under **Needs you**. Its screen says
 what is read, who receives it, what may change and each limit it goes past. **Approve and start**
 or **Don't start** answers for that run and those limits only. **Read all details** shows the
 model, account and versions. A readiness check offers **Review** instead.
@@ -1230,7 +1236,7 @@ and returns, printing the assignment id. In that child:
    by itself; Ctrl+C twice ends it without one.
 4. Choose **Stop** to cancel rather than detach. A stop request never frees a
    slot. An uncertain shutdown keeps the reservation. After shutdown open
-   the run under **Triage runs** and choose **Read whole report**, or reopen it with the printed id:
+   the run from its issue in **History** and choose **Read whole report**, or reopen it with the printed id:
    `agent-dispatcher triage-result <assignment>`.
 5. A proposal that was not applied stands under **Needs you** as **approve result**. Open it
    for the reason, then choose **Approve**, which updates the issue as it is now,

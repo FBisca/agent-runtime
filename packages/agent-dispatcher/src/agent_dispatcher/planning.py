@@ -211,6 +211,61 @@ def runs(kind: str = "planning") -> list[Run]:
     return sorted(found, key=lambda run: -run.began)
 
 
+def _row(run: Run, board: dict | None, live: bool, told: dict | None) -> dict:
+    """One run as the screen shows it."""
+    return {
+        "assignment_id": run.id,
+        "repository": run.repository,
+        "number": run.number,
+        "title": run.title,
+        "route": ROUTES.get(run.cli, run.cli),
+        "phase": run.phase,
+        "note": run.note,
+        "live": live,
+        "address": _terminal(run) if live else "",
+        "child": _name(run),
+        "began_at": run.began,
+        "ended_at": run.ended,
+        "plan": run.plan,
+        "goal": run.goal,
+        "tickets": run.tickets,
+        "records": records.titles(run.folder) if run.phase == "ready" else [],
+        "unvalidated": run.unvalidated,
+        "proposal": run.proposal,
+        "github": "; ".join(run.github.values()),
+        "board": board,
+        "card": plan_card.kept(run.folder) if run.phase == "ready" else None,
+        "open_asks": _open(run, board) if live else [],
+        "told": told,
+        "became": getattr(run, "became", ""),
+        "clash": getattr(run, "clash", False),
+        "after": getattr(run, "after", {}),
+    }
+
+
+def kept(name: str) -> dict:
+    """A run the operator set aside, as the screen shows one of them: only to be read."""
+    from . import building
+
+    run = load(name)
+    made = "" if isinstance(run, building.Build) else building.came_to(name)
+    if made or getattr(run, "became", ""):  # it did what it was for
+        run.phase = "ready"
+    board = team_board.read(run.id)
+    if board:
+        board["concerns"] = plan_concerns.rows(run.folder, board)
+    told = run.told(board)
+    if told:
+        told["pull"] = told["pull"] or getattr(run, "pull", "")
+    for agent in board["agents"] if board else ():
+        agent["state"] = "failed" if agent["state"] == "failed" else "done"
+    row = _row(run, board, False, told)
+    over = {"past": True, "build": made, "built": made == "merged"}
+    if "waits for you" in run.note:
+        over["note"] = ""
+    return {**row, **over, "records": [], "github": ""}  # nothing is left to approve or put right
+
+
 def listed(kind: str = "planning") -> list[dict]:
     """Every run the operator has not set aside, as the screen shows a run of the Dispatcher."""
     from . import building
@@ -236,36 +291,8 @@ def listed(kind: str = "planning") -> list[dict]:
         told = run.told(board)  # before the agents of a run that is over are all said to be done
         for agent in board["agents"] if board and not live else ():
             agent["state"] = "failed" if agent["state"] == "failed" else "done"
-        found.append(
-            {
-                "assignment_id": run.id,
-                "repository": run.repository,
-                "number": run.number,
-                "title": run.title,
-                "route": ROUTES[run.cli],
-                "phase": "failed" if gone else run.phase,
-                "note": "its terminal is gone" if gone else run.note,
-                "live": live,
-                "address": _terminal(run) if live else "",
-                "child": _name(run),
-                "began_at": run.began,
-                "ended_at": run.ended,
-                "plan": run.plan,
-                "goal": run.goal,
-                "tickets": run.tickets,
-                "records": records.titles(run.folder) if run.phase == "ready" else [],
-                "unvalidated": run.unvalidated,
-                "proposal": run.proposal,
-                "github": "; ".join(run.github.values()),
-                "board": board,
-                "card": plan_card.kept(run.folder) if run.phase == "ready" else None,
-                "open_asks": _open(run, board) if live else [],
-                "told": told,
-                "became": getattr(run, "became", ""),
-                "clash": getattr(run, "clash", False),
-                "after": getattr(run, "after", {}),
-            }
-        )
+        row = _row(run, board, live, told)
+        found.append({**row, "phase": "failed", "note": "its terminal is gone"} if gone else row)
     for each in found:
         each["replaced"] = each["assignment_id"] in anew
     return found
@@ -299,7 +326,7 @@ def offered(repository: str, step: str = "planning") -> list[str]:
 def brief(name: str) -> str:
     """The plan as the owner reads it, and the contract under it."""
     run = load(name)
-    if run.phase != "ready":
+    if not (run.phase == "ready" or (run.phase == "set aside" and run.plan)):
         raise Refused("this run has no whole plan")
     contract = (run.folder / "plan.yaml").read_text(encoding="utf-8")
     said = (run.folder / "brief.md").read_text(encoding="utf-8")

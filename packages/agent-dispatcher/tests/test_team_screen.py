@@ -160,8 +160,8 @@ def test_a_run_that_is_over_keeps_its_reasoning_and_asks_nothing(world):  # noqa
     over = {**running(phase="completed"), "address": None, "child": None, "ran_at": None}
     over |= {"result": 1, "ended_at": None, "began_at": None}
     screen = team(world, over, needs=False)
-    opened(world, screen, "1 done")
-    said = opened(world, screen, "app #7")
+    opened(world, screen, "#7")
+    said = opened(world, screen, "✓ Triage")
     assert "Answer and continue" not in said
     assert "Read decisions" in said
 

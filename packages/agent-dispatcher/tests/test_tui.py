@@ -14,6 +14,7 @@ from agent_dispatcher import (
     cli,
     controls,
     interactive_result,
+    issue_list,
     overview,
     quota,
     reading,
@@ -225,6 +226,7 @@ def world(monkeypatch):
     built = World()
     monkeypatch.setattr(overview, "overview", built.answer_overview)
     monkeypatch.setattr(overview, "runs_now", lambda last: built.answer_overview())
+    monkeypatch.setattr(issue_list, "read", lambda _workspace: [])
     monkeypatch.setattr(controls, "request", built.control)
     monkeypatch.setattr(controls, "reconcile", built.reconcile)
     monkeypatch.setattr(quota, "refresh", built.refresh_quota)
@@ -1411,8 +1413,8 @@ def test_a_healthy_triage_job_reads_as_working_and_only_its_approval_needs_you(
 def run_rows(screen, **size):
     """The rows of the runs, by level, without the headings of the levels."""
     lines = text(screen, **size)
-    heads = (" ! NEEDS YOU", "Ready for you", "Working", "✓ Nothing needs you")
-    start = next(at for at, line in enumerate(lines) if line.startswith((*heads, "▸ ", "▾ ")))
+    heads = (" ! NEEDS YOU", "Ready for you", "Working", "Recent", "✓ Nothing needs you")
+    start = next(at for at, line in enumerate(lines) if line.startswith(heads))
     ends = (at for at, line in enumerate(lines) if line.startswith(("→ Next", "Actions", "╰")))
     rows = lines[start : next(at for at in ends if at > start)]
     return [row for row in rows if row and not row.startswith(heads)]
@@ -1420,41 +1422,41 @@ def run_rows(screen, **size):
 
 @pytest.mark.spec("Herdr triage visibility")
 @pytest.mark.spec("Triage runs")
-def test_runs_that_are_over_take_one_line_until_it_is_opened(world):
+def test_runs_that_are_over_stand_with_their_issue_each_with_its_own_outcome(world):
     # The same issue again and again: every name is reused, each assignment keeps its own outcome.
     ended = [job(f"was-{phase}", phase) for phase in ("completed", "failed", "cancelled")]
     kept, stuck = {**job("kept", "completed"), "result": 1}, job("stuck", "blocked")
     now = job("now", "investigating")
     world.overview = triage(now, stuck, kept, *ended, needs=[("blocked", stuck)])
     screen = world.screen()
-
-    first = [
+    assert run_rows(screen) == [
         "app #7  Triage",
         "  It ended, and its place could not be",
         "  freed.",
         "⣦⡀ app #7",
         "   Triage · investigating  Claude",
-    ]
-    assert run_rows(screen) == [*first, "▸ 4 done"]
+    ], "an issue that stands above is not told of again"
 
-    select(screen, "4 done")
+    world.overview = triage(kept, *ended)
+    screen = world.screen()
+    assert unfold(world, screen) == ["✓ Triage  proposal · Claude", "▸ 3 earlier"]
+    select(screen, "3 earlier")
     screen.press("right")
-    assert run_rows(screen) == [
-        *first,
-        "▾ 4 done",
-        "✓ app #7 · Claude  proposal",
-        "✓ app #7 · Claude  completed",
-        "✕ app #7 · Claude  failed",
-        "○ app #7 · Claude  cancelled",
+    assert ran_rows(screen) == [
+        "✓ Triage  proposal · Claude",
+        "▾ 3 earlier",
+        "✓ Triage  completed · Claude",
+        "✕ Triage  failed · Claude",
+        "○ Triage  cancelled · Claude",
     ]
-    screen.press("left")
-    assert run_rows(screen) == [*first, "▸ 4 done"]
+    screen.press("enter")
+    assert ran_rows(screen) == ["✓ Triage  proposal · Claude", "▸ 3 earlier"]
     assert world.ran == world.read == [], "no terminal is opened or controlled"
 
 
 @pytest.mark.spec("Triage runs")
-def test_finished_runs_are_cleared_into_one_line_and_stay_readable(world, tmp_path):
-    done, failed = {**job("done", "completed"), "result": 1}, job("was-failed", "failed")
+def test_finished_issues_are_cleared_from_the_main_screen_and_stay_readable(world, tmp_path):
+    done, failed = {**job("done", "completed"), "result": 1}, job("was-failed", "failed", number=6)
     waits = {**job("waits", "completed", number=8), "result": 1, "update": HELD}
     # A later run of its issue replaced what this one proposed, so it waits for nobody.
     replaced = {**job("replaced", "completed"), "result": 1, "update": HELD}
@@ -1464,28 +1466,29 @@ def test_finished_runs_are_cleared_into_one_line_and_stay_readable(world, tmp_pa
     screen, other = (world.screen(folds=tmp_path / "folds.json") for _ in range(2))
     asks = ["◆  app #8", "   Triage · result to approve"]
     going = ["⣦⡀ app #9", "   Triage · investigating  Claude"]
-    assert run_rows(screen) == [*asks, *going, "▸ 3 done"]
-    assert "↳ Clear  3 finished" in text(screen)
+    ended = ["#7     app", "       ✓ Triage", "#6     app", "       ✕ Triage"]
+    assert run_rows(screen) == [*asks, *going, *ended]
+    assert "↳ Clear  2 finished" in text(screen)
 
     select(screen, "Clear")
     screen.press("enter")
 
-    assert run_rows(screen) == [*asks, *going, "▸ 3 earlier"], "what goes on or waits stays"
-    assert screen.views[-1].selected == ("earlier",), "the next key acts on what is there"
+    assert run_rows(screen) == [*asks, *going, "▸ 2 in History"], "what goes on or waits stays"
+    assert screen.views[-1].selected == ("history",), "the next key acts on what is there"
     assert not [row for row in text(screen) if "↳ Clear" in row], "nothing is left to clear"
     assert world.ran == [], "nothing of a run is changed"
     other._fold("/repos/alpha")  # a second screen, open since before, takes nothing back
     again = world.screen(folds=tmp_path / "folds.json")
-    assert run_rows(again) == [*asks, *going, "▸ 3 earlier"]
+    assert run_rows(again) == [*asks, *going, "▸ 2 in History"]
     refreshed(again, world, triage(going_on, *runs, needs=[("held", waits), ("held", done)]))
-    assert "◆  app #7" in run_rows(again) and "▸ 2 earlier" in run_rows(again), "it waits after all"
+    assert "◆  app #7" in run_rows(again) and "▸ 1 in History" in run_rows(again), "it waits now"
 
     new = {**job("new", "completed", number=10), "result": 1}
     refreshed(again, world, triage(new, done, failed))
-    select(again, "1 done · 2 earlier")
+    assert run_rows(again) == ["#10    app", "       ✓ Triage", "▸ 2 more"]
+    select(again, "2 more")
     again.press("right")
-    assert "✓ app #10 · Claude  proposal" in run_rows(again)
-    assert "✓ app #7 · Claude  proposal" in run_rows(again), "its result still opens"
+    assert unfold(world, again) == ["✓ Triage  proposal · Claude"], "its result still opens"
 
 
 @pytest.mark.spec("Herdr triage visibility")
@@ -1550,11 +1553,19 @@ def hc(monkeypatch, listed, said=""):
     return ran
 
 
-def unfold(screen):
-    """Opens the line of the runs that are over."""
-    select(screen, "▸ ")
-    screen.press("right")
-    return run_rows(screen)[1:]
+def ran_rows(screen):
+    """What ran on the issue that is open."""
+    lines = text(screen)
+    start = next(at for at, line in enumerate(lines) if line.startswith("What ran on it")) + 1
+    return lines[start : lines.index("", start)]
+
+
+def unfold(world, screen, number=7):
+    """Opens the issue whose runs are over; what ran on it."""
+    select(screen, f"#{number}")
+    screen.press("enter")
+    world.settle()
+    return ran_rows(screen)
 
 
 def over(assignment, phase, *, minutes=30, **more):
@@ -1575,10 +1586,10 @@ def test_a_run_with_a_proposal_opens_to_read_it_and_its_conversation(world, monk
     monkeypatch.setattr(tui, "read_result", lambda assignment: f"# {assignment}")
     world.overview = triage(kept)
     screen = world.screen()
-    assert unfold(screen) == ["✓ app #7 · Claude  proposal 30m"]
-    assert run_rows(screen, width=72)[1:] == ["✓ app #7 · Claude  proposal      30m"]
+    (row,) = unfold(world, screen)
+    assert row.startswith("✓ Triage  proposal · Claude  ")
 
-    select(screen, "app #7")
+    select(screen, "✓ Triage")
     screen.press("right")
     world.settle()
 
@@ -1593,7 +1604,7 @@ def test_a_run_with_a_proposal_opens_to_read_it_and_its_conversation(world, monk
         ("Pi looked around\nagent-dispatcher: done", "txt"),
     ]
     screen.press("left")
-    assert "✓ app #7 · Claude" in selected(screen)[0]
+    assert "✓ Triage" in selected(screen)[0]
     assert world.ran == []
 
 
@@ -1603,8 +1614,8 @@ def test_a_run_without_a_proposal_says_why_it_ended(world, monkeypatch):
     ran = hc(monkeypatch, terminal, "Review?\nagent-dispatcher: Launch denied: no quota.\n")
     world.overview = triage(failed)
     screen = world.screen()
-    unfold(screen)
-    select(screen, "✕ app #7")
+    unfold(world, screen)
+    select(screen, "✕ Triage")
     screen.press("enter")
     world.settle()
 
@@ -1630,9 +1641,9 @@ def test_a_terminal_that_is_not_the_runs_shows_nothing_and_the_proposal_stays(
     monkeypatch.setattr(tui, "read_result", lambda assignment: f"# {assignment}")
     world.overview = triage(kept)
     screen = world.screen()
-    assert unfold(screen) == ["✓ app #7 · Claude  proposal"]
+    assert unfold(world, screen) == ["✓ Triage  proposal · Claude"]
 
-    select(screen, "app #7")
+    select(screen, "✓ Triage")
     screen.press("enter")
     world.settle()
 
@@ -1804,8 +1815,8 @@ def test_what_cannot_be_applied_now_is_not_offered(world, monkeypatch, asked):
         offering(world, monkeypatch)
     screen = world.screen()
     if not asked:
-        unfold(screen)
-    select(screen, "app #7")
+        unfold(world, screen)
+    select(screen, "app #7" if asked else "✓ Triage")
     screen.press("enter")
     world.settle()
     said = " ".join(text(screen))
@@ -1822,8 +1833,8 @@ def test_an_applied_proposal_says_so_and_offers_nothing_to_settle(world, monkeyp
     world.overview = triage({**kept, "update": done})
     offering(world, monkeypatch)
     screen = world.screen()
-    assert unfold(screen) == ["✓ app #7 · Claude  updated 30m"]
-    select(screen, "app #7")
+    assert unfold(world, screen)[0].startswith("✓ Triage  updated · Claude")
+    select(screen, "✓ Triage")
     screen.press("enter")
     world.settle()
     said = " ".join(text(screen))
@@ -2396,8 +2407,8 @@ def test_a_job_that_ran_past_a_limit_names_it(world, phase):
     world.overview = triage(dict(open_job(phase=phase), result=True, passed_limits=limits))
     screen = world.screen()
     if phase == "completed":  # a run that is over says so on its own card
-        unfold(screen)
-        select(screen, "app #7")
+        unfold(world, screen)
+        select(screen, "Triage")
         screen.press("enter")
         world.settle()
     assert f"run past {limits}" in " ".join(text(screen, width=72))
@@ -2499,8 +2510,8 @@ def test_an_issue_with_a_proposal_can_be_investigated_again(world, monkeypatch):
     offering(world, monkeypatch, triage=None)  # the queue has passed it
     world.overview = answer(dispatcher={**ready(), "interactive_jobs": [kept]})
     screen = world.screen()
-    unfold(screen)
-    select(screen, "app #7")
+    unfold(world, screen)
+    select(screen, "Triage")
     screen.press("enter")
     world.settle()
     select(screen, "Investigate again")
@@ -2522,8 +2533,8 @@ def test_a_run_without_a_proposal_is_offered_again(world, monkeypatch):
     offering(world, monkeypatch, triage=None)
     world.overview = answer(dispatcher={**ready(), "interactive_jobs": [failed]})
     screen = world.screen()
-    unfold(screen)
-    select(screen, "app #7")
+    unfold(world, screen)
+    select(screen, "Triage")
     screen.press("enter")
     world.settle()
     assert "Investigate again" in " ".join(text(screen))

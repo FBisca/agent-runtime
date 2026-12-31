@@ -18,8 +18,8 @@ from test_interactive_result import ASSIGNMENT, GOOD, SCOPE, served, state  # no
 from test_plan_card import ASK, OPTIONS
 from test_plan_screen import plan
 from test_team_screen import opened
+from test_tui import NOW, hc, over, select, status, text, world  # noqa: F401
 from test_tui import answer as answered
-from test_tui import hc, over, select, status, text, world  # noqa: F401
 
 pytestmark = [pytest.mark.integration, pytest.mark.spec("A triage is read in seconds")]
 EXAMPLE = ["Last week: Ana borrows 3 books", "This week: 2 of them are late"]
@@ -190,8 +190,8 @@ def screened(world, monkeypatch, *plans, card=None, times=None):  # noqa: F811
     said = {**status(), "interactive_jobs": [run], "planning": list(plans)}
     world.overview = answered(dispatcher=said)
     screen = world.screen()
-    opened(world, screen, "▸ ")  # the runs that are over
-    return screen, opened(world, screen, "✓ app #7 · Claude")
+    opened(world, screen, "#7")
+    return screen, opened(world, screen, "✓ Triage")
 
 
 def test_a_finished_triage_opens_with_its_problem_one_case_and_its_question(world, monkeypatch):  # noqa: F811
@@ -232,13 +232,13 @@ def test_only_a_plan_that_goes_on_or_waits_closes_the_questions(  # noqa: PLR091
     times,
     free,
 ):
-    screen, _ = screened(world, monkeypatch, plan(phase, began_at=2e12), times=times)
+    screen, _ = screened(world, monkeypatch, plan(phase, began_at=NOW + 60), times=times)
     said = opened(world, screen, str(ASK["title"]))
     assert ("Write my own answer" in said) is free
 
 
 def test_an_issue_that_is_planned_takes_no_answer_here(world, monkeypatch):  # noqa: F811
-    screen, _ = screened(world, monkeypatch, plan("ready", began_at=2e12))
+    screen, _ = screened(world, monkeypatch, plan("ready", began_at=NOW + 60))
     select(screen, str(ASK["title"]))
     screen.press("enter")
     world.settle()
@@ -253,11 +253,8 @@ def test_a_finished_triage_shows_its_next_step(world, monkeypatch, card):  # noq
     hc(monkeypatch, terminal, "done")
     world.overview = answered(dispatcher={**status(), "planning": [], "interactive_jobs": [run]})
     screen = world.screen()
-    select(screen, "▸ ")
-    screen.press("right")
-    select(screen, "app #7")
-    screen.press("right")
-    world.settle()
+    opened(world, screen, "#7")
+    opened(world, screen, "✓ Triage")
     lines = [line.strip("│ ") for line in text(screen)]
     at = lines.index("Next step")
     assert lines[at + 1 : at + 4] == [

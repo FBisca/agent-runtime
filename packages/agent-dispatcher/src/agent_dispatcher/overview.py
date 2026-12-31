@@ -342,6 +342,7 @@ def dispatcher_status() -> dict:
     from . import (  # which import modules that import this one
         building,
         following,
+        history,
         interactive_result,
         planning,
         team_board,
@@ -364,6 +365,7 @@ def dispatcher_status() -> dict:
         status["building"] = planning.listed("building")
         status["follows"] = following.due()
         status["planning"] = planning.listed()
+        status["past"] = history.past()
         for run in (*status.get("interactive_jobs", ()), *status["planning"], *status["building"]):
             run["explains"] = offered(run["repository"])
         for plan in status["planning"]:

@@ -81,7 +81,7 @@ The TUI SHALL list everything the dispatcher runs once, by its level: what needs
 
 #### Scenario: each thing once
 - WHEN runs ask, are ready, go on and are over
-- THEN they stand in that order, an urgent one with its sentence, a ready one and one that goes on with its step and state, and those that are over as one line
+- THEN they stand in that order, an urgent one with its sentence, a ready one and one that goes on with its step and state, and then the last issues whose runs are over
 
 #### Scenario: nothing asks
 - WHEN nothing is urgent or ready
@@ -192,7 +192,7 @@ A driven plan SHALL show on the terminal screen and in the panel what its lead d
 
 #### Scenario: the sections
 - WHEN the overview has needs and plans in two projects
-- THEN the screen shows Dispatcher, what asks for the operator by level, what works, what is over and the plans by project, in that order
+- THEN the screen shows Dispatcher, what asks for the operator by level, what works, the last issues that are over and the plans by project, in that order
 
 #### Scenario: the card
 - WHEN something asks for the operator
@@ -246,7 +246,7 @@ The TUI and the panel SHALL list the triage runs and open each one.
 
 #### Scenario: the list
 - WHEN runs are over and ask for nothing
-- THEN one line of the screen counts them until the operator opens it, and then each has a row with its outcome and how long ago that was; the line stays as the operator left it after a restart
+- THEN they stand with their issue, and that issue's screen has a row for each with its outcome and when it started
 
 #### Scenario: the panel
 - WHEN the panel lists the runs
@@ -258,11 +258,11 @@ The TUI and the panel SHALL list the triage runs and open each one.
 
 #### Scenario: a fresh start
 - WHEN the operator presses Clear below the list
-- THEN that line counts every finished run as an earlier one, also after a restart, and it still opens from there; a run that goes on or whose proposal waits for the operator stays, and nothing of any run is removed
+- THEN every finished issue leaves the main screen, also after a restart, and opens from the history; one that goes on or waits for the operator stays, one that runs again comes back, and nothing of any run is removed
 
 #### Scenario: a failed triage is set aside
 - WHEN the operator presses Set aside on a triage that failed
-- THEN it no longer asks for them, also after a restart, and it still opens as an earlier one
+- THEN it no longer asks for them, also after a restart, and it still opens from the history
 
 #### Scenario: a run that is over
 - WHEN the operator presses Enter or Right on it
@@ -275,6 +275,37 @@ The TUI and the panel SHALL list the triage runs and open each one.
 #### Scenario: a terminal that is not the run's
 - WHEN the run's terminal is gone or another program has its address
 - THEN none of that terminal is shown, no time is claimed for the run, and a kept proposal can still be read
+
+### Requirement: History of the issues
+The TUI SHALL list every issue that a triage, a plan or a build ran on, once, and open each of its runs.
+
+#### Scenario: the last ones on the main screen
+- WHEN runs are over
+- THEN the last three issues that stand nowhere above and were not cleared each have their name, their steps and when the last run started, and one line opens the rest
+
+#### Scenario: the history
+- WHEN the operator presses `h` on the main screen
+- THEN every issue stands under the day its last run started, what goes on first, with how each step stands, and with its repository where that is not the usual one
+
+#### Scenario: a step that ran more than once
+- WHEN one of its runs did what it was for and a later one did not
+- THEN the step counts as done, unless a run of it goes on or asks for the operator
+
+#### Scenario: a search
+- WHEN the operator presses `/` and types
+- THEN the issues whose number, title and repository hold every word stay, until Escape
+
+#### Scenario: an issue
+- WHEN the operator opens an issue, also one that is closed
+- THEN its screen shows the last run of each step, the earlier ones once they are opened, and opens each
+
+#### Scenario: a plan or a build that was set aside
+- WHEN the operator opens it
+- THEN what it left is there to read, and nothing of it can be approved, built, answered or started again
+
+#### Scenario: an issue that no run named
+- WHEN the history opens
+- THEN GitHub is asked for its title once, and the title is kept with its triage
 
 ### Requirement: Text reader
 The TUI SHALL open text that no longer changes in `bat`, highlighted, and return to the same place.
