@@ -95,7 +95,9 @@ def status():
         rows = db.execute(
             "SELECT j.assignment_id,j.repository,j.number,j.route,j.child,j.address,j.phase,"
             "j.request,j.result,j.cancelled,EXISTS (SELECT 1 FROM reservations r WHERE "
-            "r.assignment_id=j.assignment_id AND r.state='reserved') AS held "
+            "r.assignment_id=j.assignment_id AND r.state='reserved') AS held,"
+            "(SELECT MIN(r.created_at) FROM reservations r "
+            "WHERE r.assignment_id=j.assignment_id) AS started_at "
             "FROM interactive_jobs j ORDER BY j.rowid DESC"
         )
         keys = [field[0] for field in rows.description]

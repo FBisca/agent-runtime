@@ -456,5 +456,5 @@ def test_a_conflict_is_seen_and_one_press_makes_it_ready(world, ran):  # noqa: F
     opened(world, screen, "Get it ready")
     assert ran == [["build", "--renew", BUILD]]
     merged = shows(world, builds=[built("ready", became="merged", clash=True)])
-    opened(world, merged, "1 done")
-    assert "Get it ready" not in opened(world, merged, "app #7")
+    opened(world, merged, "#7")
+    assert "Get it ready" not in opened(world, merged, "✓ Build")

@@ -38,6 +38,7 @@ from . import (
     controls,
     explaining,
     following,
+    history,
     interactive_result,
     issue_list,
     overview,
@@ -78,7 +79,7 @@ TWICE_SECONDS = 0.5
 # The phases of a run that has not been approved yet.
 BEFORE_APPROVAL = ("preparing", "collecting", "approval")
 APPROVED = ("investigating", "completed")
-NEVER_ASKED = "it ended before it was approved. Dispatcher shows why under Triage runs."
+NEVER_ASKED = "it ended before it was approved. Dispatcher shows why in its History."
 # A wider terminal would only push a row's state away from its name.
 WIDTH = 72
 SIDE_PREVIEW = WIDTH + 40
@@ -149,6 +150,16 @@ PLAN_LOOKS = {
     "ready": ("✓", "plan to approve", "need"),
     "failed": ("✕", "failed", "bad"),
     "stopped": ("○", "stopped", "dim"),
+    "set aside": ("○", "set aside", "dim"),
+}
+# How a step of an issue stands, in the history. What is over is quiet.
+STEP_LOOKS = {
+    "asks": ("!", "bad"),
+    "ready": ("◆", "need"),
+    "moves": ("", "next"),
+    "done": ("✓", "dim"),
+    "failed": ("✕", "dim"),
+    "dropped": ("○", "dim"),
 }
 # What a card says under its first sentence.
 CHANGES = ("today", "after", "affects")
@@ -162,12 +173,13 @@ AGENT_LOOKS = {
 }
 # What a proposal's row says once it was settled.
 UPDATED = {"updated": "updated", "left": "issue left as it was"}
-# What `folds` keeps once the operator opens the runs that are over.
-EARLIER = "runs without a proposal"
+# What `folds` keeps once the operator opens the whole list of issues to plan.
 TO_PLAN = "every issue to plan"
 FEW = 3  # how many of a list that asks for nothing are shown until it is opened
 # What the runtime says of an agent whose guest was never prepared: it is not installed.
 NOT_INSTALLED = "guest-unprepared"
+CLOSED = "It is not open any more."
+ELSEWHERE = "It is not among this workspace's open issues."
 STATES = {"DRAFT": "needs approval", "APPROVED": "ready to start"}
 HALTED = ("paused", "draining")
 GAPS = {"thread": "Issue thread", "duplicates": "Duplicates", "code": "Code"}
@@ -221,6 +233,7 @@ class View:
     loading: bool = False
     # What the operator typed to find an issue, and the one repository they look at.
     typed: str = ""
+    finding: bool = False  # whether the letters pressed on the history are typed into its search
     only: str = ""
     attention: str = ""
     # What a run asks before it starts, once it was read, by its `request`; or its `failure`.
@@ -394,17 +407,6 @@ def quota_rows(room: int, route: str, provider: dict, now: float) -> list[Row]:
         fits = cells(week) + 1 + cells(when) <= room
         rows.append(Row(fit(room, week, when if fits else "", "dim")))
     return rows
-
-
-def job_line(room: int, job: dict, over: str = "") -> Line:
-    """One triage that is over, by its issue and provider; `over` is how long ago that was."""
-    mark, word, style = JOB_LOOKS.get(job["phase"], ("·", job["phase"], ""))
-    if job.get("result"):
-        word = UPDATED.get((job.get("update") or {}).get("state"), "proposal")
-    # The times stand in a column of their own where there is room for one.
-    right = f"{word} {over:>{8 if room >= 50 else 0}}" if over else word
-    name = (job_name(job), "" if job.get("result") else "dim")
-    return phrase(room, (f"{mark} ", style), name, right=right, tail=style)
 
 
 def past_limits(room: int, job: dict) -> list[Row]:
@@ -1009,11 +1011,12 @@ def goes_on(assignment: str) -> bool:
 
 def plan_look(run: dict) -> tuple[str, str, str]:
     """How a team's run is marked; a build that is over leaves a pull request, not a plan."""
-    if run["phase"] != "ready":
-        return PLAN_LOOKS[run["phase"]]
+    done = run.get("became") == "merged" or run.get("build")
+    if run["phase"] != "ready" and not (run["phase"] == "set aside" and done):
+        return PLAN_LOOKS.get(run["phase"], ("·", run["phase"], "dim"))
     if run["assignment_id"].startswith("building-"):
         ended = {"merged": ("✓", "merged", "ok"), "closed": ("○", "PR closed", "dim")}
-        if overview.to_check(run):
+        if overview.to_check(run) and not run.get("past"):
             level, word, _ = attention._built(run)
             return ("!", word, "bad") if level == attention.URGENT else ("✓", word, "need")
         if (run.get("after") or {}).get("closed"):
@@ -1021,7 +1024,8 @@ def plan_look(run: dict) -> tuple[str, str, str]:
         waits = ("!", "PR conflicts", "need") if run.get("clash") else ("✓", "PR to merge", "need")
         return ended.get(run.get("became") or "", waits)
     if run.get("build"):  # nothing of it waits any more
-        return "✓", "built" if run.get("built") else "approved", "ok"
+        built = run.get("built") or run["build"] == "merged"
+        return "✓", "built" if built else "approved", "ok"
     return PLAN_LOOKS["ready"]
 
 
@@ -1303,6 +1307,7 @@ class Screen:
             str, dict
         ] = {}  # what GitHub last said of the merges an open plan waits for
         self.asked_pulls: set[str] = set()
+        self.titles: dict[tuple[str, int], str] = {}  # what GitHub calls an issue no run named
         self.explaining = False  # while the session that explains a screen opens
         self.queue_due: float | None = None
         self.size = (46, 40)
@@ -1537,8 +1542,11 @@ class Screen:
                     return
             if self.answer and not self.pick:
                 self._report()  # an issue may be paused for the operator
-        if self.views[0].kind == "issues":  # which needs to know the workspace first
-            self._load(self.views[0])
+        for view in (self.views[0], self.views[-1]):  # which need to know the workspace first
+            if (view is self.views[0] and view.kind == "issues") or (
+                view.kind == "issue" and view.data is None and not view.failure
+            ):
+                self._load(view)
 
     def _read_pulls(self, plan: dict) -> None:
         """Ask GitHub about the merges an open plan waits for. One that is asked about already is not
@@ -1559,8 +1567,13 @@ class Screen:
         """The read an opened screen needs of its own."""
         if view.loading:
             return
-        if view.kind == "issue":
-            self._read_issue(view)
+        own = {
+            "issue": self._read_issue,
+            "history": self._read_titles,
+            "planned": self._read_kept,
+        }
+        if view.kind in own:
+            own[view.kind](view)
             return
         if view.kind == "worker":
             work = partial(read_output, view.target[1])
@@ -1608,12 +1621,14 @@ class Screen:
 
     def _read_issue(self, view: View) -> None:
         """The issue of a card that was opened without the list, which has it already."""
-        workspace, wanted = self._workspace(), view.target[1:]
+        workspace, (repository, number) = self._workspace(), view.target[1:]
+        wanted = repository.casefold(), number
         if view.data is not None or not workspace:
             return
 
         def find(issues) -> dict | None:
-            return next((i for i in issues if (i["repository"], i["number"]) == wanted), None)
+            its = ((i, (i["repository"].casefold(), i["number"])) for i in issues)
+            return next((issue for issue, name in its if name == wanted), None)
 
         if self.last_issues and self.last_issues[0] == workspace:
             view.data = find(self.last_issues[1])
@@ -1630,9 +1645,42 @@ class Screen:
                 view.data = find(issues)
                 if self.views[-1] is view:  # a card left meanwhile may bring an older list
                     self.last_issues = workspace, issues
-                view.failure = None if view.data else "it is not open any more"
+                here = any(i["repository"].casefold() == wanted[0] for i in issues)
+                view.failure = None if view.data else CLOSED if here else ELSEWHERE
 
         self.start(partial(issue_list.read, workspace), done)
+
+    def _read_kept(self, view: View) -> None:
+        """A plan or a build that was set aside, read once: nothing about it changes. The status
+        holds every other one whole."""
+        name = view.target[1]
+        past = (self._status() or {}).get("past", ())
+        if view.data or view.failure or not any(run["assignment_id"] == name for run in past):
+            return
+        view.loading = True
+
+        def done(run, error):
+            view.loading, view.data = False, run
+            view.failure = str(error) if error else None
+
+        self.start(partial(planning.kept, name), done)
+
+    def _read_titles(self, view: View) -> None:
+        """What the issues are called of which no run kept it, asked of GitHub once."""
+        asked = self.titles.keys() if view.data is None else ()
+        untitled = [
+            e for e in self._entries() if not e.title and (e.repository, e.number) not in asked
+        ]
+        if view.data is not None or not untitled:
+            return
+        view.data, view.loading = (), True
+        self.titles |= {(each.repository, each.number): "" for each in untitled}
+
+        def done(titles, _error):
+            view.loading = False
+            self.titles |= titles or {}
+
+        self.start(partial(history.titles, untitled), done)
 
     def _issue_view(self, repository: str, number: int, name: str = "", data=None) -> View:
         name = name or repository.rpartition("/")[2]
@@ -1710,7 +1758,8 @@ class Screen:
     def _job(self, assignment_id: str) -> dict | None:
         status = self._status() or {}
         teams = (*status.get("planning", ()), *status.get("building", ()))
-        jobs = (*status.get("interactive_jobs", ()), *teams)
+        past = (view.data for view in self.views if view.kind == "planned" and view.data)
+        jobs = (*status.get("interactive_jobs", ()), *teams, *past)
         return next((job for job in jobs if job["assignment_id"] == assignment_id), None)
 
     def _projects(self) -> list[dict]:
@@ -1964,6 +2013,8 @@ class Screen:
             # Above the report, which then opens at its top and scrolls as before.
             other = self._other_issue(room, "Choose another issue")
             return [*other, Row(Line()), *self._triage_rows(view, room)]
+        if view.kind == "history":
+            return self._history_rows(view, room)
         if view.kind == "issues":
             return self._issue_rows(view, room)
         if view.kind == "issue":
@@ -1978,7 +2029,7 @@ class Screen:
             self._ready_for_you(inner, [n for n in needs if n["level"] == attention.HIGH]),
             [Row(Line("✓ Nothing needs you", style="ok"))] if self.scanned and not needs else [],
             self._working_rows(inner),
-            self._over_rows(inner),
+            self._recent_rows(inner),
             self._to_plan_rows(inner),
             section(inner, "→ Next issue", "next", self._queue_rows(inner)),
             section(inner, "Actions", "work", self._action_rows(inner), "Enter to run"),
@@ -2132,57 +2183,207 @@ class Screen:
         view = View(kind, (job_name(run), name))
         return Row(line, (kind, name), partial(self._open, view), enters=True)
 
-    def _finished_triages(self) -> tuple[list[dict], list[dict]]:
-        """The triages that are over and ask for nothing: those still counted, those cleared."""
-        asks = {n.get("assignment_id") for n in self._needs()}
-        over = [
-            job
-            for job in (self._status() or {}).get("interactive_jobs", ())
-            if job["phase"] in overview.ENDED and job["assignment_id"] not in asks
-        ]
-        gone = [job for job in over if attention.CLEARED + job["assignment_id"] in self.folded]
-        return [job for job in over if job not in gone], gone
-
     def _waiting(self) -> set[str]:
         """The runs whose result still waits for the operator's word."""
         return {n["assignment_id"] for n in self._needs() if n["kind"] == overview.HELD}
 
-    def _over_rows(self, room: int) -> list[Row]:
-        """Every run that is over, in one line until it is opened."""
-        status, asks = self._status() or {}, {n.get("assignment_id") for n in self._needs()}
-        done, earlier = self._finished_triages()
-        teams = [
-            run
-            for run in (*status.get("planning", ()), *status.get("building", ()))
-            if not (run["assignment_id"] in asks or attention.goes_on(run) or self._released(run))
-        ]
-        counts = (len(done) + len(teams), "done"), (len(earlier), "earlier")
-        said = " · ".join(f"{count} {word}" for count, word in counts if count)
-        if not said:
-            return []
-        opened = EARLIER in self.folded
-        fold = partial(self._fold, EARLIER)
-        line = Line(f"{'▾' if opened else '▸'} {said}", style="dim")
-        rows = [Row(line, ("earlier",), fold, enters=not opened)]
-        if opened:
-            rows += [self._run_row(run, self._team_line(room, run)) for run in teams]
-            rows += [self._job_row(room, job) for job in (*done, *earlier)]
-        return rows
+    # The history
 
-    def _team_line(self, room: int, run: dict) -> Line:
-        """One line for a plan or a build that is over."""
-        mark, word, style = plan_look(run)
-        if run.get("replaced"):
-            mark, word, style = "○", "planned again", "dim"
-        ago = spelled(self.clock() - (run["ended_at"] or run["began_at"]))
-        right = f"{word} {ago:>{8 if room >= 50 else 0}}"
-        return phrase(room, (f"{mark} ", style), (job_name(run), ""), right=right, tail=style)
+    def _entries(self) -> list[history.Entry]:
+        """Every issue an agent worked on, each with a name if anything knows one."""
+        levels = {n["assignment_id"]: n["level"] for n in self._needs() if n.get("assignment_id")}
+        found = history.entries(self._status() or {}, levels, self.debug)
+        _, issues = self.last_issues or ("", [])
+        for each in found:
+            if not each.title:
+                its = each.repository, each.number
+                same = (i["title"] for i in issues if (i["repository"], i["number"]) == its)
+                each.title = next(same, "") or self.titles.get(its, "")
+        return found
+
+    def _recent_rows(self, room: int) -> list[Row]:
+        """The last issues whose runs are over, so that none is lost from sight as it ends."""
+        entries = self._entries()
+        quiet = self._quiet(entries)
+        if not quiet:
+            return []
+        fresh, usual = self._fresh(quiet)[:FEW], history.usual(entries)
+        rows = [row for each in fresh for row in self._entry_rows(room, each, usual, dated=True)]
+        if more := len(quiet) - len(fresh):
+            line = Line(f"▸ {more} {'more' if fresh else 'in History'}", style="dim")
+            act = partial(self._open, View("history"))
+            rows.append(Row(line, ("history",), act, enters=True))
+        label = phrase(room, ("Recent", "dim head"), right="[h] History", tail="work")
+        return [Row(label), *rows]
+
+    def _quiet(self, entries: list[history.Entry]) -> list[history.Entry]:
+        """Those that stand nowhere above on the main screen."""
+        above = {run["assignment_id"] for run in self._working()}
+        asks = {(need["project"].casefold(), need["ticket"]) for need in self._needs()}
+        return [
+            each
+            for each in entries
+            if not above & each.states.keys()
+            and (each.repository.casefold(), f"#{each.number}") not in asks
+            and not any(state in history.LOUD for _, state in each.steps)
+        ]
+
+    def _fresh(self, quiet: list[history.Entry]) -> list[history.Entry]:
+        """Those that the operator did not clear from the main screen since their last run."""
+        return [each for each in quiet if not self._tidied(each) & self.folded]
+
+    def _tidied(self, entry: history.Entry) -> set[str]:
+        """What says that the last run on an issue was cleared from the main screen. A plan or a
+        build goes on under the name it had, so its start is part of it."""
+        run = entry.runs[0]
+        name = run["assignment_id"]
+        if attention.step(run) == "Triage":  # one that was set aside, or cleared by an older build
+            return {attention.TIDIED + name, attention.CLEARED + name}
+        return {f"{attention.TIDIED}{name} {run['began_at']}"}
+
+    def _entry_rows(
+        self, room: int, entry: history.Entry, usual: str, dated: bool = False
+    ) -> list[Row]:
+        """One issue: what it is called, then each step it went through and when the last began."""
+        its = entry.repository, entry.number
+        short = entry.repository.rpartition("/")[2]
+        steps: list[tuple[str, str]] = [("       ", "")]
+        for step, state in entry.steps:
+            mark, style = STEP_LOOKS[state]
+            steps.append((f"{mark} {step}  " if mark else f"{self._mark()}{step}  ", style))
+        when = "now" if entry.moves else self._when(entry.at, dated)
+        title, taken = triage_consent.inert(entry.title), sum(cells(said) for said, _ in steps)
+        if entry.repository != usual and title:
+            if taken + cells(short) + 1 + cells(when) <= room:
+                steps.append((short, "dim"))
+            else:
+                title = f"{short} · {title}"
+        name = (f"#{entry.number}".ljust(6) + " ", "head"), (title or short, "" if title else "dim")
+        act = partial(self._open, self._issue_view(*its))
+        tail = "next" if entry.moves else "dim"
+        return [
+            Row(phrase(room, *name), ("past", *its), act, enters=True),
+            Row(phrase(room, *steps, right=when, tail=tail)),
+        ]
+
+    def _when(self, at: float | None, dated: bool) -> str:
+        """The time of a day, or `dated` the day where that is not today."""
+        if at is None:
+            return ""
+        moment = datetime.fromtimestamp(at)
+        if dated and moment.date() != datetime.fromtimestamp(self.clock()).date():
+            return f"{moment.day} {moment:%b}"
+        return f"{moment:%H:%M}"
+
+    def _day(self, entry: history.Entry) -> str:
+        """The heading an entry stands under."""
+        if entry.moves or entry.order == history.NOW:
+            return "Today"
+        if entry.order == history.EVER:
+            return "Earlier"
+        now, day = (datetime.fromtimestamp(at).date() for at in (self.clock(), entry.order))
+        if (ago := (now - day).days) < 2:
+            return "Yesterday" if ago == 1 else "Today"
+        return f"{day:%A} {day.day} {day:%B}{f' {day.year}' if day.year != now.year else ''}"
+
+    def _history_rows(self, view: View, room: int) -> list[Row]:
+        entries, rows, day = self._entries(), [], ""
+        usual = history.usual(entries)
+        for each in entries:
+            if not each.says(view.typed):
+                continue
+            if (its := self._day(each)) != day:
+                rows += [Row(Line())] if rows else []
+                rows.append(Row(Line(its, style="dim")))
+                day = its
+            rows += self._entry_rows(room, each, usual)
+        status = self._status()
+        if not status or "error" in status:
+            said = status["error"] if status else self.failure
+            return wrapped(room, said or "reading what ran…", "need" if said else "dim")
+        said = "No issue matches." if entries else "No agent worked on an issue yet."
+        return rows or wrapped(room, said, "dim")
+
+    def _history_head(self, view: View, room: int) -> list[Line]:
+        count = counted(len(self._entries()), "issue")
+        lines = [fit(room, "‹ History", count, "head")._replace(tail="dim")]
+        if view.finding or view.typed:
+            caret = ("▏", "work") if view.finding else ("", "")
+            lines.append(phrase(room, ("> ", "work head"), (view.typed, "head"), caret))
+        return [*lines, Line()]
+
+    def _search(self, view: View, key: str) -> bool:
+        """A key while the history is searched; False for one that means what it always does."""
+        if key == "escape" and (view.finding or view.typed):
+            view.typed, view.finding = "", False
+        elif key == "/" and not view.finding:
+            view.typed, view.finding = "", True
+        elif view.finding and key == "enter":
+            view.finding = False
+            self._move(1) if view.selected is None else None
+            return False
+        elif view.finding and key == "backspace":
+            view.typed = view.typed[:-1]
+        elif view.finding and len(key) == 1 and key.isprintable():
+            view.typed += key
+        else:
+            return False
+        view.selected, view.lost, view.top, view.pinned = None, False, 0, True
+        return True
+
+    def _entry(self, view: View) -> history.Entry | None:
+        """The history of the issue on this card."""
+        its = view.target[1].casefold(), view.target[2]
+        return next(
+            (e for e in self._entries() if (e.repository.casefold(), e.number) == its), None
+        )
+
+    def _ran_rows(self, view: View, room: int) -> list[Row]:
+        """What ran on an issue: the last of each step and what is not over, and the earlier ones
+        once they are opened."""
+        if not (entry := self._entry(view)):
+            return []
+        last = {attention.step(run): run for run in reversed(entry.runs)}
+        shown = [
+            run
+            for run in entry.runs
+            if last[attention.step(run)] is run
+            or entry.states[run["assignment_id"]] in history.LOUD
+        ]
+        earlier = [run for run in entry.runs if run not in shown]
+        menu = f"ran {entry.repository}#{entry.number}"
+        opened = menu in self.menus
+        rows = [self._ran_row(room, run) for run in shown]
+        if earlier:
+            line = Line(f"{'▾' if opened else '▸'} {len(earlier)} earlier", style="dim")
+            rows.append(Row(line, ("menu", menu), partial(self._toggle, menu), enters=not opened))
+            rows += [self._ran_row(room, run) for run in earlier] if opened else []
+        head = section(room, "What ran on it", "dim", rows, counted(len(entry.runs), "run"))
+        return [Row(Line()), *head, Row(Line())]
+
+    def _ran_row(self, room: int, run: dict) -> Row:
+        step = attention.step(run)
+        if step == "Triage":
+            mark, word, style = JOB_LOOKS.get(run["phase"], ("·", run["phase"], "dim"))
+            if run.get("result"):
+                word = UPDATED.get((run.get("update") or {}).get("state"), "proposal")
+        else:
+            mark, word, style = plan_look(run)
+            if run.get("replaced"):
+                mark, word, style = "○", "planned again", "dim"
+        if attention.goes_on(run) and mark == "●":
+            mark, style = self._mark().rstrip(), "next"
+        style = "dim" if style == "ok" else style
+        agent = AGENTS.get(run["route"], run["route"])
+        parts = (f"{mark} ", style), (f"{step:<8}", "head"), (f"{word} · {agent}", "dim")
+        when = self._when(history.started(run), dated=True)
+        return self._run_row(run, phrase(room, *parts, right=when, tail="dim"))
 
     def _clear_rows(self, room: int) -> list[Row]:
-        done, _ = self._finished_triages()
+        done = self._fresh(self._quiet(self._entries()))
         if not done:
             return []
-        names = {attention.CLEARED + job["assignment_id"] for job in done}
+        names = set().union(*(self._tidied(each) for each in done))
         line = action_line(room, "Clear", f"{len(done)} finished")
         return [Row(line, ("clear",), partial(self._clear, names))]
 
@@ -2190,7 +2391,8 @@ class Screen:
         """One plan: what it is for, how far it is, and what the operator can do with it."""
         inner, plan = room - 4, self._job(view.target[1])
         if plan is None:
-            return wrapped(room, "This plan is no longer listed.", "dim")
+            said = "reading it…" if view.loading else view.failure
+            return wrapped(room, said or "This plan is no longer listed.", "dim")
         name = plan["assignment_id"]
         level = self._level(name)
         title = self._card_title(inner, level, plan_look(plan), job_name(plan), plan["live"])
@@ -2203,8 +2405,11 @@ class Screen:
                     *wrapped(inner, triage_consent.inert(each["question"]), "head"),
                 ]
                 rows += wrapped(inner, "Answer it under Read decisions.", "need")
-        actions, built = [], name.startswith("building-")
-        if plan["phase"] == "ready" and not built:
+        actions, built, past = [], name.startswith("building-"), plan.get("past")
+        if past and plan["plan"] and not built:
+            read = partial(planning.brief, name)
+            actions.append(self._read_row(inner, "plan", plan["plan"], read, "markdown"))
+        elif plan["phase"] == "ready" and not built:
             actions += self._ready_rows(inner, plan)
         if plan["board"]:
             row = self._team_row(inner, plan, "")
@@ -2224,29 +2429,15 @@ class Screen:
             line = action_line(inner, "Stop", issue_name(plan), "bad")
             act = partial(self._act, "stop", partial(planning.stop, name))
             actions.append(Row(line, ("stop", name), act))
-        else:
-            if plan["phase"] in ("failed", "stopped"):
-                line = action_line(inner, "Go on", issue_name(plan))
-                work = work_on(name) if built else partial(go_on, name)
-                start = None if self.starting else partial(self._start, "Go on", work)
-                actions.append(Row(line, ("again", name), start))
-            if built and plan["phase"] == "ready" and not plan.get("became"):
-                why = "solves the conflict" if plan.get("clash") else "with what is new since"
-                line = action_line(inner, "Get it ready", why)
-                work = partial(get_ready, name)
-                start = None if self.starting else partial(self._start, "Get it ready", work)
-                actions.append(Row(line, ("ready", name), start))
-            actions += self._live_rows(inner, plan)
-            line = action_line(inner, "Set aside", issue_name(plan))
-            act = partial(self._act, "set aside", partial(planning.set_aside, name))
-            actions.append(Row(line, ("aside", name), act))
+        elif not past:
+            actions += self._over_actions(inner, plan)
         team = [] if said or told else team
         return card(
             room,
             title,
             *([self._ask_rows(inner, plan, "agent")] if plan.get("open_asks") else []),
             rows,
-            *(self._ask_rows(inner, plan, by) for by in ("plan", "reviewer") if said),
+            *(self._ask_rows(inner, plan, by) for by in ("plan", "reviewer") if said and not past),
             section(inner, "Team", "work", team, f"Enter to open, {BACK}" if chosen else ""),
             section(
                 inner,
@@ -2257,6 +2448,27 @@ class Screen:
             ),
             edge=LEVELS.get(level, "dim"),
         )
+
+    def _over_actions(self, inner: int, plan: dict) -> list[Row]:
+        """What the operator can do with a plan or a build that is over and not set aside."""
+        actions, name = [], plan["assignment_id"]
+        built = name.startswith("building-")
+        if plan["phase"] in ("failed", "stopped"):
+            line = action_line(inner, "Go on", issue_name(plan))
+            work = work_on(name) if built else partial(go_on, name)
+            start = None if self.starting else partial(self._start, "Go on", work)
+            actions.append(Row(line, ("again", name), start))
+        if built and plan["phase"] == "ready" and not plan.get("became"):
+            why = "solves the conflict" if plan.get("clash") else "with what is new since"
+            line = action_line(inner, "Get it ready", why)
+            work = partial(get_ready, name)
+            start = None if self.starting else partial(self._start, "Get it ready", work)
+            actions.append(Row(line, ("ready", name), start))
+        actions += self._live_rows(inner, plan)
+        line = action_line(inner, "Set aside", issue_name(plan))
+        act = partial(self._act, "set aside", partial(planning.set_aside, name))
+        actions.append(Row(line, ("aside", name), act))
+        return actions
 
     def _live_rows(self, room: int, plan: dict) -> list[Row]:
         """What the operator can do about a merged build whose issue is still open. What a check saw
@@ -2738,10 +2950,6 @@ class Screen:
             return False
         self.notice = kept
         return True
-
-    def _job_row(self, room: int, job: dict) -> Row:
-        over = job.get("ended_at") or job.get("opened_at")
-        return self._run_row(job, job_line(room, job, spelled(self.clock() - over) if over else ""))
 
     def _run_card(self, view: View, room: int) -> list[Row]:
         """One run: what it asks before it starts, how it goes on, or how it went."""
@@ -3239,16 +3447,28 @@ class Screen:
             return [*rows, Row(line, ("proposal", assignment), read, enters=True)]
         return []
 
+    def _unread_card(self, view: View, room: int, ran: list[Row]) -> list[Row]:
+        """An issue that GitHub was not read for, with what this Mac knows of it."""
+        said, why = [Row(Line("reading the issue…", style="dim"))], view.failure
+        if not self._workspace() and not self.queue_loading:
+            why = why or self.queue_failure or (self.queue or {}).get("way_out")
+        if why in (CLOSED, ELSEWHERE) and not view.loading:
+            said = wrapped(room, why, "dim")
+        elif why and not view.loading:
+            said = wrapped(room, f"the issue was not read: {why}", "need")
+        entry = self._entry(view)
+        name = wrapped(room, triage_consent.inert(entry.title), "head") if entry else []
+        of = {"repository": view.target[1], "number": view.target[2]}
+        return [*name, *ran, *said, Row(Line()), *self._github_rows(room, of)]
+
     def _issue_card(self, view: View, room: int) -> list[Row]:
         """One open issue, and the agents that can plan or investigate it."""
         workspace, issue = self._workspace(), view.data
+        ran = self._ran_rows(view, room)
         if issue is None:
-            of = {"repository": view.target[1], "number": view.target[2]}
-            said = [Row(Line("reading the issue…", style="dim"))]
-            if view.failure and not view.loading:
-                said = wrapped(room, f"the issue was not read: {view.failure}", "need")
-            return [*said, Row(Line()), *self._github_rows(room, of)]
+            return self._unread_card(view, room, ran)
         rows = wrapped(room, issue["title"], "head")
+        rows += ran
         rows += self._assessment(room, issue)
         facts = (*issue["labels"], issue["word"], issue_list.age(issue, self.clock()))
         rows += wrapped(room, " · ".join(filter(None, facts)), "dim")
@@ -3769,6 +3989,8 @@ class Screen:
             return []  # their card carries the title, and scrolls with what it holds
         if view.kind == "issues":
             return self._find_head(view, room)
+        if view.kind == "history":
+            return self._history_head(view, room)
         return [fit(room, f"‹ {view.target[0]}", "", "head"), Line()]
 
     def _find_head(self, view: View, room: int) -> list[Line]:
@@ -3848,6 +4070,8 @@ class Screen:
         hints = [hint for _, hint, _ in self._offered().values()]
         if kind == "main" and self._workspace():
             hints += ["t triage", "i issues"]
+        if kind == "main" and self._status():
+            hints.append("h history")
         keys = {
             "main": ("↑↓ move", "→ open", "← fold", "g refresh", "q quit"),
             "plan": ("↑↓ move", "→ open", "← back", "q quit"),
@@ -3857,6 +4081,7 @@ class Screen:
             "planned": ("↑↓ move", "← back", "q quit"),
             "ask": ("↑↓ move", "↵ choose", "← later", "q quit"),
             "triage": ("↑↓ move", "g again", "← back", "q quit"),
+            "history": ("↑↓ move", "↵ open", "/ search", "← back", "q quit"),
             "issues": ("↑↓ move", "tab repo", "↵ choose", "esc back"),
             "issue": ("↑↓ move", "↵ choose", "← back", "q quit"),
         }[kind]
@@ -3907,7 +4132,8 @@ class Screen:
 
     def press(self, key: str) -> bool:
         """Does what `key` does on the screen as drawn; False when it asks to leave."""
-        if key == "\x05" or (key == "?" and self.views[-1].kind != "issues"):
+        types = self.views[-1].kind == "issues" or self.views[-1].finding
+        if key == "\x05" or (key == "?" and not types):
             details = "\n\n".join(text for text, failed in self._messages() if failed)
             if details:
                 self._page(lambda: details, "txt")
@@ -3915,6 +4141,8 @@ class Screen:
         self.notice = ""
         if self.views[-1].kind == "issues":
             return self._find(self.views[-1], key)
+        if self.views[-1].kind == "history" and self._search(self.views[-1], key):
+            return True
         if key == "q":
             return False
         if key in ("up", "down"):
@@ -3927,14 +4155,22 @@ class Screen:
             self._leave()
         elif key == "g":
             self.refresh(queue=True)
-        elif key == "t" and len(self.views) == 1 and (workspace := self._workspace()):
-            self._open(View("triage", (workspace,)))
-        elif key == "i" and self.views[-1].kind in ("main", "triage") and self._workspace():
-            self._open(View("issues"))
         elif key in self._offered():
             label, _, work = self._offered()[key]
             self._act(label, work)
+        else:
+            self._go_to(key)
         return True
+
+    def _go_to(self, key: str) -> None:
+        """The key that opens a screen of its own."""
+        kind, workspace = self.views[-1].kind, self._workspace()
+        if key == "h" and kind == "main":
+            self._open(View("history"))
+        elif key == "t" and len(self.views) == 1 and workspace:
+            self._open(View("triage", (workspace,)))
+        elif key == "i" and kind in ("main", "triage") and workspace:
+            self._open(View("issues"))
 
     def _enter(self, only_more: bool = False) -> None:
         row = self._selected_row()
@@ -3965,8 +4201,6 @@ class Screen:
             self.views[-1].selected, self.views[-1].pinned = ("project", named[0]), True
         elif kind == "project" and named[0] not in self.folded:
             self._fold(named[0])
-        elif kind == "earlier" and EARLIER in self.folded:
-            self._fold(EARLIER)
         elif kind == "all-to-plan" and TO_PLAN in self.folded:
             self._fold(TO_PLAN)
         elif kind == "menu" and named[0] in self.menus:
@@ -3986,9 +4220,9 @@ class Screen:
         self._keep_folds(kept - {repo} if opened else kept | {repo})
 
     def _clear(self, names: set[str]) -> None:
-        """Take finished runs off the list. Nothing of them is removed: they open from the one line."""
-        self._keep_folds((self._kept_folds() | names) - {EARLIER})
-        self.views[-1].selected, self.views[-1].pinned = ("earlier",), True
+        """Take finished issues off the main screen. Nothing of them is removed: History has them."""
+        self._keep_folds(self._kept_folds() | names)
+        self.views[-1].selected, self.views[-1].pinned = ("history",), True
 
     def _leave_failed(self, name: str) -> None:
         """Take one failed triage off what needs the operator; it still opens from what is over."""

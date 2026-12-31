@@ -119,8 +119,8 @@ def test_the_next_issue_opens_its_card_from_the_main_screen(world, ran):  # noqa
 
 
 @pytest.mark.parametrize("read, why", [
-    (lambda _workspace: ISSUES, "it is not open any more"),
-    (lambda _workspace: 1 / 0, "division by zero"),
+    (lambda _workspace: ISSUES, "It is not open any more."),
+    (lambda _workspace: 1 / 0, "the issue was not read: division by zero"),
 ])  # fmt: skip
 def test_a_next_issue_that_cannot_be_shown_says_why(world, ran, monkeypatch, read, why):  # noqa: F811
     monkeypatch.setattr(issue_list, "read", read)
@@ -128,7 +128,7 @@ def test_a_next_issue_that_cannot_be_shown_says_why(world, ran, monkeypatch, rea
     select(screen, "web #99")
     screen.press("enter")
     world.settle()
-    assert f"the issue was not read: {why}" in whole(screen)
+    assert why in whole(screen)
     assert "Open on GitHub" in whole(screen) and "Investigate" not in whole(screen)
 
 

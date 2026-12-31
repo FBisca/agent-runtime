@@ -59,8 +59,11 @@ def test_a_plan_that_is_built_leads_to_its_build_and_waits_no_more(world):  # no
     screen = shows(world, [plan("ready", build=BUILD)], [build()])
     assert not overview.run_needs({"planning": [plan("ready", build=BUILD)]}, {})
     assert "Working 1 ⣦⡀ app #7" in seen(screen)
-    opened(world, screen, "1 done")
-    opened(world, screen, "✓ app #7")
+    opened(world, screen, "app #7")
+    screen.press("left")
+    screen.press("h")
+    opened(world, screen, "#7")
+    opened(world, screen, "✓ Plan")
     assert "Stop" in opened(world, screen, "Open its build")
 
 
@@ -74,16 +77,16 @@ def test_a_built_plan_leaves_a_pull_request_that_waits(world):  # noqa: F811
 def test_a_merged_build_and_its_plan_say_so_and_wait_for_nobody(world):  # noqa: F811
     done = build("ready", became="merged")
     screen = shows(world, [plan("ready", build=BUILD, built=True)], [done])
-    said = opened(world, screen, "2 done")
-    assert "merged" in said and "built" in said
-    assert "Nothing needs you" in said and "to merge" not in said
-    assert "✓ built" in opened(world, screen, "app #7")
+    assert "Nothing needs you" in seen(screen)
+    said = opened(world, screen, "#7")
+    assert "merged" in said and "built" in said and "to merge" not in said
+    assert "✓ built" in opened(world, screen, "✓ Plan")
     alone = shows(world, builds=[done])
-    opened(world, alone, "1 done")
-    assert "✓ merged" in opened(world, alone, "app #7")
+    opened(world, alone, "#7")
+    assert "✓ merged" in opened(world, alone, "✓ Build")
     closed = shows(world, builds=[build("ready", became="closed")])
-    said = opened(world, closed, "1 done")
-    assert "PR closed" in said and "Nothing needs you" in said
+    assert "Nothing needs you" in seen(closed)
+    assert "PR closed" in opened(world, closed, "#7")
 
 
 def test_a_build_that_failed_goes_on_or_is_set_aside(world, ran, monkeypatch):  # noqa: F811

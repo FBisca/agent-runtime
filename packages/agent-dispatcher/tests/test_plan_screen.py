@@ -200,8 +200,8 @@ def test_a_plan_that_ended_early_goes_on(world, monkeypatch, phase):  # noqa: F8
     monkeypatch.setattr(tui, "run_command", lambda argv, *_a, **_k: ran.append(argv[4:]) or "")
     screen = shows(world, plan(phase))
     if phase == "stopped":  # by the operator, so it asks for nothing
-        opened(world, screen, "1 done")
-    opened(world, screen, "app #7")
+        opened(world, screen, "#7")
+    opened(world, screen, "○ Plan" if phase == "stopped" else "app #7")
     opened(world, screen, "Go on")
     assert ran == [["plan", "--go-on", RUN]]
 
@@ -216,8 +216,8 @@ def test_a_triaged_issue_is_planned_with_the_agent_the_operator_chooses(world, m
     ran = []
     monkeypatch.setattr(tui, "run_command", lambda argv, *_a, **k: ran.append((argv[4:], k)) or "")
     screen = shows(world, jobs=[triaged(plan_with=["claude-code", "pi-openai"])])
-    opened(world, screen, "1 done")
-    opened(world, screen, "app #7")
+    opened(world, screen, "#7")
+    opened(world, screen, "✓ Triage")
     opened(world, screen, "Plan")
     opened(world, screen, "↳ Pi")
     assert ran == [
@@ -228,8 +228,8 @@ def test_a_triaged_issue_is_planned_with_the_agent_the_operator_chooses(world, m
 @pytest.mark.parametrize("over", [{"plan_with": []}, {}])
 def test_nothing_is_planned_where_planning_has_no_place(world, over):  # noqa: F811
     screen = shows(world, jobs=[triaged(**over)])
-    opened(world, screen, "1 done")
-    assert "Plan" not in opened(world, screen, "app #7")
+    opened(world, screen, "#7")
+    assert "Plan" not in opened(world, screen, "✓ Triage")
 
 
 @pytest.mark.parametrize("labels", [["bug", "status:verify"], ["bug", "status:ready-to-plan"]])
@@ -248,8 +248,8 @@ def test_work_that_is_done_is_offered_no_plan(monkeypatch, labels):
 
 def test_a_second_plan_waits_for_the_first(world):  # noqa: F811
     screen = shows(world, plan(), jobs=[triaged(number=8, plan_with=["claude-code"])])
-    opened(world, screen, "1 done")
     opened(world, screen, "#8")
+    opened(world, screen, "✓ Triage")
     assert "Another plan is being written." in opened(world, screen, "Plan")
 
 

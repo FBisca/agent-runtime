@@ -466,7 +466,7 @@ def test_one_that_was_closed_on_github_asks_nothing_more(github, merged):
 
 def test_what_is_live_waits_for_its_owner_who_says_what_they_saw(world, monkeypatch):  # noqa: F811
     quiet = shows(world, builds=[built("ready", became="merged", after={"moved": True})])
-    assert "Nothing needs you" in seen(quiet) and "merged" in opened(world, quiet, "1 done")
+    assert "Nothing needs you" in seen(quiet) and "merged" in opened(world, quiet, "#7")
     live = built("ready", became="merged", after={"moved": True, "live": "yes"})
     screen = shows(world, builds=[live])
     assert "Ready for you 1 ◆ app #7" in seen(screen) and "Build · check it live" in seen(screen)
@@ -480,8 +480,8 @@ def test_what_is_live_waits_for_its_owner_who_says_what_they_saw(world, monkeypa
     assert closed == [(BUILD, "12 rows gave 12.")]
     over = built("ready", became="merged", after={"moved": True, "live": "yes", "closed": True})
     done = shows(world, builds=[over])
-    assert "Nothing needs you" in seen(done) and "✓ app #7" in opened(world, done, "1 done")
-    assert "It works" not in opened(world, done, "app #7")
+    assert "Nothing needs you" in seen(done) and "✓ Build" in opened(world, done, "#7")
+    assert "It works" not in opened(world, done, "✓ Build")
 
 
 def test_the_screen_follows_a_merged_build_now_and_then(world, monkeypatch):  # noqa: F811

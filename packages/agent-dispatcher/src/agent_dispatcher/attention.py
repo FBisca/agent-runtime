@@ -24,6 +24,8 @@ REPORTS = {URGENT: "blocked", HIGH: "done", MEDIUM: "working", NOTHING: "idle"}
 RUNS = {"planning": "Plan", "building": "Build"}
 PAUSED = "issue_paused"
 CLEARED = "cleared "  # and the run, once the operator took it off the list
+# And the run, once the operator tidied it off the main screen. It silences nothing.
+TIDIED = "tidied "
 # What each kind says where nothing of its run says more: its word, and what holds it up.
 SAID = {
     "driver_gone": ("driver stopped", "Its driver stopped, and its lead did not restart it."),

@@ -358,6 +358,12 @@ def of(name: str) -> Build | None:
     return None
 
 
+def came_to(name: str) -> str:
+    """What the last build of this planning run came to, whether or not it was set aside; or ""."""
+    built = (run for run in planning.runs("building") if isinstance(run, Build) and run.of == name)
+    return next((run.became or run.phase for run in built), "")
+
+
 def _build(run: Build) -> None:
     board = team_board.Board(run.id)
     _left(run)

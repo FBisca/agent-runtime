@@ -182,11 +182,10 @@ def test_the_main_screen_is_one_list_by_level_and_names_each_thing_once(world): 
     seen = lines(screen)
     order = [next(i for i, line in enumerate(seen) if part in line) for part in (
         "! NEEDS YOU", "app #1", "Does she pay for both?", "Ready for you", "app #2",
-        "Plan · plan to approve", "Working", "app #3", "Triage · investigating", "▸ 1 done",
+        "Plan · plan to approve", "Working", "app #3", "Triage · investigating", "Recent [h] History", "#4 ",
     )]  # fmt: skip
     assert order == sorted(order)
     assert all(sum(f"app #{n}" in line for line in seen) == 1 for n in (1, 2, 3))
-    assert "app #4" not in " ".join(seen), "what is done is one line until it is opened"
     assert "Nothing needs you" not in " ".join(seen)
     assert "Triage runs" not in " ".join(seen)
 
@@ -234,7 +233,7 @@ def test_a_failed_triage_leaves_once_it_is_set_aside(world, tmp_path):  # noqa: 
     opened(world, screen, "Set aside")
     assert len(screen.views) == 1
     seen = " ".join(lines(screen))
-    assert "Nothing needs you" in seen and "1 earlier" in seen
+    assert "Nothing needs you" in seen and "1 in History" in seen
     assert attention.cleared(tmp_path / "folds.json") == {attention.CLEARED + "triage-a"}
 
 
@@ -349,7 +348,7 @@ def test_a_release_nobody_confirms_leaves_the_list_after_some_days(world):  # no
     screen = shows(world, builds=[build("ready", became="merged", after=after)])
     assert "Working 1" in lines(screen)
     world.now += tui.following.LOOKS_SECONDS + 1
-    assert "▸ 1 done" in lines(screen) and "Working 1" not in lines(screen)
+    assert "Recent [h] History" in lines(screen) and "Working 1" not in lines(screen)
 
 
 @pytest.mark.spec("Triage runs")
@@ -360,8 +359,7 @@ def test_a_failed_triage_offers_only_what_helps(world):  # noqa: F811
     assert "Set aside" not in opened(world, screen, "app #7")
     check = {**job("check-a", "failed"), "repository": tui.CHECK_REPOSITORY}
     screen = shows(world, jobs=[check])
-    opened(world, screen, "1 done")
-    assert "Investigate again" not in opened(world, screen, "readiness-check")
+    assert "readiness-check" not in " ".join(lines(screen)), "it is about no issue"
 
 
 @pytest.mark.spec("TUI program status")
