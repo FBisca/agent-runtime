@@ -1609,14 +1609,16 @@ is never lost to that. It keeps what it counted and adds what the new reading sh
 - **Another week:** all of it. With 5 points counted, a new week at 3% makes 8.
 - **A lower count in the same week:** the new count or the decrease, whichever is
   smaller. A correction from 60% to 58% adds 2 points; a restart at 1% adds 1.
-- **Back to a week or count seen before:** only what it grew since. So one wrong 0%
-  adds nothing, and a provider that changes its answer back and forth never piles up.
+- **Back to a week or count seen before:** only what it grew since its highest. So
+  one wrong 0% adds nothing. Two answers in turn that both grow are both counted.
+- **After a gap** of `max_age_seconds` or more: all that the count read last grew,
+  once two readings in a row had shown it.
 
 Two ends of the week at most ten minutes apart are the same week. Use between the
 two readings can go uncounted, and so can part of a restart that nobody read for
 hours. The monitor reads every 180 seconds, so that is little unless the Mac slept.
-The weekly reserve still holds, and one lower reading alone does not lift it: it
-waits for a second one in a row.
+With a daily limit set, one lower reading alone does not lift the weekly reserve: it
+waits until two readings in a row are of the same count.
 
 `agent-dispatcher status --json` lists the last twenty jumps of each subscription
 under `quota.jumps`: when, both readings, and what was counted.

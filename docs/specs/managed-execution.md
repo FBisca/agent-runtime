@@ -101,7 +101,7 @@ The controller SHALL limit all observed consumption from the local day's opening
 
 #### Scenario: later readings go back to a window or a count that was already seen
 - WHEN later readings go back to a window or a count that was already seen
-- THEN each counts its own use once, whichever explains the reading with the least use, so that readings in turn neither add up nor give anything back
+- THEN each counts only what it grew since its highest, whichever explains the reading with the least use, except that after a gap past the freshness limit a rise is all use of the count read last, if two readings in a row had shown it
 
 #### Scenario: a reading of the same window is at most one point lower than the highest one
 - WHEN a reading of the same window is at most one point lower than the highest one
@@ -157,9 +157,9 @@ The controller SHALL withhold daily permission where readings may belong to anot
 ### Requirement: Independent provider limits
 The controller SHALL enforce every configured rule for the resolved subscription without substituting another route.
 
-#### Scenario: one reading ends a window or lowers its count while the reserve was reached
-- WHEN one reading ends a window or lowers its count while the reserve was reached
-- THEN the reserve holds until a second reading in a row says the same
+#### Scenario: one reading ends a window or lowers its count under a daily limit while the reserve was reached
+- WHEN one reading ends a window or lowers its count under a daily limit while the reserve was reached
+- THEN the reserve holds until two readings in a row are of the same count
 
 #### Scenario: either the weekly or short window is at or below the configured reserve
 - WHEN either the weekly or short window is at or below the configured reserve

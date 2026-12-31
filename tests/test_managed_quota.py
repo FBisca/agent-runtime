@@ -1099,3 +1099,63 @@ def test_a_reading_that_an_older_runtime_stored_is_counted_from(quota_pool):
         db.execute("UPDATE sampling SET sample=?", (json.dumps(old["latest"]),))
     readings(quota_pool, ("12:09:00", 7, 5))
     assert decision()["daily_used_percent"] == 12, "what it counted, and one more"
+
+
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.parametrize(
+    "yesterday,morning,counted",
+    [
+        ((("09:00", 45), ("09:03", 1), ("09:06", 1), ("15:00", 12), ("22:00", 20)), (43,), 23),
+        ((("09:00", 45), ("09:03", 1), ("09:06", 1), ("15:00", 12), ("22:00", 20)), (46,), 26),
+        ((("09:00", 30), ("09:03", 1), ("15:00", 12), ("23:57", 12)), (12, 14, 28), 16),
+        ((("09:00", 50), ("09:03", 70), ("09:06", 50), ("22:00", 52)), (69,), 17),
+        ((("09:00", 45), ("22:00", 60), ("22:03", 0)), (60,), 0),
+    ],
+    ids=["restart", "restart-past-it", "restart-then-hours", "wrong-high", "wrong-nothing"],
+)
+def test_use_in_a_gap_counts_from_the_count_that_was_read_last(
+    quota_pool, yesterday, morning, counted
+):
+    controls.configure_quota(DAILY)
+    readings(quota_pool, *((f"2026-03-07T{at}:00", used, 3) for at, used in yesterday))
+    readings(quota_pool, *((f"{8 + 3 * n:02}:00:00", used, 3) for n, used in enumerate(morning)))
+    assert decision()["daily_used_percent"] == counted
+
+
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.parametrize("high", [64.9, 16.6, 1.1, 32.2])
+def test_a_slip_of_exactly_one_point_is_a_slip(quota_pool, high):
+    controls.configure_quota(DAILY)
+    readings(quota_pool, ("00:00:00", high, 3), ("00:03:00", round(high - 1, 1), 3))
+    assert decision()["daily_used_percent"] == 1
+    assert decision()["jumps"] == []
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("lows", [((0, 5), (0, 6)), ((40, 3), (20, 3))], ids=["weeks", "counts"])
+def test_two_low_readings_that_disagree_do_not_lift_the_reserve(quota_pool, lows):
+    policy = {"daily_limit_percent": 100, "reserve_percent": 30, "timezone": "UTC"}
+    controls.configure_quota({"pi-openai": policy})
+    readings(quota_pool, ("00:01:00", 75, 3))
+    readings(quota_pool, *((f"00:0{4 + 3 * n}:00", *low) for n, low in enumerate(lows)))
+    assert decision()["reason"] == "weekly-reserve-reached"
+    readings(quota_pool, ("00:10:00", *lows[-1]))
+    assert decision()["state"] == "eligible"
+
+
+@pytest.mark.spec("All-use daily allowance")
+def test_a_reading_at_midnight_opens_the_day_at_itself(quota_pool):
+    controls.configure_quota(DAILY)
+    readings(quota_pool, ("2026-03-07T23:57:00", 61, 3), ("00:00:00", 62, 3))
+    assert decision()["daily_used_percent"] == 0
+
+
+@pytest.mark.spec("Uncertain consumption")
+def test_an_idle_week_that_moves_with_the_clock_leaves_no_trail(quota_pool):
+    controls.configure_quota(DAILY)
+    for hour in range(40):
+        at = today("00:00:00") + hour * 3600
+        publish(quota_pool, at, 0, reset=at + WEEK)
+    assert decision()["daily_used_percent"] == 0 and decision()["jumps"] == []
+    publish(quota_pool, today("00:00:00") + 9 * 86400, 1, reset=today("00:00:00") + 10 * 86400)
+    assert len(stored_history()["seen"]["weeks"]) == 1, "weeks that ended are dropped"

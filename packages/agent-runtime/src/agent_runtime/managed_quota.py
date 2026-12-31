@@ -104,10 +104,15 @@ def record_observation(db, route: str, sample: dict, sampling: dict, prior: dict
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     history = decode_state(row[1]) if row[1] else {}
     weeks, jumps = _weeks(history), history.get("jumps", [])
-    last = weeks[-1] if weeks else None
+    seen, latest = history.get("seen") or {}, history.get("latest")
+    before = seen.get("reserved", latest["weekly"]["used_percent"]) if latest else 0
+    close = bool(latest) and (
+        sample["observed_at"] - latest["observed_at"] < sampling["max_age_seconds"]
+    )
     if history.get("date") != today:
         if weeks and sample["observed_at"] == midnight:
-            jumps = [*jumps, *_add(weeks, sample)]  # it closes the day before it
+            jumps = [*jumps, *_add(weeks, sample, close)]  # it closes the day before it
+            prior = None
         history = {"date": today, **_opening(db, route, midnight, history, sample, prior)}
         weeks = [] if history.get("reason") else [_reopened(week, prior) for week in weeks]
     elif history.get("baseline_at") is None and not history.get("reason"):
@@ -118,19 +123,27 @@ def record_observation(db, route: str, sample: dict, sampling: dict, prior: dict
             history["baseline_at"] = prior["observed_at"]
         else:
             history["reason"] = "daily-baseline-missing"
-    came = _add(weeks, sample)
+    known = len(weeks)
+    came = _add(weeks, sample, close)
     opened = history.get("baseline_at")
-    if came and opened is not None:
+    if 0 < known < len(weeks) and opened is not None:
         history["rolled_over"] = True
         if organizations_since(db, route, float(opened)) is None:
             # What the weeks show may be of two allowances.
-            weeks, came[0]["counted"] = weeks[-1:], None
+            weeks = weeks[-1:]
+            came = [{**jump, "counted": None} for jump in came]
             history.update(baseline_at=None, reason="daily-discontinuity")
     highest = weeks[-1]["highest"]
     # One reading is no proof that a week ended or a count fell, so the reserve waits for two.
-    reserved = (
-        max(highest, last["highest"]) if last and last["key"] != weeks[-1]["key"] else highest
-    )
+    reserved = highest if weeks[-1]["again"] else max(highest, before)
+    # A week that ended before today adds nothing and cannot show again.
+    weeks = [
+        week
+        for week in weeks
+        if week is weeks[-1]
+        or week["resets_at"] > sample["observed_at"]
+        or week["highest"] != week["opened"]
+    ]
     # Current minus baseline is the day's use, also for an older runtime sharing the store.
     counted = history.get("baseline_at") is not None
     history["baseline"] = float(Decimal(str(highest)) - _used(weeks)) if counted else None
@@ -153,50 +166,64 @@ def _weeks(history: dict) -> list[dict]:
     used, opened = latest["weekly"]["used_percent"], history.get("baseline")
     return [
         {
-            "key": latest["observed_at"],
             "resets_at": latest["weekly"]["resets_at"],
             "opened": used if opened is None else opened,
             "highest": used,
+            "again": True,
         }
     ]
 
 
-def _add(weeks: list[dict], sample: dict) -> list[dict]:
+def _add(weeks: list[dict], sample: dict, close: bool) -> list[dict]:
     """Count a reading in the week it goes on from, or open another one and say what jumped.
 
-    Every week counts its own use once, so a provider that changes its answer back and forth
-    neither adds up nor takes anything back.
+    Every week counts its own growth, so a provider that goes back to an answer it gave before
+    adds only what that one grew. `again` says that a week was read twice in a row.
     """
     used, resets_at = sample["weekly"]["used_percent"], sample["weekly"]["resets_at"]
+    last = weeks[-1] if weeks else None
     same = [week for week in weeks if _same_week(week["resets_at"], resets_at)]
     for week in same:
         week["resets_at"] = resets_at
+    # How much higher the reading is than each count of its week.
+    new = Decimal(str(used))
+    grew = [(new - Decimal(str(week["highest"])), week) for week in same]
+    fits = [(growth, week) for growth, week in grew if growth >= -SLIP_PERCENT]
+    fell = [-growth for growth, week in grew if growth < -SLIP_PERCENT]
     # Within one week a lower count is a restart, with the use since then, or a correction, taken
     # to hide no more use than it took back. All of a week not seen before counts.
-    new = Decimal(str(used))
-    fell = [gone for week in same if (gone := Decimal(str(week["highest"])) - new) > SLIP_PERCENT]
     counted = min([new, *fell]) if weeks else Decimal(0)
-    fits = [week for week in same if used >= week["highest"] - SLIP_PERCENT]
-    week = max(fits, key=lambda each: each["highest"], default=None)
-    # Of a week that fell and one it can go on from, a reading is of the one that explains it best.
-    if week and (not fell or new - Decimal(str(week["highest"])) <= counted):
+    growth, week = min(fits, key=lambda each: each[0], default=(None, None))
+    going_on = next((week for _, week in fits if week is last and week["again"]), None)
+    if going_on and not close:
+        week = going_on  # after a gap, all that the count read last grew is use
+    elif growth is not None and fell and growth > counted:
+        week = None  # one that fell explains the reading with less use
+    if week:
         # A slip back leaves the highest. The opening may have been rounded up the same way.
-        week.update(opened=min(week["opened"], used), highest=max(week["highest"], used))
-        weeks.remove(week)
-        weeks.append(week)
+        week["opened"] = min(week["opened"], used)
+        week["highest"] = max(week["highest"], used)
+        week["again"] = week is last
+        weeks[:] = [each for each in weeks if each is not week] + [week]
         return []
-    came = {"key": sample["observed_at"], "resets_at": resets_at}
-    jump = [
+    weeks.append(
+        {
+            "resets_at": resets_at,
+            "opened": float(new - counted),
+            "highest": used,
+            "again": False,
+        }
+    )
+    if last is None or not (used or last["highest"]):
+        return []  # nothing to compare with, or an idle week that moves with the clock
+    return [
         {
             "at": sample["observed_at"],
             "from": {"used_percent": last["highest"], "resets_at": last["resets_at"]},
             "to": {"used_percent": used, "resets_at": resets_at},
             "counted": float(counted),
         }
-        for last in weeks[-1:]
     ]
-    weeks.append({**came, "opened": float(new - counted), "highest": used})
-    return jump
 
 
 def _used(weeks: list[dict]) -> Decimal:
@@ -252,7 +279,9 @@ def invalidate_conflicting_opening(db, route: str, sample: dict) -> bool:
         return False
     used = sample["weekly"]["used_percent"]
     for week in _weeks(history):
-        highest = week["opened"] if sample["observed_at"] == opening_at else week["highest"]
+        highest = week["highest"]
+        if sample["observed_at"] == opening_at:  # it may have been rounded up
+            highest = min(highest, week["opened"] + SLIP_PERCENT)
         if _same_week(week["resets_at"], sample["weekly"]["resets_at"]):
             if week["opened"] <= used <= highest:
                 return False
