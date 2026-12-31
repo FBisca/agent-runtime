@@ -140,7 +140,8 @@ def test_a_check_has_no_issue_to_open(world):  # noqa: F811
     assert tui.CHECK_REPOSITORY == CHECK_REPOSITORY
 
 
-def test_a_popup_still_closes_where_only_the_browser_failed(world):  # noqa: F811
+def test_a_popup_still_closes_where_only_the_browser_failed(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(issue_list, "read", lambda _workspace: ISSUES)
     screen = listed(world, pick=True)
     for label, closes in ((tui.GITHUB, True), ("Investigate", False)):
         screen.outcomes = [{"label": label, "text": "no", "failed": True, "running": False}]
