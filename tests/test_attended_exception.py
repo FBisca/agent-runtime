@@ -1,5 +1,6 @@
 """The one attended readiness attempt over a daily discontinuity, on a frozen synthetic day."""
 
+import json
 import multiprocessing
 import os
 import signal
@@ -55,12 +56,17 @@ def read(at, weekly=40, short=10, account="local", organization=None, organizati
 
 
 def break_day(midnight=MIDNIGHT, max_age=300, account="local"):
-    """A day opened at its midnight whose usage then went down, and a fresh reading after that."""
+    """A day lost to a discontinuity, as earlier versions stored it, and a fresh reading after."""
     now, reading = controls.time.time(), {"account": account}
     controls.configure_sampling({})  # nothing read before this survives
     sampled(max_age, account)
     read(midnight, **reading)
     read(now - 1, **{**reading, "weekly": 30})
+    with controls.control_database(write=True) as db:
+        row = db.execute("SELECT history FROM quota WHERE route='claude-code'").fetchone()
+        lost = {"baseline": None, "baseline_at": None, "reason": "daily-discontinuity"}
+        history = json.dumps({**json.loads(row[0]), **lost})
+        db.execute("UPDATE quota SET history=? WHERE route='claude-code'", (history,))
     read(now, **{**reading, "weekly": 30})
 
 

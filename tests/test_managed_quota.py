@@ -248,25 +248,25 @@ def test_local_midnight_not_elapsed_hours_resets_the_daily_baseline(
     assert quota["state"] == "eligible"
 
 
-@pytest.mark.spec("Uncertain consumption")
-@pytest.mark.parametrize("discontinuity", ["weekly-reset", "unexplained-decrease"])
-def test_a_midday_discontinuity_cannot_restore_daily_allowance(quota_pool, discontinuity):
-    controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
-    weekly_reset = discontinuity == "weekly-reset"
-    opening_reset = instant("2026-03-08T12:00:00") if weekly_reset else None
-    publish(quota_pool, instant("2026-03-08T00:00:00"), 20, reset=opening_reset)
-    publish(
-        quota_pool, instant("2026-03-08T01:00:00"), 25 if weekly_reset else 35, reset=opening_reset
-    )
-    reset = instant("2026-03-15T12:00:00") if weekly_reset else None
-    publish(quota_pool, instant("2026-03-08T12:01:00"), 26 if weekly_reset else 1, reset=reset)
-    quota = decision()
-    assert quota.get("state") == "unknown", (
-        "a reset or unexplained decrease must not grant capacity"
-    )
-    assert quota["daily_used_percent"] is None
-    publish(quota_pool, instant("2026-03-08T13:00:00"), 27 if weekly_reset else 25, reset=reset)
-    assert decision()["state"] == "unknown", "later growth cannot repair missing reset evidence"
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.parametrize(
+    "opening_reset,seen,after",
+    [("2026-03-08T12:00:00", 25, 26), ("2026-03-10T00:00:00", 35, 1)],
+    ids=["weekly-reset", "unexplained-decrease"],
+)
+def test_a_midday_discontinuity_cannot_restore_daily_allowance(
+    quota_pool, opening_reset, seen, after
+):
+    controls.configure_quota(DAILY)
+    on_time = after == 26
+    publish(quota_pool, today("00:00:00"), 20, reset=instant(opening_reset))
+    publish(quota_pool, today("01:00:00"), seen, reset=instant(opening_reset))
+    reset = instant("2026-03-15T12:00:00") if on_time else None
+    publish(quota_pool, today("12:01:00"), after, reset=reset)
+    assert decision()["daily_used_percent"] == seen - 20 + after
+    assert decision()["reason"] == "daily-limit-reached"
+    publish(quota_pool, today("13:00:00"), 27, reset=reset)
+    assert decision()["daily_used_percent"] == seen - 20 + 27
 
 
 @pytest.mark.spec("Uncertain consumption")
@@ -543,20 +543,18 @@ def stored_history():
 @pytest.mark.parametrize(
     "zone,opening,charged,state",
     [
-        ("UTC", 90.1, 11.9, "eligible"),
-        ("America/New_York", 90.1, 11.9, "eligible"),
-        ("UTC", 20, 82, "held"),
+        ("UTC", 90.1, 7.9, "eligible"),
+        ("America/New_York", 90.1, 7.9, "eligible"),
+        ("UTC", 20, 78, "held"),
     ],
     ids=["utc", "daylight-saving-day", "early-opening"],
 )
-def test_a_bracketed_weekly_rollover_charges_the_whole_old_window_since_the_opening(
+def test_a_weekly_reset_adds_the_new_week_to_what_the_old_one_showed(
     quota_pool, zone, opening, charged, state
 ):
     reset = roll_over(quota_pool, opening=opening, zone=zone, identity=ORGANIZATION)
     quota = decision()
-    assert quota["daily_used_percent"] == charged, (
-        "the unseen tail is bounded by the old cap, never by the last reading before the reset"
-    )
+    assert quota["daily_used_percent"] == pytest.approx(charged)
     assert quota["state"] == state
     publish(quota_pool, reset + 30, 2, reset=reset + WEEK, identity=ORGANIZATION)
     controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": zone}})
@@ -570,7 +568,6 @@ def test_a_bracketed_weekly_rollover_charges_the_whole_old_window_since_the_open
     )
     publish(quota_pool, reset + 90, 5.5, reset=reset + WEEK, identity=ORGANIZATION)
     assert decision()["daily_used_percent"] == pytest.approx(charged + 3.5)
-    assert decision()["state"] == "held"
     tomorrow = instant("2026-03-09T00:00:00", zone)
     publish(quota_pool, tomorrow, 30, reset=reset + WEEK)
     publish(quota_pool, tomorrow + 60, 32, reset=reset + WEEK)
@@ -581,16 +578,12 @@ def test_a_bracketed_weekly_rollover_charges_the_whole_old_window_since_the_open
 @pytest.mark.parametrize(
     "problem",
     [
-        "stale-bracket",
-        "early-reset-unseen",
-        "gap-between-windows",
         "organization-changed",
         "no-opening",
-        "lost-before-the-reset",
         "conflict-before-the-reset",
     ],
 )
-def test_an_unproven_weekly_rollover_stays_unknown(quota_pool, problem):
+def test_a_weekly_reset_opens_no_day_that_was_lost(quota_pool, problem):
     controls.configure_quota({"pi-openai": {"daily_limit_percent": 15, "timezone": "UTC"}})
     reset = today("12:00:00")
     # A policy change after sampling still invalidates the opening. A late start alone does not.
@@ -599,17 +592,11 @@ def test_an_unproven_weekly_rollover_stays_unknown(quota_pool, problem):
         controls.configure_quota({"pi-openai": {"daily_limit_percent": 14, "timezone": "UTC"}})
     opened = today("01:00:00" if problem == "no-opening" else "00:00:00")
     publish(quota_pool, opened, 90, reset=reset, identity=ORGANIZATION)
-    if problem == "lost-before-the-reset":
-        publish(quota_pool, reset - 120, 80, reset=reset)
-    before = reset - {"stale-bracket": 90, "early-reset-unseen": 3600}.get(problem, 60)
+    before = reset - 60
     publish(quota_pool, before, 96, reset=reset)
     if problem == "conflict-before-the-reset":
         publish(quota_pool, before, 97, reset=reset)
     after, next_reset = reset + 30, reset + WEEK
-    if problem == "early-reset-unseen":  # it began 150 seconds after the last reading
-        after, next_reset = reset - 60, reset - 3450 + WEEK
-    elif problem == "gap-between-windows":
-        next_reset += 30
     other = {"organization": "Beta", "organization_id": "beta"}
     publish(
         quota_pool,
@@ -619,7 +606,7 @@ def test_an_unproven_weekly_rollover_stays_unknown(quota_pool, problem):
         identity=other if problem == "organization-changed" else None,
     )
     quota = decision()
-    assert quota["state"] == "unknown", "no trustworthy evidence covers both sides of this reset"
+    assert quota["state"] == "unknown", "nothing shows what this day used before"
     assert quota["daily_used_percent"] is None
     publish(quota_pool, after + 60, 3, reset=next_reset)
     publish(quota_pool, after + 120, 4, reset=next_reset)
@@ -645,7 +632,7 @@ def test_a_week_that_starts_early_counts_the_use_before_and_after_it(quota_pool,
     publish(quota_pool, noon + 180, 11, reset=early)
     assert decision()["reason"] == "daily-limit-reached"
     publish(quota_pool, noon + 270, 5, reset=early)
-    assert decision()["state"] == "unknown", "a real decrease still loses the day"
+    assert decision()["daily_used_percent"] == 20, "a decrease gives nothing back"
 
 
 @pytest.mark.spec("All-use daily allowance")
@@ -661,14 +648,6 @@ def test_a_week_that_started_early_before_midnight_bounds_the_day_by_itself(
     publish(quota_pool, instant(f"2026-03-07T{seen}"), 61)
     publish(quota_pool, today("00:01:00"), used, reset=instant(starts) + WEEK)
     assert decision()["daily_used_percent"] == used, "no use of today is outside the new week"
-
-
-@pytest.mark.spec("Uncertain consumption")
-def test_an_early_week_whose_start_nobody_saw_opens_no_day(quota_pool):
-    controls.configure_quota(DAILY)
-    publish(quota_pool, instant("2026-03-07T18:00:00"), 61)
-    publish(quota_pool, today("09:00:00"), 2, reset=today("08:00:00") + WEEK)
-    assert decision()["state"] == "unknown", "what the old week lost since midnight is unseen"
 
 
 @pytest.mark.spec("Uncertain consumption")
@@ -707,7 +686,8 @@ def test_slips_do_not_add_up_to_an_allowance(quota_pool):
     controls.configure_quota(DAILY)
     for at, used in (("00:00:00", 20), ("00:03:00", 34), ("00:06:00", 33), ("00:09:00", 32)):
         publish(quota_pool, today(at), used)
-    assert decision()["state"] == "unknown", "it is compared with the highest, not with the last"
+    assert decision()["daily_used_percent"] == 16, "compared with the highest, not with the last"
+    assert decision()["state"] == "held"
 
 
 @pytest.mark.spec("All-use daily allowance")
@@ -738,20 +718,17 @@ def test_a_slip_near_the_opening_hides_no_point_of_the_day(quota_pool, readings)
 
 
 @pytest.mark.spec("Uncertain consumption")
-def test_a_slip_lifts_no_reserve(quota_pool):
+@pytest.mark.parametrize("lost", [False, True], ids=["counted-day", "lost-day"])
+def test_a_slip_lifts_no_reserve(quota_pool, lost):
     controls.configure_quota({"pi-openai": {**DAILY["pi-openai"], "reserve_percent": 30}})
+    if lost:  # a changed setting loses a day that has a reading
+        publish(quota_pool, instant("2026-03-07T23:00:00"), 60)
+        controls.configure_quota({"pi-openai": {**DAILY["pi-openai"], "daily_limit_percent": 14}})
+        controls.configure_quota({"pi-openai": {**DAILY["pi-openai"], "reserve_percent": 30}})
     for at, used in (("00:00:00", 60), ("00:03:00", 70), ("00:06:00", 69)):
         publish(quota_pool, today(at), used)
     assert decision()["reason"] == "weekly-reserve-reached"
-
-
-@pytest.mark.spec("Uncertain consumption")
-def test_an_old_week_shown_long_after_the_new_one_began_proves_nothing(quota_pool):
-    controls.configure_quota(DAILY)
-    publish(quota_pool, today("00:00:00"), 61)
-    publish(quota_pool, today("12:03:00"), 61)
-    publish(quota_pool, today("12:04:00"), 0, reset=today("12:00:00") + WEEK)
-    assert decision()["state"] == "unknown", "what it showed may be as old as the new week"
+    assert (decision()["daily_used_percent"] is None) is lost
 
 
 @pytest.mark.spec("Uncertain consumption")
@@ -814,8 +791,6 @@ def test_late_evidence_after_a_rollover_is_checked_against_the_new_window(
     assert decision()["state"] == state
     publish(quota_pool, reset + 90, 3, reset=reset + WEEK)
     assert decision()["state"] == state
-    publish(quota_pool, reset + 120, 1, reset=reset + WEEK)
-    assert decision()["state"] == "unknown", "a decrease inside the new window is unexplained"
 
 
 @pytest.mark.spec("All-use daily allowance")
@@ -857,8 +832,6 @@ def test_an_earlier_days_newest_reading_charges_the_whole_gap(quota_pool, route,
 @pytest.mark.parametrize(
     "problem",
     [
-        "another-window",
-        "decreased",
         "organization-changed",
         "organizations-disagree",
         "disputed-reading",
@@ -877,8 +850,7 @@ def test_an_untrustworthy_earlier_reading_cannot_open_the_day(quota_pool, gap, p
     publish(
         quota_pool,
         midnight + 60,
-        18 if problem == "decreased" else 25,
-        reset=instant("2026-03-11T00:00:00") if problem == "another-window" else None,
+        25,
         identity=identity,
     )
     assert decision()["state"] == "unknown", "no trustworthy bound covers this day"
@@ -935,3 +907,133 @@ def test_late_evidence_inside_the_gap_is_checked_against_its_bounds(
         received_at=today("08:01:00"),
     )
     assert decision()["state"] == state
+
+
+def readings(clock, *given):
+    """Publish (time, used, days until the week ends); a time without a date is of today."""
+    for at, used, ends in given:
+        moment = instant(at) if "T" in at else today(at)
+        publish(clock, moment, used, reset=today("12:00:00") + ends * 86400)
+
+
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.parametrize(
+    "odd,counted",
+    [
+        (("12:03:00", 3, 5), 8),
+        (("12:03:00", 3, 2), 8),
+        (("18:00:00", 3, 5), 8),
+        (("12:03:00", 22, 3), 7),
+        (("12:03:00", 1, 3), 6),
+        (("12:03:00", 0, 3), 5),
+    ],
+    ids=["later-week", "earlier-week", "after-a-sleep", "correction", "restart", "to-nothing"],
+)
+def test_an_odd_reading_adds_to_the_day_and_never_loses_it(quota_pool, odd, counted):
+    controls.configure_quota(DAILY)
+    readings(quota_pool, ("00:00:00", 19, 3), ("12:00:00", 24, 3), odd)
+    assert decision()["daily_used_percent"] == counted, "what was counted, and what it shows"
+    assert decision()["state"] == "eligible"
+    at, used, ends = odd
+    later = "18:03:00" if at.startswith("18") else "12:06:00"
+    readings(quota_pool, (later, used + 4, ends))
+    assert decision()["daily_used_percent"] == counted + 4, "and the day goes on from there"
+
+
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.parametrize(
+    "odd,counted",
+    [(("00:01:00", 3, 5), 3), (("09:00:00", 3, 5), 3), (("00:01:00", 57, 3), 3)],
+    ids=["another-week", "after-a-sleep", "correction"],
+)
+def test_an_odd_first_reading_of_the_day_opens_it(quota_pool, odd, counted):
+    controls.configure_quota(DAILY)
+    readings(quota_pool, ("2026-03-07T23:58:00", 60, 3), odd)
+    assert decision()["daily_used_percent"] == counted
+
+
+@pytest.mark.spec("All-use daily allowance")
+@pytest.mark.parametrize("odd", [(2, 5), (0, 3)], ids=["another-week", "the-same-week"])
+@pytest.mark.parametrize(
+    "start", ["2026-03-08T12:00:00", "2026-03-07T23:58:30", "2026-03-07T23:59:30"]
+)
+def test_one_wrong_reading_that_goes_back_is_undone(quota_pool, odd, start):
+    controls.configure_quota(DAILY)
+    begun = instant(start)
+    publish(quota_pool, begun - 86400, 55, reset=today("12:00:00") + 3 * 86400)
+    if start.endswith("12:00:00"):
+        publish(quota_pool, today("00:00:00"), 58, reset=today("12:00:00") + 3 * 86400)
+    before = 60
+    for after, used, ends in ((0, before, 3), (60, *odd), (120, 61, 3), (180, 63, 3)):
+        publish(quota_pool, begun + after, used, reset=today("12:00:00") + ends * 86400)
+    counted = 5 if start.endswith("12:00:00") else 3
+    assert decision()["daily_used_percent"] == counted, "only what the week itself shows"
+
+
+@pytest.mark.spec("Uncertain consumption")
+def test_a_count_that_grew_back_slowly_is_not_undone(quota_pool):
+    controls.configure_quota(DAILY)
+    readings(quota_pool, ("00:00:00", 9, 3), ("08:00:00", 10, 3), ("08:02:00", 0, 3))
+    readings(quota_pool, ("12:00:00", 11, 3))
+    assert decision()["daily_used_percent"] == 12, "1 before the restart and 11 after it"
+
+
+@pytest.mark.spec("All-use daily allowance")
+def test_two_weeks_reported_in_turn_do_not_pile_up(quota_pool):
+    controls.configure_quota(DAILY)
+    readings(quota_pool, ("00:00:00", 60, 3))
+    for minute in range(3, 33, 6):
+        readings(quota_pool, (f"00:{minute:02}:00", 4, 5), (f"00:{minute + 3:02}:00", 60, 3))
+    assert decision()["daily_used_percent"] == 0
+    readings(quota_pool, ("00:40:00", 5, 5))
+    assert decision()["daily_used_percent"] == 5
+
+
+@pytest.mark.spec("Uncertain consumption")
+def test_the_operator_can_see_what_jumped_and_when(quota_pool):
+    controls.configure_quota(DAILY)
+    week = today("12:00:00") + 3 * 86400
+    readings(quota_pool, ("00:00:00", 19, 3), ("12:00:00", 24, 3), ("12:03:00", 3, 5))
+    jump = {
+        "at": today("12:03:00"),
+        "from": {"used_percent": 24, "resets_at": week},
+        "to": {"used_percent": 3, "resets_at": week + 2 * 86400},
+        "counted": 3,
+    }
+    assert decision()["jumps"] == [jump]
+    readings(quota_pool, ("12:05:00", 24, 3))
+    assert decision()["jumps"] == [{**jump, "undone": True}]
+    publish(quota_pool, instant("2026-03-09T00:01:00"), 25, reset=week)
+    assert decision()["jumps"], "it is still there the next day"
+    for minute in range(2, 60, 2):
+        at = instant(f"2026-03-09T00:{minute:02}:00")
+        publish(quota_pool, at, 1, reset=week + minute * 3600)
+    assert len(decision()["jumps"]) == 20, "the last twenty are kept"
+
+
+@pytest.mark.spec("Uncertain consumption")
+@pytest.mark.parametrize("odd", [(3, 5), (3, 3)], ids=["another-week", "the-same-week"])
+def test_an_odd_reading_of_another_organization_still_loses_the_day(quota_pool, odd):
+    controls.configure_quota(DAILY)
+    used, ends = odd
+    week = today("12:00:00")
+    publish(quota_pool, today("00:00:00"), 19, reset=week + 3 * 86400, identity=ORGANIZATION)
+    publish(
+        quota_pool,
+        today("12:03:00"),
+        used,
+        reset=week + ends * 86400,
+        identity={"organization": "Beta", "organization_id": "beta"},
+    )
+    assert decision()["reason"] == "daily-discontinuity"
+    assert decision()["jumps"][-1]["counted"] is None
+
+
+@pytest.mark.spec("All-use daily allowance")
+def test_a_week_whose_end_drifts_by_seconds_is_one_week(quota_pool):
+    controls.configure_quota(DAILY)
+    for minute in range(0, 30, 3):
+        reset = today("12:00:00") + 3 * 86400 + minute * 20
+        publish(quota_pool, today(f"00:{minute:02}:00"), 60, reset=reset)
+    assert decision()["daily_used_percent"] == 0
+    assert decision()["jumps"] == []

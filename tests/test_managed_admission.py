@@ -220,18 +220,18 @@ def test_fresh_admission_is_durable_before_the_first_launch_effect(
 
 @pytest.mark.spec("All-use daily allowance")
 @pytest.mark.spec("Uncertain consumption")
-@pytest.mark.parametrize("gap,admitted", [(60, True), (120, False)], ids=["bracketed", "stale"])
-def test_admission_follows_the_weekly_rollover_evidence(pool, monkeypatch, gap, admitted):
+@pytest.mark.parametrize("used,admitted", [(2, True), (9, False)], ids=["below", "at-the-limit"])
+def test_admission_counts_the_day_across_a_weekly_reset(pool, monkeypatch, used, admitted):
     monkeypatch.setattr(controls, "dispatch_available", lambda: True)
     midnight = (time.time() // 86400 + 1) * 86400
     reset = midnight + 3600
     clock = [midnight]
     monkeypatch.setattr(controls.time, "time", lambda: clock[0])
     controls.configure_quota({"claude-code": {"daily_limit_percent": 15, "timezone": "UTC"}})
-    for at, used, window in (
+    for at, shown, window in (
         (midnight, 90, reset),
         (reset - 30, 96, reset),
-        (reset - 30 + gap, 2, reset + 604800),
+        (reset + 30, used, reset + 604800),
     ):
         clock[0] = at
         controls.publish_observation(
@@ -241,14 +241,14 @@ def test_admission_follows_the_weekly_rollover_evidence(pool, monkeypatch, gap, 
                 "account": "local",
                 "observed_at": at,
                 "short": {"used_percent": 10, "window_minutes": 300, "resets_at": at + 300},
-                "weekly": {"used_percent": used, "window_minutes": 10080, "resets_at": window},
+                "weekly": {"used_percent": shown, "window_minutes": 10080, "resets_at": window},
             },
             started_at=at,
         )
     if admitted:
         assert admission.reserve(**request("after-reset"))
     else:
-        with pytest.raises(admission.AdmissionError, match="daily-discontinuity"):
+        with pytest.raises(admission.AdmissionError, match="daily-limit-reached"):
             admission.reserve(**request("after-reset"))
 
 
