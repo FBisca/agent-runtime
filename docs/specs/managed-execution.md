@@ -91,17 +91,17 @@ The controller SHALL limit all observed consumption from the local day's opening
 - WHEN the local day rolls over across a daylight saving transition with a proven boundary reading
 - THEN the new day uses that baseline rather than a rolling 24-hour total
 
-#### Scenario: a reading does not follow from the last one, because it is of another weekly window or shows over one point less use of the same one
-- WHEN a reading does not follow from the last one, because it is of another weekly window or shows over one point less use of the same one
+#### Scenario: a reading is of a weekly window not seen that day, or shows over one point less use than its own window did
+- WHEN a reading is of a weekly window not seen that day, or shows over one point less use than its own window did
 - THEN daily use keeps what it counted before and adds what the reading shows: all use of another window, and in the same one the smaller of the new count and the decrease
 
-#### Scenario: the first reading of a local day does not follow from the last one of an earlier day
-- WHEN the first reading of a local day does not follow from the last one of an earlier day
+#### Scenario: the first reading of a local day is of a window not seen before, or shows over one point less use than its own window did
+- WHEN the first reading of a local day is of a window not seen before, or shows over one point less use than its own window did
 - THEN the day opens with only what that first reading adds
 
-#### Scenario: a reading goes on from the one before such a jump, in a window that never ended or within twice the freshness limit
-- WHEN a reading goes on from the one before such a jump, in a window that never ended or within twice the freshness limit
-- THEN the jump is undone and only the use that window itself shows counts
+#### Scenario: later readings go back to a window or a count that was already seen
+- WHEN later readings go back to a window or a count that was already seen
+- THEN each counts its own use once, whichever explains the reading with the least use, so that readings in turn neither add up nor give anything back
 
 #### Scenario: a reading of the same window is at most one point lower than the highest one
 - WHEN a reading of the same window is at most one point lower than the highest one
@@ -126,9 +126,9 @@ The controller SHALL withhold daily permission where readings may belong to anot
 - WHEN a daily limit is active with no trustworthy opening observation
 - THEN the result is unknown until a trustworthy reading can open the day; a binding change, dispute or lost opening cannot grant a new allowance
 
-#### Scenario: readings do not follow from each other
-- WHEN readings do not follow from each other
-- THEN the status says when, both readings and what was counted, for the last twenty, so that the operator can see what the provider reported
+#### Scenario: a reading adds use because it does not follow from the last one
+- WHEN a reading adds use because it does not follow from the last one
+- THEN the status says when, both readings and what was counted, for the last twenty, also after the day is lost, so that the operator can see what the provider reported
 
 #### Scenario: the newest reading of an earlier day bounds consumption across midnight in the same weekly window
 - WHEN the newest reading of an earlier day bounds consumption across midnight in the same weekly window
@@ -150,12 +150,16 @@ The controller SHALL withhold daily permission where readings may belong to anot
 - WHEN a day that already lost its opening receives a fresh pair of readings around a weekly reset
 - THEN the day stays unknown
 
-#### Scenario: an ended-window reading observed at or after the opening arrives after the reset was accepted, even one repeating an earlier reading
-- WHEN an ended-window reading observed at or after the opening arrives after the reset was accepted, even one repeating an earlier reading
-- THEN daily permission is withheld
+#### Scenario: a late reading observed at or after the opening shows more or less than its window showed that day
+- WHEN a late reading observed at or after the opening shows more or less than its window showed that day
+- THEN daily permission is withheld, while one that agrees with its window changes nothing
 
 ### Requirement: Independent provider limits
 The controller SHALL enforce every configured rule for the resolved subscription without substituting another route.
+
+#### Scenario: one reading ends a window or lowers its count while the reserve was reached
+- WHEN one reading ends a window or lowers its count while the reserve was reached
+- THEN the reserve holds until a second reading in a row says the same
 
 #### Scenario: either the weekly or short window is at or below the configured reserve
 - WHEN either the weekly or short window is at or below the configured reserve

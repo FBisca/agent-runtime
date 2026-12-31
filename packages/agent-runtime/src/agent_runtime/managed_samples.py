@@ -21,6 +21,11 @@ READ_REASONS = {
 }
 # The plans a person holds alone; a team or enterprise one belongs to an organization.
 PERSONAL_PLANS = ("pro", "max")
+# Clears what a day counted, and keeps the jumps in it that can say why it was lost.
+FORGET = (
+    "CASE WHEN json_extract(history,'$.jumps') IS NOT NULL "
+    "THEN json_object('jumps',json_extract(history,'$.jumps')) END"
+)
 
 
 def number(value) -> TypeGuard[int | float]:
@@ -223,7 +228,7 @@ def note_organization(db, route: str, sample: dict, observed_at: float) -> None:
         # Both bounds compare readings across time, which only holds within one organization.
         if (history.get("carried") or history.get("rolled_over")) and opened is not None:
             if organizations_since(db, route, opened) is None:
-                db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
+                db.execute(f"UPDATE quota SET history={FORGET} WHERE route=?", (route,))
 
 
 def organization_evidence_at(db, route: str) -> dict | None:
@@ -435,7 +440,7 @@ def accept_observation(db, route: str, sample: dict, previous: dict | None, conf
         )
         if sample.get("weekly") != previous.get("weekly"):
             # A later sample cannot reconstruct usage hidden by a contradictory weekly reading.
-            db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
+            db.execute(f"UPDATE quota SET history={FORGET} WHERE route=?", (route,))
         return "conflicting-observation"
     elif sample["observed_at"] < previous["observed_at"]:
         from .managed_quota import invalidate_conflicting_opening

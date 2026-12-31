@@ -16,7 +16,7 @@ from datetime import datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from .managed_samples import ROUTES, decode_state, number, operator, organizations_since
+from .managed_samples import FORGET, ROUTES, decode_state, number, operator, organizations_since
 
 # A provider rounds what it reports, so two readings of the same use can be this far apart.
 SLIP_PERCENT = 1
@@ -51,7 +51,7 @@ def configure_quota(routes: dict, *, version: int = 1) -> dict:
             )
             db.execute(
                 "INSERT INTO quota(route,config) VALUES (?,?) ON CONFLICT(route) DO UPDATE SET "
-                "history=CASE WHEN ? THEN history END, config=excluded.config",
+                f"history=CASE WHEN ? THEN history ELSE {FORGET} END, config=excluded.config",
                 (route, json.dumps(policy, sort_keys=True), compatible),
             )
     return controls.operator_request("status")
@@ -100,172 +100,163 @@ def record_observation(db, route: str, sample: dict, sampling: dict, prior: dict
     if "daily_limit_percent" not in policy or "weekly" not in sample:
         return
     local = datetime.fromtimestamp(sample["observed_at"], ZoneInfo(policy["timezone"]))
+    today = local.date().isoformat()
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
     history = decode_state(row[1]) if row[1] else {}
-    before = history.pop("before", None)
-    if before and history.get("baseline") is not None:
-        if _came_back(before["latest"], history["latest"], sample, sampling):
-            history.update(before)
-            history["jumps"][-1]["undone"] = True
-            prior = before["latest"]
-        elif not _same_week(before["latest"], history["latest"]):
-            history["before"] = before  # the week it left can still show again
-    history = _opening(db, route, local, history, sample, prior)
-    previous = history.get("latest")
-    opened = history.get("baseline_at") is not None
-    if previous and opened and _jumped(previous, sample):
-        _count_jump(db, route, history, sample)
-    elif previous and slipped(previous, sample):
-        # The higher reading stands, so that slips one after another add up to no allowance.
-        # The opening may have been rounded up the same way, so it takes the lower one.
-        if opened:
-            history["baseline"] = min(history["baseline"], sample["weekly"]["used_percent"])
-        highest = {**sample["weekly"], "used_percent": previous["weekly"]["used_percent"]}
-        sample = {**sample, "weekly": highest}
-    history["latest"] = sample
+    weeks, jumps = _weeks(history), history.get("jumps", [])
+    last = weeks[-1] if weeks else None
+    if history.get("date") != today:
+        if weeks and sample["observed_at"] == midnight:
+            jumps = [*jumps, *_add(weeks, sample)]  # it closes the day before it
+        history = {"date": today, **_opening(db, route, midnight, history, sample, prior)}
+        weeks = [] if history.get("reason") else [_reopened(week, prior) for week in weeks]
+    elif history.get("baseline_at") is None and not history.get("reason"):
+        # Older publishers retained only the newest weekly reading. Anchor once, before
+        # comparing the new reading.
+        anchored = prior is not None and history.get("latest") == prior
+        if anchored and organizations_since(db, route, midnight) is not None:
+            history["baseline_at"] = prior["observed_at"]
+        else:
+            history["reason"] = "daily-baseline-missing"
+    came = _add(weeks, sample)
+    opened = history.get("baseline_at")
+    if came and opened is not None:
+        history["rolled_over"] = True
+        if organizations_since(db, route, float(opened)) is None:
+            # What the weeks show may be of two allowances.
+            weeks, came[0]["counted"] = weeks[-1:], None
+            history.update(baseline_at=None, reason="daily-discontinuity")
+    highest = weeks[-1]["highest"]
+    # One reading is no proof that a week ended or a count fell, so the reserve waits for two.
+    reserved = (
+        max(highest, last["highest"]) if last and last["key"] != weeks[-1]["key"] else highest
+    )
+    # Current minus baseline is the day's use, also for an older runtime sharing the store.
+    counted = history.get("baseline_at") is not None
+    history["baseline"] = float(Decimal(str(highest)) - _used(weeks)) if counted else None
+    history["latest"] = {**sample, "weekly": {**sample["weekly"], "used_percent": highest}}
+    history["seen"] = {"at": sample["observed_at"], "weeks": weeks, "reserved": reserved}
+    if jumps or came:
+        history["jumps"] = [*jumps, *came][-JUMPS_KEPT:]
     db.execute("UPDATE quota SET history=? WHERE route=?", (json.dumps(history), route))
 
 
-def _count_jump(db, route: str, history: dict, sample: dict) -> None:
-    """Add a reading that does not follow from the last one to what the day counted before it.
+def _weeks(history: dict) -> list[dict]:
+    """The weekly counts seen today, the current one last: where today's use of each starts and the
+    highest it read. A count that fell within its week goes on as another one."""
+    latest, seen = history.get("latest"), history.get("seen")
+    if not latest:
+        return []
+    if seen and seen["at"] == latest["observed_at"]:
+        return seen["weeks"]
+    # Written by a runtime that knows one week alone.
+    used, opened = latest["weekly"]["used_percent"], history.get("baseline")
+    return [
+        {
+            "key": latest["observed_at"],
+            "resets_at": latest["weekly"]["resets_at"],
+            "opened": used if opened is None else opened,
+            "highest": used,
+        }
+    ]
 
-    Only use between the two readings can go unseen. The opening is restated in the new reading's
-    scale and can be negative: current minus baseline stays the day's use, also for an older
-    runtime sharing the store. An allowance that may be another organization's is not added.
+
+def _add(weeks: list[dict], sample: dict) -> list[dict]:
+    """Count a reading in the week it goes on from, or open another one and say what jumped.
+
+    Every week counts its own use once, so a provider that changes its answer back and forth
+    neither adds up nor takes anything back.
     """
-    previous = history["latest"]
-    old, new = (Decimal(str(each["weekly"]["used_percent"])) for each in (previous, sample))
-    # In one week a lower count is a correction or a restart, and neither used more than this.
-    counted = min(new, old - new) if _same_week(previous, sample) else new
-    jump = {
-        "at": sample["observed_at"],
-        "from": {key: previous["weekly"][key] for key in ("used_percent", "resets_at")},
-        "to": {key: sample["weekly"][key] for key in ("used_percent", "resets_at")},
-        "counted": float(counted),
-    }
-    if organizations_since(db, route, history["baseline_at"]) is None:
-        jump["counted"] = None
-        history.update(baseline=None, baseline_at=None, reason="daily-discontinuity")
-    else:
-        history["before"] = {"latest": previous, "baseline": history["baseline"]}
-        used = old - Decimal(str(history["baseline"])) + counted
-        history.update(baseline=float(new - used), rolled_over=True)
-    history["jumps"] = [*history.get("jumps", []), jump][-JUMPS_KEPT:]
+    used, resets_at = sample["weekly"]["used_percent"], sample["weekly"]["resets_at"]
+    same = [week for week in weeks if _same_week(week["resets_at"], resets_at)]
+    for week in same:
+        week["resets_at"] = resets_at
+    # Within one week a lower count is a restart, with the use since then, or a correction, taken
+    # to hide no more use than it took back. All of a week not seen before counts.
+    new = Decimal(str(used))
+    fell = [gone for week in same if (gone := Decimal(str(week["highest"])) - new) > SLIP_PERCENT]
+    counted = min([new, *fell]) if weeks else Decimal(0)
+    fits = [week for week in same if used >= week["highest"] - SLIP_PERCENT]
+    week = max(fits, key=lambda each: each["highest"], default=None)
+    # Of a week that fell and one it can go on from, a reading is of the one that explains it best.
+    if week and (not fell or new - Decimal(str(week["highest"])) <= counted):
+        # A slip back leaves the highest. The opening may have been rounded up the same way.
+        week.update(opened=min(week["opened"], used), highest=max(week["highest"], used))
+        weeks.remove(week)
+        weeks.append(week)
+        return []
+    came = {"key": sample["observed_at"], "resets_at": resets_at}
+    jump = [
+        {
+            "at": sample["observed_at"],
+            "from": {"used_percent": last["highest"], "resets_at": last["resets_at"]},
+            "to": {"used_percent": used, "resets_at": resets_at},
+            "counted": float(counted),
+        }
+        for last in weeks[-1:]
+    ]
+    weeks.append({**came, "opened": float(new - counted), "highest": used})
+    return jump
 
 
-def _opening(db, route, local, history, sample, prior) -> dict:  # noqa: PLR0913
-    """Return the day's ledger. An invalidated ledger is not a new subscription."""
-    date = local.date().isoformat()
-    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-    if history.get("date") != date:
-        first = (
-            not history
-            and prior is None
-            and not db.execute(
-                "SELECT 1 FROM sampling_reset WHERE route=? AND observed_at>=?", (route, midnight)
-            ).fetchone()
-        )
-        previous, kept = history.get("latest"), history
-        history = {"date": date, "baseline": None, "baseline_at": None}
-        if "jumps" in kept:
-            history["jumps"] = kept["jumps"]
-        if sample["observed_at"] == midnight or (
-            first and organizations_since(db, route, midnight) is not None
-        ):
-            history.update(
-                baseline=sample["weekly"]["used_percent"], baseline_at=sample["observed_at"]
-            )
-        # No age limit: all use since the last reading counts toward today, however old it is.
-        elif (
-            previous
-            and previous["observed_at"] < midnight
-            and organizations_since(db, route, previous["observed_at"]) is not None
-        ):
-            history.update(
-                baseline=previous["weekly"]["used_percent"],
-                baseline_at=previous["observed_at"],
-                carried=True,
-            )
-            if _jumped(previous, sample):
-                history["latest"] = previous
-            else:
-                # `prior` is the last reading as it came, where the ledger kept a higher one.
-                read = [each for each in (previous, sample, prior) if each and "weekly" in each]
-                history["baseline"] = min(
-                    each["weekly"]["used_percent"] for each in read if _same_week(each, sample)
-                )
-        else:
-            # Distinguish withheld openings from a legacy monitor's unmarked, unopened day.
-            history["reason"] = "daily-baseline-missing"
-    elif history.get("baseline") is None and not history.get("reason"):
-        # Older publishers retained only the newest weekly reading. Anchor once, before
-        # comparing the new reading, so a decrease or unproven reset still invalidates it.
-        if (
-            prior
-            and history.get("latest") == prior
-            and organizations_since(db, route, midnight) is not None
-        ):
-            history.update(
-                baseline=prior["weekly"]["used_percent"], baseline_at=prior["observed_at"]
-            )
-        else:
-            history["reason"] = "daily-baseline-missing"
-    return history
+def _used(weeks: list[dict]) -> Decimal:
+    each = (Decimal(str(week["highest"])) - Decimal(str(week["opened"])) for week in weeks)
+    return sum(each, Decimal(0))
 
 
-def _same_week(one: dict, other: dict) -> bool:
-    return abs(one["weekly"]["resets_at"] - other["weekly"]["resets_at"]) <= SAME_WEEK_SECONDS
+def _reopened(week: dict, prior: dict | None) -> dict:
+    """A week on a new day. The last reading as it came opens it, where the ledger kept a higher."""
+    opened, weekly = week["highest"], (prior or {}).get("weekly")
+    if weekly and _same_week(week["resets_at"], weekly["resets_at"]):
+        if opened - SLIP_PERCENT <= weekly["used_percent"]:
+            opened = min(opened, weekly["used_percent"])
+    return {**week, "opened": opened}
 
 
-def _jumped(previous: dict, sample: dict) -> bool:
-    """Whether a reading does not follow from the last one: another week, or a lower count."""
-    old, new = previous["weekly"]["used_percent"], sample["weekly"]["used_percent"]
-    return not _same_week(previous, sample) or (new < old and not slipped(previous, sample))
-
-
-def _came_back(before: dict, odd: dict, sample: dict, sampling: dict) -> bool:
-    """Whether a reading goes on from the one before a jump, so that the jump was no use at all.
-
-    A week only shows again if it never ended. A count that fell and rose within one week says so
-    only at once, since a restarted one could have grown back by then."""
-    old, new = before["weekly"]["used_percent"], sample["weekly"]["used_percent"]
-    at_once = sample["observed_at"] - before["observed_at"] < 2 * sampling["max_age_seconds"]
-    return (
-        _same_week(before, sample)
-        and (new >= old or slipped(before, sample))
-        and (at_once or not _same_week(odd, sample))
+def _opening(db, route, midnight, history, sample, prior) -> dict:  # noqa: PLR0913
+    """From when a new day counts, or why it cannot. A lost ledger is not a new subscription."""
+    previous = history.get("latest")
+    first = (
+        previous is None
+        and "date" not in history
+        and prior is None
+        and not db.execute(
+            "SELECT 1 FROM sampling_reset WHERE route=? AND observed_at>=?", (route, midnight)
+        ).fetchone()
     )
+    if sample["observed_at"] == midnight or (
+        first and organizations_since(db, route, midnight) is not None
+    ):
+        return {"baseline_at": sample["observed_at"]}
+    # No age limit: all use since the last reading counts toward today, however old it is.
+    if (
+        previous
+        and previous["observed_at"] < midnight
+        and organizations_since(db, route, previous["observed_at"]) is not None
+    ):
+        return {"baseline_at": previous["observed_at"], "carried": True}
+    # Distinguish withheld openings from a legacy monitor's unmarked, unopened day.
+    return {"baseline_at": None, "reason": "daily-baseline-missing"}
 
 
-def slipped(previous: dict, sample: dict) -> bool:
-    """Whether the same window reads up to one point lower, as a provider's rounded count can."""
-    old, new = previous["weekly"], sample["weekly"]
-    return (
-        _same_week(previous, sample)
-        and 0
-        < Decimal(str(old["used_percent"])) - Decimal(str(new["used_percent"]))
-        <= SLIP_PERCENT
-    )
+def _same_week(one: float, other: float) -> bool:
+    return abs(one - other) <= SAME_WEEK_SECONDS
 
 
 def invalidate_conflicting_opening(db, route: str, sample: dict) -> bool:
-    """Late weekly evidence must agree with the retained daily interval's bounds."""
+    """Late weekly evidence must agree with what one of the day's weeks already showed."""
     row = db.execute("SELECT history FROM quota WHERE route=?", (route,)).fetchone()
-    if row is None or row[0] is None:
-        return False
-    history = decode_state(row[0])
+    history = decode_state(row[0]) if row and row[0] else {}
     opening_at = history.get("baseline_at")
     if opening_at is None or sample["observed_at"] < opening_at:
         return False
-    latest_weekly = history["latest"]["weekly"]
-    maximum = (
-        history["baseline"]
-        if sample["observed_at"] == opening_at
-        else latest_weekly["used_percent"]
-    )
-    same_window = _same_week(sample, history["latest"])
-    if same_window and history["baseline"] <= sample["weekly"]["used_percent"] <= maximum:
-        return False
-    db.execute("UPDATE quota SET history=NULL WHERE route=?", (route,))
+    used = sample["weekly"]["used_percent"]
+    for week in _weeks(history):
+        highest = week["opened"] if sample["observed_at"] == opening_at else week["highest"]
+        if _same_week(week["resets_at"], sample["weekly"]["resets_at"]):
+            if week["opened"] <= used <= highest:
+                return False
+    db.execute(f"UPDATE quota SET history={FORGET} WHERE route=?", (route,))
     return True
 
 
@@ -276,6 +267,15 @@ def _standing(history: dict, observation: dict) -> dict:
         return observation
     used = max(kept["used_percent"], weekly["used_percent"])
     return {**observation, "weekly": {**weekly, "used_percent": used}}
+
+
+def _reserved(history: dict, observation: dict) -> dict:
+    """The observation with the weekly use that the reserve is judged by."""
+    seen = history.get("seen") or {}
+    if "weekly" not in observation or seen.get("at") != observation["observed_at"]:
+        return observation
+    weekly = {**observation["weekly"], "used_percent": seen["reserved"]}
+    return {**observation, "weekly": weekly}
 
 
 def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> dict:
@@ -325,6 +325,7 @@ def evaluate_quota(policy: dict, provider: dict, history: dict, now: float) -> d
             result.update(state="eligible", available=True, reason="ok")
     if "daily_limit_percent" not in policy:
         result.update(state="eligible", available=True, reason="ok")
+    observation = _reserved(history, observation)
     if "reserve_percent" in policy:
         for window in ("weekly", "short"):
             if window not in observation:

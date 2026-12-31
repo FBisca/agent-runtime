@@ -1594,7 +1594,7 @@ the next compatible refresh counts from that retained reading. For example,
 60% followed by 63% counts three points. A 30% reserve still stops use at 70%.
 
 Changing the account or invalidating an opening cannot restart the allowance: the
-day is unknown until the next local day.
+day is unknown until a later local day that follows a good reading.
 
 A provider rounds what it reports, so its count can slip back by a point. The
 higher reading then stands, for the daily limit and for the weekly reserve, and
@@ -1609,19 +1609,21 @@ is never lost to that. It keeps what it counted and adds what the new reading sh
 - **Another week:** all of it. With 5 points counted, a new week at 3% makes 8.
 - **A lower count in the same week:** the new count or the decrease, whichever is
   smaller. A correction from 60% to 58% adds 2 points; a restart at 1% adds 1.
-- **One wrong reading:** if the next one goes on from where the count was, the
-  jump is undone. So is a jump to another week once the week it left shows again.
+- **Back to a week or count seen before:** only what it grew since. So one wrong 0%
+  adds nothing, and a provider that changes its answer back and forth never piles up.
 
 Two ends of the week at most ten minutes apart are the same week. Use between the
-two readings can go uncounted. The monitor reads every 180 seconds, so that is
-little unless the Mac slept, and the weekly reserve still holds.
+two readings can go uncounted, and so can part of a restart that nobody read for
+hours. The monitor reads every 180 seconds, so that is little unless the Mac slept.
+The weekly reserve still holds, and one lower reading alone does not lift it: it
+waits for a second one in a row.
 
-`agent-dispatcher status --json` lists the last twenty jumps of each subscription under
-`quota.jumps`: when, both readings, what was counted, and whether it was undone.
+`agent-dispatcher status --json` lists the last twenty jumps of each subscription
+under `quota.jumps`: when, both readings, and what was counted.
 
 The day stays unknown when the readings since its opening name two billing
-organizations, when two readings of the same moment disagree, when an older
-reading that contradicts the count arrives late, or when the day was already lost.
+organizations, when two readings of the same moment disagree, when a late reading
+shows more or less than its week did, or when the day was already lost.
 Use matching publishers throughout the day: older collectors can omit
 organization evidence.
 
