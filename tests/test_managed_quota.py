@@ -725,7 +725,7 @@ def test_a_slip_lifts_no_reserve(quota_pool, lost):
         publish(quota_pool, instant("2026-03-07T23:00:00"), 60)
         controls.configure_quota({"pi-openai": {**DAILY["pi-openai"], "daily_limit_percent": 14}})
         controls.configure_quota({"pi-openai": {**DAILY["pi-openai"], "reserve_percent": 30}})
-    for at, used in (("00:00:00", 60), ("00:03:00", 70), ("00:06:00", 69)):
+    for at, used in (("00:01:00", 60), ("00:03:00", 70), ("00:06:00", 69)):
         publish(quota_pool, today(at), used)
     assert decision()["reason"] == "weekly-reserve-reached"
     assert (decision()["daily_used_percent"] is None) is lost
