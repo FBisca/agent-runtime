@@ -1051,6 +1051,7 @@ def test_an_odd_reading_of_another_organization_still_loses_the_day(quota_pool, 
     )
     assert decision()["reason"] == "daily-discontinuity"
     assert decision()["jumps"][-1]["counted"] is None
+    assert len(stored_history()["seen"]["weeks"]) == 1, "another allowance explains no reading"
 
 
 @pytest.mark.spec("All-use daily allowance")
