@@ -478,6 +478,10 @@ press approves that plan; a team then builds it in a terminal of its own.
   --no-cone` works only in that line itself, not in a script it calls.
 - A question of the build stands under Needs you. A build that failed or was
   stopped keeps its work: **Go on** continues it, **Set aside** drops it.
+- While nothing is built yet, **Go on** starts from the newest code on the default branch. Once
+  something is built, it keeps the code it started from.
+- A plan that changes the same files as an unmerged build says **Merge #7 first**. You can still
+  press **Build it anyway**.
 
 ### After the merge
 

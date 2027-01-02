@@ -662,7 +662,7 @@ def _apart(run: Run, command: list[str]) -> str:
 
 
 def _settled(kind: str = "planning") -> None:
-    """Refuse while a run goes on; where one ended without it, note that and drop its copies."""
+    """Refuse while a run goes on; where one ended without it, note that."""
     for each in runs(kind):
         if each.phase not in OVER:
             if lives(each) or time.time() - each.began < OPEN_SECONDS:
@@ -673,8 +673,22 @@ def _settled(kind: str = "planning") -> None:
             each.enter("failed", VANISHED)
             if not checked:
                 publishing.move(each, each.label)
-        if any((each.room / name).exists() for name in COPIES):
-            each.close()
+
+
+def _swept(run: Run) -> None:
+    """Drop the copies that earlier runs of this kind left, and this one before it went on, whose
+    draft is kept by that. It can take minutes, so a run does it in its own terminal: a press that
+    waited for it would be cut off."""
+    left = [
+        run if each.id == run.id else each
+        for each in runs(run.folder.parent.name)
+        if (each.phase in OVER or each.id == run.id)
+        and any((each.room / name).exists() for name in COPIES)
+    ]
+    if left:
+        run.enter(run.phase, "clears what earlier runs left")
+    for each in left:
+        each.close()
 
 
 ISSUE = "title,body,comments,url"
@@ -731,6 +745,7 @@ def hold(name: str) -> int:
     try:
         if not checks:
             publishing.move(run)
+        _swept(run)
         run.work()
     except PreviewError as error:
         run.enter("failed", _line(str(error)))

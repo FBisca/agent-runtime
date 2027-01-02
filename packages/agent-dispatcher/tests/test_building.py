@@ -524,12 +524,13 @@ def test_a_plan_goes_aside_with_its_merged_build_and_only_then(build):
 
 
 @pytest.mark.spec("A plan sent back goes on where it was")
-def test_a_build_that_failed_goes_on_from_where_it_stood(build, goes_on, tmp_path):
+def test_a_build_that_failed_goes_on_from_where_it_stood(build, goes_on, tmp_path, home):  # noqa: F811
     said = {"said": "I cannot say."}
     again_t2 = decides(ticket="T2", action="retry", reason="The checkout is sound.")
     run = build(TWO, {**BOTH, "T2": {**BOTH["T2"], "blocked": [1]}}, *[said] * 4, again_t2)
     assert (run.phase, run.note) == ("failed", "the leader handed nothing in")
     assert [each["state"] for each in pulls().values()] == ["MERGED"]
+    moved_on(home)
     run = goes_on()
     assert run.phase == "ready", run.note
     assert len(pulls()) == 3 and pulls()["3"]["baseRefName"] == "main"
@@ -654,6 +655,89 @@ def test_an_answer_about_another_step_is_not_taken(build, tmp_path):
     assert run.phase == "ready", run.note
     said = [json.loads(each) for each in kept(tmp_path, "replies")]
     assert [each["kept"] for each in said] == [False, True] and "about T1" in said[0]["says"]
+
+
+@pytest.mark.parametrize(
+    ("paths", "over", "behind"),
+    [
+        ("src/export.py", {}, [7]),
+        ("src/", {}, [7]),
+        ("src/other.py", {}, []),
+        ("src/export.py", {"became": "merged"}, []),
+        ("src/export.py", {"phase": "set aside"}, []),
+        ("src/export.py", {"repository": "acme/web"}, []),
+        ("src/export.py", {"of": "planning-00000000000a"}, []),
+    ],
+)
+def test_a_plan_is_behind_an_unmerged_build_of_the_same_files(home, paths, over, behind):  # noqa: F811
+    run = building.Build(BUILD, REPOSITORY, 7, "Last row", "pi", phase="ready", of=PLANNED)
+    for name, said in over.items():
+        setattr(run, name, said)
+    plan = planning.Run("planning-00000000000a", "acme/app", 8, "", "pi", phase="ready")
+    for each, names in ((run, "src/export.py"), (plan, paths)):
+        each.save()
+        contract = PLAN.replace("src/export.py, tests/test_export.py", names)
+        (each.folder / "plan.yaml").write_text(contract)
+    assert building.behind(plan.id) == behind
+
+
+def moved_on(home):  # noqa: F811
+    """Something else is merged into the default branch meanwhile."""
+    origin = home / "work/app.git"
+    tree = stand_ins.git(origin, "rev-parse", "main^{tree}")
+    made = stand_ins.git(origin, "commit-tree", tree, "-p", "main", "-m", "the other fix")
+    stand_ins.git(origin, "update-ref", "refs/heads/main", made)
+    return made
+
+
+@pytest.mark.parametrize("contract, tickets", [(PLAN, ONE), (TWO, BOTH)])
+def test_a_build_with_nothing_built_goes_on_from_what_is_published_now(
+    build,
+    goes_on,
+    home,  # noqa: F811
+    contract,
+    tickets,
+):
+    stuck = {**tickets, "T1": {**tickets["T1"], "blocked": [1]}}
+    run = build(contract, stuck, *[{"said": "I cannot say."}] * 4, RETRY)
+    assert run.phase == "failed" and not pulls(), run.note
+    now = moved_on(home)
+    run = goes_on()
+    assert run.phase == "ready", run.note
+    assert run.revisions["code"] == now
+    origin = stand_ins.world() / "origin"
+    for pull in pulls().values():
+        assert stand_ins.git(origin, "merge-base", pull["head"], now) == now
+
+
+@pytest.mark.parametrize("where", ["committed", "written"])
+def test_work_that_no_pull_request_has_yet_is_kept_when_a_build_goes_on(
+    build,
+    goes_on,
+    home,  # noqa: F811
+    where,
+):
+    run = build(PLAN, STUCK, *[{"said": "I cannot say."}] * 4, RETRY)
+    before = run.revisions["code"]
+    (tree,) = run.folder.glob("desk/**/app.worktrees/keep-last-row-t1")
+    (tree / "half.py").write_text("half = 1\n")
+    if where == "committed":
+        stand_ins.git(tree, "add", "half.py")
+        stand_ins.git(tree, "commit", "-q", "-m", "half")
+    moved_on(home)
+    run = goes_on()
+    assert run.revisions["code"] == before
+    assert (tree / "half.py").exists() or "half.py" in on(pulls()["1"]["head"])
+
+
+def test_a_trunk_left_by_an_earlier_build_is_used_where_it_holds_nothing_new(build, home):  # noqa: F811
+    origin = home / "work/app.git"
+    stand_ins.git(origin, "update-ref", "refs/heads/trunk/keep-last-row", "main")
+    now = moved_on(home)
+    run = build(TWO, BOTH)
+    assert run.phase == "ready", run.note
+    assert run.revisions["trunk"] == now
+    assert stand_ins.git(origin, "merge-base", "trunk/keep-last-row", now) == now
 
 
 def test_a_trunk_that_holds_other_work_is_left_alone(build, home):  # noqa: F811

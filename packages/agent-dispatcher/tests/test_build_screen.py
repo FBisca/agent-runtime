@@ -49,6 +49,14 @@ def test_nothing_is_built_where_building_has_no_place(world, over):  # noqa: F81
     assert "Approve and build" not in opened(world, screen, "app #7")
 
 
+def test_a_plan_says_which_merge_it_should_wait_for(world, ran):  # noqa: F811
+    screen = shows(world, [plan("ready", can_build=True, number=8, behind=[7])])
+    said = opened(world, screen, "#8")
+    assert "Merge #7 first" in said and "Approve and build" not in said
+    opened(world, screen, "before #7 is merged")
+    assert ran == [["build", RUN]], "the operator decides"
+
+
 def test_a_second_build_waits_for_the_first(world):  # noqa: F811
     screen = shows(world, [plan("ready", can_build=True, number=8)], [build()])
     said = opened(world, screen, "#8")
