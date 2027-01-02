@@ -87,7 +87,7 @@ class MergeTests(GateFixture, unittest.TestCase):
             "the ticket never read awaiting merge",
         )
         status = self.ticket_status("T1")
-        self.assertIn("COMPLETE 2026-", status)
+        self.assertRegex(status, r"^COMPLETE \d{4}-\d\d-\d\d\b")
         self.assertIn("merged " + PR, status)
         self.assertEqual(self.task()["status"], "COMPLETE")
         self.assertTrue(self.checks_log())

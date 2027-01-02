@@ -2795,10 +2795,14 @@ class Screen:
             return []
         if any(run["live"] for run in (self._status() or {}).get("building", ())):
             return wrapped(room, "It can be built once the other build is over.", "dim")
-        label = "Build it anyway" if differ else "Approve and build"
-        right = "without your answers" if differ else issue_name(plan)
+        first = " and ".join(f"#{number}" for number in plan.get("behind") or ())
+        label = "Build it anyway" if differ or first else "Approve and build"
+        right = f"before {first} is merged" if first else issue_name(plan)
+        right = "without your answers" if differ else right
         start = None if self.starting else partial(self._start, label, work_on(name))
-        return [Row(action_line(room, label, right), ("build", name), start)]
+        said = f"Merge {first} first: it changes the same files, and this build would not have it."
+        why = wrapped(room, said, "dim") if first else []
+        return [*why, Row(action_line(room, label, right), ("build", name), start)]
 
     def _plan_menu(self, room: int, job: dict) -> list[Row]:
         """The agents that can plan the issue of this triage run, where planning has a place."""

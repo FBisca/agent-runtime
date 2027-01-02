@@ -374,6 +374,8 @@ def dispatcher_status() -> dict:
             plan["built"] = bool(made and made.phase == "ready")
             can = offered(plan["repository"], "building")
             plan["can_build"] = not made and plan["route"] in can
+            ready = plan["can_build"] and plan["phase"] == "ready"
+            plan["behind"] = building.behind(plan["assignment_id"]) if ready else []
         return status
     except Exception as error:
         return {

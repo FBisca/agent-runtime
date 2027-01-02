@@ -33,6 +33,7 @@ from agent_orchestrator import config, contracts, events
 from agent_orchestrator import plan as contract
 from agent_orchestrator.driver.book import worker_name
 from agent_orchestrator.driver.state import split_status, state_layout
+from agent_orchestrator.verify import inside
 
 from . import (
     controls,
@@ -358,6 +359,35 @@ def of(name: str) -> Build | None:
     return None
 
 
+def behind(name: str) -> list[int]:
+    """The issues whose build is not merged yet and changes files that this plan changes too. Built
+    now, it would not have what they bring."""
+    plan = planning.load(name)
+    others = [
+        run
+        for run in planning.runs("building")
+        if isinstance(run, Build)
+        and (run.repository, run.became) == (plan.repository, "")
+        and run.phase != "set aside"
+        and run.of != name
+    ]
+    ours = _paths(plan) if others else []
+    return sorted({run.number for run in others if _meet(ours, _paths(run))})
+
+
+def _paths(run: planning.Run) -> list[str]:
+    """The files and folders that the tickets of its plan name."""
+    try:
+        said = yaml.safe_load((run.folder / "plan.yaml").read_text(encoding="utf-8"))
+        return [path for ticket in said["tickets"] for path in ticket.get("paths") or ()]
+    except (OSError, ValueError, yaml.YAMLError, KeyError, TypeError, AttributeError):
+        return []  # one that cannot be read is refused where it is built
+
+
+def _meet(ours: list[str], theirs: list[str]) -> bool:
+    return any(inside(each, theirs) for each in ours) or any(inside(each, ours) for each in theirs)
+
+
 def came_to(name: str) -> str:
     """What the last build of this planning run came to, whether or not it was set aside; or ""."""
     built = (run for run in planning.runs("building") if isinstance(run, Build) and run.of == name)
@@ -414,11 +444,13 @@ def _build(run: Build) -> None:
 
 def _desk(run: Build) -> Desk:
     """The run's copy of what is published, its place, and the plan approved in it. All of it is made
-    once; a run that goes on uses what it has."""
+    once, and again where nothing was built on a copy that is out of date; a run that goes on uses what
+    it has."""
     source = planning._top(Path((run.folder / "checkout").read_text(encoding="utf-8")))
     code = run.folder / "desk" / planning._under_home(source)
     given, state = run.folder / "given", run.folder / "state"
     plan = run.folder / "plans" / run.plan / "plan.yaml"
+    run.ready = run.ready and not (_untouched(run, code, state) and _outdated(run, source))
     if not run.ready:
         run.enter("preparing", "copies the repository and opens its place")
         run_place.close(run.id)
@@ -464,6 +496,34 @@ def _desk(run: Build) -> Desk:
             if not (run.folder / "set-up" / tree.parent.name).exists():
                 _git("worktree", "remove", "--force", "--force", str(tree.parent), cwd=code)
     return desk
+
+
+def _outdated(run: Build, source: Path) -> bool:
+    """Whether the default branch has moved since this run copied it."""
+    now = _git("ls-remote", "origin", f"refs/heads/{run.main}", cwd=source).partition("\t")[0]
+    return bool(now) and now != run.revisions.get("code")
+
+
+def _untouched(run: Build, code: Path, state: Path) -> bool:
+    """Whether nothing of this run would be lost with its copy: no pull request, no step that is over,
+    and no checkout with a commit or a file of its own."""
+    own = run.folder / "plan.yaml"
+    try:
+        ledger = json.loads(state_layout(state, own, code, contract.slug_of(own))[0].read_bytes())
+    except FileNotFoundError:
+        ledger = {}
+    ended = [
+        each
+        for each in (ledger.get("ticket_status") or {}).values()
+        if split_status(each)[0] in ("COMPLETE", "SKIPPED")
+    ]
+    if run.pull or run.own or ended or _pulls(ledger):
+        return False
+    return not any(
+        _git("status", "--porcelain", cwd=tree.parent)
+        or _git("rev-list", "-1", "HEAD", f"^{run.revisions['code']}", cwd=tree.parent)
+        for tree in (code.parent / f"{code.name}.worktrees").glob("*/.git")
+    )
 
 
 def _agents(ticket) -> bool:
@@ -515,16 +575,23 @@ def _pathless(check):
 
 
 def _trunk(run: Build, code: Path) -> None:
-    """Publish the run's trunk, as it is on the default branch now."""
+    """Publish the run's trunk, as it is on the default branch now. One that an earlier build left
+    there is moved up to it, as long as the default branch holds all of it."""
     start = _git("rev-parse", f"origin/{run.main}", cwd=code)
     there = _git("ls-remote", "origin", f"refs/heads/{run.base}", cwd=code).partition("\t")[0]
-    if there and there not in (start, run.revisions.get("trunk")):
+    if there and there != start and not _holds(code, start, there):
         raise Failed(f"{run.base} is on GitHub already with other work; delete it there first")
-    if not there:
+    if there != start:
         run.revisions["trunk"] = start
         run.save()
         _git("push", "-q", "--no-verify", "origin", f"{start}:refs/heads/{run.base}", cwd=code)
     _git("fetch", "-q", "--no-tags", "origin", cwd=code)
+
+
+def _holds(code: Path, branch: str, commit: str) -> bool:
+    """Whether this branch has all of that commit. One that the copy does not know is not in it."""
+    asked = ["git", "merge-base", "--is-ancestor", commit, branch]
+    return not subprocess.run(asked, cwd=code, capture_output=True, timeout=60).returncode
 
 
 def setup(name: str) -> int:

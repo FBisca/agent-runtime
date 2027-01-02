@@ -19,6 +19,8 @@ For each request:
 3. Where several would do, take the one that is easiest to undo.
 4. Ask the owner when the plan itself is wrong, when it needs a login, money, production or a person's data, or when no action is safe. Ask one question, as below. When you choose an action that leaves a ticket out (`skip`, `mark blocked`), Dispatcher asks the owner first, with your reason.
 
+A build works on the code as it was when it started, and its agents cannot reach GitHub. Where a ticket needs something that was merged since, no action here brings it: ask the owner to stop the build and press Go on, which starts from the newest code as long as nothing is built yet.
+
 Then hand in one of the two. `what: decision`, with `content`:
 
 {"ticket": "<the ticket that asks>", "action": "<one of the request's menu>", "reason": "<one plain sentence>", "answer": "<what the agent is told; only when the action asks for it>"}

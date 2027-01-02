@@ -1501,6 +1501,7 @@ A run SHALL build one approved plan without a person present, in the plan's plac
 #### Scenario: S3
 - WHEN the plan is anything larger
 - THEN each ticket's pull request goes into a trunk of the run's own, is merged there once it is reviewed and its checks pass, and one pull request then takes the trunk to the default branch
+- AND a trunk that an earlier build left is moved up to the default branch and used where that branch holds all of it, and is left alone, with the reason, where it holds other work
 
 #### Scenario: S4
 - WHEN a pull request goes anywhere but into the run's own trunk, or its commit is not the reviewed one
@@ -1521,6 +1522,7 @@ A run SHALL build one approved plan without a person present, in the plan's plac
 #### Scenario: S7
 - WHEN a build failed, was stopped, or its terminal vanished
 - THEN its agents are ended, what it did is kept, and the operator can let it go on from there, also when only its last step is left
+- AND where nothing is built yet and the default branch has moved, it goes on from a new copy of what is published now; a commit, a changed file, a pull request or a step that is over counts as built
 
 #### Scenario: S8
 - WHEN a ticket's checkout is set up
@@ -1529,6 +1531,10 @@ A run SHALL build one approved plan without a person present, in the plan's plac
 #### Scenario: S10
 - WHEN a check of the repository's settings begins by setting `PATH`, which Claude never runs unasked
 - THEN the agents are told that check without it, for the sandbox finds the programs already
+
+#### Scenario: S11
+- WHEN an earlier run left copies, which can take minutes to remove
+- THEN the press that starts a run does not wait for that; the run removes them in its own terminal, and says so
 
 ### Requirement: A finished build made ready to merge
 A build whose pull request waits SHALL be brought up to date with the default branch only when its owner asks for it, and SHALL never be merged into that branch. A move of the default branch alone starts nothing.
@@ -1636,6 +1642,10 @@ The screen SHALL show each build as it shows a plan, with its tickets and pull r
 #### Scenario: S3
 - WHEN a build is over
 - THEN its pull request waits under Ready for you, and one that failed stands under Needs you, where it can go on or be set aside
+
+#### Scenario: S4
+- WHEN a plan waits whose tickets name files that another build of the repository changes too, and that build is not merged yet
+- THEN the screen names the issue to merge first, and the press that builds the plan says that it is before that merge
 
 ### Requirement: A place for every step
 Each step SHALL run only in the place that the operator's own file, outside every repository, gives it.

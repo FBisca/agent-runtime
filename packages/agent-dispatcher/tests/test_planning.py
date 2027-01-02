@@ -859,11 +859,18 @@ def test_a_run_that_is_over_shows_nobody_at_work(home):
     assert [agent["state"] for agent in row["board"]["agents"]] == ["done"]
 
 
-def test_a_start_removes_the_copies_a_killed_run_left(home, monkeypatch):
-    run = waiting("stopped")
-    (run.folder / "desk").mkdir()
-    planning._settled()
-    assert not (run.folder / "desk").exists()
+def test_a_run_and_not_the_press_removes_the_copies_a_killed_run_left(home, monkeypatch):
+    left = waiting("stopped")
+    (left.folder / "desk").mkdir()
+    run = planning.Run("planning-00000000000a", REPOSITORY, 7, "Last row", "pi")
+    planning._kept(run)
+    assert (left.folder / "desk").exists(), "the press has little time"
+    monkeypatch.setattr(planning.Run, "work", lambda _self: None)
+    monkeypatch.setattr(planning.signal, "signal", lambda *_said: None)
+    monkeypatch.setattr(planning.publishing, "move", lambda *_said: None)
+    planning.hold(run.id)
+    assert not (left.folder / "desk").exists()
+    assert planning.load(run.id).note == "clears what earlier runs left"
 
 
 @pytest.mark.parametrize("phase", ["ready", "planning"])
@@ -1423,7 +1430,10 @@ def test_a_plan_whose_mac_went_down_keeps_what_it_had(plan, goes_on, home, monke
     with pytest.raises(planning.Refused, match="can go on"):
         goes_on(run.id)
     monkeypatch.setattr(planning, "lives", lambda _run: False)
-    assert goes_on(run.id).phase == "starting" and not (run.folder / "desk").exists()
+    run = goes_on(run.id)
+    assert run.phase == "starting"
+    planning._swept(run)  # which its own terminal begins with
+    assert not (run.folder / "desk").exists()
     assert drafted(run) == {f"{SLUG}/brief.md": "Half of it."}, "nothing behind a link"
     assert planning.load(run.id).ended is None and planning.load(run.id).began > 1.0
 
@@ -1515,7 +1525,7 @@ def test_a_clean_up_that_was_cut_short_costs_no_draft(ended):
     left = ended.folder / "desk/work/plans/app" / SLUG
     left.mkdir(parents=True)
     (left / "brief.md").write_text("Half removed.")
-    planning._settled()
+    planning._swept(ended)
     assert drafted(ended) == wrote and not (ended.folder / "desk").exists()
 
 
