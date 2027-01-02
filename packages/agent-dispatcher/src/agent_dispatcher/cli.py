@@ -337,6 +337,18 @@ def build_command(args: argparse.Namespace) -> int:
     return 0
 
 
+def answer_command(args: argparse.Namespace) -> int:
+    from . import team_board
+
+    try:
+        team_board.answer_as_agent(args.run, args.question, args.text)
+    except (PreviewError, controls.ControlError, ValueError) as error:
+        print(f"agent-dispatcher: {error}", file=sys.stderr)
+        return 2
+    print(f"Answered {args.question} of {args.run}, as an agent of the operator's.")
+    return 0
+
+
 def overview_command(_args: argparse.Namespace) -> int:
     from . import overview  # loads the orchestrator, which no other command needs
 
@@ -396,6 +408,7 @@ PARSED_COMMANDS = {
     "places": places_command,
     "plan": plan_command,
     "build": build_command,
+    "answer": answer_command,
     "queue": queue_command,
     "quota": quota_command,
     "reconcile": reconcile_command,
@@ -512,6 +525,14 @@ def _team_parsers(commands) -> None:
     )  # fmt: skip
     build.add_argument("--run", help=argparse.SUPPRESS)
     build.add_argument("--setup", help=argparse.SUPPRESS)
+    answer = commands.add_parser(
+        "answer",
+        help="answer what a build asks, as an agent that its operator lets do so",
+        allow_abbrev=False,
+    )
+    answer.add_argument("run", metavar="BUILD")
+    answer.add_argument("question", metavar="QUESTION", help="its id, such as Q1")
+    answer.add_argument("text", metavar="TEXT")
 
 
 def command_parser() -> argparse.ArgumentParser:
