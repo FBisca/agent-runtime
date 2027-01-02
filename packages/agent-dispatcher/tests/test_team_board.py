@@ -5,12 +5,13 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from agent_dispatcher import controls, team_board
+from agent_dispatcher import building, cli, controls, team_board
+from agent_runtime import agent_runtime
 
 REQUIRE_OPERATOR = team_board._require_operator  # before any test stands in for the person
 pytestmark = [pytest.mark.integration, pytest.mark.spec("Team in sight of the operator")]
 
-RUN = "planning-0f3a"
+RUN, BUILD = "planning-0f3a", "building-0f3a"
 GATHER = {"tell": "agent", "name": "gather", "state": "working", "doing": "Reads the issue."}
 DECISION = {
     "tell": "decision",
@@ -150,6 +151,48 @@ def test_only_the_operator_answers(monkeypatch):
     with pytest.raises(team_board.Unavailable, match="only you"):
         team_board.answer(RUN, "Q1", "yes")
     assert team_board.Board(RUN).answer_to("Q1") is None
+
+
+@pytest.fixture
+def agent(tmp_path, monkeypatch):
+    """An agent's own session on this Mac, where the operator's is asked for in vain."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.delenv("AGENT_RUNTIME_PLACE", raising=False)
+    monkeypatch.setattr(team_board, "_require_operator", REQUIRE_OPERATOR)
+    monkeypatch.setattr(agent_runtime, "ps_entry", lambda _pid: (1, "claude"))
+    team_board.door().parent.mkdir(parents=True)
+    return lambda run=BUILD: cli.main(["answer", run, "Q1", "Go on with these facts."])
+
+
+def test_an_agent_answers_a_build_only_where_its_operator_lets_it(agent, capsys):
+    board = team_board.Board(BUILD)
+    board.tell(ASK)
+    assert agent() == 2 and board.answer_to("Q1") is None
+    assert str(team_board.door()) in capsys.readouterr().err
+    team_board.door().touch()
+    assert agent() == 0
+    said = board.answer_to("Q1")
+    assert said == "From an agent of the operator's, not from the operator: Go on with these facts."
+    assert agent() == 2, "a question takes one answer"
+    with pytest.raises(team_board.Unavailable):
+        team_board.answer(BUILD, "Q1", "Yes.")
+
+
+def test_an_open_door_lets_no_agent_of_a_run_and_no_answer_to_a_plan_through(agent, monkeypatch):
+    team_board.door().touch()
+    for run in (RUN, BUILD):
+        team_board.Board(run).tell(ASK)
+    assert agent(RUN) == 2, "what a plan asks is the operator's to decide"
+    monkeypatch.setenv("AGENT_RUNTIME_PLACE", "/a/place.json")
+    assert agent() == 2
+    assert len(team_board.waiting(RUN)) == len(team_board.waiting(BUILD)) == 1
+
+
+@pytest.mark.parametrize("said", ["Yes.", "leave it out", "Done", "go on without it"])
+def test_no_answer_of_an_agent_counts_as_the_operators_own_yes(said):
+    words = (building.YES, building.DID, building.OPEN)
+    assert any(each.fullmatch(said) for each in words)
+    assert not any(each.fullmatch(team_board.AGENT + said) for each in words)
 
 
 def test_an_answer_belongs_to_the_question_that_was_read():

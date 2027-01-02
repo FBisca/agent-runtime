@@ -1193,6 +1193,11 @@ Every agent of a run SHALL be able to tell the operator what it does, what it de
 - WHEN a question gets a second answer, at once or later
 - THEN the first one stays and the second is refused
 
+#### Scenario: S5
+- WHEN an agent of the operator's, outside every run, answers what a build asks
+- THEN the answer is kept only while the operator's own file lets agents answer, it begins by saying that it is from an agent, and it never counts where only a clear yes of the operator does
+- AND no agent of a run answers, and what a plan asks waits for the operator
+
 ### Requirement: Team drawn in Dispatcher
 Dispatcher SHALL show the team of a run under that run, and take the operator's answer to what one of its agents asks without ending the run.
 

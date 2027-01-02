@@ -478,6 +478,10 @@ press approves that plan; a team then builds it in a terminal of its own.
   --no-cone` works only in that line itself, not in a script it calls.
 - A question of the build stands under Needs you. A build that failed or was
   stopped keeps its work: **Go on** continues it, **Set aside** drops it.
+- An agent of yours may answer what a build asks, such as the Claude session you talk to, once you
+  create the empty file `~/.config/agent-dispatcher/agent-answers`. It runs
+  `agent-dispatcher answer BUILD Q1 "the answer"`. Its answer says that it is from an agent. It can't
+  approve a plan, leave a step out or say that you did one. Delete the file to end this.
 - While nothing is built yet, **Go on** starts from the newest code on the default branch. Once
   something is built, it keeps the code it started from.
 - A plan that changes the same files as an unmerged build says **Merge #7 first**. You can still

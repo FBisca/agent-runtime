@@ -9,17 +9,20 @@ is a file of its own beside it, made once, so that no two answers write over one
 
 import hashlib
 import json
+import os
 import re
 import threading
 import time
 from pathlib import Path
 
-from . import controls, interactive_result, triage, triage_evidence
+from . import controls, interactive_result, places, triage, triage_evidence
 from .interactive_result import Unavailable
 
 LINE_CHARS, NAME_CHARS = 600, 120
 # How many of each kind a board holds: above any plan so far, and quick to draw.
 ROWS = 80
+# What stands before the words of an agent that answers for the operator.
+AGENT = "From an agent of the operator's, not from the operator: "
 
 
 def _name(value) -> bool:
@@ -179,6 +182,34 @@ def waiting(assignment: str) -> list[dict]:
 def answer(assignment: str, question: str, said: str) -> None:
     """Keep the operator's one answer to a question of this run, which its agent then reads."""
     _require_operator()
+    _keep(assignment, question, said)
+
+
+def door() -> Path:
+    """The operator's file that lets an agent of theirs answer what a build asks. No agent of a run can
+    write there: its sandbox opens nothing of the folder."""
+    return places.path().with_name("agent-answers")
+
+
+def answer_as_agent(assignment: str, question: str, said: str) -> None:
+    """Keep what an agent of the operator's answers for them. It says so itself, in front of its
+    words: whoever reads it knows, and where only the operator's own yes counts it is none."""
+    if not door().is_file():
+        raise Unavailable(
+            "only the operator answers, on the run's page in Dispatcher; they let an agent of theirs"
+            f" answer what a build asks with the file {door()}"
+        )
+    if os.environ.get("AGENT_RUNTIME_PLACE"):
+        raise Unavailable("an agent of a run answers no question; its operator does, in Dispatcher")
+    if not assignment.startswith("building-"):
+        raise Unavailable(
+            "an agent answers only what a build asks; a plan's questions wait for you"
+        )
+    interactive_result.require_answer(said)
+    _keep(assignment, question, AGENT + said)
+
+
+def _keep(assignment: str, question: str, said: str) -> None:
     interactive_result.require_answer(said)
     if question not in {row["id"] for row in waiting(assignment)}:
         raise Unavailable("no such question waits for you; it was answered or is of another run")
